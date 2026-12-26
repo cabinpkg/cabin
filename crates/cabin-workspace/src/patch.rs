@@ -454,7 +454,6 @@ fn resolve_one_patch(
             let parsed = cabin_manifest::load_manifest(&manifest_path).map_err(|err| {
                 PatchResolutionError::ManifestParse {
                     package: name.as_str().to_owned(),
-                    path: manifest_path.clone(),
                     source: PatchManifestLoadError::Parse(Box::new(err)),
                 }
             })?;
@@ -492,8 +491,10 @@ fn resolve_one_patch(
             let canonical_manifest = cabin_fs::canonicalize(&manifest_path).map_err(|err| {
                 PatchResolutionError::ManifestParse {
                     package: name.as_str().to_owned(),
-                    path: manifest_path.clone(),
-                    source: PatchManifestLoadError::Canonicalize(err),
+                    source: PatchManifestLoadError::Canonicalize {
+                        path: manifest_path.clone(),
+                        source: err,
+                    },
                 }
             })?;
             let canonical_dir = canonical_manifest
@@ -531,14 +532,10 @@ pub enum PatchResolutionError {
     /// Cabin could not load the patched manifest.  Wraps the
     /// typed [`PatchManifestLoadError`] so callers can inspect
     /// the failure kind.
-    #[error(
-        "invalid patch for `{package}`{}: {source}",
-        .source.location(.path)
-    )]
+    #[error("invalid patch for `{package}`: {source}")]
     #[diagnostic(forward(source))]
     ManifestParse {
         package: String,
-        path: PathBuf,
         #[source]
         source: PatchManifestLoadError,
     },
@@ -553,18 +550,11 @@ pub enum PatchManifestLoadError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Parse(Box<ManifestError>),
-    #[error(transparent)]
-    Canonicalize(std::io::Error),
-}
-
-impl PatchManifestLoadError {
-    fn location(&self, path: &Path) -> String {
-        match self {
-            // The manifest's own error names the path.
-            Self::Parse(_) => String::new(),
-            Self::Canonicalize(_) => format!(" at {}", path.display()),
-        }
-    }
+    #[error("failed to resolve {path}: {source}", path = path.display())]
+    Canonicalize {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 #[cfg(test)]
@@ -631,16 +621,10 @@ version = "bad"
         ] {
             dir.child("fmt/cabin.toml").write_str(manifest).unwrap();
             let err = resolve_with(&graph).unwrap_err();
-            let PatchResolutionError::ManifestParse { path, .. } = &err else {
-                panic!("{err}");
-            };
+            assert_matches!(err, PatchResolutionError::ManifestParse { .. });
             let message = err.to_string();
             assert!(message.contains(reason), "{message}");
-            assert_eq!(
-                message.matches(&path.display().to_string()).count(),
-                1,
-                "{message}"
-            );
+            assert_eq!(message.matches("cabin.toml").count(), 1, "{message}");
         }
     }
 

@@ -237,6 +237,11 @@ pub struct WorkspaceTable {
 
 /// Read and parse `cabin.toml` from `path`.
 ///
+/// Verus has no model of the parser's errors, by which a failure becomes
+/// [`ManifestError::TomlAt`] or [`ManifestError::Invalid`].  The CLI's
+/// `invalid_toml_manifest_renders_source_snippet` covers the first,
+/// `the_removed_system_key_stops_a_root_and_a_member_manifest` the second.
+///
 /// # Errors
 /// Returns [`ManifestError::Io`] when `path` cannot be read,
 /// [`ManifestError::TomlAt`] (the source-annotated form) where
