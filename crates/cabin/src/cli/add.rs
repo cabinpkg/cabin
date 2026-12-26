@@ -449,7 +449,11 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 /// The package in a `<name>@<req>` spec.
 ///
 /// The error is about the spec without the credentials of a URL given by
-/// mistake, since they cannot be found in a part of it.
+/// mistake, since they cannot be found in a part of it.  The second parse
+/// fails too: hiding only puts in `*`, which no name has.
+///
+/// Outside Verus: `str::split_once` has no specification.
+/// `a_mistake_on_the_command_line_is_shown_without_credentials` covers it.
 pub(super) fn dep_spec_name(spec: &str) -> Result<PackageName> {
     let parse = |spec: &str| {
         let (name, _) = split_dep_spec(spec);
