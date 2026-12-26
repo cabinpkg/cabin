@@ -350,7 +350,7 @@ Client-side error mapping: a `401` to a request sent without a credential advise
 or a search names the index's whole URL there, any other read the origin that refused, and none
 gives the advice for a registry that `cabin login` [does not serve](#minting-a-session-token).  A
 `401` to a request that carried a credential reports the token as rejected (revoked or expired),
-and a `403` to such a request reports a missing scope.  The
+and a `403` to such a request reports a possible missing scope.  The
 `registry_private_alpha` [code](#error-envelope) on a tokenless `401` or any `403` from a
 [read route](#read-routes), or on a `403` from the API, instead reports the hosted registry's
 private-alpha status, since no login can clear it.  On an
@@ -379,6 +379,9 @@ The read routes are the same shapes as the sparse HTTP index in
 | `GET /packages/<scope>/<name>.json` | Per-package index document. |
 | `GET /archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip` | Source archive download, one route per [packaging revision](package-index.md#packaging-revisions).  The `<revision>` segment must be exactly 16 lowercase hex characters and the `<version>` segment must not carry SemVer build metadata; anything else is not a read route and answers the uniform `401` below before storage is consulted. |
 
+An edge rule can block an archive before these checks.  A `403` on that path does not
+establish whether a token was valid, or even present.
+
 On a public registry all three serve unauthenticated `GET`s, and non-`GET` methods answer
 `405`.  A request that *does* present a token gets it validated - an invalid one is the uniform
 `401` with the [error envelope](#error-envelope) body
@@ -404,9 +407,10 @@ On a registry with the [verification lifecycle](#verification-lifecycle), the co
 archive the registry has placed in its archive store.  Each version's `revision` pointer names its
 current one and its `revisions` map lists every served revision of it, and the artifact route
 serves them to ordinary tokens; a package with no served revisions is indistinguishable from an
-unknown one.  A superseded served revision stays downloadable, and carries its own `resolution`
-when it resolves differently from the current one, which is what keeps lockfiles that pin it
-building.
+unknown one.  A superseded revision carries its own `resolution` when it resolves differently
+from the current one.  It stays downloadable unless the registry
+[blocks the archive](package-index.md#sparse-http-index).  A block can prevent a download
+even while the index still lists the revision.
 
 The hosted registry serves `/packages/<scope>/<name>.json` - including the `404` for an unknown
 package - and [`/catalog.json`](#the-catalog) from a per-location edge cache that keeps each answer
@@ -761,8 +765,9 @@ publish (201) --> pending --verdict: verified--> verified --archive placed--> se
 - **verified** - passed verification.  The registry then places the archive in its archive
   store - within the verdict's own request, or on a later scheduled pass when that did not
   finish - and from that moment the revision is **served**: part of the registry, composed,
-  resolvable, downloadable, and covered by the immutability guarantee, which applies to served
-  revisions **only**.  Served is not a state of its own on the wire - listings report the
+  resolvable, and covered by the immutability guarantee, which applies to served revisions
+  **only**.  A [download block](package-index.md#sparse-http-index) does not change the
+  revision's state.  Served is not a state of its own on the wire - listings report the
   revision as `verified` throughout - and until it is served a verified revision is as
   invisible as a pending one.  One whose uploaded archive can no longer be read back intact is
   rejected instead.
@@ -1051,9 +1056,8 @@ What yanking means - matching the resolver behavior in
 - A yanked version is excluded from **new** resolution: `cabin resolve` skips it when picking
   candidates, and if every matching version is yanked and
   [no lockfile pins one](lockfile.md#yanked-versions), resolution fails.
-- Every revision's artifact stays downloadable: existing lockfiles that already pin the yanked
-  version keep building.  Yanking never mutates or deletes an archive - published bytes stay
-  immutable.
+- A yank alone leaves every revision's artifact downloadable for existing lockfiles.
+  Yanking never changes or deletes an archive.  A separate block can prevent a download.
 - Unpublish / delete is deliberately not offered: removing bytes other projects may already
   depend on breaks reproducible builds, so the strongest retraction is the yank flag.
 
@@ -1321,7 +1325,7 @@ registry serves to others.
 | `204` | A [trusted-publishing](#revoking-the-exchanged-token) or [session](#revoking-a-session-token) revocation that deleted the presented token. |
 | `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), a missing or malformed `Cabin-Upload-Id`, or an invalid [search](#search) parameter. |
 | `401` | An invalid token, or a missing token on a surface that requires one - the mutation routes, every non-read-plane path of the index host (never reveals whether anything exists there), and on the hosted registry every read but `config.json` - and every [trusted-publishing](#trusted-publishing) exchange, [login-session](#login-sessions) mint (unadmitted identities excepted), or revocation failure.  Carries the [login-URL challenge](#the-login-url-challenge); on the hosted registry's index host, also the `registry_private_alpha` code. |
-| `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
+| `403` | A missing token scope, insufficient membership, a quota refusal distinguished by its [code](#error-envelope), or an archive blocked before authentication.  On publish and yank, a token confined to another scope and a caller outside the requested scope get the same refusal whether or not that scope exists, before the registry reads the request body or checks the version.  A valid token or proven GitHub identity outside the hosted registry's allowlist gets code `registry_private_alpha` except on the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
@@ -1330,7 +1334,8 @@ registry serves to others.
 
 ## Error envelope
 
-Every non-2xx response carries the same JSON envelope:
+The registry API and index use a JSON envelope for errors.  Responses from a download host,
+an edge rule or the hosting platform can have a different format.
 
 ```json
 { "errors": [ { "detail": "authentication required" } ] }
@@ -1378,4 +1383,6 @@ archive as too large, appending the server's `detail`; and a `403` whose `code` 
 the registry's usage-dashboard URL (`https://cabinpkg.com/dashboard` on the hosted registry), so
 the client never derives a web URL from the index origin.  A `429` coded `daily_upload_limit_exceeded` or
 `pending_limit_exceeded` surfaces the server's `detail` verbatim too, and is not a rate limit to
-wait out.  Unknown codes fall back to the plain detail string.
+wait out.  For unknown codes, the publish and yank clients can include the server's
+`detail` in the status diagnostic.  Index, search, and archive reads use the status
+without displaying the server's `detail`.

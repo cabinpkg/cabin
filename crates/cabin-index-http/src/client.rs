@@ -285,8 +285,8 @@ impl HttpClient {
             // Auth statuses are mapped on whether *this request*
             // carried a token: a 401 without one means the registry
             // wants a login, a 401 despite one means the token
-            // is no longer valid, and a 403 despite one means the
-            // token is valid but lacks the scope the route requires.
+            // is no longer valid, and a 403 despite one suggests a
+            // missing scope. An edge block can precede authentication.
             // A tokenless 403 is *not* the protocol's missing-scope
             // case (no scope was presented), so it keeps the generic
             // status mapping below.
@@ -954,7 +954,22 @@ mod tests {
         }
     }
 
-    /// 403 means the token is valid but under-scoped.
+    /// An archive can be blocked before the registry checks the token.
+    #[test]
+    fn a_refused_authenticated_archive_keeps_scope_and_revision_guidance() {
+        let server = AuthServer::start();
+        let client = HttpClient::new().with_auth(auth_for(&server.url));
+        let err = client
+            .download_stream(&format!("{}/needs-scope", server.url), "pkg")
+            .err()
+            .expect("expected a refused archive");
+        assert!(matches!(&err, IndexHttpError::MissingScope { origin } if *origin == server.url));
+        assert!(err.to_string().contains("403"));
+        assert!(err.to_string().contains("scope"));
+        assert!(err.archive_advice().unwrap().contains("archive revision"));
+    }
+
+    /// Credentialed 403s use the missing-scope diagnostic.
     #[test]
     fn get_bytes_maps_403_to_missing_scope() {
         let server = AuthServer::start();

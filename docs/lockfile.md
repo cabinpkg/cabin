@@ -206,8 +206,9 @@ revision id is its digest's first 16 hex characters.
   lockfile: run once with the network first, not `cabin update`.  A pin the index still lists moves only when a
   requirement or a requested feature in the resolved graph rules it out; `--locked` refuses every
   move.
-- `--locked`, `--frozen`, `--offline`, and a vendored index all reproduce the pinned revision
-  exactly, including a revision that has since been superseded: published revisions stay fetchable.
+- `--locked`, `--frozen`, `--offline`, and a vendored index all select the pinned revision
+  exactly, including a revision that has since been superseded.  If the registry blocks that
+  archive and you have no local copy, the download fails.  Cabin keeps the pin.
   A pin no revision in the index carries is an error naming both the pinned and the current
   checksum - never a silent substitution of different bytes.
 - In `--locked` / `--frozen` mode a locked entry with **no** `checksum` is a hard error when the
@@ -311,8 +312,8 @@ parent alone can leave the transitive version and checksum pinned.
 
 ## Yanked versions
 
-A yank stops new selections of a version.  A lockfile that already pins it keeps resolving,
-fetching, and building it, with or without `--locked`.
+A yank stops new selections of a version.  A lockfile that already pins it keeps resolving
+it, with or without `--locked`.  A yank alone does not prevent downloads or builds.
 
 `cabin update` chooses again without the pin, so it moves to a version that is not yanked, and fails
 when no such version matches.  `cabin update --package <name>` does so for that package alone.

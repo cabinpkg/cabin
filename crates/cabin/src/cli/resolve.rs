@@ -1480,7 +1480,12 @@ fn build_fetch_plan(
                 let label = format!("{} {}", resolved.name.as_str(), resolved.version);
                 let (client, url) = (client.clone(), url.clone());
                 cabin_artifact::FetchSource::Remote(std::sync::Arc::new(move || {
-                    Ok(client.download_stream(&url, &label)?)
+                    client
+                        .download_stream(&url, &label)
+                        .map_err(|err| match err.archive_advice() {
+                            Some(hint) => anyhow::Error::new(err).context(hint).into(),
+                            None => err.into(),
+                        })
                 }))
             }
             (cabin_index::SourceLocation::HttpUrl(_), IndexAccess::Local) => {

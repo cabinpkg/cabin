@@ -23,10 +23,14 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 ureq = { workspace = true }
 url = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
 tiny_http = { workspace = true }
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

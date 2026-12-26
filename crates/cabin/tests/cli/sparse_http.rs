@@ -374,36 +374,73 @@ fn fetch_downloads_archives_from_dl_without_the_index_credential() {
     .unwrap();
     let index = super::remote_registry::AuthRegistryServer::serve(registry, TOKEN);
 
-    std::thread::scope(|scope| {
-        let served = scope.spawn(|| {
-            let request = dl
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .unwrap()
-                .expect("an archive request reaches the dl server");
-            let credentialed = request
-                .headers()
-                .iter()
-                .any(|header| header.field.equiv("Authorization"));
-            let archive = fs::read(downloads.join(request.url().trim_start_matches('/')))
-                .expect("the request names the moved archive");
-            let _ = request.respond(tiny_http::Response::from_data(archive));
-            credentialed
-        });
+    let run = |args: &[&str]| {
         cabin()
-            .args(["fetch", "--manifest-path"])
+            .args(args)
+            .arg("--manifest-path")
             .arg(dir.path().join("app/cabin.toml"))
             .arg("--index-url")
             .arg(index.url())
-            .arg("--cache-dir")
-            .arg(dir.path().join("cache"))
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
             .env("CABIN_REGISTRY_TOKEN", TOKEN)
             .assert()
-            .success();
-        assert!(
-            !served.join().unwrap(),
-            "the index credential reached the dl origin"
-        );
-    });
+    };
+    run(&["resolve"]).success();
+    let lock = dir.path().join("app/cabin.lock");
+    let pinned = fs::read(&lock).unwrap();
+    let fetch = |refusal: Option<(u16, &str)>| {
+        std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                let request = dl
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap()
+                    .expect("an archive request reaches the dl server");
+                assert!(
+                    !request
+                        .headers()
+                        .iter()
+                        .any(|h| h.field.equiv("Authorization")),
+                    "the index credential reached the dl origin"
+                );
+                let archive = fs::read(downloads.join(request.url().trim_start_matches('/')))
+                    .expect("the request names the moved archive");
+                let response = match refusal {
+                    Some((code, body)) => {
+                        tiny_http::Response::from_string(body).with_status_code(code)
+                    }
+                    None => tiny_http::Response::from_data(archive),
+                };
+                request.respond(response).unwrap();
+            });
+            let result = run(&["fetch", "--locked"]);
+            served.join().unwrap();
+            assert_eq!(fs::read(&lock).unwrap(), pinned);
+            result
+        })
+    };
+    let plain = fetch(Some((403, "Forbidden"))).failure();
+    let message = stderr_with_wrapping_joined(&plain);
+    assert!(message.contains("cabin::index_http::error"), "{message}");
+    assert!(message.contains("serverreturned403"), "{message}");
+    assert!(message.contains("archiverevision"), "{message}");
+    assert!(message.contains("pinnedchecksum"), "{message}");
+    assert!(!message.contains("cabinlogin"), "{message}");
+
+    let unavailable = fetch(Some((503, "Unavailable"))).failure();
+    let message = stderr_with_wrapping_joined(&unavailable);
+    assert!(message.contains("serverreturned503"), "{message}");
+    assert!(!message.contains("archiverevision"), "{message}");
+
+    let coded = fetch(Some((
+        403,
+        r#"{"errors":[{"code":"registry_private_alpha"}]}"#,
+    )))
+    .failure();
+    let message = stderr_with_wrapping_joined(&coded);
+    assert!(message.contains(&dl_url), "{message}");
+    assert!(message.contains("privatealpha"), "{message}");
+    assert!(!message.contains("archiverevision"), "{message}");
+    fetch(None).success();
 }
 
 #[test]
