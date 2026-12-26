@@ -38,8 +38,8 @@ const APPLY: &str = "An operator applies the changed migrations by hand from the
      root with `cargo registry-migrate --remote`, which applies the pending files, confirms D1 \
      reports nothing left pending, and only then refreshes the stamp; commit that stamp to the \
      pull request that changes the migrations, or to a pull request of its own when main already \
-     carries them (pre-launch, an edited already-applied migration ships through \
-     `cargo registry-wipe` instead)";
+     carries them. The command refuses an already-applied file that was edited: restore that \
+     file and put the change in a new one";
 const REPAIR: &str = "Repair what the error names through a pull request";
 const NEVER: &str = "Never edit the stamp by hand. api/README.md, \"Deploys and migrations\"";
 
