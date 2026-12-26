@@ -573,12 +573,12 @@ mod tests {
             })
         );
         assert_eq!(
-            match_route("/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-00112233aabbccdd.zip"),
+            match_route("/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-0123456789abcdef.zip"),
             Some(Route::Artifact {
                 scope: "fmtlib",
                 name: "fmt",
                 version: "10.2.1",
-                revision: "00112233aabbccdd"
+                revision: "0123456789abcdef"
             })
         );
         // Hyphens in the scope, the name, and a pre-release version
@@ -611,6 +611,15 @@ mod tests {
             match_route("/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-ABCD.zip"),
             None
         );
+        for revision in [
+            "00112233aabbccd",
+            "00112233aabbccdde",
+            "00112233AABBCCDD",
+            "00112233aabbccdg",
+        ] {
+            let path = format!("/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{revision}.zip");
+            assert_eq!(match_route(&path), None, "{revision}");
+        }
     }
 
     #[test]
@@ -627,9 +636,9 @@ mod tests {
             "/archives/fmtlib",
             "/archives/fmtlib/fmt",
             "/archives/fmtlib/fmt/",
-            "/archives/fmt/fmt-10.2.1.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-10.2.1.tar",
-            "/archives/fmtlib/fmt/fmtlib-fmt-10.2.1.zip/extra",
+            "/archives/fmt/fmt-10.2.1-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-00112233aabbccdd.tar",
+            "/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-00112233aabbccdd.zip/extra",
             "/index.html",
         ] {
             assert_eq!(match_route(path), None, "path: {path:?}");
@@ -642,11 +651,11 @@ mod tests {
         // prefix - another scope, another name, or a bare name - fails
         // parsing before any lookup.
         for path in [
-            "/archives/fmtlib/fmt/fmt-10.2.1.zip",
-            "/archives/fmtlib/fmt/other-fmt-10.2.1.zip",
-            "/archives/fmtlib/fmt/fmtlib-other-10.2.1.zip",
-            "/archives/fmtlib/fmt/fmtlibfmt-10.2.1.zip",
-            "/archives/my-org/pkg/my-org-2-pkg-1.0.0.zip",
+            "/archives/fmtlib/fmt/fmt-10.2.1-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/other-fmt-10.2.1-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-other-10.2.1-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlibfmt-10.2.1-00112233aabbccdd.zip",
+            "/archives/my-org/pkg/my-org-2-pkg-1.0.0-00112233aabbccdd.zip",
         ] {
             assert_eq!(match_route(path), None, "path: {path:?}");
         }
@@ -667,13 +676,13 @@ mod tests {
             "/packages/fmtlib/..%2fescape.json",
             "/packages/..%2fescape/fmt.json",
             "/packages/fmtlib/fmt%2e.json",
-            "/archives/../fmt/fmt-1.0.0.zip",
-            "/archives/fmtlib/../fmtlib-..-1.0.0.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.0.0.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-v1.0.0.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.x.zip",
-            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.0%2f.zip",
+            "/archives/../fmt/..-fmt-1.0.0-00112233aabbccdd.zip",
+            "/archives/fmtlib/../fmtlib-..-1.0.0-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-1.0-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.0.0-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-v1.0.0-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.x-00112233aabbccdd.zip",
+            "/archives/fmtlib/fmt/fmtlib-fmt-1.0.0%2f-00112233aabbccdd.zip",
         ] {
             assert_eq!(match_route(path), None, "path: {path:?}");
         }
