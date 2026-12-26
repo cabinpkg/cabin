@@ -1098,16 +1098,28 @@ fn a_product_that_cannot_be_removed_is_reported_and_stays_tracked() {
     fx.build(DAY, &[OLD_OBJ]);
     work_days(&fx, DAY, 2, &[APP]);
     let dir = fx.file("dev/packages/app/obj/app/src");
+    let probe = dir.child("untracked");
+    probe.touch().unwrap();
+    dir.child("keep").touch().unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let report = fx.collect(max_age(1), false);
+    // A privileged user may still be able to unlink in this directory.
+    let removal = std::fs::remove_file(&probe);
+    let report = fx.try_collect(max_age(1), false, None);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if report.failed.is_empty() {
-        // Running as root: permissions do not stop the removal.
-        return;
+    let report = report.unwrap();
+    if let Err(error) = removal {
+        assert_matches!(
+            report.failed.as_slice(),
+            [(path, cause)] if *path == fx.build_dir().join(OLD_OBJ) && cause.kind() == error.kind()
+        );
+        assert!(report.collected.is_empty());
+        fx.file(OLD_OBJ).assert(predicate::path::exists());
+        assert_eq!(fx.collected(&fx.collect(max_age(1), false)), [OLD_OBJ]);
+    } else {
+        assert!(report.failed.is_empty());
+        assert_eq!(fx.collected(&report), [OLD_OBJ]);
     }
-    assert!(report.collected.is_empty());
-    fx.file(OLD_OBJ).assert(predicate::path::exists());
-    assert_eq!(fx.collected(&fx.collect(max_age(1), false)), [OLD_OBJ]);
+    assert!(!fx.file(OLD_OBJ).exists());
 }
 
 #[test]
