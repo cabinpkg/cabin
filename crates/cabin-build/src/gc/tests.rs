@@ -1318,12 +1318,34 @@ fn only_one_process_holds_the_lock_exclusively() {
     let first = BuildDirLock::shared(&fx.build_dir(), || waited = true).unwrap();
     let second = BuildDirLock::shared(&fx.build_dir(), || waited = true).unwrap();
     assert!(!waited, "shared holders do not wait for each other");
-    assert_eq!(first.try_exclusive(|| ()).unwrap(), None);
+    let probe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(fx.build_dir().join(LOCK_FILENAME))
+        .unwrap();
+    let exclusive = first
+        .try_exclusive(|| panic!("another reader still holds the lock"))
+        .unwrap();
+    assert!(exclusive.is_none());
     drop(second);
-    assert_eq!(first.try_exclusive(|| 7).unwrap(), Some(7));
-    // Shared again: another shared holder gets in without waiting.
-    let _third = BuildDirLock::shared(&fx.build_dir(), || waited = true).unwrap();
-    assert!(!waited);
+    assert_matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+
+    let result = first
+        .try_exclusive(|| {
+            assert_matches!(
+                probe.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            );
+            7
+        })
+        .unwrap();
+    assert_eq!(result, Some(7));
+    // A second reader alone cannot distinguish a shared lock from no lock.
+    assert_matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    probe.try_lock_shared().unwrap();
+    probe.unlock().unwrap();
+    drop(first);
+    probe.try_lock().unwrap();
 }
 
 #[cfg(unix)]
