@@ -1372,39 +1372,51 @@ spdlog = ">=1.13.0 <2.0.0"
 
 #[test]
 fn source_replacement_does_not_leak_into_package_metadata() {
-    let dir = TempDir::new().unwrap();
-    write_root_manifest(
-        dir.path(),
-        r#"[package]
+    for (standard, source) in [
+        (r#"c-standard = "c17""#, "src/lib.c"),
+        (r#"cxx-standard = "c++17""#, "src/lib.cc"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        write_root_manifest(
+            dir.path(),
+            &format!(
+                r#"[package]
 name = "demo"
 version = "0.1.0"
-cxx-standard = "c++17"
+{standard}
 
 [target.demo]
 type = "library"
-sources = ["src/lib.cc"]
-"#,
-    );
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 0; }\n")
-        .unwrap();
-    write_workspace_config(
-        dir.path(),
-        r#"[source-replacement]
+sources = ["{source}"]
+"#
+            ),
+        );
+        dir.child(source)
+            .write_str("int demo(void) { return 0; }\n")
+            .unwrap();
+        write_workspace_config(
+            dir.path(),
+            r#"[source-replacement]
 "https://example.com/index" = { index-path = "../mirror" }
 "#,
-    );
-    let out = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--output-dir"])
-        .arg(&out)
-        .assert()
-        .success();
-    let body = fs::read_to_string(out.join("demo-0.1.0.json")).unwrap();
-    assert!(!body.contains("source-replacement"), "{body}");
-    assert!(!body.contains("https://example.com/index"), "{body}");
+        );
+        let manifest = dir.path().join("cabin.toml");
+        let metadata = cabin_with_config()
+            .args(["metadata", "--manifest-path"])
+            .arg(&manifest)
+            .assert()
+            .success();
+        let value: serde_json::Value =
+            serde_json::from_slice(&metadata.get_output().stdout).unwrap();
+        assert_eq!(
+            value["source_replacements"][0]["original"],
+            "https://example.com/index"
+        );
+
+        let (body, _) = super::config::package_ignoring_config(&manifest);
+        assert!(!body.contains("source-replacement"), "{body}");
+        assert!(!body.contains("https://example.com/index"), "{body}");
+    }
 }
 
 /// A dormant patch - nothing in the invocation depends on its name -

@@ -970,6 +970,29 @@ index-path = "registry"
     assert_eq!(registry["value_source"].as_str(), Some("package-config"));
 }
 
+/// Compare both published files for the demo fixture in separate
+/// output directories so a previous run cannot mask a missing write.
+pub(super) fn package_ignoring_config(manifest: &Path) -> (String, Vec<u8>) {
+    let package = |mut cmd: Command| {
+        let out = TempDir::new().unwrap();
+        cmd.args(["package", "--manifest-path"])
+            .arg(manifest)
+            .arg("--output-dir")
+            .arg(out.path())
+            .assert()
+            .success();
+        (
+            fs::read_to_string(out.path().join("demo-0.1.0.json")).unwrap(),
+            fs::read(out.path().join("demo-0.1.0.zip")).unwrap(),
+        )
+    };
+    let (body, archive) = package(cabin_with_config());
+    let (plain, bytes) = package(cabin());
+    assert_eq!(body, plain);
+    assert_eq!(archive, bytes);
+    (body, archive)
+}
+
 #[test]
 fn config_does_not_appear_in_published_package_metadata() {
     let dir = TempDir::new().unwrap();
@@ -996,22 +1019,21 @@ profile = "release"
 compiler-wrapper = "ccache"
 "#,
     );
-    let out = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
+    let metadata = cabin_with_config()
+        .args(["metadata", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .args(["--output-dir"])
-        .arg(&out)
+        .arg("--no-compiler-wrapper")
         .assert()
         .success();
-    let body = fs::read_to_string(out.join("demo-0.1.0.json")).unwrap();
-    // `cabin package` drops local config policy entirely.
-    assert!(!body.contains("compiler-wrapper"), "{body}");
-    assert!(!body.contains("\"build\""), "{body}");
-    assert!(!body.contains("\"config\""), "{body}");
-    let archive = out.join("demo-0.1.0.zip");
-    let f = fs::File::open(&archive).unwrap();
-    let mut zip = zip::ZipArchive::new(f).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&metadata.get_output().stdout).unwrap();
+    assert_eq!(value["config"]["build"]["profile"]["name"], "release");
+    assert_eq!(value["config"]["compiler_wrapper"]["request"], "ccache");
+    let (body, archive) = package_ignoring_config(&dir.path().join("cabin.toml"));
+    let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for field in ["compiler_wrapper", "compiler-wrapper", "build", "config"] {
+        assert!(document.get(field).is_none(), "{body}");
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
     for i in 0..zip.len() {
         let path = zip.by_index(i).unwrap().name().unwrap().into_owned();
         assert!(
