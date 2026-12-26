@@ -29,7 +29,7 @@ use camino::Utf8PathBuf;
 use miette::Diagnostic;
 use thiserror::Error;
 
-use cabin_core::version_req::{Edge, Span, allowed, caret_upper_bound, parse_lenient};
+use cabin_core::version_req::{Bound, Relation, bounds, parse_lenient};
 use cabin_env::CABIN_PKG_CONFIG as CABIN_PKG_CONFIG_ENV;
 
 /// Default executable name Cabin spawns when [`CABIN_PKG_CONFIG_ENV`]
@@ -578,47 +578,35 @@ fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-/// The versions [`allowed`] gives for `comp`, as pkg-config bounds.
-/// pkg-config compares version text segment by segment and has no `SemVer`
-/// pre-release ordering, so a pre-release is kept as written.
+/// What [`bounds`] gives for `comp`, in pkg-config's operators and text.
+/// The bounds are proven for releases by number.  That pkg-config, which
+/// compares text segment by segment, agrees is for
+/// `pkg_config_accepts_the_releases_that_a_requirement_does`.  It has no
+/// `SemVer` pre-release ordering, so a pre-release is kept as written.
 fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(&'static str, String)> {
-    let named = |major: u64, minor: u64, patch: u64| {
-        let dash = if comp.pre.is_empty() { "" } else { "-" };
-        format!("{major}.{minor}.{patch}{dash}{}", comp.pre)
-    };
-    // Kept exact: `>= 1.2, <= 1.2.0` would also admit `1.2rc1`, which
-    // pkg-config sorts between them, so a module reporting `1.2` fails
-    // `=1.2.0`.
-    if let (semver::Op::Exact, Some(minor), Some(patch)) = (comp.op, comp.minor, comp.patch) {
-        return vec![("=", named(comp.major, minor, patch))];
-    }
-    let bound = |edge, at, past| match edge {
-        Edge::Past(major, minor, patch) => (past, named(major, minor, patch)),
-        Edge::Named(major, minor, patch) if !comp.pre.is_empty() => {
-            (at, named(major, minor, patch))
-        }
-        Edge::Named(major, minor, patch) | Edge::Release(major, minor, patch) => {
-            (at, series_start(major, minor, patch))
-        }
-    };
-    let from = |low| bound(low, ">=", ">");
-    let below = |high| bound(high, "<", "<=");
-    match allowed(comp) {
-        None | Some(Span::All) => Vec::new(),
+    let Some((low, high)) = bounds(comp) else {
         // Above the last major.  The bound is only text, so the one after
         // it is still spelled exactly.
-        Some(Span::Nothing) => vec![(">=", (u128::from(comp.major) + 1).to_string())],
-        Some(Span::From(low)) => vec![from(low)],
-        Some(Span::Below(high)) => vec![below(high)],
-        // Only `^0.0.0` ends at the version it names.  Text such as
-        // `0.0.0-dev` is behind that one and still in the series.
-        Some(Span::Between(low, Edge::Past(major, minor, patch))) => {
-            let next = caret_upper_bound(major, minor, patch)
-                .map(|(major, minor, patch)| ("<", series_start(major, minor, patch)));
-            std::iter::once(from(low)).chain(next).collect()
+        return vec![(">=", (u128::from(comp.major) + 1).to_string())];
+    };
+    let constraint = |bound: Bound| {
+        let (major, minor, patch) = bound.version;
+        let dash = if comp.pre.is_empty() { "" } else { "-" };
+        let written = format!("{major}.{minor}.{patch}{dash}{}", comp.pre);
+        let shortest = if bound.named && !comp.pre.is_empty() {
+            written.clone()
+        } else {
+            series_start(major, minor, patch)
+        };
+        match bound.relation {
+            Relation::Equal => ("=", written),
+            Relation::Above => (">", written),
+            Relation::AtLeast => (">=", shortest),
+            Relation::Below => ("<", shortest),
+            Relation::AtMost => ("<=", written),
         }
-        Some(Span::Between(low, high)) => vec![from(low), below(high)],
-    }
+    };
+    low.into_iter().chain(high).map(constraint).collect()
 }
 
 /// The version a series starts at, spelled with its trailing zero
@@ -911,6 +899,51 @@ mod tests {
         assert_eq!(pairs("^0.0.0"), [">= 0", "< 0.0.1"]);
         assert_eq!(pairs("~1.0.0"), [">= 1", "< 1.1"]);
         assert_eq!(pairs(">=1.2.0-rc1"), [">= 1.2.0-rc1"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pkg_config_accepts_the_releases_that_a_requirement_does() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        for requirement in [
+            "=1.2", "=1.2.3", ">1.2", ">1.2.0", ">1.2.3", ">=1.2.0", "<1.2.0", "<=1.2", "<=1.2.0",
+            "<=1.2.3", "~1", "~1.2.3", "^0", "^0.0", "^0.0.0", "^0.1.0", "^1.2.0", ">1, <10", "*",
+        ] {
+            let allowed = parse_lenient(requirement).unwrap();
+            let argv = build_constraints("installed", requirement).unwrap().argv;
+            for (version, release) in [
+                ("0", "0.0.0"),
+                ("0.0.0", "0.0.0"),
+                ("0.0.1", "0.0.1"),
+                ("0.1", "0.1.0"),
+                ("1", "1.0.0"),
+                ("1.2", "1.2.0"),
+                ("1.2.0", "1.2.0"),
+                ("1.2.3", "1.2.3"),
+                ("1.2.10", "1.2.10"),
+                ("1.3", "1.3.0"),
+                ("2", "2.0.0"),
+                ("2.0.0", "2.0.0"),
+                ("10.1", "10.1.0"),
+            ] {
+                let module = format!("Name: x\nDescription: x\nVersion: {version}\n");
+                std::fs::write(dir.path().join("installed.pc"), module).unwrap();
+                let answer = std::process::Command::new("pkg-config")
+                    .arg("--exists")
+                    .args(&argv)
+                    .env("PKG_CONFIG_LIBDIR", dir.path())
+                    .status();
+                let Ok(answer) = answer else {
+                    eprintln!("skipping: pkg-config is not on PATH");
+                    return;
+                };
+                assert_eq!(
+                    answer.success(),
+                    allowed.matches(&release.parse().unwrap()),
+                    "installed {version}, required {requirement}"
+                );
+            }
+        }
     }
 
     #[test]

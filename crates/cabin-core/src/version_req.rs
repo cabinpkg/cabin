@@ -9,7 +9,7 @@ use vstd::prelude::*;
 
 #[verus_verify]
 mod span;
-pub use span::{Edge, Span};
+pub use span::{Bound, Edge, Relation, Span};
 
 /// Parse `raw` as a `SemVer` requirement, accepting either comma-
 /// or space-separated comparator lists.  Bare operators (`>= 1.2`)
@@ -65,7 +65,22 @@ pub(crate) fn normalize(input: &str) -> String {
 /// know.
 #[must_use]
 pub fn allowed(comparator: &semver::Comparator) -> Option<Span> {
-    let op = match comparator.op {
+    let op = operator(comparator.op)?;
+    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
+    Some(span::span(op, major, minor, patch, tagged(comparator)))
+}
+
+/// [`allowed`] as a lower and an upper bound, for a program that compares
+/// versions itself.  `None` also when no release is allowed.
+#[must_use]
+pub fn bounds(comparator: &semver::Comparator) -> Option<(Option<Bound>, Option<Bound>)> {
+    let op = operator(comparator.op)?;
+    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
+    span::bounds(op, major, minor, patch, tagged(comparator))
+}
+
+fn operator(op: semver::Op) -> Option<span::Operator> {
+    Some(match op {
         semver::Op::Exact | semver::Op::Wildcard => span::Operator::Exact,
         semver::Op::Greater => span::Operator::Greater,
         semver::Op::GreaterEq => span::Operator::GreaterEq,
@@ -74,11 +89,12 @@ pub fn allowed(comparator: &semver::Comparator) -> Option<Span> {
         semver::Op::Tilde => span::Operator::Tilde,
         semver::Op::Caret => span::Operator::Caret,
         _ => return None,
-    };
-    // The parser gives only a full version a pre-release tag, as `span` asks.
-    let tagged = !comparator.pre.is_empty();
-    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
-    Some(span::span(op, major, minor, patch, tagged))
+    })
+}
+
+/// The parser gives only a full version a pre-release tag, as [`span`] asks.
+fn tagged(comparator: &semver::Comparator) -> bool {
+    !comparator.pre.is_empty()
 }
 
 verus! {

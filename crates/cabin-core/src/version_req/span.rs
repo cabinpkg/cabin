@@ -45,6 +45,27 @@ pub enum Span {
     Between(Edge, Edge),
 }
 
+/// How the versions that a [`Bound`] admits compare with its version.
+#[derive(Debug, Clone, Copy)]
+pub enum Relation {
+    Equal,
+    Above,
+    AtLeast,
+    Below,
+    AtMost,
+}
+
+/// A side of a [`Span`], for a program that compares versions itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Bound {
+    pub relation: Relation,
+    /// By major, minor and patch.
+    pub version: (u64, u64, u64),
+    /// The version is the one the comparator names, its pre-release tag
+    /// included.
+    pub named: bool,
+}
+
 /// A release version: major, minor and patch.
 #[cfg(verus_only)]
 pub(crate) type Release = (u64, u64, u64);
@@ -75,6 +96,19 @@ pub(crate) open spec fn holds(span: Span, tagged: bool, release: Release) -> boo
         Span::From(low) => reaches(low, tagged, release),
         Span::Below(high) => !reaches(high, tagged, release),
         Span::Between(low, high) => reaches(low, tagged, release) && !reaches(high, tagged, release),
+    }
+}
+
+/// `bound` admits `release`. `tagged`: the comparator names a pre-release,
+/// which its release is above.
+pub(crate) open spec fn admits(bound: Bound, tagged: bool, release: Release) -> bool {
+    let above = before(bound.version, release) || bound.named && tagged && release == bound.version;
+    match bound.relation {
+        Relation::Equal => release == bound.version && !above,
+        Relation::Above => above,
+        Relation::AtLeast => !before(release, bound.version),
+        Relation::Below => before(release, bound.version),
+        Relation::AtMost => !above,
     }
 }
 
@@ -217,6 +251,62 @@ pub(crate) fn span(op: Operator, major: u64, minor: Option<u64>, patch: Option<u
         }
     }
     span
+}
+
+fn lower(edge: Edge) -> (bound: Bound)
+    ensures forall|tagged: bool, release: Release| #[trigger] admits(bound, tagged, release) == reaches(edge, tagged, release),
+{
+    let (relation, version, named) = match edge {
+        Edge::Release(major, minor, patch) => (Relation::AtLeast, (major, minor, patch), false),
+        Edge::Named(major, minor, patch) => (Relation::AtLeast, (major, minor, patch), true),
+        Edge::Past(major, minor, patch) => (Relation::Above, (major, minor, patch), true),
+    };
+    Bound { relation, version, named }
+}
+
+fn upper(edge: Edge) -> (bound: Bound)
+    ensures forall|tagged: bool, release: Release| #[trigger] admits(bound, tagged, release) == !reaches(edge, tagged, release),
+{
+    let (relation, version, named) = match edge {
+        Edge::Release(major, minor, patch) => (Relation::Below, (major, minor, patch), false),
+        Edge::Named(major, minor, patch) => (Relation::Below, (major, minor, patch), true),
+        Edge::Past(major, minor, patch) => (Relation::AtMost, (major, minor, patch), true),
+    };
+    Bound { relation, version, named }
+}
+
+/// [`span`] as the bounds that a version has to pass, a lower and an upper
+/// one. `None` when no release is in it.
+pub(crate) fn bounds(op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool)
+    -> (bounds: Option<(Option<Bound>, Option<Bound>)>)
+    requires tagged ==> minor is Some && patch is Some,
+    ensures
+        forall|release: Release| #[trigger] means(op, major, minor, patch, tagged, release) <==> {
+            &&& bounds matches Some((low, high))
+            &&& low matches Some(low) ==> admits(low, tagged, release)
+            &&& high matches Some(high) ==> admits(high, tagged, release)
+        },
+{
+    // Not `>=` and `<=`: a program that compares text can have others between
+    // two spellings of a version, as pkg-config has `1.2rc1` between `1.2`
+    // and `1.2.0`.
+    if let (Operator::Exact, Some(minor), Some(patch)) = (op, minor, patch) {
+        return Some((Some(Bound { relation: Relation::Equal, version: (major, minor, patch), named: true }), None));
+    }
+    // Not `<= 0.0.0`: text such as `0.0.0-dev` is behind that one and still in
+    // the series.
+    if let (Operator::Caret, 0, Some(0), Some(0), false) = (op, major, minor, patch, tagged) {
+        return Some((Some(lower(Edge::Named(0, 0, 0))), Some(upper(Edge::Release(0, 0, 1)))));
+    }
+    let span = span(op, major, minor, patch, tagged);
+    assert(forall|release: Release| #[trigger] means(op, major, minor, patch, tagged, release) == holds(span, tagged, release));
+    match span {
+        Span::All => Some((None, None)),
+        Span::Nothing => None,
+        Span::From(low) => Some((Some(lower(low)), None)),
+        Span::Below(high) => Some((None, Some(upper(high)))),
+        Span::Between(low, high) => Some((Some(lower(low)), Some(upper(high)))),
+    }
 }
 
 } // verus!
