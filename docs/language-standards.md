@@ -104,10 +104,11 @@ cxx-standard = { workspace = true }   # inherits c++20
 - Opting in counts as declaring: the escape-hatch conflict rule fires for an inherited standard
   exactly as for a literal, and interface relevance / enforcement treat inherited values like
   literals.
-- Opting into a field the workspace root does not declare fails at load with an error naming the
-  package, the field, and the manifest path (" ... but the workspace root does not declare `<field>`
-  under `[workspace]`").  The same error fires for a marker in a standalone package with no
-  workspace.
+- The value comes from the
+  [package's own workspace](workspaces.md#the-workspace-a-package-inherits-from), also when the
+  package is a path dependency of another one.  Opting into a field that this workspace's root does
+  not declare, or without a workspace, fails at load with an error naming the package, the field, and
+  the manifest path.
 - `workspace = false` is rejected: either remove the field or declare a literal standard value.
 
 ## Accepted values

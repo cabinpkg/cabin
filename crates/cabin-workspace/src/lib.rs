@@ -23,7 +23,7 @@ pub mod standards;
 pub mod topo;
 
 pub use discovery::{DiscoveredManifest, discover_manifest};
-pub use error::WorkspaceError;
+pub use error::{NoWorkspace, WorkspaceError};
 pub use graph::{
     DependencyEdge, PackageGraph, PackageKind, RootSettings, WorkspacePackage,
     synthetic_root_identity,

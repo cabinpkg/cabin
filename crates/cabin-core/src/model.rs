@@ -2290,6 +2290,32 @@ fn marker_field(
     }
 }
 
+fn workspace_dependency(dependencies: &[Dependency]) -> (first: Option<&Dependency>)
+    ensures
+        match first {
+            Some(first) => exists|at: int|
+                #![trigger dependencies@[at]]
+                0 <= at < dependencies@.len() && *first == dependencies@[at] && first.source
+                    is Workspace && forall|i: int|
+                    0 <= i < at ==> !((#[trigger] dependencies@[i]).source is Workspace),
+            None => forall|i: int|
+                0 <= i < dependencies@.len() ==> !((#[trigger] dependencies@[i]).source
+                    is Workspace),
+        },
+{
+    for dependency in iter: dependencies
+        invariant
+            forall|i: int|
+                0 <= i < iter.index() ==> !((#[trigger] dependencies@[i]).source is Workspace),
+    {
+        if matches!(dependency.source, DependencySource::Workspace { .. }) {
+            assert(*dependency == dependencies@[iter.index() as int]);
+            return Some(dependency);
+        }
+    }
+    None
+}
+
 } // verus!
 
 /// The workspace root's `[workspace.package]` values.
@@ -2405,6 +2431,28 @@ impl Package {
     #[must_use]
     pub fn workspace_marker_field(&self) -> Option<&'static str> {
         marker_field(self.inherited, &self.language)
+    }
+
+    /// The first `[package]` field or dependency still waiting for its
+    /// workspace value, if any, as an error names it.
+    ///
+    /// Verus has no model of the text.  The loader's
+    /// `standalone_package_standard_marker_errors` covers a field, the
+    /// CLI's `workspace_inheritance_inside_target_cfg_is_rejected` a
+    /// dependency.
+    #[must_use]
+    pub fn workspace_marker(&self) -> Option<String> {
+        if let Some(field) = self.workspace_marker_field() {
+            return Some(format!("`{field}`"));
+        }
+        let Dependency {
+            name,
+            kind,
+            condition,
+            ..
+        } = workspace_dependency(&self.dependencies)?;
+        let table = kind.manifest_table(condition.as_ref());
+        Some(format!("`{}` under {table}", name.as_str()))
     }
 
     /// Record which fields the manifest leaves to the workspace.

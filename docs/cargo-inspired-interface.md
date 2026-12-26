@@ -82,13 +82,16 @@ workspace = true }` against `[workspace.dependencies]` from each of the three de
 the [shared package fields](workspaces.md#workspace-package-fields) against `[workspace.package]`,
 and the four language-standard fields (`c-standard`, `cxx-standard`, `interface-c-standard`,
 `interface-cxx-standard`) against literals declared directly on `[workspace]`.  The shared standard
-values stay on the `[workspace]` table itself, not in `[workspace.package]`.  A non-member local path
-dependency loaded inside a workspace resolves its opt-ins against the *consuming* workspace's
-declarations - Cargo resolves against the dependency's own workspace root.  As with Cargo's manifest
-normalization, `cabin package` rewrites the archived manifest so published packages are
-self-contained: `{ workspace = true }` dependency entries and the marker-bearing `[package]` fields
-are rewritten to the workspace literals, with the dependency requirement spelling preserved exactly
-as the workspace table wrote it - as Cargo does.
+values stay on the `[workspace]` table itself, not in `[workspace.package]`.  As in Cargo, a path
+dependency takes them from
+[its own workspace](workspaces.md#the-workspace-a-package-inherits-from).  Two details differ.  In
+nested workspaces that is the nearest root, unless the loaded workspace lists the package, where
+Cargo prefers a root it has already read.  And Cabin looks above the place that symlinks lead to,
+where Cargo goes by the path as written.  As with Cargo's manifest normalization, `cabin package`
+rewrites the archived manifest so published packages are self-contained: `{ workspace = true }`
+dependency entries and the marker-bearing `[package]` fields are rewritten to the workspace literals,
+with the dependency requirement spelling preserved exactly as the workspace table wrote it - as Cargo
+does.
 There is no `Cargo.toml.orig` analog.  See [`language-standards.md`](language-standards.md) and
 [`workspaces.md`](workspaces.md).
 

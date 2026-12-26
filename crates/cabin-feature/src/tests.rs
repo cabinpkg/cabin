@@ -98,6 +98,7 @@ fn make_graph(packages: Vec<(Package, Vec<(usize, DependencyKind)>)>) -> Package
             package,
             manifest_path: PathBuf::from("/synth/cabin.toml"),
             manifest_dir: PathBuf::from("/synth"),
+            inherits_from: None,
             deps: edges
                 .into_iter()
                 .map(|(index, kind)| DependencyEdge {

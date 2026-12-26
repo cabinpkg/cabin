@@ -329,6 +329,147 @@ deps = ["core"]
 }
 
 #[test]
+fn each_workspace_decides_the_standards_of_its_own_packages() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let write = |path: &str, body: &str| dir.child(path).write_str(body).unwrap();
+    write(
+        "app/cabin.toml",
+        r#"[workspace]
+members = ["main"]
+c-standard = "c17"
+cxx-standard = "c++20"
+interface-c-standard = "c99"
+interface-cxx-standard = "c++11"
+"#,
+    );
+    write(
+        "app/main/cabin.toml",
+        r#"[package]
+name = "main"
+version = "0.1.0"
+c-standard.workspace = true
+cxx-standard.workspace = true
+
+[dependencies]
+core = { path = "../../lib/core" }
+
+[target.main]
+type = "executable"
+sources = ["main_c.c", "main_cxx.cc"]
+deps = ["core"]
+"#,
+    );
+    write(
+        "app/main/main_c.c",
+        "int core_c(void);\nint main_c(void) { return core_c(); }\n",
+    );
+    write(
+        "app/main/main_cxx.cc",
+        "extern \"C\" int main_c(void);\nint core_cxx();\nint main() { return main_c() + core_cxx(); }\n",
+    );
+    write(
+        "lib/cabin.toml",
+        r#"[workspace]
+members = ["core"]
+c-standard = "c11"
+cxx-standard = "c++17"
+"#,
+    );
+    write(
+        "lib/core/cabin.toml",
+        r#"[package]
+name = "core"
+version = "0.1.0"
+c-standard.workspace = true
+cxx-standard.workspace = true
+
+[dependencies]
+base = { path = "../../base/lib" }
+
+[target.core]
+type = "library"
+sources = ["core_c.c", "core_cxx.cc"]
+interface-c-standard = "c11"
+interface-cxx-standard = "c++17"
+deps = ["base"]
+"#,
+    );
+    write(
+        "lib/core/core_c.c",
+        "int base_c(void);\nint core_c(void) { return base_c(); }\n",
+    );
+    write(
+        "lib/core/core_cxx.cc",
+        "int base_cxx();\nint core_cxx() { return base_cxx(); }\n",
+    );
+    write(
+        "base/lib/cabin.toml",
+        r#"[package]
+name = "base"
+version = "0.1.0"
+c-standard = "c17"
+cxx-standard = "c++20"
+interface-c-standard.workspace = true
+interface-cxx-standard.workspace = true
+
+[target.base]
+type = "library"
+sources = ["base_c.c", "base_cxx.cc"]
+"#,
+    );
+    let base = |c: &str, cxx: &str| {
+        write(
+            "base/cabin.toml",
+            &format!(
+                r#"[workspace]
+interface-c-standard = "{c}"
+interface-cxx-standard = "{cxx}"
+"#
+            ),
+        );
+    };
+    write("base/lib/base_c.c", "int base_c(void) { return 0; }\n");
+    write("base/lib/base_cxx.cc", "int base_cxx() { return 0; }\n");
+
+    base("c11", "c++17");
+    let app = dir.path().join("app");
+    build_at_root(&app).success();
+    let commands: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(app.join("build/dev/compile_commands.json")).unwrap())
+            .unwrap();
+    for (source, standard) in [
+        ("main_c.c", "c17"),
+        ("main_cxx.cc", "c++20"),
+        ("core_c.c", "c11"),
+        ("core_cxx.cc", "c++17"),
+    ] {
+        let command = commands
+            .iter()
+            .find(|command| command["file"].as_str().unwrap().ends_with(source))
+            .unwrap();
+        assert!(
+            command["arguments"]
+                .as_array()
+                .unwrap()
+                .contains(&host_std_flag(standard).into()),
+            "{source}: {command}"
+        );
+    }
+
+    // `core` is too old for what `base` now requires.  Each side is
+    // declared in the workspace of its own package.
+    for (c, cxx, lines) in [("c17", "c++17", (3, 2)), ("c11", "c++20", (4, 3))] {
+        base(c, cxx);
+        let stderr = stderr_with_wrapping_joined(&build_at_root(&app).failure());
+        for (root, line) in [("lib", lines.0), ("base", lines.1)] {
+            let site = format!("{}:{line})", host_path(&format!("{root}/cabin.toml")));
+            assert!(stderr.contains(&site), "{site}: {stderr}");
+        }
+    }
+}
+
+#[test]
 fn packaged_member_archive_matches_literal_twin() {
     let ws = TempDir::new().unwrap();
     write_workspace_root(ws.path(), "cxx-standard = \"c++20\"");

@@ -1,13 +1,13 @@
 use crate::error::WorkspaceError;
 use cabin_core::{
-    DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceDependencies,
-    WorkspaceStandardDefaults,
+    DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceStandardDefaults,
 };
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use vstd::prelude::*;
 
 use super::canonicalize;
+use super::own_workspace::SharedTables;
 
 /// Expansion result for `[workspace.members]` /
 /// `[workspace.exclude]`. `included` is a sorted, deduplicated list
@@ -106,43 +106,44 @@ pub(crate) fn expand_workspace_members(
 /// naming the section that made it.
 pub(super) fn resolve_workspace_dependencies(
     mut package: cabin_core::Package,
-    workspace_deps: &WorkspaceDependencies,
+    shared: &SharedTables,
 ) -> Result<cabin_core::Package, WorkspaceError> {
     for dep in &mut package.dependencies {
         let DependencySource::Workspace { default_features } = dep.source else {
             continue;
         };
-        let shared = workspace_deps.get(&dep.name).ok_or_else(|| {
+        let entry = shared.dependencies.get(&dep.name).ok_or_else(|| {
             WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: package.name.as_str().to_owned(),
                 table: dep.kind.manifest_table(dep.condition.as_ref()),
+                root: shared.manifest_path.clone(),
             }
         })?;
-        dep.source = shared.source.clone();
-        dep.features = shared.features_with(&dep.features);
-        dep.default_features = shared.default_features_with(default_features);
+        dep.source = entry.source.clone();
+        dep.features = entry.features_with(&dep.features);
+        dep.default_features = entry.default_features_with(default_features);
     }
     Ok(package)
 }
 
 /// Resolve every `{ workspace = true }` standard-field marker on
-/// `package` against the workspace root's `[workspace]` defaults.
+/// `package` against its workspace root's `[workspace]` defaults.
 /// Mirrors [`resolve_workspace_dependencies`]: runs on every
 /// locally loaded manifest before any other consumer sees it, and
 /// surfaces a clear field-naming error when the root declares no
-/// matching value (including the no-workspace standalone case,
-/// where the defaults are all `None`).
+/// matching value.
 pub(super) fn resolve_workspace_standards(
     mut package: cabin_core::Package,
-    defaults: WorkspaceStandardDefaults,
+    shared: &SharedTables,
     manifest_path: &Path,
 ) -> Result<cabin_core::Package, WorkspaceError> {
-    package.language = inherit_standards(package.language, defaults).map_err(|field| {
+    package.language = inherit_standards(package.language, shared.standards).map_err(|field| {
         WorkspaceError::UnresolvedWorkspaceStandard {
             package: package.name.as_str().to_owned(),
             field,
             path: manifest_path.to_path_buf(),
+            root: shared.manifest_path.clone(),
         }
     })?;
     Ok(package)
@@ -152,14 +153,17 @@ pub(super) fn resolve_workspace_standards(
 /// workspace root's `[workspace.package]`.
 pub(super) fn resolve_workspace_package(
     mut package: cabin_core::Package,
-    shared: &cabin_core::WorkspacePackage,
+    shared: &SharedTables,
     manifest_path: &Path,
 ) -> Result<cabin_core::Package, WorkspaceError> {
+    let root = &shared.manifest_path;
+    let shared = &shared.package;
     let inherited = std::mem::take(&mut package.inherited);
     let missing = |field| WorkspaceError::UnresolvedWorkspacePackageField {
         package: package.name.as_str().to_owned(),
         field,
         path: manifest_path.to_path_buf(),
+        root: root.clone(),
     };
     package.version = shared_or_own(
         inherited.version,
@@ -324,11 +328,16 @@ fn inherit_standards(
 /// The rule rests on how [`std::path`] splits a pattern on each
 /// platform, which Verus has no model of.  The `member_pattern_with_*`
 /// tests cover it.
-fn validate_workspace_pattern(field: &'static str, pattern: &str) -> Result<(), WorkspaceError> {
+fn validate_workspace_pattern(
+    root: &Path,
+    field: &'static str,
+    pattern: &str,
+) -> Result<(), WorkspaceError> {
     if pattern.is_empty() {
         return Err(WorkspaceError::UnsupportedWorkspacePattern {
             field,
             pattern: pattern.to_owned(),
+            root: root.to_path_buf(),
         });
     }
     // Each component is pushed on its own, and on Windows one such as
@@ -344,6 +353,7 @@ fn validate_workspace_pattern(field: &'static str, pattern: &str) -> Result<(), 
         return Err(WorkspaceError::WorkspacePatternEscapesRoot {
             field,
             pattern: pattern.to_owned(),
+            root: root.to_path_buf(),
         });
     }
     Ok(())
@@ -430,10 +440,11 @@ pub(super) fn expand_pattern(
     pattern: &str,
     field: &'static str,
 ) -> Result<Vec<PathBuf>, WorkspaceError> {
-    validate_workspace_pattern(field, pattern)?;
+    validate_workspace_pattern(workspace_dir, field, pattern)?;
     let unsupported = || WorkspaceError::UnsupportedWorkspacePattern {
         field,
         pattern: pattern.to_owned(),
+        root: workspace_dir.to_path_buf(),
     };
 
     let mut paths = vec![workspace_dir.to_path_buf()];

@@ -549,6 +549,7 @@ mod tests {
                 package,
                 manifest_path: PathBuf::from("demo/cabin.toml"),
                 manifest_dir: PathBuf::from("demo"),
+                inherits_from: None,
                 deps: Vec::new(),
                 kind: PackageKind::Local,
             }],
@@ -607,6 +608,7 @@ mod tests {
             package,
             manifest_path: PathBuf::from(format!("{dir}/cabin.toml")),
             manifest_dir: PathBuf::from(dir),
+            inherits_from: None,
             deps: Vec::new(),
             kind: PackageKind::Local,
         };

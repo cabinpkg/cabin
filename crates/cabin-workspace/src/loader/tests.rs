@@ -1,4 +1,5 @@
 use super::*;
+use crate::NoWorkspace;
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use std::assert_matches;
@@ -1417,7 +1418,12 @@ gtest = { workspace = true }
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "dependency `gtest` uses workspace = true under [dev-dependencies] in package `app`, but [workspace.dependencies] does not define `gtest`"
+        format!(
+            "dependency `gtest` uses workspace = true under [dev-dependencies] in package `app`, but [workspace.dependencies] of {} does not define `gtest`",
+            canonicalize(&dir.path().join("cabin.toml"))
+                .unwrap()
+                .display()
+        )
     );
 }
 
@@ -1650,7 +1656,7 @@ fmt = {{ workspace = true }}
         let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
         assert_matches!(
             err,
-            WorkspaceError::UnresolvedWorkspaceDependency { dep_name, parent, table }
+            WorkspaceError::UnresolvedWorkspaceDependency { dep_name, parent, table, .. }
                 if dep_name == "fmt" && parent == "app" && table == section
         );
     }
@@ -1836,7 +1842,10 @@ c-standard = { workspace = true }
             package,
             field: "cxx-standard",
             path,
-        }) if package == "app" && path == manifest
+            root,
+        }) if package == "app"
+            && path == manifest
+            && root == canonicalize(&dir.path().join("cabin.toml")).unwrap()
     );
 }
 
@@ -1900,10 +1909,11 @@ cxx-standard = { workspace = true }
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     assert_matches!(
         err,
-        WorkspaceError::UnresolvedWorkspaceStandard {
-            field: "cxx-standard",
+        WorkspaceError::NoWorkspaceToInheritFrom {
+            marker,
+            reason: NoWorkspace::LoadedAlone,
             ..
-        }
+        } if marker == "`cxx-standard`"
     );
 }
 
@@ -1977,12 +1987,9 @@ cxx-standard = { workspace = true }
 }
 
 #[test]
-fn non_member_path_dep_marker_resolves_against_consuming_workspace() {
-    // A plain path dependency outside the member set still resolves
-    // `{ workspace = true }` markers against the *consuming*
-    // workspace's `[workspace]` defaults.  Intentional divergence
-    // from Cargo, where inheritance resolves against the dep's own
-    // workspace.
+fn an_unlisted_package_below_the_root_inherits_from_it() {
+    // `members` does not name the package, but the loaded root is the
+    // nearest one above it, as in Cargo.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -2224,7 +2231,7 @@ fn member_pattern_with_absolute_path_rejected() {
     let dir = workspace_with_outside_member(outside);
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     match err {
-        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern } => {
+        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern, .. } => {
             assert_eq!(field, "workspace.members");
             assert_eq!(pattern, outside);
         }
@@ -2273,7 +2280,7 @@ version = "0.1.0"
         .unwrap();
     let err = load_workspace(workspace_dir.path().join("cabin.toml")).unwrap_err();
     match err {
-        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern } => {
+        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern, .. } => {
             assert_eq!(field, "workspace.members");
             assert_eq!(pattern, "../outside");
         }
@@ -2302,7 +2309,7 @@ version = "0.1.0"
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     match err {
-        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern } => {
+        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern, .. } => {
             assert_eq!(field, "workspace.exclude");
             assert_eq!(pattern, "../outside");
         }
@@ -2331,7 +2338,7 @@ version = "0.1.0"
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     match err {
-        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern } => {
+        WorkspaceError::WorkspacePatternEscapesRoot { field, pattern, .. } => {
             assert_eq!(field, "workspace.default-members");
             assert_eq!(pattern, "../outside");
         }

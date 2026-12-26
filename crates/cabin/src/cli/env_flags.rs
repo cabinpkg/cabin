@@ -187,6 +187,7 @@ mod tests {
         WorkspacePackage {
             package,
             manifest_dir: PathBuf::from("/tmp"),
+            inherits_from: None,
             manifest_path: PathBuf::from("/tmp/cabin.toml"),
             kind: PackageKind::Local,
             deps: Vec::new(),

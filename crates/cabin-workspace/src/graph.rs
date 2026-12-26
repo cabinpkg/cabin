@@ -235,6 +235,10 @@ pub struct WorkspacePackage {
     pub manifest_path: PathBuf,
     /// Absolute path to the directory containing `manifest_path`.
     pub manifest_dir: PathBuf,
+    /// The workspace root manifest that this package takes its
+    /// `workspace = true` values from: that of its own workspace, which
+    /// need not be the loaded one.  `None` when it inherits nothing.
+    pub inherits_from: Option<PathBuf>,
     /// Resolved package-dependency edges, in declaration order.
     /// Each edge carries the index of the depended-on package
     /// inside [`PackageGraph::packages`] together with the
@@ -424,6 +428,7 @@ mod consumer_standards_tests {
             package,
             manifest_path: PathBuf::from(format!("/ws/{name}/cabin.toml")),
             manifest_dir: PathBuf::from(format!("/ws/{name}")),
+            inherits_from: None,
             deps: Vec::new(),
             kind: PackageKind::Local,
         }
