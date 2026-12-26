@@ -417,8 +417,22 @@ fn is_within(candidate: &Path, base: &Path) -> bool {
     candidate.starts_with(base)
 }
 
+/// As in `holds`, containment assumes paths stay put during the check.
+/// Verus models neither `Path::starts_with` nor canonicalization.
+/// `rejects_build_dir_inside_an_include_directory` covers both spellings.
 fn overlaps_source_path(build_dir: &Path, source_path: &Path) -> bool {
-    holds(build_dir, source_path) || holds(source_path, build_dir)
+    let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    if overlaps(build_dir, source_path) {
+        return true;
+    }
+    match (
+        cabin_fs::canonicalize(build_dir),
+        cabin_fs::canonicalize(source_path),
+    ) {
+        (Ok(dir), Ok(source)) => overlaps(&dir, &source),
+        // Preserve the reverse check even if a lookup failed transiently.
+        _ => holds(source_path, build_dir),
+    }
 }
 
 /// Platform home directory for the destructive-operation guard.
@@ -786,6 +800,33 @@ mod tests {
         };
         let err = plan_clean(&request).unwrap_err();
         assert_matches!(err, CleanError::SourcePathBuildDir { .. });
+    }
+
+    #[test]
+    fn rejects_build_dir_inside_an_include_directory() {
+        let tmp = TempDir::new().unwrap();
+        let include = tmp.child("include");
+        let build = include.child("build");
+        let check = |source| {
+            let err =
+                validate_safe_build_dir(build.path(), tmp.path(), &[], &[source]).unwrap_err();
+            assert_matches!(err, CleanError::SourcePathBuildDir { .. });
+        };
+
+        // The literal spelling protects the directory even before it exists.
+        check(include.to_path_buf());
+
+        build.create_dir_all().unwrap();
+        let other = tmp.child("other");
+        other.create_dir_all().unwrap();
+        check(other.path().join("..").join("include"));
+
+        #[cfg(unix)]
+        {
+            let alias = tmp.path().join("alias");
+            std::os::unix::fs::symlink(include.path(), &alias).unwrap();
+            check(alias);
+        }
     }
 
     #[test]
