@@ -577,15 +577,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         // it inside the shell's hidden content slot, loses the link).
         // `main` keeps a chrome /search link from masking a deletion.
         const source = await page("dashboard/source/index.html");
-        source.expect(
-            source.content.links.some(
-                (link) =>
-                    link.main &&
-                    link.href === "/search" &&
-                    link.text.length > 0,
-            ),
-            "keeps a script-less fallback link to the package index",
-        );
+        for (const href of [
+            "/search",
+            "https://github.com/cabin-ports/ports",
+        ]) {
+            source.expect(
+                source.content.links.some(
+                    (link) =>
+                        link.main && link.href === href && link.text.length > 0,
+                ),
+                `keeps a script-less fallback link to ${href}`,
+            );
+        }
     }
     {
         const notFound = await page("404.html");
