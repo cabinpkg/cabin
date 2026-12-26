@@ -1,0 +1,144 @@
+//! Sources of one file name under `-save-temps`, whose kept files a
+//! compiler can name alike.
+
+use super::build_gc::{dir_files, write};
+use super::*;
+use cabin_core::{CompilerKind, parse_cxx_version_output};
+
+/// What only the source at `path` declares.
+fn declaration(path: &str) -> String {
+    format!("int {};\n", path.replace(['/', '.'], "_"))
+}
+
+fn project(sources: &[&str]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.app]
+type = "library"
+sources = {sources:?}
+"#
+    );
+    write(dir.path(), "cabin.toml", &manifest);
+    for path in sources {
+        write(dir.path(), path, &declaration(path));
+    }
+    dir
+}
+
+/// GCC takes names for those files from version 11 on.  Another compiler
+/// gets one job if two of its compiles would name them alike.
+#[cfg(unix)]
+#[test]
+fn only_compiles_that_share_kept_files_run_one_at_a_time() {
+    let clang = "clang version 17.0.6";
+    let (gcc10, gcc11) = ("g++ (GCC) 10.2.1", "g++ (GCC) 11.1.0");
+    let one_name = &["one/foo.c", "two/Foo.cc"][..];
+    let one_place = &["one/foo.c", "one/foo.cc"][..];
+    let no_clash = &["one/foo.c", "one/bar.c", "two/baz.cc"][..];
+    for (version, command, flag, sources, jobs) in [
+        (gcc11, "check", "-save-temps", one_place, "-j4"),
+        (gcc11, "build", "-save-temps=cwd", one_name, "-j4"),
+        (gcc10, "check", "-save-temps", one_name, "-j1"),
+        (gcc10, "build", "-save-temps=obj", one_name, "-j4"),
+        (clang, "check", "--save-temps=obj", one_name, "-j1"),
+        (clang, "build", "--save-temps", one_name, "-j1"),
+        (clang, "build", "-save-temps=obj", one_name, "-j4"),
+        (clang, "build", "-save-temps=obj", one_place, "-j1"),
+        (clang, "build", "-save-temps", no_clash, "-j4"),
+        (clang, "build", "-I/x-save-temps/y", one_name, "-j4"),
+    ] {
+        let dir = project(sources);
+        let compiler = fake_tool_with_output(dir.path(), "compiler", version, "", 0);
+        let record = dir.path().join("ninja.log");
+        cabin()
+            .current_dir(dir.path())
+            .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
+            .env("CABIN_FAKE_NINJA_RECORD", &record)
+            .env("CC", &compiler)
+            .env("CXX", &compiler)
+            .env("CPPFLAGS", flag)
+            .args([command, "-j", "4"])
+            .assert()
+            .success();
+        let case = format!("{command} {sources:?} with {version} and {flag}");
+        let argv = fs::read_to_string(&record).unwrap();
+        assert_eq!(argv.lines().count(), 1, "{case}");
+        assert_eq!(argv.split('\u{001f}').next(), Some(jobs), "{case}");
+        let output = dir.path().join("build/dev");
+        let ninja = fs::read_to_string(output.join("build.ninja")).unwrap();
+        assert_eq!(ninja.contains("-dumpbase"), version == gcc11, "{case}");
+        // Clang's tools read the database, and Clang refuses the option.
+        let database = fs::read_to_string(output.join("compile_commands.json")).unwrap();
+        assert!(!database.contains("-dumpbase"), "{case}");
+    }
+}
+
+/// Text of each kept file below `dir`.
+fn kept(dir: &Path) -> Vec<String> {
+    let kept = |path: &PathBuf| {
+        path.extension()
+            .is_some_and(|ext| ext == "i" || ext == "ii")
+    };
+    let files = dir_files(dir).into_iter().filter(kept);
+    files
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect()
+}
+
+/// Sources of one name used to have one kept file, whichever compile
+/// wrote it last.  With a file each, no compile can read another's
+/// source, so an invalid one fails its check and leaves no stamp.
+#[test]
+fn each_gcc_compile_keeps_its_own_files() {
+    require_c_and_cxx_build_tools();
+    for driver in ["gcc", "g++"] {
+        let banner = Command::new(driver).arg("--version").output();
+        let banner = banner.map_or_else(|_| Vec::new(), |output| output.stdout);
+        let compiler = parse_cxx_version_output(&String::from_utf8_lossy(&banner));
+        if compiler.kind != CompilerKind::Gcc || compiler.version.is_none_or(|v| v.major < 11) {
+            eprintln!("skipping: {driver} is not GCC 11+");
+            return;
+        }
+    }
+    let sources = ["one/foo.c", "two/foo.c", "one/foo.cc", "two/foo.cc"];
+    for flag in ["-save-temps", "-save-temps=cwd", "-save-temps=obj"] {
+        let dir = project(&sources);
+        let app = |command: &str| {
+            let mut cabin = cabin();
+            cabin.current_dir(dir.path()).args([command, "-j", "4"]);
+            if cfg!(windows) {
+                cabin.args(["--target", "x86_64-w64-mingw32"]);
+            }
+            let cabin = cabin.env("CC", "gcc").env("CXX", "g++");
+            cabin.env("CPPFLAGS", flag).assert()
+        };
+        // The check leaves what the build kept as it is.
+        for (command, files) in [("build", 1), ("check", 2)] {
+            app(command).success();
+            let texts = kept(&dir.path().join("build"));
+            for path in sources {
+                let line = declaration(path);
+                let holders = texts.iter().filter(|text| text.contains(line.trim_end()));
+                assert_eq!(holders.count(), files, "{command} {flag}: files of {path}");
+            }
+        }
+        for language in ["c", "cc"] {
+            // Both compile again, and the error is in what they read back.
+            write(dir.path(), &format!("one/foo.{language}"), "int valid;\n");
+            let invalid = format!("two/foo.{language}");
+            write(dir.path(), &invalid, "int invalid = ;\n");
+            for _ in 0..2 {
+                let failed = app("check").failure();
+                failed.stdout(predicate::str::contains("int invalid = ;"));
+            }
+            write(dir.path(), &invalid, "int fixed;\n");
+            app("check").success();
+        }
+    }
+}

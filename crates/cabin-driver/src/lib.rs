@@ -67,6 +67,6 @@ pub use flag_files::flag_files;
 pub use lower::{
     LoweredAction, LoweredActionKind, Unlowerable, compile_argv, lower, rescan_command,
 };
-pub use trusted::path_str;
 #[cfg(verus_only)]
-pub use trusted::{path_text, same_path};
+pub use trusted::{file_stem, path_text, same_path, sibling};
+pub use trusted::{path_str, with_file_name};

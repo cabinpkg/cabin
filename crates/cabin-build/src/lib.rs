@@ -28,6 +28,8 @@ pub mod link_diagnostics;
 pub mod owner;
 pub mod planner;
 #[cfg_attr(verus_only, verus::untrusted)]
+pub mod saved_temps;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod standard_compat;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;

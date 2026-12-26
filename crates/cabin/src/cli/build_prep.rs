@@ -1415,12 +1415,13 @@ pub(crate) fn plan_target_context(
     reported: &HashMap<(usize, String), cabin_build::BuildScriptOutput>,
 ) -> Result<cabin_build::BuildGraph> {
     let request = target_request(prepared, selected, reported);
-    if check {
+    let graph = if check {
         cabin_build::planner::plan_check(&request)?
-            .context("selected package index outside the workspace graph")
+            .context("selected package index outside the workspace graph")?
     } else {
-        Ok(super::plan(&request)?)
-    }
+        super::plan(&request)?
+    };
+    Ok(graph.name_temps(&prepared.detection_report))
 }
 
 pub(crate) const PROBES: cabin_build::Probes = cabin_build::Probes {
@@ -1554,6 +1555,7 @@ pub(crate) fn plan_build_context(
         sysroot: None,
         build_context: true,
     })
+    .map(|graph| graph.name_temps(&context.detection_report))
     .with_context(|| {
         if context.cross {
             "cannot plan the `[build-dependencies]` for the build machine (HOST_CC, HOST_CXX, and HOST_AR choose its tools)"

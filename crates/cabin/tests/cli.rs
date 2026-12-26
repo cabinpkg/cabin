@@ -2638,6 +2638,9 @@ mod fmt_command;
 #[path = "cli/jobs_parallelism.rs"]
 mod jobs_parallelism;
 
+#[path = "cli/saved_temps.rs"]
+mod saved_temps;
+
 // ---------------------------------------------------------------------------
 // `cabin tidy`
 // ---------------------------------------------------------------------------
