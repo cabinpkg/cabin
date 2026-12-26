@@ -1279,11 +1279,7 @@ pub enum RegistryApiError {
     #[error("{detail}")]
     QuotaExceeded { detail: String },
 
-    #[error(
-        "the hosted Cabin registry is in private alpha and is currently restricted to its \
-         maintainer; other accounts cannot sign in or use it, and foundation ports are not \
-         available to the public through it yet"
-    )]
+    #[error("the registry restricts this request to accounts admitted to the private alpha")]
     PrivateAlpha,
 
     #[error("{}", with_retry(

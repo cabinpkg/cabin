@@ -974,9 +974,20 @@ fn login_reports_the_uniform_mint_refusal() {
 /// The hosted registry's private-alpha envelope (`registry_private_alpha`).
 const PRIVATE_ALPHA_ENVELOPE: &str = r#"{"errors":[{"detail":"the hosted Cabin registry is in private alpha and restricted to its maintainer","code":"registry_private_alpha"}]}"#;
 
-/// A proven identity the private alpha does not admit gets the mint's
-/// coded 403: login explains the service status, not a uniform refusal,
-/// and stores nothing.
+fn assert_private_alpha_refusal(stderr: &str) {
+    assert!(
+        flat_contains(stderr, "accounts admitted to the private alpha"),
+        "expected the private-alpha explanation in: {stderr}"
+    );
+    assert!(
+        !flat_contains(stderr, "foundation ports")
+            && !flat_contains(stderr, "its maintainer")
+            && !flat_contains(stderr, "hosted Cabin registry"),
+        "a loopback refusal says nothing about the hosted service: {stderr}"
+    );
+}
+
+/// Login explains a coded 403 from the mint and stores nothing.
 #[test]
 fn login_reports_the_private_alpha_refusal() {
     let dir = TempDir::new().unwrap();
@@ -991,48 +1002,47 @@ fn login_reports_the_private_alpha_refusal() {
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        flat_contains(
-            &stderr,
-            "in private alpha and is currently restricted to its maintainer"
-        ),
-        "expected the private-alpha explanation in: {stderr}"
-    );
+    assert_private_alpha_refusal(&stderr);
     assert!(!home.join("credentials.toml").exists());
 }
 
 /// A registry in private alpha: `config.json` is public, every other
 /// read answers the coded refusal - `401` without a token, `403` with
-/// one.  Resolution reports the service status in both cases rather
-/// than advising a login.
+/// one. Resolution explains the refusal without trying a different
+/// credential.
 #[test]
 fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
     let dir = TempDir::new().unwrap();
-    write_app_manifest(dir.path());
-    let registry = dir.path().join("registry");
-    write_registry(&registry, r#", "auth-required": true"#);
+    let registry = stage_auth_required_registry(dir.path());
     let config = fs::read(registry.join("config.json")).unwrap();
     let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     let server_for_thread = std::sync::Arc::clone(&server);
     let thread = std::thread::spawn(move || {
+        let mut requests = Vec::new();
         while let Ok(req) = server_for_thread.recv() {
+            let credential = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Authorization"))
+                .map_or(String::new(), |h| format!(" {}", h.value));
+            requests.push(format!("{}{credential}", req.url()));
             let response = if req.url() == "/config.json" {
                 tiny_http::Response::from_data(config.clone())
             } else {
-                let tokened = req.headers().iter().any(|h| h.field.equiv("Authorization"));
                 tiny_http::Response::from_data(PRIVATE_ALPHA_ENVELOPE.as_bytes().to_vec())
-                    .with_status_code(if tokened { 403 } else { 401 })
+                    .with_status_code(if credential.is_empty() { 401 } else { 403 })
             };
             let _ = req.respond(response);
         }
+        requests
     });
 
     for token in [None, Some(TEST_TOKEN)] {
         let mut command = cabin();
         command
             .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
+            .arg(dir.path().join("app/cabin.toml"))
             .arg("--index-url")
             .arg(&url);
         if let Some(token) = token {
@@ -1040,20 +1050,23 @@ fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
         }
         let assertion = command.assert().failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-        assert!(
-            flat_contains(
-                &stderr,
-                "is in private alpha and is currently restricted to its maintainer"
-            ),
-            "expected the private-alpha explanation (token: {token:?}) in: {stderr}"
-        );
+        assert_private_alpha_refusal(&stderr);
         assert!(
             !stderr.contains("cabin login"),
             "a private-alpha refusal must not advise a login: {stderr}"
         );
     }
     server.unblock();
-    thread.join().unwrap();
+    let signed = format!("/packages/acme/demo.json Bearer {TEST_TOKEN}");
+    assert_eq!(
+        thread.join().unwrap(),
+        [
+            "/config.json",
+            "/packages/acme/demo.json",
+            "/config.json",
+            &signed
+        ]
+    );
 }
 
 /// A mint response whose token is not a Cabin token is rejected

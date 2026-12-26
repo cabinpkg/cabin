@@ -1,6 +1,7 @@
 //! `cabin search` against a loopback registry with fixed replies; the
 //! registry's own tests cover what matches.
 
+use super::standard_compat::flat_contains;
 use super::*;
 
 const FOUND: &str = r#"{"schema":1,"total":5,"packages":[
@@ -121,17 +122,27 @@ fn search_without_a_match_succeeds_and_says_so_on_stderr() {
 }
 
 /// The hosted registry has its index and its API on two origins.  The
-/// token belongs to the index's, and the API asks for it even when the
+/// token belongs to the index's, and the API can use it even when the
 /// index does not.
 #[test]
 fn search_sends_the_index_token_to_the_api_origin_only() {
     for (auth_required, token, status, expected) in [
         (true, Some("cabin_ses_test"), 200, ""),
         (false, Some("cabin_ses_test"), 200, ""),
+        (false, None, 200, ""),
+        (false, Some("cabin_ses_test"), 403, "private alpha"),
+        (false, Some("cabin_ses_test"), 401, "rejected the token"),
         (true, Some("cabin_ses_test"), 401, "rejected the token"),
         (true, None, 401, "to store a token"),
     ] {
-        let api = Registry::answering(status, FOUND);
+        let api = Registry::answering(
+            status,
+            if status == 403 {
+                r#"{"errors":[{"detail":"no","code":"registry_private_alpha"}]}"#
+            } else {
+                FOUND
+            },
+        );
         let index = Registry::start(
             |_| serde_json::json!({ "api": api.url, "auth-required": auth_required }),
             404,
@@ -150,6 +161,15 @@ fn search_sends_the_index_token_to_the_api_origin_only() {
                 .assert()
                 .success()
                 .stdout(predicate::str::contains("example/mathlib"));
+        } else if status == 403 {
+            let assertion = command.assert().failure();
+            let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+            assert!(flat_contains(&stderr, expected), "{stderr}");
+            assert!(
+                flat_contains(&stderr, "for a public read, retry without credentials"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("cabin login"), "{stderr}");
         } else {
             let advice = format!("cabin login --index-url {}/`", index.url);
             command
