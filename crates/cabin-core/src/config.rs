@@ -714,7 +714,8 @@ fn compute_fingerprint(
 
 /// The sections that hold one target's fields.
 fn hash_target(hasher: &mut Sha256, target: &crate::Target) {
-    // No `..`, as in `compute_fingerprint`. That one hashes `language`,
+    // No `..`, as in `compute_fingerprint`, here and where a field's own
+    // type is taken apart. `compute_fingerprint` hashes `language`,
     // `hash_target_sections` the other fields named `_`, except `links`,
     // which changes no command.
     let crate::Target {
@@ -745,19 +746,18 @@ fn hash_target(hasher: &mut Sha256, target: &crate::Target) {
     let loose = !strict_aliasing;
     hash_section(hasher, "target-types", [name, kind.as_str()]);
     hash_section(hasher, "target-sources", paths);
-    for list in conditional_sources {
+    for crate::ConditionalSources { condition, sources } in conditional_sources {
         hash_section(
             hasher,
             "conditional-sources",
-            std::iter::once(list.condition.to_string())
-                .chain(list.sources.iter().map(ToString::to_string)),
+            std::iter::once(condition.to_string()).chain(sources.iter().map(ToString::to_string)),
         );
     }
     hash_section(
         hasher,
         "target-deps",
         deps.iter()
-            .map(|dep| format!("{}={}", dep.reference, dep.public)),
+            .map(|crate::TargetDep { reference, public }| format!("{reference}={public}")),
     );
     hash_section(hasher, "target-required-features", required_features);
     hash_section(hasher, "target-defines", defines);
@@ -796,8 +796,8 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
             let plain = plain.map(move |define| format!("{name}={define}"));
             let conditional = target.conditional_interface_defines.iter();
             let conditional = conditional.flat_map(move |list| {
-                let condition = &list.condition;
-                let defines = list.defines.iter();
+                let crate::ConditionalInterfaceDefines { condition, defines } = list;
+                let defines = defines.iter();
                 defines.map(move |define| format!("{name}:cfg({condition})={define}"))
             });
             plain.chain(conditional)
@@ -828,18 +828,12 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
         "pch",
         targets.iter().flat_map(|target| {
             let name = target.name.as_str();
-            let pch = &target.pch;
-            (pch.c.iter().map(move |header| format!("{name}:c={header}")))
-                .chain(
-                    pch.cxx
-                        .iter()
-                        .map(move |header| format!("{name}:cxx={header}")),
-                )
-                .chain(
-                    pch.exclude
-                        .iter()
-                        .map(move |source| format!("{name}:exclude={source}")),
-                )
+            let crate::PrecompiledHeaders { c, cxx, exclude } = &target.pch;
+            let c = c.iter().map(move |header| format!("{name}:c={header}"));
+            let cxx = cxx.iter().map(move |header| format!("{name}:cxx={header}"));
+            let exclude = exclude.iter();
+            c.chain(cxx)
+                .chain(exclude.map(move |source| format!("{name}:exclude={source}")))
         }),
     );
 }
