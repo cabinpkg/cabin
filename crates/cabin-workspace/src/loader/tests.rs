@@ -488,6 +488,22 @@ fn member_globs_match_one_level_per_component() {
     );
 }
 
+// APFS rejects non-UTF-8 file names.
+#[cfg(target_os = "linux")]
+#[test]
+fn member_star_includes_directories_with_non_utf8_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = TempDir::new().unwrap();
+    let child = dir.child(OsStr::from_bytes(b".hidden-\xff\n"));
+    child.create_dir_all().unwrap();
+    dir.child("file").write_str("").unwrap();
+
+    let paths = expand_pattern(dir.path(), "*", "workspace.members").unwrap();
+    assert_eq!(paths, [child.to_path_buf()]);
+}
+
 #[test]
 fn missing_workspace_member_errors() {
     let dir = TempDir::new().unwrap();
