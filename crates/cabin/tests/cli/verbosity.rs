@@ -57,6 +57,16 @@ fn quiet_and_verbose_are_rejected_together() {
 }
 
 #[test]
+fn a_build_names_the_package_it_compiles() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    // The first `packages` in the path is not Cabin's own.
+    let (stdout, _) = run_capture(dir.path(), &["build", "--build-dir", "packages/other"]);
+    assert!(stdout.contains("Compiling hello v"), "{stdout}");
+}
+
+#[test]
 fn verbose_build_reports_resolved_context() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
