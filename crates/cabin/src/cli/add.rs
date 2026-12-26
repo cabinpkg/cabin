@@ -43,6 +43,18 @@ pub(crate) struct AddArgs {
     #[arg(long)]
     pub build: bool,
 
+    /// Write `optional = true`, so that the dependency is used only
+    /// where a feature enables it with `dep:<name>` or
+    /// `<name>/<feature>`.
+    #[arg(long, conflicts_with_all = ["no_optional", "dev"])]
+    pub optional: bool,
+
+    /// Always use the dependency again, by removing an existing
+    /// `optional = true` and the `dep:<name>` entries of features that
+    /// need it.
+    #[arg(long, conflicts_with = "dev")]
+    pub no_optional: bool,
+
     /// Features to enable on the dependency, when only one is added.
     /// Repeatable and/or comma-separated (`--features a,b`).  An entry
     /// that keeps its kind of source (registry, path, workspace) keeps
@@ -158,9 +170,11 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         });
     }
 
+    let mut removed = Vec::new();
     for dep in &mut deps {
         dep.features.clone_from(&features);
-        dep.default_features = default_features(args);
+        dep.default_features = edit::switched(args.default_features, args.no_default_features);
+        dep.optional = edit::switched(args.optional, args.no_optional);
 
         // No two packages of one graph share a name, so an entry under the
         // package's own name fails once something follows it, whatever source
@@ -171,6 +185,14 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             bail!("cannot add `{}` as a dependency to itself", dep.name);
         }
         edit::upsert_dependency(&mut doc, table, dep)?;
+        // All the flag decides here is whether the document is cleaned up,
+        // an edit of `toml_edit`'s tree, which Verus has no model of.  That
+        // the call above has removed the key by now is assumed;
+        // `add_sets_and_clears_optional` covers both.
+        if args.no_optional {
+            let places = edit::remove_feature_uses(&mut doc, &dep.name);
+            removed.extend(places.into_iter().map(|place| (dep.name.clone(), place)));
+        }
     }
     // All the flag decides here is whether the file is written, an effect
     // Verus has no model of.  That nothing else writes the manifest is
@@ -190,6 +212,9 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         };
         reporter.status("Adding", format_args!("{name}{source} to {table_label}"));
     }
+    for (name, place) in removed {
+        reporter.status("Removing", format_args!("dep:{name} from {place}"));
+    }
     // Declaring a dependency does not link it: in Cabin each target's
     // `deps` list is what pulls a dependency in.  Remind the
     // user of that follow-up step (mirrors the linker-error diagnostic
@@ -208,6 +233,17 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
              link {}, e.g. `deps = [{}]`",
             if deps.len() == 1 { "it" } else { "them" },
             list('"'),
+        ));
+    }
+    if args.optional {
+        let entries: Vec<String> = deps
+            .iter()
+            .map(|dep| format!("\"dep:{}\"", dep.name))
+            .collect();
+        reporter.note(format_args!(
+            "an optional dependency is used only where a feature enables it, e.g. `extra = [{}]` \
+             in `[features]`",
+            entries.join(", ")
         ));
     }
     if args.dry_run {
@@ -415,16 +451,6 @@ pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
 pub(super) fn parse_req(name: &str, raw: &str) -> Result<VersionReq> {
     cabin_core::version_req::parse_lenient(raw)
         .map_err(|err| anyhow::anyhow!("invalid version requirement `{raw}` for `{name}`: {err}"))
-}
-
-/// What `--no-default-features` / `--default-features` ask of the
-/// entry's `default-features` key; `None` leaves it alone.
-fn default_features(args: &AddArgs) -> Option<bool> {
-    if args.no_default_features {
-        Some(false)
-    } else {
-        args.default_features.then_some(true)
-    }
 }
 
 /// Flatten repeated and comma/space-separated `--features` values into a
