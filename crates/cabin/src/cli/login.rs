@@ -152,9 +152,7 @@ pub(crate) fn run_login_flow(index_url: &str, origin: &str, reporter: Reporter) 
     // whose HTTPS `config.json` is taken at its word - and a loopback
     // registry (development and tests), which in turn may only
     // declare a loopback `api` (checked after discovery below).
-    let default_origin =
-        cabin_credentials::normalize_origin(cabin_core::registry::DEFAULT_INDEX_URL)?;
-    if origin != default_origin && !cabin_credentials::url_is_loopback(origin) {
+    if !cabin_credentials::login_serves(origin) {
         bail!(
             "refusing to log in to `{origin}`: the login's GitHub grant is issued to the hosted \
              registry's OAuth app and is only ever sent to the hosted registry's API or a \
@@ -275,7 +273,8 @@ fn revoke(session: &Session) {
 /// project's config must not be able to steer where the login flow
 /// sends a live GitHub access token - the same rule `cabin login`
 /// itself enforces by resolving user-level config only, which this
-/// inline entry point would otherwise bypass.
+/// inline entry point would otherwise bypass.  Nor is it made for a
+/// registry that login would then refuse to serve.
 pub(crate) fn offer_interactive_login(
     index_url: &str,
     origin: &str,
@@ -283,18 +282,12 @@ pub(crate) fn offer_interactive_login(
     user_chosen: bool,
     reporter: Reporter,
 ) -> Result<Option<Session>> {
-    // The advice quotes the full `index_url`, not the normalized
-    // origin: for a registry hosted below a path, the origin alone
-    // would point `cabin login` at the wrong `config.json`.
-    let expired_message = |at: &str| {
-        format!(
-            "the stored session for `{origin}` has expired (at {at}); run `cabin login \
-             --index-url {index_url}` to start a new one"
-        )
-    };
-    if !user_chosen || !interactive() {
+    // Outside Verus: the operands are the answers of the config's source,
+    // `url` and the terminals, and a contract could only repeat the `&&`.
+    // No test covers the offer itself, which needs a terminal.
+    if !(user_chosen && cabin_credentials::login_serves(index_url) && interactive()) {
         if let Some(at) = expired_at {
-            bail!(expired_message(at));
+            bail!(session_expired(index_url, origin, at));
         }
         return Ok(None);
     }
@@ -313,7 +306,7 @@ pub(crate) fn offer_interactive_login(
     }
     if !answer.is_some_and(|line| matches!(line.trim(), "" | "y" | "Y" | "yes")) {
         if let Some(at) = expired_at {
-            bail!(expired_message(at));
+            bail!(session_expired(index_url, origin, at));
         }
         return Ok(None);
     }
@@ -394,7 +387,7 @@ fn browser_command(url: &str, github_url: &str) -> Option<std::process::Command>
 /// `index_url`: the `CABIN_REGISTRY_TOKEN` env override first (for
 /// eligible origins, see [`env_token_eligible`]), then the stored
 /// session for the URL's origin.  An expired stored session is
-/// surfaced as a warning that names the `cabin login` fix, and the
+/// surfaced as a warning (see [`session_expired`]), and the
 /// client stays tokenless.  Whether a tokenless read succeeds is the
 /// registry's authentication policy: a registry whose reads are
 /// public serves it, and one that requires a credential refuses it,
@@ -413,7 +406,7 @@ pub(crate) fn registry_auth_for_index_url(
     surface_warning(reporter, lookup.warning);
     let Some(token) = lookup.token else {
         if let Some(at) = lookup.expired_at {
-            warn_session_expired(index_url, &origin, &at, reporter);
+            reporter.warning(format_args!("{}", session_expired(index_url, &origin, &at)));
         } else {
             warn_if_env_token_withheld(index_url, &origin, eligible, reporter);
         }
@@ -430,27 +423,20 @@ fn surface_warning(reporter: Reporter, warning: Option<String>) {
 }
 
 /// The stored session exists but its expiry has passed: name the
-/// cause and the fix, since the registry's uniform 401 cannot.  The
-/// advice quotes the full `index_url` (see `offer_interactive_login`
-/// on why the origin alone would misdirect a path-hosted registry).
-pub(crate) fn warn_session_expired(
-    index_url: &str,
-    origin: &str,
-    expired_at: &str,
-    reporter: Reporter,
-) {
-    reporter.warning(format_args!(
-        "the stored session for `{origin}` has expired (at {expired_at}); run `cabin login \
-         --index-url {index_url}` to start a new one"
-    ));
+/// cause, which the registry's uniform 401 cannot, and the fix where
+/// `cabin login` serves the registry.
+fn session_expired(index_url: &str, origin: &str, expired_at: &str) -> String {
+    let advice = cabin_credentials::login_command(index_url)
+        .map_or_default(|command| format!("; run `{command}` to start a new one"));
+    format!("the stored session for `{origin}` has expired (at {expired_at}){advice}")
 }
 
 /// Say so when `CABIN_REGISTRY_TOKEN` is set, this origin was not
 /// allowed to use it, and nothing else supplied a credential either.
-/// The run is about to fail with the registry's generic
-/// "authentication required", which advises `cabin login` but never
-/// reveals that the token the user *did* export was deliberately
-/// withheld - the one question they would otherwise be left with.
+/// A registry that needs a credential then answers with its generic
+/// "authentication required", which never reveals that the token the
+/// user *did* export was deliberately withheld - the one question they
+/// would otherwise be left with.
 ///
 /// Deliberately silent once a stored credential answered: nothing was
 /// lost there, and a shell that exports the variable globally would
@@ -464,10 +450,12 @@ pub(crate) fn warn_if_env_token_withheld(
     if eligible || !env_token_is_set() {
         return;
     }
+    let advice = cabin_credentials::login_command(index_url)
+        .map_or_default(|command| format!(" - run `{command}` to store a session for this origin"));
     reporter.warning(format_args!(
         "CABIN_REGISTRY_TOKEN is set but was not used for `{origin}`: the variable carries no \
          origin key, so it serves only the default registry and a loopback registry you named \
-         yourself - run `cabin login --index-url {index_url}` to store a session for this origin"
+         yourself{advice}"
     ));
 }
 

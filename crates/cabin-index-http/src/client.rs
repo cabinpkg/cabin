@@ -106,6 +106,10 @@ pub struct HttpClient {
     agent: ureq::Agent,
     max_body_bytes: usize,
     auth: Option<RegistryAuth>,
+    /// The URL of the registry this client reads, once
+    /// [`HttpClient::for_registry`] gives it: `cabin login` takes the
+    /// whole URL, and the origin of a request may be another registry's.
+    registry: Option<String>,
 }
 
 impl HttpClient {
@@ -125,7 +129,14 @@ impl HttpClient {
             agent,
             max_body_bytes: MAX_BODY_BYTES,
             auth: None,
+            registry: None,
         }
+    }
+
+    /// Name the registry at `index_url` in a refused request's error.
+    pub(crate) fn for_registry(mut self, index_url: &str) -> Self {
+        self.registry = Some(index_url.to_owned());
+        self
     }
 
     /// Attach a registry credential: every request whose URL is on
@@ -211,10 +222,23 @@ impl HttpClient {
     ///
     /// # Errors
     /// Mirrors [`HttpClient::get_bytes`], except that a 404 is an
-    /// [`IndexHttpError::Transport`] ("artifact not found (404)").
+    /// [`IndexHttpError::Transport`] ("artifact not found (404)"), and so
+    /// is a tokenless 401 of a host on another origin than the registry's.
     #[tracing::instrument(name = "http_get", level = "debug", skip_all, fields(package = %label, status = tracing::field::Empty))]
     pub fn download_stream(&self, url: &str, label: &str) -> Result<Box<dyn Read>, IndexHttpError> {
-        let response = self.get(url, label).map_err(artifact_not_found)?;
+        // No login sends a token to an archive host on another origin.
+        // Outside Verus: the origins are `url`'s answer, of which Verus has
+        // no model; `a_refused_download_names_the_host_that_refused` covers it.
+        let host = origin_for_error(url);
+        let response = self.get(url, label).map_err(|err| match err {
+            IndexHttpError::AuthRequired { origin } if origin_for_error(&origin) != host => {
+                IndexHttpError::Transport {
+                    name: label.to_owned(),
+                    message: format!("`{host}` requires authentication (401)"),
+                }
+            }
+            other => artifact_not_found(other),
+        })?;
         Ok(Box::new(self.capped(response)))
     }
 
@@ -280,7 +304,10 @@ impl HttpClient {
             // token stays that token's own failure, so an admitted
             // caller with an expired session is still told to log in.
             Err(ureq::Error::Status(status @ (401 | 403), response)) => {
-                let origin = origin_for_error(url);
+                let origin = self
+                    .registry
+                    .clone()
+                    .unwrap_or_else(|| origin_for_error(url));
                 if status == 401 && auth.is_some() {
                     return Err(IndexHttpError::TokenRejected { origin });
                 }
@@ -847,6 +874,60 @@ mod tests {
                 );
             }
             other => panic!("expected AuthRequired, got {other:?}"),
+        }
+    }
+
+    /// The registry's own host refuses as the registry, by its whole URL,
+    /// and an archive host elsewhere as itself.
+    #[test]
+    fn a_refused_download_names_the_host_that_refused() {
+        let server = AuthServer::start();
+        let url = format!("{}/needs-auth", server.url);
+        let index = format!("{}/index/", server.url);
+        for (registry, expected) in [
+            (
+                index.as_str(),
+                format!("run `cabin login --index-url {index}`"),
+            ),
+            (
+                "http://localhost:1/",
+                format!("`{}` requires authentication (401)", server.url),
+            ),
+        ] {
+            let client = HttpClient::new().for_registry(registry);
+            let message = client
+                .download_stream(&url, "pkg")
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(message.contains(&expected), "{message}");
+            assert_eq!(message.contains("cabin login"), registry == index);
+        }
+    }
+
+    /// `cabin login` refuses other registries, so no error advises it.
+    #[test]
+    fn a_registry_login_does_not_serve_gets_no_login_advice() {
+        let origin = "https://registry.example.com/".to_owned();
+        for err in [
+            IndexHttpError::AuthRequired {
+                origin: origin.clone(),
+            },
+            IndexHttpError::TokenRejected {
+                origin: origin.clone(),
+            },
+            IndexHttpError::ApiChanged {
+                origin,
+                api: "https://new.example.com".to_owned(),
+                minted_for: "https://old.example.com".to_owned(),
+            },
+        ] {
+            let message = err.to_string();
+            assert!(
+                message.contains("does not serve this registry"),
+                "{message}"
+            );
+            assert!(!message.contains("--index-url"), "{message}");
         }
     }
 
