@@ -734,24 +734,33 @@ mod tests {
     /// so an out-of-order publish compares against the right version.
     #[test]
     fn pl3_baseline_is_greatest_prior_patch() {
-        let v1 = table(&[(
+        let prior = table(&[(
             "lib",
-            row(Requirement::Forbidden, Requirement::Min(CxxStandard::Cxx17)),
-        )]);
-        let v3 = table(&[(
-            "lib",
-            row(Requirement::Forbidden, Requirement::Min(CxxStandard::Cxx23)),
+            row(
+                Requirement::Min(CStandard::C11),
+                Requirement::Min(CxxStandard::Cxx17),
+            ),
         )]);
         let new = table(&[(
             "lib",
-            row(Requirement::Forbidden, Requirement::Min(CxxStandard::Cxx20)),
+            row(
+                Requirement::Min(CStandard::C17),
+                Requirement::Min(CxxStandard::Cxx20),
+            ),
         )]);
-        // Publishing 1.0.2 with 1.0.1 (c++17) and 1.0.3 (c++23)
-        // present: baseline is 1.0.1, and c++17 -> c++20 is a raise.
-        let published = vec![(ver("1.0.1"), v1), (ver("1.0.3"), v3)];
-        let findings = patch_release_findings(&ver("1.0.2"), &new, &published);
-        assert_eq!(findings.len(), 1);
-        assert!(findings[0].message.contains("c++17"));
+        // Only 1.0.1 admits levels that 1.0.2 drops. Check both storage orders.
+        let mut published = [
+            (ver("1.0.0"), new.clone()),
+            (ver("1.0.1"), prior),
+            (ver("1.0.3"), new.clone()),
+        ];
+        for _ in 0..2 {
+            let findings = patch_release_findings(&ver("1.0.2"), &new, &published);
+            assert_eq!(findings.len(), 2);
+            assert!(findings.iter().any(|f| f.message.contains("c11")));
+            assert!(findings.iter().any(|f| f.message.contains("c++17")));
+            published.reverse();
+        }
     }
 
     /// A pre-release new version neither triggers PL3 nor is compared,
