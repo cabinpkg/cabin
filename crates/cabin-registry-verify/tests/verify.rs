@@ -1470,6 +1470,33 @@ mod binary {
     }
 
     #[test]
+    fn decoding_spends_one_budget_across_entries() {
+        let dir = TempDir::new().unwrap();
+        let first = Entry::deflated("a", b"123");
+        let mut second = Entry::deflated("b", b"456");
+        // The declared total fits both caps. With five bytes allowed,
+        // decoding exceeds the budget before the size check.
+        second.usize_ = 2;
+        let (archive, pending) = hostile_pending(&dir, &assemble(&[first, second]));
+        let entry = write_entry(&dir, &pending);
+        for (cap, reason) in [
+            ("5", "decompressed_too_large"),
+            ("6", "header_mismatch (deflate)"),
+        ] {
+            verifier()
+                .env("VERIFY_ABS_CAP_BYTES", cap)
+                .arg(&archive)
+                .arg(&entry)
+                .assert()
+                .success()
+                .stdout(format!(
+                    r#"{{"verdict":"rejected","reasons":["{reason}"]}}
+"#
+                ));
+        }
+    }
+
+    #[test]
     fn entry_limit_includes_the_boundary_and_rejects_one_over() {
         let dir = TempDir::new().unwrap();
         let (archive, pending) = benign(&dir);
