@@ -43,8 +43,9 @@ mod shadowing;
 #[cfg(test)]
 mod tests;
 
+use self::compile::{ByReader, Interface};
 use self::lowering::{
-    collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
+    collect_interfaces, collect_link_libs, collect_link_names, collect_system_link_args,
     dependencies_of, depfile_path, is_plugin, kind_of, library_export, link_asks_for_lto,
     link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets, with_lto_default,
@@ -701,6 +702,7 @@ fn resolve_dependencies(
                 .map(|library| TargetDepEdge {
                     to: library.clone(),
                     public: false,
+                    left_out: None,
                 })
                 .collect();
             to_visit.extend(edges.iter().map(|edge| edge.to.clone()));
@@ -1064,31 +1066,25 @@ fn emit_actions(
             )));
         }
 
-        // A C/C++ compile when the target has one: the `cabin check`
-        // rewrite keeps a definition conflict only with that compile,
-        // and of a dependency it keeps the compiles of module sources.
         let module = sources::first_module(&prepared);
-        let object = module
-            .or(prepared.first())
-            .map_or_else(|| &assembly[0].object, |source| &source.object);
         let first_violation = standard_violations.len();
-        let mut collected = collect_interface(
+        let interfaces = collect_interfaces(
             tid,
             &target.include_dirs,
+            (&prepared, &assembly),
             &resolved_deps,
             req,
-            object,
             &mut standard_violations,
         )?;
         let pkg_standards = match standards {
             Some(standards) => standards,
-            None => script_standards(&collected.visible, req)?,
+            None => script_standards(&interfaces.all.visible, req)?,
         };
         enforce_interface_standards(
             tid,
             target,
             &prepared,
-            &collected.visible,
+            &interfaces,
             pkg_standards,
             req,
             &mut standard_violations,
@@ -1096,19 +1092,17 @@ fn emit_actions(
 
         let ldflags: &[String] = pkg_flags.map_or(&[], |f| f.ldflags.as_slice());
 
-        let visible = std::mem::take(&mut collected.visible);
+        // Only C++ imports modules.
+        let visible = compile::part(&interfaces, Some(SourceLanguage::Cxx))
+            .visible
+            .clone();
         planned.begin(compile::Given {
             language: &pkg.package.language,
             dirs: (manifest_dir, out_dir.clone()),
             script_standards: pkg_standards,
             pic: pic.contains(tid),
             dynamic_runtime,
-            interface: compile::Interface {
-                user: collected.user,
-                system: collected.system,
-                defines: collected.defines,
-                args: collected.args,
-            },
+            interfaces,
         });
         let gnu_extensions = planned.common().gnu_extensions;
         let mut module_dependencies: Vec<(Utf8PathBuf, bool)> =
@@ -2011,9 +2005,13 @@ pub(crate) type TargetId = (usize, String);
 /// pass, which propagates interface requirements along public edges
 /// (D5).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub(crate) struct TargetDepEdge {
     pub(crate) to: TargetId,
     pub(crate) public: bool,
+    /// The language whose compiles do not see the dependency
+    /// ([`crate::standard_compat::left_out`]).
+    pub(crate) left_out: Option<SourceLanguage>,
 }
 
 /// Find a target by name within a package's manifest.  Target
@@ -2130,7 +2128,7 @@ pub(crate) fn format_target_id(tid: &TargetId, graph: &PackageGraph) -> String {
 /// effective implementation standard must fall inside the declared
 /// interface range of every library-like dependency whose interface it
 /// sees (a direct dependency, or one re-exported through public edges;
-/// see `collect_interface`), per language the consumer compiles.
+/// see `collect_interfaces`), per language the consumer compiles.
 /// Range membership on the chronological chain is a compatibility
 /// policy, not a proof of header validity - see
 /// `docs/language-standards.md`.
@@ -2146,7 +2144,7 @@ fn enforce_interface_standards(
     tid: &TargetId,
     target: &Target,
     prepared: &[PreparedSource],
-    visible: &[TargetId],
+    interfaces: &ByReader<Interface>,
     pkg_standards: ResolvedLanguageStandards,
     req: &PlanRequest<'_>,
     violations: &mut Vec<StandardViolation>,
@@ -2158,7 +2156,12 @@ fn enforce_interface_standards(
             .or_else(|| compiled().next())
             .map(|p| p.object.clone())
     };
-    for dep_tid in visible {
+    let seen_by = |language, dep_tid| {
+        compile::part(interfaces, Some(language))
+            .visible
+            .contains(dep_tid)
+    };
+    for dep_tid in &interfaces.all.visible {
         let dep_target = lookup_target(dep_tid, req.graph)?;
         if !dep_target.kind.is_library_like() {
             continue;
@@ -2176,6 +2179,7 @@ fn enforce_interface_standards(
         // and the consumer compiles the language, so manifest
         // loading demanded its own standard too.
         if let Some(object) = object_of(SourceLanguage::C)
+            && seen_by(SourceLanguage::C, dep_tid)
             && cabin_core::imposes_requirement(dep_target, &dep_pkg.language, SourceLanguage::C)
             && let Some(required) =
                 cabin_core::interface_c(&dep_standards, &dep_pkg.language, dep_target)
@@ -2193,6 +2197,7 @@ fn enforce_interface_standards(
             violations.push(violation);
         }
         if let Some(object) = object_of(SourceLanguage::Cxx)
+            && seen_by(SourceLanguage::Cxx, dep_tid)
             && cabin_core::imposes_requirement(dep_target, &dep_pkg.language, SourceLanguage::Cxx)
             && let Some(required) =
                 cabin_core::interface_cxx(&dep_standards, &dep_pkg.language, dep_target)

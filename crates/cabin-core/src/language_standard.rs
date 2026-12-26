@@ -29,6 +29,7 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::cmp::{OrdSpecImpl, PartialEqSpecImpl, PartialOrdSpecImpl};
 
+use crate::standard_compatibility::{dependency_attributes, offered};
 use crate::{ResolvedProfileFlags, SourceLanguage, Target, classify_source};
 
 /// C language standards Cabin can request, oldest to newest.  `Ord`
@@ -1196,6 +1197,7 @@ impl LanguageStandardSource {
 /// effective implementation standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum InterfaceStandardSource {
     Target,
     Package,
@@ -1225,6 +1227,7 @@ pub struct ResolvedStandard<S> {
 /// A resolved interface requirement plus where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "S: Deserialize<'de> + StandardLevel"))]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct InterfaceStandard<S> {
     pub requirement: InterfaceRequirement<S>,
     pub source: InterfaceStandardSource,
@@ -1744,7 +1747,9 @@ pub struct LanguageStandardsSummary {
 }
 
 /// Effective standards for one target.  Interface entries are
-/// present only for `library` / `header-only` kinds.
+/// present only for library-like kinds.  A C++ library has a C one only if
+/// it declares one: that can let C sources see it, so it must differ from
+/// the default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetStandardsSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1764,6 +1769,22 @@ pub struct TargetStandardsSummary {
 }
 
 verus! {
+
+/// What the summary reports of an interface: all but the default for a
+/// language that the library is not offered to.
+fn reported_interface<S>(interface: Option<InterfaceStandard<S>>, offered: bool) -> (reported:
+    Option<InterfaceStandard<S>>)
+    ensures
+        reported == match interface {
+            Some(interface) if interface.source is CompileStandard && !offered => None,
+            _ => interface,
+        },
+{
+    match interface {
+        Some(InterfaceStandard { source: InterfaceStandardSource::CompileStandard, .. }) if !offered => None,
+        _ => interface,
+    }
+}
 
 fn append_std_module(lines: &mut Vec<String>, enabled: bool)
     ensures
@@ -1792,12 +1813,14 @@ impl LanguageStandardsSummary {
             .iter()
             .map(|target| {
                 let library_like = target.kind.is_library_like();
+                let attributes = dependency_attributes(target, &resolved, &package.language);
+                let offered = offered(&attributes);
                 let summary = TargetStandardsSummary {
                     c: effective_c(&resolved, target),
                     cxx: effective_cxx(&resolved, target),
                     interface_c: library_like
                         .then(|| interface_c(&resolved, &package.language, target))
-                        .flatten(),
+                        .and_then(|interface| reported_interface(interface, offered.c)),
                     interface_cxx: library_like
                         .then(|| interface_cxx(&resolved, &package.language, target))
                         .flatten(),
@@ -2866,6 +2889,48 @@ mod tests {
         // No C standard is declared anywhere, so the library gets
         // no C interface entry either.
         assert_eq!(core.interface_c, None);
+    }
+
+    /// Declaring the C interface of a C++ library lets the C sources of its
+    /// dependents see it, which changes their commands.
+    #[test]
+    fn a_cxx_library_has_only_a_declared_c_interface() {
+        use crate::{Package, PackageName};
+        let interface = |source: &str, interface_c_standard| {
+            let settings = LanguageStandardSettings {
+                interface_c_standard,
+                ..Default::default()
+            };
+            let package = Package::new(
+                PackageName::new("demo").unwrap(),
+                semver::Version::parse("0.1.0").unwrap(),
+                vec![target(TargetKind::Library, &[source], settings)],
+                Vec::new(),
+            );
+            let package = package.unwrap().with_language(LanguageStandardSettings {
+                c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
+                ..Default::default()
+            });
+            let summary = LanguageStandardsSummary::from_package(&package);
+            let line = "interface-c=c11".to_owned();
+            let interface_c = summary.targets["t"].interface_c;
+            assert_eq!(
+                summary.fingerprint_lines().contains(&line),
+                interface_c.is_some()
+            );
+            interface_c.map(|interface| interface.source)
+        };
+        let declared = Some(StandardDeclaration::Declared(requirement(CStandard::C11)));
+        assert_eq!(interface("a.cc", None), None);
+        assert_eq!(
+            interface("a.cc", declared),
+            Some(InterfaceStandardSource::Target)
+        );
+        assert_eq!(
+            interface("a.c", None),
+            Some(InterfaceStandardSource::CompileStandard)
+        );
     }
 
     #[test]

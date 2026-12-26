@@ -284,8 +284,9 @@ pub struct DependencyEdge {
     pub condition: Option<Condition>,
     /// Whether the declaration opted this edge out of the
     /// standard-compatibility check with
-    /// `ignore-interface-standard = true`.  Per-edge by design;
-    /// inert unless the check runs.
+    /// `ignore-interface-standard = true`.  Per-edge by design.
+    /// The sources of a mixed-language target all see such a
+    /// dependency, whether or not the check runs.
     pub ignore_interface_standard: bool,
     /// A build edge's `targets` (see [`cabin_core::Dependency::targets`]).
     pub targets: BTreeSet<TargetName>,

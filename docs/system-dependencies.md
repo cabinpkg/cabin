@@ -99,6 +99,8 @@ What depends on the library compiles and links with those flags:
   then ignores for directories it already searches.
 - Every other `--cflags` token is passed to those compile commands as written, and every `--libs`
   token to the link, in the order `pkg-config` emitted them.
+- In a target with both C and C++ sources, the `--cflags` of a library reach only the sources that
+  [see the library](manifest.md#edge-visibility).
 
 Cabin asks on every command that [runs build scripts](build-scripts.md#which-commands-run-build-scripts),
 whether or not the script itself runs again, so a module that is gone or answers other flags is

@@ -6,13 +6,23 @@
 //! per the D6 population contract, `cabin_workspace::standards`
 //! composes the effective requirement `R_L` along public edges (D10),
 //! and every resolved dependency edge is checked per D13 for every
-//! language the consumer compiles.  Violated edges become
+//! language the consumer compiles, except one the dependency is not
+//! offered to while the consumer's other language is: the compiles of
+//! that one do not see the dependency (`left_out`).  Violated edges become
 //! [`StandardCompatViolation`] records on the [`crate::BuildGraph`];
 //! the CLI renders them as errors that fail the command.  An edge
 //! whose consuming package declares `ignore-interface-standard =
 //! true` on the matching `[dependencies]` entry is still evaluated,
 //! but its violations are marked [`StandardCompatViolation::ignored`]
 //! so the CLI downgrades them to unchecked-edge notes.
+//!
+//! The rules for one edge are proven in
+//! `cabin_core::standard_compatibility`.  Which edges and standards the
+//! pass applies them to is not, since Verus has no model of the package
+//! graph.  The `standard_compat_*` planner tests cover that, and
+//! `a_library_is_seen_by_the_language_it_is_offered_to` and
+//! `a_reexport_to_a_language_the_library_is_not_offered_to_is_reported`
+//! cover which languages it leaves unchecked.
 //!
 //! The pass runs strictly after resolution (fresh or
 //! lockfile-seeded - both produce the same loaded graph) and never
@@ -28,7 +38,7 @@ use std::path::PathBuf;
 use vstd::prelude::verus_verify;
 
 use cabin_core::standard_compatibility::{
-    DependencyAttributes, ReqOfSource, Requirement, req_of_c, req_of_cxx,
+    DependencyAttributes, ReqOfSource, Requirement, offered, req_of_c, req_of_cxx, sees,
 };
 use cabin_core::{
     LanguageStandardSettings, LanguageStandardSource, ResolvedLanguageStandards, SourceLanguage,
@@ -293,49 +303,21 @@ pub(crate) fn edge_violations(
         };
         let compiles_c = has_sources_of(consumer_target, SourceLanguage::C);
         let compiles_cxx = has_sources_of(consumer_target, SourceLanguage::Cxx);
-        // Which package-dependency edge resolved this target's
-        // deps - the planner's own lookup rule
-        // (`resolve_target_dep`): Normal-kind edges win, and
-        // Dev-kind edges participate only for dev-only target
-        // kinds (`test` / `example`) and only when no Normal edge
-        // to the package exists.  The opt-out must sit on the
-        // entry resolution actually selected: a flag on an
-        // unselected (or invisible) edge suppresses nothing.
-        let dev_edges_visible = consumer_target.kind.is_dev_only();
-        let selected_pkg_edge = |dep_pkg: usize| -> Option<&cabin_workspace::DependencyEdge> {
-            let edge_of = |kind| {
-                req.active_edges(tid.0, kind)
-                    .find(|pkg_edge| pkg_edge.index == dep_pkg)
-            };
-            edge_of(cabin_core::DependencyKind::Normal).or_else(|| {
-                dev_edges_visible
-                    .then(|| edge_of(cabin_core::DependencyKind::Dev))
-                    .flatten()
-            })
-        };
         for edge in edges {
             let dep_index = index_of[&edge.to];
-            // Per-edge opt-out: the consuming package's own
-            // dependency entry for the dependency's package
-            // carries `ignore-interface-standard = true`.  The
-            // check still runs so the CLI can report the edge as
-            // unchecked; only cross-package edges are overridable
-            // (an intra-package edge has no `[dependencies]`
-            // entry to carry the flag).  The selected entry's
+            // The check still runs on an edge that opts out, so the
+            // CLI can report it as unchecked.  The selected entry's
             // manifest section travels on the violation so the
             // remedies name the table resolution actually read.
-            let selected = if tid.0 == edge.to.0 {
-                None
-            } else {
-                selected_pkg_edge(edge.to.0)
-            };
+            let selected = package_edge(tid, &edge.to, consumer_target.kind.is_dev_only(), req);
             let edge_ignored = selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard);
             let override_section = selected.map(section_of);
             // D13's conjunction ranges over the languages the
-            // consumer compiles; an absent effective standard for a
-            // compiled language is a manifest error surfaced at the
-            // compile site, not here.
+            // consumer compiles, but for one the edge leaves out; an
+            // absent effective standard for a compiled language is a
+            // manifest error surfaced at the compile site, not here.
             if compiles_c
+                && sees(Some(SourceLanguage::C), edge.left_out)
                 && let Some(consumer) = effective_c(&pkg_standards, consumer_target)
                 && !effective[dep_index]
                     .c
@@ -363,6 +345,7 @@ pub(crate) fn edge_violations(
                 ));
             }
             if compiles_cxx
+                && sees(Some(SourceLanguage::Cxx), edge.left_out)
                 && let Some(consumer) = effective_cxx(&pkg_standards, consumer_target)
                 && !effective[dep_index]
                     .cxx
@@ -403,6 +386,66 @@ pub(crate) fn edge_violations(
         ))
     });
     Ok(violations)
+}
+
+/// The package-dependency edge that resolved `consumer`'s dep on
+/// `dependency` - the planner's own lookup rule
+/// (`resolve_target_dep`): Normal-kind edges win, and Dev-kind edges
+/// participate only for dev-only target kinds (`test` / `example`) and
+/// only when no Normal edge to the package exists.  The
+/// `ignore-interface-standard = true` opt-out must sit on this entry: a
+/// flag on an unselected (or invisible) edge suppresses nothing.  `None`
+/// within a package, where no `[dependencies]` entry could carry one.
+fn package_edge<'a>(
+    consumer: &TargetId,
+    dependency: &TargetId,
+    dev_edges_visible: bool,
+    req: &'a PlanRequest<'_>,
+) -> Option<&'a cabin_workspace::DependencyEdge> {
+    if consumer.0 == dependency.0 {
+        return None;
+    }
+    let edge_of = |kind| {
+        req.active_edges(consumer.0, kind)
+            .find(|pkg_edge| pkg_edge.index == dependency.0)
+    };
+    edge_of(cabin_core::DependencyKind::Normal).or_else(|| {
+        dev_edges_visible
+            .then(|| edge_of(cabin_core::DependencyKind::Dev))
+            .flatten()
+    })
+}
+
+/// The language of `consumer` whose compiles must not see
+/// `dependency`.  [`cabin_core::standard_compatibility::left_out`]
+/// decides it and is proven; this looks up what it asks for.  Verus has no
+/// model of the package graph, so the planner tests
+/// `an_executable_dependency_leaves_no_language_out`,
+/// `a_library_is_offered_as_its_package_declares`,
+/// `an_unchecked_edge_leaves_no_language_out` and
+/// `standard_compat_matches_override_to_the_selected_edge` check that the
+/// facts are those of this edge.
+pub(crate) fn left_out(
+    consumer: &TargetId,
+    dependency: &TargetId,
+    req: &PlanRequest<'_>,
+) -> Result<Option<SourceLanguage>, BuildError> {
+    let target = lookup_target(consumer, req.graph)?;
+    let dep_target = lookup_target(dependency, req.graph)?;
+    let selected = package_edge(consumer, dependency, target.kind.is_dev_only(), req);
+    let standards = req.language_standards.get(&dependency.0).copied();
+    let attributes = cabin_core::standard_compatibility::dependency_attributes(
+        dep_target,
+        &standards.unwrap_or_default(),
+        &req.graph.packages[dependency.0].package.language,
+    );
+    Ok(cabin_core::standard_compatibility::left_out(
+        dep_target.kind,
+        selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard),
+        has_sources_of(target, SourceLanguage::C),
+        has_sources_of(target, SourceLanguage::Cxx),
+        offered(&attributes),
+    ))
 }
 
 /// The manifest table a package-dependency edge was declared

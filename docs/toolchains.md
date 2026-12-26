@@ -554,7 +554,7 @@ folds in:
 
 | Section                  | Inputs                                                                                  |
 | ------------------------ | --------------------------------------------------------------------------------------- |
-| features                 | every enabled feature, sorted                                                           |
+| features                 | every enabled feature, sorted, and what each enables, as declared                       |
 | profile                  | name, debug, opt-level, assertions                                                      |
 | toolchain                | `(kind, spec)` pairs, sorted by tool key                                                |
 | compiler-wrapper         | kind, spec, version (or `none`)                                                         |
@@ -565,6 +565,7 @@ folds in:
 | target-types             | Every target's [`type`](targets.md#supported-target-kinds) |
 | target-sources, conditional-sources | Every target's sources, and those of each [platform-conditional](targets.md#platform-conditional-sources) table with its condition, as declared |
 | target-deps              | Every target's `deps` in declaration order, and whether each is public |
+| dependencies             | Every declared dependency's name, table and `targets`, and whether it sets `optional` and [`ignore-interface-standard`](manifest.md#ignore-interface-standard) |
 | target-required-features | Every target's `required-features`, in declaration order |
 | target-defines           | Every target's own `defines`, in declaration order |
 | target-include-dirs      | Every target's own `include-dirs`, in declaration order |

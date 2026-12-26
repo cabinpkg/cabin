@@ -2011,6 +2011,7 @@ fn resolve_build_configurations(
             build_flags: pkg_flags,
             language: cabin_core::LanguageStandardsSummary::from_package(&pkg.package),
             targets,
+            dependencies: &pkg.package.dependencies,
         })
         .with_context(|| {
             format!(

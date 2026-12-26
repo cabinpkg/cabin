@@ -576,6 +576,105 @@ cxx-standard = "c++17"
     );
 }
 
+/// A target with sources of both languages uses a library that is
+/// offered to C++ only.  Its C source finds none of the library's
+/// headers; without a C++ source, the target cannot use the library.
+#[test]
+fn a_mixed_target_uses_a_cxx_library_from_its_cxx_sources() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    // The compiler's own language for `.m` needs Clang, which macOS has.
+    let native = if cfg!(target_os = "macos") {
+        "native.m"
+    } else {
+        "native.c"
+    };
+    let manifest = |sources: &str| {
+        format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.engine]
+type = "library"
+sources = ["engine.cc"]
+include-dirs = ["include"]
+
+[target.window]
+type = "library"
+sources = [{sources}]
+deps = [{{ name = "engine", public = true }}]
+interface-c-standard = "none"
+
+[target.app]
+type = "executable"
+sources = ["main.cc"]
+deps = ["window"]
+"#
+        )
+    };
+    for (path, text) in [
+        (
+            "cabin.toml",
+            manifest(&format!(r#""window.cc", "{native}""#)).as_str(),
+        ),
+        (
+            "include/engine.hpp",
+            "namespace engine { int size(); }
+",
+        ),
+        (
+            "engine.cc",
+            "#include <engine.hpp>
+int engine::size() { return 40; }
+",
+        ),
+        (
+            native,
+            r#"#if __has_include(<engine.hpp>)
+#error "a C source finds the header of a library offered to C++"
+#endif
+int border(void) { return 2; }
+"#,
+        ),
+        (
+            "window.cc",
+            r#"#include <engine.hpp>
+extern "C" int border(void);
+int window() { return engine::size() + border(); }
+"#,
+        ),
+        (
+            "main.cc",
+            "#include <engine.hpp>
+int window();
+int main() { return window() - engine::size() != 2; }
+",
+        ),
+    ] {
+        dir.child(path).write_str(text).unwrap();
+    }
+    for command in ["check", "run"] {
+        cabin().current_dir(&dir).arg(command).assert().success();
+    }
+
+    dir.child("cabin.toml")
+        .write_str(&manifest(&format!(r#""{native}""#)))
+        .unwrap();
+    let refused = cabin().current_dir(&dir).arg("build").assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(
+        stderr.contains(VIOLATION_CODE)
+            && flat_contains(
+                &stderr,
+                "-> `app:engine` implements no C and declares no `interface-c-standard`"
+            ),
+        "{stderr}"
+    );
+}
+
 /// A mixed-language consumer reports each violated language as its
 /// own error on the same edge, C first, and the gating summary
 /// counts both.
