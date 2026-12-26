@@ -135,26 +135,53 @@ default-members = ["app"]
 
 #[test]
 fn tree_kind_filter_restricts_to_normal_edges() {
-    let dir = TempDir::new().unwrap();
-    write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["tree", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--kind", "normal"])
-            .args(["--format", "json"]),
-    );
-    let app = value
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["name"] == "app")
-        .expect("app must be present");
+    let dir = app_with_build_dependency();
+    let normal = |args: &[&str]| {
+        run_json(
+            cabin()
+                .args(["tree", "--manifest-path"])
+                .arg(dir.path().join("app/cabin.toml"))
+                .args(["--kind", "normal", "--format", "json"])
+                .args(args),
+        )
+    };
+    let tree = normal(&[]);
+    let [app] = tree.as_array().unwrap().as_slice() else {
+        panic!("expected only the app root: {tree}");
+    };
+    assert_eq!(app["name"], "app");
+    assert!(app.get("edge_kind").is_none());
     let children = app["children"].as_array().unwrap();
-    assert!(
-        children.iter().all(|c| c["edge_kind"] == "normal"),
-        "--kind normal should restrict to normal edges, got: {children:?}"
-    );
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0]["name"], "lib");
+    assert_eq!(children[1]["name"], "zlib");
+    for child in children {
+        assert_eq!(child["edge_kind"], "normal");
+        assert!(child["children"].as_array().unwrap().is_empty());
+    }
+
+    // The build edge to gen must also disappear from the reverse walk.
+    let inverted = normal(&["-i", "gen"]);
+    let [generator] = inverted.as_array().unwrap().as_slice() else {
+        panic!("expected only the gen root: {inverted}");
+    };
+    assert_eq!(generator["name"], "gen");
+    assert!(generator["children"].as_array().unwrap().is_empty());
+
+    // Both app and gen have a normal edge to lib. Filtering the build
+    // edge from app to gen also removes gen from lib's dependents.
+    let inverted = normal(&["-i", "lib"]);
+    let [lib] = inverted.as_array().unwrap().as_slice() else {
+        panic!("expected one build of lib: {inverted}");
+    };
+    assert_eq!(lib["name"], "lib");
+    assert!(lib.get("edge_kind").is_none());
+    let [user] = lib["children"].as_array().unwrap().as_slice() else {
+        panic!("expected one dependent of lib: {lib}");
+    };
+    assert_eq!(user["name"], "app");
+    assert_eq!(user["edge_kind"], "normal");
+    assert!(user["children"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -180,11 +207,7 @@ fn tree_inverts_and_limits_its_depth() {
         .stderr(predicate::str::contains("`missing` was not found"));
 }
 
-/// An optional dependency is an edge only where a feature enables it: not
-/// where another package brings it into the tree, nor where the feature
-/// is on only in the build for a build dependency.
-#[test]
-fn tree_shows_an_optional_dependency_only_in_the_build_that_enables_it() {
+fn app_with_build_dependency() -> TempDir {
     let dir = TempDir::new().unwrap();
     for (name, rest) in [
         (
@@ -221,6 +244,15 @@ z = ["dep:zlib"]
             ))
             .unwrap();
     }
+    dir
+}
+
+/// An optional dependency is an edge only where a feature enables it: not
+/// where another package brings it into the tree, nor where the feature
+/// is on only in the build for a build dependency.
+#[test]
+fn tree_shows_an_optional_dependency_only_in_the_build_that_enables_it() {
+    let dir = app_with_build_dependency();
     cabin()
         .args(["tree", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
