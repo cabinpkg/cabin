@@ -2099,6 +2099,40 @@ mod tests {
     }
 
     #[test]
+    fn parses_one_complete_condition_and_reports_the_offending_input() {
+        use ConditionParseError::{
+            ExpectedCloseParen, ExpectedEquals, ExpectedOpenParen, TrailingInput,
+            UnterminatedString,
+        };
+
+        assert_eq!(
+            Condition::parse_inner(r#"  feature = "simd"  "#).unwrap(),
+            Condition::Feature("simd".to_owned())
+        );
+        for (input, expected) in [
+            (
+                r#"os = "linux"  arch = "arm""#,
+                TrailingInput(r#"arch = "arm""#.to_owned()),
+            ),
+            (r#"not cc = "gcc""#, ExpectedOpenParen("not")),
+            (r#"all(cxx = "clang""#, ExpectedCloseParen("all")),
+            (
+                r#"any(os = "macos", arch "arm")"#,
+                ExpectedEquals {
+                    key: "arch".to_owned(),
+                },
+            ),
+            (r#"feature = "café"#, UnterminatedString("café".to_owned())),
+        ] {
+            assert_eq!(
+                Condition::parse_inner(input).unwrap_err(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_empty_all_and_any() {
         assert_matches!(
             Condition::parse_cfg("cfg(all())").unwrap_err(),
