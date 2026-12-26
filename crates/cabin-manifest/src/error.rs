@@ -536,7 +536,7 @@ impl ManifestError {
             },
             Self::TomlAt(err) => Self::TomlAt(Box::new(ManifestParseError::from_toml(
                 place.into(),
-                err.source_text.inner().clone(),
+                err.source_text.inner(),
                 err.source,
             ))),
             other => other,
