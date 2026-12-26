@@ -91,9 +91,11 @@ requests for features the depended-on package does not declare all surface with 
 
 Effects on commands:
 
-- **`cabin resolve` / `update` / `fetch` / `vendor`** carry the same feature state into dependency
-  resolution (see [Registry packages](#registry-packages)): a disabled optional dependency, local
-  or registry, never enters the resolver's selection, the fetch plan, or the lockfile.  Dev
+- **`cabin resolve` / `vendor`** carry the same feature state into dependency resolution (see
+  [Registry packages](#registry-packages)); **`update` / `fetch`** take no feature flags and use the
+  default features.  A disabled optional dependency, local or registry, adds nothing to the
+  resolver's selection or the fetch plan.  Whether an entry that the lockfile already has for it
+  stays is described under [`cabin resolve`](lockfile.md#cabin-resolve).  Dev
   dependencies remain excluded by default.
 - **`cabin build`** sees the same filtered dep set, so a disabled optional dependency never enters
   the build graph or links into a target.  A build that reaches a target naming one in `deps`

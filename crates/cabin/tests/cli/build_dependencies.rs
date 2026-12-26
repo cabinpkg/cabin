@@ -903,7 +903,8 @@ deps = ["acme/lib"]
     };
     let lockfile = || fs::read_to_string(app.path().join("cabin.lock")).unwrap();
 
-    write_app(r#""^1""#);
+    let without = r#""^1""#;
+    write_app(without);
     build().success();
     assert!(!lockfile().contains("acme/gen"), "{}", lockfile());
     assert!(!app.path().join("build/dev/build-machine").exists());
@@ -934,6 +935,12 @@ sources = ["src/main.c"]
         lockfile()
     );
     assert!(app.path().join("build/dev/build-machine").is_dir());
+
+    // The pin outlives a build without the feature.
+    let lock = lockfile();
+    write_app(without);
+    build().success();
+    assert_eq!(lockfile(), lock);
 }
 
 /// The command of the link edge whose output path ends with `tail`.

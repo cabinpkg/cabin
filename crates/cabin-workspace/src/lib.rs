@@ -38,7 +38,8 @@ pub use patch::{
     collect_patched_versioned_deps, resolve_active_patches,
 };
 pub use selection::{
-    ClosureVersionedDeps, OnePackage, PackageSelection, ResolvedSelection, SelectionMode,
-    collect_closure_versioned_deps_excluding_with_dev, combine_version_reqs,
+    ClosureVersionedDeps, LockedEntry, OnePackage, PackageSelection, ResolvedSelection,
+    SelectionMode, Supply, collect_closure_versioned_deps_excluding_with_dev, combine_version_reqs,
+    dependency_applies, entry_stays, keeps_unselected_entries, lists_dependency,
     resolve_package_selection,
 };
