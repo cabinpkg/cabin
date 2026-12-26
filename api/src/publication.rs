@@ -100,11 +100,28 @@ pub fn purge_requests(urls: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether the body of a purge response reports that Cloudflare
-/// accepted the purge.
+/// Acceptance requires a successful HTTP status and a positive response body.
 #[must_use]
-pub fn purged(body: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|body| body["success"] == true)
+pub fn purged(status: u16, body: &str) -> bool {
+    let success =
+        serde_json::from_str::<serde_json::Value>(body).is_ok_and(|body| body["success"] == true);
+    purge_accepted(status, success)
+}
+
+fn purge_accepted(status: u16, success: bool) -> bool {
+    (200..300).contains(&status) && success
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn purge_acceptance_requires_both_signals() {
+    let status: u16 = kani::any();
+    let success: bool = kani::any();
+    let accepted = purge_accepted(status, success);
+    assert_eq!(accepted, success && status / 100 == 2);
+    kani::cover!(accepted);
+    kani::cover!(status == 503 && success && !accepted);
+    kani::cover!(status == 200 && !success && !accepted);
 }
 
 /// How long a change stays open after it is recorded, in milliseconds:
@@ -241,12 +258,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_reported_success_is_a_purge() {
-        assert!(purged(
-            r#"{"success":true,"errors":[],"messages":[],"result":{"id":"0"}}"#
-        ));
-        assert!(!purged(r#"{"success":false,"errors":[{"code":1}]}"#));
-        assert!(!purged(r#"{"result":{"id":"0"}}"#));
-        assert!(!purged("<html>"));
+    fn only_a_successful_purge_response_confirms_acceptance() {
+        let accepted = r#"{"success":true,"errors":[],"messages":[],"result":{"id":"0"}}"#;
+        assert!(purged(200, accepted));
+        assert!(purged(202, accepted));
+        for status in [199, 300, 429, 503] {
+            assert!(!purged(status, accepted));
+        }
+        assert!(!purged(200, r#"{"success":false,"errors":[{"code":1}]}"#));
+        assert!(!purged(200, r#"{"success":"true"}"#));
+        assert!(!purged(200, r#"{"result":{"id":"0"}}"#));
+        assert!(!purged(200, "<html>"));
     }
 }

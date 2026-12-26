@@ -583,12 +583,20 @@ async fn purge(env: &Env, documents: &[String], archives: &[String]) -> worker::
     let token = env.secret("CACHE_PURGE_TOKEN")?.to_string();
     for request in publication::purge_requests(&urls) {
         let mut response = post_json(&url, &request, Some(&token)).await?;
-        if !publication::purged(&response.text().await?) {
+        let status = response.status_code();
+        if !publication::purged(status, &response.text().await?) {
             return Err(worker::Error::RustError(format!(
-                "the purge answered {} without success",
-                response.status_code()
+                "the purge answered {status} without success"
             )));
         }
+    }
+    // Completing a publication job says nothing about the earlier archive purge.
+    if !urls.is_empty() {
+        console_log!(
+            "purge accepted: documents={} archives={}",
+            documents.len(),
+            archives.len()
+        );
     }
     Ok(())
 }
