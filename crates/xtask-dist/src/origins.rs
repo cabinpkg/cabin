@@ -9,9 +9,9 @@
 //! nothing, says it in words that [`COPIED`] does not know, or follows
 //! one of its common phrases with a bare name ("taken from zlib").
 //!
-//! Verus proves the comparison ([`missing`]). It has no specifications
-//! for `regex`, `ignore` and file contents, which choose the statements,
-//! so a test covers those.
+//! Verus proves which files and lines count, and the comparison. It has
+//! no specifications for `regex`, `ignore`, file names and contents,
+//! which these decisions start from, so a test covers those.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,73 @@ pub(crate) fn check<'a>(packages: impl Iterator<Item = &'a Value>, accept: bool)
 
 verus! {
 
+/// What a file of a crate is to [`statements`].
+enum Kind {
+    /// Code or a README.
+    Text,
+    Terms,
+    Other,
+}
+
+/// The kind of a file whose name looks like that of a source file, a
+/// README or terms.
+fn kind(source: bool, readme: bool, terms: bool) -> (kind: Kind)
+    ensures
+        kind is Other <==> !source && !readme && !terms,
+        kind is Terms <==> terms && !source,
+{
+    if terms && !source {
+        Kind::Terms
+    } else if source || readme {
+        Kind::Text
+    } else {
+        Kind::Other
+    }
+}
+
+/// Whether a name that counts only at the top of a crate, where a
+/// folder's entries have `depth` 1, counts here.
+fn at_top(depth: usize, named: bool) -> (counts: bool)
+    ensures
+        counts == (depth == 1 && named),
+{
+    depth == 1 && named
+}
+
+/// Whether a file is a statement itself: terms, except those with a
+/// `known` name where [`crate::notices`] looks.
+fn unread(terms: bool, depth: usize, known: bool) -> (unread: bool)
+    ensures
+        unread == (terms && !(depth == 1 && known)),
+{
+    terms && !at_top(depth, known)
+}
+
+/// How many lines, from one that matches [`COPIED`] or [`COPYRIGHT`] on,
+/// a statement can take; the caller leaves out a second one without an
+/// address. In terms, only copyright lines are statements.
+fn length(terms: bool, copied: bool, copyright: bool) -> (lines: usize)
+    ensures
+        lines <= 2,
+        lines == 0 <==> !copyright && (terms || !copied),
+        lines == 2 <==> copied && !terms,
+{
+    match (copied && !terms, copyright) {
+        (true, _) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    }
+}
+
+/// Whether the `found` statements of a file count. The one holder that
+/// terms name is the crate's own.
+fn count(terms: bool, found: usize) -> (count: bool)
+    ensures
+        count == (terms ==> found > 1),
+{
+    !terms || found > 1
+}
+
 /// The items of `found` that `listed` lacks.
 pub(crate) fn missing<'a>(found: &'a [String], listed: &[String]) -> (missing: Vec<&'a String>)
     ensures
@@ -151,7 +218,8 @@ fn statements(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
         .standard_filters(false)
         .sort_by_file_name(Ord::cmp)
         .filter_entry(|entry| {
-            entry.depth() != 1 || !UNLINKED.iter().any(|name| entry.file_name() == *name)
+            let unlinked = UNLINKED.iter().any(|name| entry.file_name() == *name);
+            !at_top(entry.depth(), unlinked)
         })
         .build();
     for entry in walk {
@@ -164,12 +232,13 @@ fn statements(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
         let starts = |starts: &[&str]| starts.iter().any(|start| name.starts_with(start));
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
         let source = SOURCES.contains(&extension);
-        let terms = !source && starts(&TERMS);
-        if !source && !terms && !starts(&["readme"]) {
-            continue;
-        }
-        let known = entry.depth() == 1 && starts(&["licen", "notice"]) && !name.contains("third");
-        if terms && !known {
+        let terms = match kind(source, starts(&["readme"]), starts(&TERMS)) {
+            Kind::Text => false,
+            Kind::Terms => true,
+            Kind::Other => continue,
+        };
+        let known = starts(&["licen", "notice"]) && !name.contains("third");
+        if unread(terms, entry.depth(), known) {
             let file = path.strip_prefix(directory)?.to_string_lossy();
             statements.insert(format!("file {}", file.replace('\\', "/")), path.to_owned());
         }
@@ -182,12 +251,10 @@ fn statements(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
             let address = lines.peek().filter(|next| next.contains("://"));
             let copied = COPIED.is_match(line)
                 || address.is_some() && COPIED.is_match(&format!("{line} ://"));
-            let text = if copied && !terms {
-                [line, address.copied().unwrap_or_default()]
-            } else if COPYRIGHT.is_match(line) {
-                [line, ""]
-            } else {
-                continue;
+            let text = match length(terms, copied, COPYRIGHT.is_match(line)) {
+                0 => continue,
+                1 => [line, ""],
+                _ => [line, address.copied().unwrap_or_default()],
             };
             let text: Vec<_> = text
                 .iter()
@@ -197,7 +264,7 @@ fn statements(directory: &Path) -> Result<BTreeMap<String, PathBuf>> {
                 .collect();
             found.insert(text.join(" "), path.to_owned());
         }
-        if !terms || found.len() > 1 {
+        if count(terms, found.len()) {
             statements.extend(found);
         }
     }
