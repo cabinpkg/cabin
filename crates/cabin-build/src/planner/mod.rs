@@ -551,12 +551,26 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
     Ok(graph)
 }
 
-/// Whether every name and define that `target` of `package` can give a command
-/// line is ASCII.
+verus! {
+
+/// Whether the names and defines of a target must be ASCII.
 ///
 /// GNU `ar`, `as` and `ld` on Windows, and GCC before 13, take their command
 /// line in the code page of the machine, for which Windows can replace a
-/// character by another one.
+/// character by another one.  The names in a local package are the user's own,
+/// and the target of a build script has a name of Cabin's.
+fn needs_ascii_names(windows: bool, dialect: Dialect, registry: bool, build_script: bool) -> (needs:
+    bool)
+    ensures
+        needs <==> windows && dialect == Dialect::GnuLike && registry && !build_script,
+{
+    windows && matches!(dialect, Dialect::GnuLike) && registry && !build_script
+}
+
+} // verus!
+
+/// Whether every name and define that `target` of `package` can give a command
+/// line is ASCII.
 ///
 /// Outside Verus: `serde_json` has no specification.  Assumed is that it keeps
 /// a character outside ASCII as it is, and that the package gives a command
@@ -943,12 +957,8 @@ fn emit_actions(
             conflicts,
         } = unit::unit(req, tid);
         let pkg = &req.graph.packages[tid.0];
-        // The names in a local package are the user's own, and a build
-        // script has a name of Cabin's.
-        if cfg!(windows)
-            && req.dialect == Dialect::GnuLike
-            && pkg.kind == PackageKind::Registry
-            && script.is_none()
+        let registry = pkg.kind == PackageKind::Registry;
+        if needs_ascii_names(cfg!(windows), req.dialect, registry, script.is_some())
             && !has_ascii_names(&pkg.package, target)
         {
             return Err(BuildError::NonAsciiNamesForGnuTools {
