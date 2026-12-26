@@ -15,43 +15,51 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 |---|---|---|
 | `cabin init` | `cargo init` | Create a [binary or library](new-and-init.md) in the current directory. C++17 is the default. Use `--c` for C17 or `--modules` for a C++20 module on `main`. |
 | `cabin new` | `cargo new` | Create a [binary or library](new-and-init.md) in a new directory with the same options as `cabin init`. |
-| `cabin add` | `cargo add` | Adds dependencies to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`), local path dependencies (`--path`), and [a name alone](dependency-kinds.md#a-name-without-a-requirement), whose source is looked up in the workspace and then the index.  A registry package is always `<scope>/<name>`. |
+| `cabin add` | `cargo add` | Adds dependencies to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`), local path dependencies (`--path`), and [a name alone](dependency-kinds.md#a-name-without-a-requirement), whose source is looked up in the workspace and then the index.  A registry package is always `<scope>/<name>`.  With `--path`, give no name: Cabin takes it from the package there. |
 | `cabin remove` | `cargo remove` | Removes `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entries from `cabin.toml`, or with `--platform` those for some platforms, and the [features and target `deps`](dependency-kinds.md) that no longer work without them. |
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
 | [`cabin check`](check.md) | `cargo check` | Checks C, C++ and Objective-C sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
 | `cabin run` | `cargo run` | Builds and runs an `executable` target, or an `example` with `--example`; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
-| `cabin test` | `cargo test` | Builds + runs `test` targets; `--` forwards args to each |
-| `cabin install` | `cargo install` | Builds a package's `executable` targets and copies them into `<root>/bin`, with the `shared-library` targets they load: a registry package by name, or the package in `--path <dir>`.  `--lib <name>` installs a library with its headers into `<root>/lib` and `<root>/include`, with a CMake package and a pkg-config file that find it, which Cargo has no counterpart for.  See [`installing-programs.md`](installing-programs.md). |
+| [`cabin test`](testing.md) | `cargo test` | Builds + runs `test` targets; `--` forwards args to each. A target is one test: `--test <name>` picks targets, and only the test's own framework can pick cases in it. All selected targets run even when one fails, and having none is an error without `--allow-no-tests`. |
+| `cabin install` | `cargo install` | Builds a package's `executable` targets and copies them into `<root>/bin`, with the `shared-library` targets they load: a registry package by name, or the package in `--path <dir>`.  `--lib <name>` installs a library with its headers into `<root>/lib` and `<root>/include`, with a CMake package and a pkg-config file that find it, which Cargo has no counterpart for.  `acme/tool@1.2.0` picks the newest compatible version, where `cargo install tool@1.2.0` picks exactly 1.2.0; write `acme/tool@=1.2.0` for that.  See [`installing-programs.md`](installing-programs.md). |
 | `cabin uninstall` | `cargo uninstall` | Removes the files `cabin install` put there |
 | `cabin fetch` | `cargo fetch` | Downloads + verifies registry artifacts |
-| `cabin update` | `cargo update` | Re-resolves, refreshes lockfile |
-| `cabin metadata` | `cargo metadata` | Deterministic JSON state |
-| `cabin tree` | `cargo tree` | Resolved dependency tree |
+| [`cabin update`](lockfile.md#cabin-update) | `cargo update` | Re-resolves, refreshes lockfile. To refresh one dependency write `--package <name>` ([which it takes](lockfile.md#cabin-update---package-name)): the name alone and `-p` are errors. |
+| `cabin metadata` | `cargo metadata` | Deterministic JSON state, in a [format of its own](metadata-tree-explain.md) |
+| [`cabin tree`](metadata-tree-explain.md#cabin-tree) | `cargo tree` | The tree of the selected packages, their path dependencies and patches. Unlike Cargo's, it leaves out dev-dependencies and registry packages; `cabin.lock` lists the registry packages that are locked. |
 | [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
 | [`cabin search`](remote-registry.md#search) | `cargo search` | Lists the registry's packages whose name or description contains a text |
-| `cabin explain` | (no direct analogue) | Typed answers about the resolved graph |
+| [`cabin explain`](metadata-tree-explain.md) | (no direct analogue) | Typed answers about packages, targets, sources, features and the build configuration |
 | [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index; `--sync` adds more projects |
-| `cabin package` | `cargo package` | Source-archive + canonical metadata |
+| `cabin package` | `cargo package` | Source-archive + canonical metadata. Unlike Cargo, it does not build the archive to check it; `cabin publish` does. |
 | `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
 | `cabin fmt` | `cargo fmt` | Formats the selected packages' C/C++ sources with `clang-format` |
 | `cabin tidy` | `cargo clippy` | Lints the selected packages' C/C++ sources with `run-clang-tidy` via `compile_commands.json`.  See [`tidy.md`](tidy.md). |
 | `cabin version` | `cargo version` | Prints Cabin's version; with `-v` adds release and OS fields when available. `cabin --version` keeps working as the concise framework spelling. |
 
+The built-in aliases are `b`, `r` and `t`. Cabin has no `[alias]` table for others, and does not
+run a `cabin-<name>` program as a subcommand.
+
 ### Flags / options
+
+A package or target is selected by its exact name: patterns, as in `cargo build -p 'app-*'` or
+`cargo build --bin 'gen-*'`, and package IDs, as in `cargo build -p app@1.0.0`, work in Cargo only.
+The flags of a subcommand go after it: write `cabin build --locked`, not `cabin --locked build`.
+Only `-q`, `-v`, `--color` and `-Z` also work before it.
 
 | Flag | Semantics | Cargo analogue |
 |---|---|---|
-| `-p`, `--package <name>` | Workspace package selection | identical |
-| `--workspace` / `--exclude <name>` | Workspace-wide selection | identical |
+| `-p`, `--package <name>` | Workspace package selection | same flag, by name only |
+| `--workspace` / `--exclude <name>` | Workspace-wide selection | same flags, with [exceptions](workspaces.md#package-selection-flags): `cabin package` and `cabin publish` take neither, and `cabin fmt` and `cabin tidy` exclude paths. Cabin refuses an `--exclude` that names no package, where `cargo build` warns, and `--workspace` with `-p`, which `cargo build` accepts |
 | `-m`, `--manifest-path <path>` | Manifest discovery | identical |
-| `-F`, `--features <names>` | Enable named features | identical |
+| `-F`, `--features <names>` | Enable named features | same flag; to select features of workspace packages, put commas between the names, where Cargo also takes spaces and `<package>/<feature>`. Every selected package must [declare the feature](features.md), unless it is `default`; Cargo's current resolvers ask for one package that does |
 | `--all-features` / `--no-default-features` | Feature selection | identical |
 | `-r`, `--release` | Compatibility alias for `--profile release` | identical |
-| `--profile <name>` | Build profile | identical |
-| `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | identical |
+| `--profile <name>` | Build profile | same flag; Cabin has `dev` and `release` built in, and not Cargo's `test`, `bench` and `debug` |
+| `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | same flag; Cabin has it on these commands only |
 | `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
-| `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
+| `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | same flag, for a positive number; Cargo also takes `default` and negative numbers |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
 | `--platform <cfg>` | Edit the dependencies for the platforms that match `cfg(...)` (`cabin add` / `cabin remove`) | `cargo add --target`; in Cabin, `--target` only names the platform to build for |
 | `--offline` | Forbid network access | same flag; [`cabin fetch`](package-index.md#offline-and-frozen-runs) with the network, or [vendor](vendoring-offline.md) and pass `--index-path`, first |
@@ -97,6 +105,26 @@ There is no `Cargo.toml.orig` analog.  See [`language-standards.md`](language-st
 [`workspaces.md`](workspaces.md).
 
 ## What Cabin deliberately diverges on
+
+### Targets and members are declared
+
+Cargo finds the targets in `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, and `examples/*.rs` by
+itself. Cabin finds only a [build script](build-scripts.md) by its name; every other target is
+declared in [`cabin.toml`](targets.md). A new file under `tests/` needs a `[target.<name>]` entry
+before `cabin test` runs it. A path dependency below the workspace root is likewise no member until
+[`members`](workspaces.md) names it, where Cargo makes it one.
+
+### Compiler warnings appear once
+
+Cargo prints the compiler's warnings about an unchanged local crate again on every build.  Cabin
+shows the compiler's output when it compiles a file, and a later build that has nothing to compile
+shows none of it.  To see every warning again, run `cabin clean` first, with the `--build-dir` of
+the build if it has one.
+
+### An unused `[patch]` entry is silent
+
+Cargo warns about a [`[patch]`](patch-overrides.md) entry that nothing uses. Cabin does not, so
+check yourself that an entry is still needed when you change the dependencies around it.
 
 ### `--build-dir` instead of `--target-dir`
 
@@ -157,10 +185,9 @@ receive a scoped subset of the metadata as env vars; compile commands stay clean
 
 ### `cabin explain`
 
-`cabin explain` has no direct Cargo equivalent.  It exposes a typed query model (`package`,
-`target`, `source`, `feature`, `build-config`) so users can ask "why is this package / target /
-feature / configuration in the resolved state?" without re-deriving it by hand.  See
-[`metadata-tree-explain.md`](metadata-tree-explain.md).
+`cabin explain` has no direct Cargo equivalent.  Its `package`, `target`, `source`, `feature` and
+`build-config` queries each [describe one thing](metadata-tree-explain.md).  Like `cabin tree`, they
+leave out registry packages.
 
 ### `links` is per-target and uniqueness-only
 

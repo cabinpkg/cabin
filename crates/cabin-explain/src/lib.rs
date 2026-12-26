@@ -1160,9 +1160,10 @@ pub fn render_explanation_human(exp: &Explanation) -> String {
 /// so integration tests can match on substrings.
 #[derive(Debug, Error)]
 pub enum ExplainError {
-    /// The named package is not in the resolved graph.
+    /// The named package is not in the graph, which holds what the
+    /// caller loaded and not all that a build resolves.
     #[error(
-        "package `{name}` was not found in the resolved graph; known packages: {}",
+        "package `{name}` was not found among the loaded packages; known packages: {}",
         candidates.join(", ")
     )]
     PackageNotFound {

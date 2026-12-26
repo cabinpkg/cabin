@@ -26,12 +26,25 @@ cabin test --workspace               # every test in every workspace member
 cabin test -p demo                   # only demo's tests
 cabin test --test demo_test          # only the named test target
 cabin test --test a --test b         # several named test targets
-cabin test --release                 # compile with the release profile
+cabin test --release                 # release profile: by default, assert() does nothing
 cabin test --features simd          # forward features to the test build
 cabin test -- --gtest_filter='Suite.*'  # pass arguments to every test executable
 cabin test --test-jobs 4             # run up to four test executables at once
 cabin test --test-timeout 60         # kill a test still running after 60 seconds
 cabin test --junit report.xml        # also write a JUnit XML report
+```
+
+The built-in `release` profile [defines `NDEBUG`](profiles.md), which turns the standard `assert()`
+into nothing, so a test that checks its results with `assert()` alone passes whatever they are.
+Rust's `assert!` stays in a release build; C and C++ have no such macro. Use a test framework's
+macros, or return a non-zero exit code from `main`. To keep `assert()` working in optimized tests,
+declare a profile for them in the manifest of the workspace root and run `cabin test --profile
+release-test`:
+
+```toml
+[profile.release-test]
+inherits = "release"
+assertions = true
 ```
 
 `--test <NAME>` runs individual `test` targets, mirroring `cargo test --test <name>`.  The flag may

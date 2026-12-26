@@ -307,7 +307,7 @@ fn explain_unknown_package_returns_diagnostic() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("`missing`") && stderr.contains("not found"),
+        stderr.contains("`missing` was not found among the loaded packages"),
         "expected package-not-found diagnostic, got: {stderr}"
     );
     assert!(
