@@ -297,6 +297,11 @@ impl HttpClient {
             // token stays that token's own failure, so an admitted
             // caller with an expired session is still told to log in.
             Err(ureq::Error::Status(status @ (401 | 403), response)) => {
+                // Outside Verus, which has no model of `ureq`'s response.
+                // The URL only goes into the error;
+                // `a_refused_download_names_the_host_that_refused` and
+                // `search_sends_the_index_token_to_the_api_origin_only`
+                // cover which one.
                 let origin = self
                     .registry
                     .clone()

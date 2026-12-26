@@ -213,14 +213,16 @@ pub fn normalize_origin(url: &str) -> Result<String, CredentialsError> {
 /// Whether `cabin login` serves the registry at `index_url`: the
 /// default hosted registry, or one on a loopback host.
 ///
-/// Outside Verus: the answer rests on `url`'s origin and host, of which
+/// The rule is proved in [`cabin_core::registry::login_serves`].  Outside
+/// Verus are the origin and the host it is given, from `url`, of which
 /// Verus has no model;
-/// `login_serves_the_hosted_registry_and_loopback_only` covers it.
+/// `login_serves_the_hosted_registry_and_loopback_only` covers them.
 #[must_use]
 pub fn login_serves(index_url: &str) -> bool {
-    normalize_origin(index_url).is_ok_and(|origin| {
-        origin == cabin_core::registry::DEFAULT_INDEX_URL || url_is_loopback(&origin)
-    })
+    cabin_core::registry::login_serves(
+        normalize_origin(index_url).ok().as_deref(),
+        url_is_loopback(index_url),
+    )
 }
 
 /// The command to advise for a login to the registry at `index_url`, or
@@ -229,7 +231,8 @@ pub fn login_serves(index_url: &str) -> bool {
 /// `config.json`, and quotes it, since a checked-out project may have
 /// chosen it.
 ///
-/// Outside Verus, which has no model of `url` and `shlex`;
+/// [`login_serves`] decides whether there is one.  The rest is outside
+/// Verus, which has no model of `url` and `shlex`;
 /// `login_command_is_one_shell_command` covers it.
 #[must_use]
 pub fn login_command(index_url: &str) -> Option<String> {
