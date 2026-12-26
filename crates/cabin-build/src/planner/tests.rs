@@ -3794,6 +3794,11 @@ fn plan_link_diamond(
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.build_flags = &flags;
     req.platform.os = os.to_owned();
+    req.export = true;
+    req.selected = Some(vec![
+        ManifestTargetSelector::parse("app:app"),
+        ManifestTargetSelector::parse("a:a"),
+    ]);
     plan(&req)
 }
 
@@ -3925,6 +3930,37 @@ fn frameworks_reach_apple_links_only() {
     assert_eq!(link_action(&bg).frameworks, ["CoreFoundation"]);
     let bg = plan_link_diamond(framework(), ResolvedProfileFlags::default(), "linux").unwrap();
     assert!(link_action(&bg).frameworks.is_empty());
+}
+
+/// The linker links a framework weakly if one option asks for it, in
+/// either order, so a link must not pass a weak one that a package needs.
+#[test]
+fn a_framework_is_weak_only_where_every_package_can_run_without_it() {
+    let lists = |needed: &[&str], weak: &[&str]| ResolvedProfileFlags {
+        frameworks: needed.iter().map(ToString::to_string).collect(),
+        weak_frameworks: weak.iter().map(ToString::to_string).collect(),
+        ..Default::default()
+    };
+    let one = lists(&["Cocoa"], &["Metal", "CoreHaptics", "Cocoa"]);
+    let other = lists(&["Metal"], &["CoreHaptics"]);
+    for (left, right) in [(&one, &other), (&other, &one)] {
+        for os in ["macos", "ios"] {
+            let bg = plan_link_diamond(left.clone(), right.clone(), os).unwrap();
+            let link = link_action(&bg);
+            let mut needed = link.frameworks.clone();
+            needed.sort();
+            assert_eq!(needed, ["Cocoa", "Metal"]);
+            assert_eq!(link.weak_frameworks, ["CoreHaptics"]);
+            // An installed library asks for what its own link would.
+            let installed = &bg.exports[&("a".to_owned(), "a".to_owned())];
+            assert_eq!(installed.frameworks, link.frameworks);
+            assert_eq!(installed.weak_frameworks, link.weak_frameworks);
+        }
+        let bg = plan_link_diamond(left.clone(), right.clone(), "linux").unwrap();
+        assert!(link_action(&bg).weak_frameworks.is_empty());
+        let installed = &bg.exports[&("a".to_owned(), "a".to_owned())];
+        assert!(installed.frameworks.is_empty() && installed.weak_frameworks.is_empty());
+    }
 }
 
 /// Whether each link of `bg` loads Objective-C classes and categories from

@@ -2969,10 +2969,14 @@ fn profile_release_accepts_cxxflags_override() {
             name = "app"
             version = "0.1.0"
 
+            [profile]
+            weak-frameworks = ["Metal"]
+
             [profile.release]
             opt-level = 3
             cxxflags = ["-march=native"]
             frameworks = ["Accelerate"]
+            weak-frameworks = ["CoreHaptics"]
         "#;
     let package = parse_project(manifest);
     let release = cabin_core::ProfileName::new("release".to_owned()).expect("valid profile name");
@@ -2980,6 +2984,26 @@ fn profile_release_accepts_cxxflags_override() {
     let build = prof.build.as_ref().expect("override build flags");
     assert_eq!(build.cxxflags, vec!["-march=native".to_owned()]);
     assert_eq!(build.frameworks, ["Accelerate"]);
+    assert_eq!(build.weak_frameworks, ["CoreHaptics"]);
+    assert_eq!(package.build.general.weak_frameworks, ["Metal"]);
+}
+
+#[test]
+fn a_release_profile_may_hold_weak_frameworks_alone() {
+    let manifest = r#"
+            [package]
+            name = "app"
+            version = "0.1.0"
+
+            [profile.release]
+            weak-frameworks = ["CoreHaptics"]
+        "#;
+    let package = parse_project(manifest);
+    let release = cabin_core::ProfileName::new("release".to_owned()).expect("valid profile name");
+    let build = package.profiles[&release].build.as_ref().unwrap();
+    assert_eq!(build.weak_frameworks, ["CoreHaptics"]);
+    // Package metadata omits an empty table.
+    assert!(!build.is_empty());
 }
 
 #[test]
@@ -3138,6 +3162,7 @@ fn target_named_profile_overlay_accepts_all_array_fields() {
             ldflags = ["-Wl,--as-needed"]
             link-libs = ["pthread", "dl"]
             frameworks = ["Security"]
+            weak-frameworks = ["CoreHaptics"]
         "#,
     );
     let overlay = &package.build.conditional[0];
@@ -3158,6 +3183,7 @@ fn target_named_profile_overlay_accepts_all_array_fields() {
     assert_eq!(overlay.flags.ldflags, vec!["-Wl,--as-needed"]);
     assert_eq!(overlay.flags.link_libs, vec!["pthread", "dl"]);
     assert_eq!(overlay.flags.frameworks, ["Security"]);
+    assert_eq!(overlay.flags.weak_frameworks, ["CoreHaptics"]);
 }
 
 #[test]
@@ -3258,7 +3284,7 @@ fn target_named_profile_overlay_rejects_definition_and_unknown_fields() {
         (
             r#"foo = ["bar"]"#,
             "unknown field `foo`",
-            "supported fields are defines, include-dirs, cflags, cxxflags, ldflags, link-libs, and frameworks",
+            "supported fields are defines, include-dirs, cflags, cxxflags, ldflags, link-libs, frameworks, and weak-frameworks",
         ),
     ];
 

@@ -1496,6 +1496,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: format!("LINK {exe}"),

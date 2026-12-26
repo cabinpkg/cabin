@@ -653,6 +653,7 @@ fn compute_fingerprint(
         ldflags,
         link_libs,
         frameworks,
+        weak_frameworks,
     } = build_flags;
 
     let mut hasher = Sha256::new();
@@ -705,6 +706,7 @@ fn compute_fingerprint(
     hash_section(&mut hasher, "ldflags", ldflags);
     hash_section(&mut hasher, "link-libs", link_libs);
     hash_section(&mut hasher, "frameworks", frameworks);
+    hash_section(&mut hasher, "weak-frameworks", weak_frameworks);
     // Effective language standards, values only: provenance labels
     // are reporting-only and must not move the fingerprint.
     hash_section(
@@ -1568,6 +1570,12 @@ mod tests {
             ..ResolvedProfileFlags::default()
         });
         assert_ne!(baseline.fingerprint, added.fingerprint);
+        let weak = resolve_with_flags(ResolvedProfileFlags {
+            weak_frameworks: vec!["CoreFoundation".to_owned()],
+            ..ResolvedProfileFlags::default()
+        });
+        assert_ne!(baseline.fingerprint, weak.fingerprint);
+        assert_ne!(added.fingerprint, weak.fingerprint);
     }
 
     #[test]
@@ -1995,6 +2003,7 @@ mod tests {
             ldflags: vec!["-Wl,--as-needed".to_owned()],
             link_libs: vec!["pthread".to_owned()],
             frameworks: vec!["CoreFoundation".to_owned()],
+            weak_frameworks: vec!["CoreHaptics".to_owned()],
         };
         let a = resolve_with_flags(flags.clone());
         let b = resolve_with_flags(flags);

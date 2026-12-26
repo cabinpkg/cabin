@@ -145,6 +145,8 @@ pub(crate) struct RawProfileTable {
     pub(crate) link_libs: Vec<String>,
     #[serde(default)]
     pub(crate) frameworks: Vec<String>,
+    #[serde(default, rename = "weak-frameworks")]
+    pub(crate) weak_frameworks: Vec<String>,
     /// Named profile variants (`[profile.dev]`, `[profile.release]`,
     /// any custom name).  Captured as a map so the parser can
     /// validate inheritance chains and merge against the base
@@ -173,6 +175,8 @@ pub(crate) struct RawProfileFlags {
     pub(crate) link_libs: Vec<String>,
     #[serde(default)]
     pub(crate) frameworks: Vec<String>,
+    #[serde(default, rename = "weak-frameworks")]
+    pub(crate) weak_frameworks: Vec<String>,
 }
 
 /// One row in the `[patch]` table.  The only supported source
@@ -192,14 +196,15 @@ pub(crate) struct RawPatch {
 /// both shapes.
 ///
 /// Flag fields (`cflags`, `cxxflags`, `ldflags`, `defines`,
-/// `include-dirs`, `link-libs`, `frameworks`) are `Option<Vec<...>>`
-/// so the parser can tell whether the table declares any of them;
+/// `include-dirs`, `link-libs`, `frameworks`, `weak-frameworks`) are
+/// `Option<Vec<...>>` so the parser can tell whether the table declares any of them;
 /// with none, `ProfileDefinition::build` is `None`.  Declared lists
 /// are appended after the inherited layers by
 /// `cabin_core::resolve_build_flags`; an empty list adds nothing and
 /// does not clear inherited values.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[verus_verify(external_derive(Deserialize))]
 pub(crate) struct RawProfile {
     #[serde(default)]
     pub(crate) inherits: Option<String>,
@@ -223,6 +228,8 @@ pub(crate) struct RawProfile {
     pub(crate) link_libs: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) frameworks: Option<Vec<String>>,
+    #[serde(default, rename = "weak-frameworks")]
+    pub(crate) weak_frameworks: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]

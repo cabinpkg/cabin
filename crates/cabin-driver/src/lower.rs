@@ -588,16 +588,20 @@ pub open spec fn gnu_link_middle(link: LinkAction) -> Seq<Seq<char>> {
 /// What a GNU link says after its libraries: frameworks, the name a
 /// shared library records, run paths, and the output.
 pub open spec fn gnu_link_tail_words(link: LinkAction) -> Seq<Seq<char>> {
-    grouped(seq!["-framework"@], words(link.frameworks@)) + gnu_name_words(link) + grouped(
-        xlinker("-rpath"@),
-        texts(link.rpath@),
-    ) + grouped(xlinker("-rpath-link"@), texts(link.rpath_link@)) + seq![
+    grouped(seq!["-framework"@], words(link.frameworks@)) + grouped(
+        xlinker("-weak_framework"@),
+        words(link.weak_frameworks@),
+    ) + gnu_name_words(link) + grouped(xlinker("-rpath"@), texts(link.rpath@)) + grouped(
+        xlinker("-rpath-link"@),
+        texts(link.rpath_link@),
+    ) + seq![
         "-o"@,
         path_text(link.output),
     ]
 }
 
-/// `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>... -o <output>`.
+/// `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>...
+/// -Xlinker -weak_framework -Xlinker <name>... -o <output>`.
 pub open spec fn gnu_link_words(link: LinkAction) -> Seq<Seq<char>> {
     gnu_link_head_words(link) + gnu_link_middle(link) + gnu_link_tail_words(link)
 }
@@ -2901,6 +2905,8 @@ fn lower_link_gnu(link: &LinkAction) -> (command: Vec<String>)
     push_all(&mut command, link.arguments.clone());
     push_all(&mut command, wrap_each(&link.link_libs, "-l", ""));
     push_grouped(&mut command, "-framework", &link.frameworks);
+    // GCC's own option for this is newer than 14.2.
+    push_xlinker_each(&mut command, "-weak_framework", &link.weak_frameworks);
     push_all(&mut command, gnu_link_name(link));
     push_xlinker_each(&mut command, "-rpath", &path_words(&link.rpath));
     push_xlinker_each(&mut command, "-rpath-link", &path_words(&link.rpath_link));
@@ -4877,6 +4883,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: String::new(),
@@ -4911,6 +4918,7 @@ mod tests {
                 arguments: vec![],
                 link_libs: vec![],
                 frameworks: vec![],
+                weak_frameworks: vec![],
                 rerun_stamp: None,
                 flag_files: Vec::new(),
                 description: String::new(),
@@ -5023,6 +5031,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: String::new(),
@@ -5347,6 +5356,7 @@ mod tests {
             arguments: strs(&["-Wl,--as-needed"]),
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK /abs/build/app".to_owned(),
@@ -5923,6 +5933,7 @@ mod tests {
             arguments: strs(&["/DEBUG"]),
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),
@@ -5957,6 +5968,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),
@@ -5992,6 +6004,7 @@ mod tests {
             arguments: vec![],
             link_libs: strs(&["pthread", "m"]),
             frameworks: strs(&["CoreFoundation"]),
+            weak_frameworks: strs(&["CoreHaptics"]),
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK /abs/build/app".to_owned(),
@@ -6007,6 +6020,10 @@ mod tests {
                 "-lm",
                 "-framework",
                 "CoreFoundation",
+                "-Xlinker",
+                "-weak_framework",
+                "-Xlinker",
+                "CoreHaptics",
                 "-o",
                 "/abs/build/app",
             ])
@@ -6027,6 +6044,7 @@ mod tests {
             arguments: vec![],
             link_libs: strs(&["user32"]),
             frameworks: vec![],
+            weak_frameworks: vec![],
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),

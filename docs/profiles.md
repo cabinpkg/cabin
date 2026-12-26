@@ -95,15 +95,16 @@ the built-in `dev` and `release` profiles exist without manifest entries.
 | `ldflags` | array of strings | Arguments applied to package link commands. |
 | `link-libs` | array of strings | Validated bare system-library names. |
 | `frameworks` | array of strings | Validated bare Apple framework names. |
+| `weak-frameworks` | array of strings | Those the program can run without. |
 
 The schema is closed: any other key is rejected with a clear error.  Specifically, capability-style
 fields such as `compiler`, `toolchain`, `target`, `cfg`, `env`, `rustflags`, `linker`, `ar`,
 `stdlib`, and `sanitizer` are **not accepted** here - toolchain selection lives under `[toolchain]`,
 and capability probing is out of scope.
 
-The array flag fields `cflags`, `cxxflags`, `ldflags`, `defines`, `include-dirs`, `link-libs`, and
-`frameworks` are written directly on the `[profile.<name>]` table.  See *Inheritance and array
-flags* below for the merge semantics across an inherits chain.
+The array flag fields `cflags`, `cxxflags`, `ldflags`, `defines`, `include-dirs`, `link-libs`,
+`frameworks`, and `weak-frameworks` are written directly on the `[profile.<name>]` table.  See
+*Inheritance and array flags* below for the merge semantics across an inherits chain.
 
 ### `[target.'cfg(...)'.profile]`: general conditional flag layer
 
@@ -116,8 +117,8 @@ defines = ["USE_EPOLL"]
 link-libs = ["pthread", "dl"]
 ```
 
-It accepts only `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, and
-`frameworks`.
+It accepts only `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`,
+`frameworks`, and `weak-frameworks`.
 Conditional profile flag layers are package-level, so workspace members and dependencies may
 describe flags for their own sources.
 
@@ -132,10 +133,11 @@ It does not define a profile.  The overlay name only has to satisfy Cabin's prof
 does not have to be declared in the current workspace.  An undeclared name is accepted and remains
 inert unless a consumer workspace selects a profile chain containing that name.
 
-Named overlays accept the same seven array fields as the general conditional layer: `defines`,
-`include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, and `frameworks`.  They reject
-`inherits`, `debug`, `opt-level`, `assertions`, `toolchain`, and unknown fields.  Inheritance and
-scalar profile settings remain unconditional workspace-root policy under `[profile.<name>]`.
+Named overlays accept the same eight array fields as the general conditional layer: `defines`,
+`include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, and `weak-frameworks`.
+They reject `inherits`, `debug`, `opt-level`, `assertions`, `toolchain`, and unknown fields.
+Inheritance and scalar profile settings remain unconditional workspace-root policy under
+`[profile.<name>]`.
 
 A custom profile and its overlay therefore use separate tables:
 
@@ -287,6 +289,30 @@ ignore the list.  A condition still states the intent:
 frameworks = ["CoreFoundation"]
 ```
 
+### `weak-frameworks`
+
+A program may not start on a system that lacks one of its `frameworks`.  If the package's code
+checks at run time whether a framework is there, for example because only newer systems have it,
+name the framework in `weak-frameworks` instead:
+
+```toml
+[target.'cfg(os = "macos")'.profile]
+frameworks = ["Cocoa"]
+weak-frameworks = ["CoreHaptics"]
+```
+
+The list is validated, trusted, and propagated like `frameworks`, and reaches the linker as
+`-weak_framework <name>`.  The build itself still needs the framework, which the SDK normally has.
+Where the system has no such framework, the program still starts, unless a shared library that it
+loads needs the framework, and the addresses of the framework's functions and its Objective-C
+classes are null.  A compiler drops the null check of a function unless its declaration is weak or
+marked as newer than the deployment target, as Apple's headers do with `API_AVAILABLE`.
+
+If any package in a link names the framework in `frameworks`, Cabin does not pass it as weak,
+whatever the other packages say.  Cabin does not read flags in `ldflags` or from pkg-config for
+this.  Among all mentions of a framework in a link, Apple's linker needs only one weak one to take
+it as weak.
+
 ### Inheritance
 
 - Built-in profiles (`dev`, `release`) have implicit defaults and are always selectable, even
@@ -302,8 +328,8 @@ frameworks = ["CoreFoundation"]
 ### Inheritance and array flags
 
 A `[profile.<name>]` table can contribute **array** flag fields: `cflags`, `cxxflags`, `ldflags`,
-`defines`, `include-dirs`, `link-libs`, and `frameworks`.  These compose differently from the
-scalar fields above:
+`defines`, `include-dirs`, `link-libs`, `frameworks`, and `weak-frameworks`.  These compose
+differently from the scalar fields above:
 
 - **Scalars replace** across the inherits chain (`opt-level`, `debug`, `assertions`).  The leaf
   wins; an unset leaf field keeps its inherited value.

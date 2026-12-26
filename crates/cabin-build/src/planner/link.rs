@@ -11,6 +11,7 @@ use vstd::prelude::*;
 
 use super::PlanRequest;
 use super::compile::described;
+use super::lowering::SystemNames;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
 #[cfg(verus_only)]
@@ -224,8 +225,8 @@ pub(super) struct Parts {
     /// The directory of each shared library the file loads.
     pub(super) loaded_from: Vec<Utf8PathBuf>,
     pub(super) arguments: Vec<String>,
-    pub(super) link_libs: Vec<String>,
-    pub(super) frameworks: Vec<String>,
+    /// What the system supplies.
+    pub(super) system: SystemNames,
     pub(super) rerun_stamp: Option<Utf8PathBuf>,
 }
 
@@ -256,8 +257,9 @@ pub(super) open spec fn links(
         rpath_link: action.rpath_link,
         inputs: parts.objects,
         arguments: parts.arguments,
-        link_libs: parts.link_libs,
-        frameworks: parts.frameworks,
+        link_libs: parts.system.link_libs,
+        frameworks: parts.system.frameworks,
+        weak_frameworks: parts.system.weak_frameworks,
         rerun_stamp: parts.rerun_stamp,
         flag_files: action.flag_files,
         description: action.description,
@@ -312,8 +314,9 @@ pub(super) fn link_action(
         rpath_link,
         inputs: parts.objects,
         arguments: parts.arguments,
-        link_libs: parts.link_libs,
-        frameworks: parts.frameworks,
+        link_libs: parts.system.link_libs,
+        frameworks: parts.system.frameworks,
+        weak_frameworks: parts.system.weak_frameworks,
         rerun_stamp: parts.rerun_stamp,
         flag_files: Vec::new(),
     })

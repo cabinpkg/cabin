@@ -5,6 +5,8 @@ mod names;
 #[verus_verify]
 mod walk;
 
+pub(super) use names::SystemNames;
+
 use crate::ModuleExport;
 use crate::error::BuildError;
 use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
@@ -737,7 +739,7 @@ pub(super) fn collect_link_names(
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
     apple: bool,
-) -> (Vec<String>, Vec<String>) {
+) -> SystemNames {
     let successors = link_successors(start, resolved, req);
     let linked: Vec<&TargetId> = std::iter::once(start)
         .chain(link_closure(start, resolved, req))
@@ -1168,15 +1170,16 @@ pub(super) fn library_export(
     }
     // As the link of a program names them.
     let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
-    let (link_libs, frameworks) = collect_link_names(&dependent, None, &resolved, req, apple);
+    let system = collect_link_names(&dependent, None, &resolved, req, apple);
     let archived = archived_sources(&dependent, &resolved, req);
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
         modules: modules.into_iter().cloned().collect(),
         include_dirs: interface.user.into_iter().chain(interface.system).collect(),
         defines: interface.defines,
-        link_libs,
-        frameworks,
+        link_libs: system.link_libs,
+        frameworks: system.frameworks,
+        weak_frameworks: system.weak_frameworks,
         objective_c: objective_c_argument(&req.platform.os, &archived),
         c_standard,
         cxx_standard,

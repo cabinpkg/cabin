@@ -318,6 +318,7 @@ fn probe_in(
         arguments: request.link_flags.clone(),
         link_libs: request.link_libs.clone(),
         frameworks: Vec::new(),
+        weak_frameworks: Vec::new(),
         rerun_stamp: None,
         flag_files: Vec::new(),
         description: String::new(),

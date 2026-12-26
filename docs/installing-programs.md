@@ -191,10 +191,10 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
   modules and multiple installed targets, an `INTERFACE` target can forward the library.
   Each target carries the include directories, the library's
   [`interface-defines`](targets.md) and those its public dependencies pass on, every library file
-  and [`link-libs`](profiles.md#link-libs) or `frameworks` name a link needs, `-Wl,-ObjC` if an
-  Apple link has to [load Objective-C categories](targets.md#cc-source-languages), and the oldest C
-  and C++ standard the headers and module interfaces need as `c_std_*` and `cxx_std_*` compile
-  features.
+  and [`link-libs`](profiles.md#link-libs), `frameworks` or `weak-frameworks` name a link takes,
+  `-Wl,-ObjC` if an Apple link has to
+  [load Objective-C categories](targets.md#cc-source-languages), and the oldest C and C++ standard
+  the headers and module interfaces need as `c_std_*` and `cxx_std_*` compile features.
   `find_package(<package> <version>)` accepts an installed version that is not older than the one
   asked for and starts with the same number, and not one past the end of a range; a pre-release
   counts as older than its release.  If any installed target brings C++ objects into the
@@ -230,6 +230,8 @@ What the files do not say:
   standard yourself and use the C++ compiler driver to link a C program that takes C++ objects
   from an archive.
 - An upper bound on the standard (`interface-cxx-standard = { max = ... }`) is not written.
+- Whether another library needs a framework that this one names in `weak-frameworks`.  Apple's linker
+  takes the framework as weak for the whole link if one of them does.
 - A define, `link-libs` name, or framework name that holds `$`, `\`, `[`, `]`, `#`, or a control
   character, or ends in a space, stops the installation, since the two files cannot both hold it
   as data.
