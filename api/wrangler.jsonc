@@ -108,10 +108,9 @@
         // The GitHub App the cron starts that workflow as, installed
         // on this repository only, and the repository's name (the
         // dispatch URL; VERIFIER_REPOSITORY_ID narrows the token). The
-        // ids are public; empty until the App exists, which keeps the
-        // dispatch off.
-        "VERIFIER_APP_ID": "",
-        "VERIFIER_APP_INSTALLATION_ID": "",
+        // ids are public; an empty one keeps the dispatch off.
+        "VERIFIER_APP_ID": "6402083",
+        "VERIFIER_APP_INSTALLATION_ID": "197638938",
         "VERIFIER_REPOSITORY": "cabinpkg/cabin",
         // The operator identity backing the verifier arm's mint, by
         // its immutable numeric GitHub account id (26405363 =
