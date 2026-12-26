@@ -2,11 +2,11 @@
 //! (`docs/remote-registry.md`, "Search").  A result is for a person to
 //! read: nothing here selects a version or a download.
 //!
-//! Outside Verus: what is decided here rests on the reply's HTTP status
-//! (`ureq`) and on serde's reading of its body, and Verus has no model of
-//! either.  `crates/cabin/tests/cli/search.rs` covers the outcomes, and a
-//! unit test in `source.rs` the unusable `api`, which takes an `https`
-//! index.
+//! Outside Verus: what is decided here rests on `url`'s reading of the
+//! `api`, on the HTTP status that `ureq` reports and on serde's reading
+//! of the reply, and Verus has no model of any of them.
+//! `crates/cabin/tests/cli/search.rs` covers the outcomes, and a unit
+//! test in `source.rs` the unusable `api`, which takes an `https` index.
 
 use cabin_core::PackageName;
 use serde::Deserialize;
@@ -21,9 +21,9 @@ pub const MAX_QUERY_CHARS: usize = 64;
 /// The most results one request may ask for.
 pub const MAX_RESULTS: u32 = 100;
 
+/// The reply's `schema` is not read: the route's path has its version.
 #[derive(Debug, Deserialize)]
 pub struct SearchResults {
-    schema: u32,
     /// How many packages match, whatever the limit.
     pub total: u64,
     pub packages: Vec<SearchHit>,
@@ -103,15 +103,11 @@ impl HttpIndex {
                 });
             }
         };
-        let invalid = |message: String| IndexHttpError::InvalidSearchReply {
-            origin: origin(),
-            message,
-        };
-        let results: SearchResults =
-            serde_json::from_slice(&body).map_err(|err| invalid(err.to_string()))?;
-        if results.schema != 1 {
-            return Err(invalid(format!("unsupported schema {}", results.schema)));
-        }
-        Ok(Some(results))
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|err| IndexHttpError::InvalidSearchReply {
+                origin: origin(),
+                message: err.to_string(),
+            })
     }
 }

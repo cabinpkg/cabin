@@ -303,7 +303,6 @@ fn search_reports_refusals_and_bad_replies() {
         ),
         (500, String::new(), "server returned 500"),
         (200, "<html>".to_owned(), "a reply Cabin cannot read"),
-        (200, FOUND.replace(":1,", ":2,"), "unsupported schema 2"),
         (200, hit("../x"), "a reply Cabin cannot read"),
     ] {
         Registry::answering(status, reply)
