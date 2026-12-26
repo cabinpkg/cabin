@@ -168,9 +168,8 @@ pub(in crate::planner) open spec fn followed<T: DeepView, S: Fn(T) -> Vec<T>>(su
         && forall|k: int| 0 <= k < answer.len() ==> comes_behind(items, p, (#[trigger] answer@[k]).deep_view())
 }
 
-/// The graph behind a result. An order has nothing but what the roots
-/// reach there. A cycle is one of that graph; that the roots reach it is
-/// not said.
+/// In the graph built from the successor answers, an order lists exactly
+/// what the roots reach and a reported cycle is reachable from a root.
 #[verifier::prophetic]
 pub(in crate::planner) open spec fn walked<T: DeepView, S: Fn(T) -> Vec<T>>(
     successors: S, roots: Seq<T>, result: Result<Vec<T>, Vec<T>>,
@@ -179,7 +178,7 @@ pub(in crate::planner) open spec fn walked<T: DeepView, S: Fn(T) -> Vec<T>>(
         &&& #[trigger] met(successors, roots, nodes, graph, starts)
         &&& match result {
             Ok(items) => exists|post: Seq<usize>| #[trigger] projects(nodes, graph, starts, post, items@),
-            Err(items) => exists|cycle: Seq<usize>| #[trigger] projects_cycle(nodes, graph, cycle, items@),
+            Err(items) => exists|cycle: Seq<usize>| #[trigger] projects_cycle(nodes, graph, starts, cycle, items@),
         }
     }
 }
@@ -195,7 +194,7 @@ pub(in crate::planner) open spec fn met<T: DeepView, S: Fn(T) -> Vec<T>>(
 }
 
 /// Every node `roots` reach, each before all it reaches, or the nodes
-/// along a cycle, the first repeated at the end.
+/// along a reachable cycle, the first repeated at the end.
 ///
 /// The caller answers for its nodes: they compare and hash by value
 /// ([`lawful`]).

@@ -480,7 +480,11 @@ fn visit(
                         marks,
                     )@[v as int] is Done || reaches(graph@, node, v)
             },
-            Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            Err(cycle) => {
+                &&& is_cycle(graph@, cycle@)
+                &&& cycle@.no_duplicates()
+                &&& reaches(graph@, node, cycle@[0])
+            },
         },
     decreases graph@.len() - old(path)@.len(),
 {
@@ -510,7 +514,11 @@ fn visit(
                 cycle.push(path[k]);
                 k += 1;
             }
-            assert(cycle@ == path@.subrange(start as int, path@.len() as int));
+            proof {
+                assert(cycle@ == path@.subrange(start as int, path@.len() as int));
+                assert(cycle@[0] == node);
+                lemma_reaches_self(graph@, node);
+            }
             return Err(cycle);
         },
         Mark::New => {},
@@ -543,18 +551,13 @@ fn visit(
         let next = graph[node][k];
         assert(graph@[node as int]@[k as int] == next);
         assert(path@.last() == node);
-        let ghost before = marks@;
-        visit(graph, next, marks, path, order)?;
         proof {
             assert(is_edge(graph@, node, next));
-            assert forall|v: usize|
-                v < marks@.len() && #[trigger] marks@[v as int] is Done implies old(marks)@[v as int] is Done
-                || reaches(graph@, node, v) by {
-                if !(before[v as int] is Done) {
-                    lemma_reaches_step(graph@, node, next, v);
-                }
+            assert forall|v: usize| #[trigger] reaches(graph@, next, v) implies reaches(graph@, node, v) by {
+                lemma_reaches_step(graph@, node, next, v);
             }
         }
+        visit(graph, next, marks, path, order)?;
         k += 1;
     }
     proof {
@@ -587,7 +590,11 @@ fn walk_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<Vec<usize
     ensures
         match result {
             Ok(order) => postorder(graph@, roots@, order@),
-            Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            Err(cycle) => {
+                &&& is_cycle(graph@, cycle@)
+                &&& cycle@.no_duplicates()
+                &&& reached(graph@, roots@, cycle@[0])
+            },
         },
 {
     let mut marks = Vec::new();
@@ -734,8 +741,7 @@ fn bounded(graph: &[Vec<usize>]) -> (bounded: bool)
 /// finishes nodes in, following successors as listed.
 ///
 /// # Errors
-/// A cycle of `graph` that passes no node twice, as for
-/// [`topological_order`].
+/// A cycle reachable from one of the roots, with no node repeated.
 pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Option<
     Result<Vec<usize>, Vec<usize>>,
 >)
@@ -743,7 +749,11 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Option<
         result is Some <==> in_bounds(graph@) && roots_in_bounds(graph@, roots@),
         match result {
             Some(Ok(order)) => postorder(graph@, roots@, order@),
-            Some(Err(cycle)) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            Some(Err(cycle)) => {
+                &&& is_cycle(graph@, cycle@)
+                &&& cycle@.no_duplicates()
+                &&& reached(graph@, roots@, cycle@[0])
+            },
             None => true,
         },
 {
@@ -801,6 +811,16 @@ mod tests {
         let graph = [vec![2, 1], vec![3], vec![3], vec![], vec![3]];
         assert_eq!(postorder_from(&graph, &[0]), Some(Ok(vec![3, 2, 1, 0])));
         assert_eq!(postorder_from(&graph, &[1, 0]), Some(Ok(vec![3, 1, 2, 0])));
+    }
+
+    #[test]
+    fn reports_only_a_cycle_the_roots_reach() {
+        // 0 stands alone, 1 loops on itself, and 2 leads to 3 -> 4 -> 3.
+        let graph = [vec![], vec![1], vec![3], vec![4], vec![3]];
+        assert_eq!(postorder_from(&graph, &[]), Some(Ok(vec![])));
+        assert_eq!(postorder_from(&graph, &[0]), Some(Ok(vec![0])));
+        assert_eq!(postorder_from(&graph, &[1]), Some(Err(vec![1])));
+        assert_eq!(postorder_from(&graph, &[0, 2]), Some(Err(vec![3, 4])));
     }
 
     #[test]

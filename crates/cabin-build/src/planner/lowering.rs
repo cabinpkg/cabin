@@ -18,7 +18,7 @@ use cabin_driver::{CompileAction, Dialect, PchUse, compile_argv};
 use cabin_workspace::PackageGraph;
 #[cfg(verus_only)]
 use cabin_workspace::topo::{
-    in_bounds, is_cycle, is_edge, lemma_reversed_order, postorder, roots_in_bounds,
+    in_bounds, is_cycle, is_edge, lemma_reversed_order, postorder, reached, roots_in_bounds,
 };
 use cabin_workspace::topo::{postorder_from, topological_order};
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -555,9 +555,10 @@ fn project_nodes<T, F: FnMut(usize) -> T>(order: Vec<usize>, f: F) -> (items: Ve
 }
 
 pub(super) open spec fn projects_cycle<T>(
-    nodes: Seq<T>, graph: Seq<Vec<usize>>, cycle: Seq<usize>, items: Seq<T>,
+    nodes: Seq<T>, graph: Seq<Vec<usize>>, roots: Seq<usize>, cycle: Seq<usize>, items: Seq<T>,
 ) -> bool {
     &&& is_cycle(graph, cycle)
+    &&& reached(graph, roots, cycle[0])
     &&& cycle.no_duplicates()
     &&& items.len() == cycle.len() + 1
     &&& forall|p: int| 0 <= p < cycle.len() ==>
@@ -575,7 +576,7 @@ fn project_postorder<T: Copy>(
             Some(Ok(items)) => exists|post: Seq<usize>|
                 #[trigger] projects(nodes@, graph@, roots@, post, items@),
             Some(Err(items)) => exists|cycle: Seq<usize>|
-                #[trigger] projects_cycle(nodes@, graph@, cycle, items@),
+                #[trigger] projects_cycle(nodes@, graph@, roots@, cycle, items@),
             None => true,
         },
 {
@@ -603,9 +604,9 @@ fn project_postorder<T: Copy>(
             let first = nodes[cycle[0]];
             let mut items = project_nodes(cycle, project);
             items.push(first);
-            assert(projects_cycle(nodes@, graph@, path, items@));
+            assert(projects_cycle(nodes@, graph@, roots@, path, items@));
             let result = Some(Err(items));
-            assert(result matches Some(Err(v)) && projects_cycle(nodes@, graph@, path, v@));
+            assert(result matches Some(Err(v)) && projects_cycle(nodes@, graph@, roots@, path, v@));
             return result;
         },
     };
