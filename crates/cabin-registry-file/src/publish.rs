@@ -685,6 +685,32 @@ mod tests {
     }
 
     #[test]
+    fn invalid_existing_version_leaves_index_intact_and_no_new_artifact() {
+        let dir = TempDir::new().unwrap();
+        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let incoming = staged("fmtlib/fmt", "10.2.1", b"new bytes");
+        let index = registry.package_index_path(&incoming.name);
+        let artifact = registry.artifact_path(&incoming.name, &ver("10.2.1"), rev_of(&incoming));
+        // Sorting the index for publication requires SemVer keys.
+        let original = r#"{"schema":1,"name":"fmtlib/fmt","versions":{"invalid":{}}}"#;
+        dir.child("packages/fmtlib/fmt.json")
+            .write_str(original)
+            .unwrap();
+
+        let err = publish_to_registry(&RegistryPublishRequest {
+            registry_dir: dir.path(),
+            staged: &incoming,
+            new_revision: false,
+        })
+        .unwrap_err();
+
+        assert_matches!(err, RegistryError::PackageIndexInvalid { path, .. } if path == index);
+        assert_eq!(fs::read_to_string(&index).unwrap(), original);
+        assert!(!artifact.try_exists().unwrap());
+        RegistryLock::acquire(dir.path()).unwrap();
+    }
+
+    #[test]
     fn orphaned_artifact_is_reported() {
         let dir = TempDir::new().unwrap();
         let registry_dir = dir.child("registry");
