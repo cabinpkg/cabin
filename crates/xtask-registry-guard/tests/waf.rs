@@ -271,6 +271,7 @@ fn a_blocked_revision_is_refused_on_every_host_and_no_other_is() {
         [STATIC, "GET", probe, ""],
         [STATIC, "HEAD", probe, ""],
         ["registry.cabinpkg.com", "GET", probe, ""],
+        ["registry.cabinpkg.com", "HEAD", probe, ""],
         ["registry.cabinpkg.com", "GET", probe, "x=1"],
     ];
     assert_eq!(
@@ -278,9 +279,25 @@ fn a_blocked_revision_is_refused_on_every_host_and_no_other_is() {
         vec![true; refused.len()],
         "{refused:?}"
     );
+    let prerelease =
+        "/archives/acme/zlib/acme-zlib-1.0.0-rc-0000000000000000.zip-0a1b2c3d4e5f6a7b.zip";
     let served = [
         [STATIC, "GET", ARCHIVE, ""],
         ["registry.cabinpkg.com", "GET", ARCHIVE, ""],
+        ["registry.cabinpkg.com", "GET", prerelease, ""],
+        [STATIC, "HEAD", prerelease, ""],
+        [
+            "cabinpkg.com",
+            "PUT",
+            "/api/v1/packages/acme/zlib/1.0.0-rc-0000000000000000.zip",
+            "",
+        ],
+        [
+            "cabinpkg.com",
+            "PATCH",
+            "/api/v1/admin/versions/acme/zlib/1.0.0-rc-0000000000000000.zip",
+            "",
+        ],
         [INDEX, "GET", "/config.json", ""],
         [INDEX, "GET", "/packages/acme/zlib.json", ""],
         [
@@ -302,8 +319,10 @@ fn a_blocked_revision_is_refused_on_every_host_and_no_other_is() {
 #[test]
 fn the_incident_form_also_stops_the_source_viewer() {
     let rule = r#"
-http.request.uri.path contains "-0000000000000000.zip"
-or http.request.uri.path contains "-0a1b2c3d4e5f6a7b.zip"
+starts_with(http.request.uri.path, "/archives/") and
+ends_with(http.request.uri.path, "-0000000000000000.zip")
+or (starts_with(http.request.uri.path, "/archives/") and
+    ends_with(http.request.uri.path, "-0a1b2c3d4e5f6a7b.zip"))
 or starts_with(http.request.uri.path, "/api/v1/user/source/acme/zlib/")
 "#;
     let source = "/api/v1/user/source/acme/zlib/1.0.0";
@@ -312,9 +331,15 @@ or starts_with(http.request.uri.path, "/api/v1/user/source/acme/zlib/")
         ["registry.cabinpkg.com", "GET", ARCHIVE, ""],
         ["cabinpkg.com", "GET", source, ""],
         [
+            STATIC,
+            "GET",
+            "/archives/acme/zlib/acme-zlib-1.0.0-0a1b2c3d4e5f6a7b.zip-0123456789abcdef.zip",
+            "",
+        ],
+        [
             "cabinpkg.com",
             "GET",
-            "/api/v1/user/source/acme/zlib-ng/1.0.0",
+            "/api/v1/user/source/acme/zlib-ng/1.0.0-0a1b2c3d4e5f6a7b.zip",
             "",
         ],
         [
@@ -326,7 +351,7 @@ or starts_with(http.request.uri.path, "/api/v1/user/source/acme/zlib/")
     ];
     assert_eq!(
         blocked(rule, &requests),
-        [true, true, true, false, false],
+        [true, true, true, false, false, false],
         "{requests:?}"
     );
 }
