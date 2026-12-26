@@ -60,7 +60,9 @@ fn without_userinfo(raw: &str) -> Option<String> {
 /// from a line's first URL to its last `@`, everything is hidden.
 #[must_use]
 pub fn hide_credentials(text: &str) -> String {
-    hide(text, &['\n'], userinfo_in_line)
+    hide(text, &['\n'], |line| {
+        userinfo_in_line(line.as_bytes()).map(|(start, end)| start..end)
+    })
 }
 
 /// `message` with `*` for the same as in [`hide_credentials`], but no more
@@ -76,8 +78,9 @@ pub fn hide_credentials_in_message(message: &str) -> String {
 /// `text` with `*` for the tokens and the `userinfo` of its pieces, which
 /// `separators`, each of one byte, divide.
 ///
-/// Outside Verus, like the functions it calls: the `str` searches have no
-/// specification.  The tests below cover the mistakes.
+/// Outside Verus, like [`userinfo_in_word`] and [`tokens`]: `str::split` and
+/// `match_indices`, which visit every piece, and `url` have no specification.
+/// What they decide with is proved below, and the tests cover the whole.
 fn hide<I: IntoIterator<Item = Range<usize>>>(
     text: &str,
     separators: &[char],
@@ -95,89 +98,34 @@ fn hide<I: IntoIterator<Item = Range<usize>>>(
     String::from_utf8_lossy(&shown).into_owned()
 }
 
-/// Where `line` can have `user:password`: after a colon or two slashes.  A
-/// colon before a space is not a URL's: the parser's messages have those.  Nor
-/// is that of `C:\`, since an escape in a Windows path is a common mistake.
-fn userinfo_in_line(line: &str) -> Option<Range<usize>> {
-    let end = line.rfind('@')?;
-    let (at, _) = line[..end].match_indices([':', '/']).find(|(at, mark)| {
-        let next = line.as_bytes()[at + 1];
-        if *mark == ":" {
-            let drive = scheme_before(line, *at).len() == 1 && matches!(next, b'/' | b'\\');
-            next != b' ' && !drive
-        } else {
-            next == b'/'
-        }
-    })?;
-    let userinfo = line[at + 1..end].trim_start_matches(['/', '\\']);
-    Some(end - userinfo.len()..end)
-}
-
-/// The letters and digits before the colon at `colon`.
-fn scheme_before(text: &str, colon: usize) -> &str {
-    let before = &text[..colon];
-    &before[before
-        .trim_end_matches(|c: char| c.is_ascii_alphanumeric())
-        .len()..]
-}
-
 /// Where `word` has the `user:password` of a URL.  More can stand before a
 /// URL, such as a directory that it was joined to.
 ///
-/// One pass, since a hostile file can put a long value into a message: the
-/// search goes on where an authority ends, or at the colon before that end,
-/// which can be the next URL's.
+/// One pass, since a hostile file can put a long value into a message.
 fn userinfo_in_word(word: &str) -> Vec<Range<usize>> {
+    let bytes = word.as_bytes();
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(at) = word[from..].find(':') {
-        let colon = from + at;
-        from = colon + 1;
-        let scheme = scheme_before(word, colon);
-        let authority = word[from..].trim_start_matches(['/', '\\']);
-        let start = word.len() - authority.len();
-        // `url` reads these without a slash too.
-        let special = ["https", "http", "ftp", "wss", "ws"]
-            .iter()
-            .any(|special| scheme.eq_ignore_ascii_case(special));
-        // One letter is a Windows drive.
-        if scheme.len() < 2 || start == from && !special {
-            continue;
+    while let Some((url, colon)) = next_url(bytes, from) {
+        let start = after_slashes(bytes, colon + 1);
+        let end = authority_end(bytes, start);
+        let has_host = Url::parse(&word[url..end]).is_ok_and(|url| url.has_host());
+        found.extend(userinfo_end(&bytes[start..], has_host).map(|at| start..start + at));
+        if !has_host {
+            // That was the last `@` of the word.
+            break;
         }
-        let mut end = authority
-            .find(['/', '?', '#'])
-            .map_or(word.len(), |at| start + at);
-        if !Url::parse(&word[colon - scheme.len()..end]).is_ok_and(|url| url.has_host()) {
-            // The mistake can be in the password, so any `@` may end it.
-            end = word.len();
-        }
-        let authority = &word[start..end];
-        found.extend(authority.rfind('@').map(|at| start..start + at));
-        from = end - usize::from(authority.ends_with(':'));
+        from = next_search(bytes, start, end);
     }
     found
 }
 
-/// Where `text` has the secret part of a registry token.  A name can start
-/// like one, so only a long part counts; every issued token's is longer.
-fn tokens(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find("cabin_") {
-        let start = from + at + "cabin_".len();
-        let rest = &text[start..];
-        let minted = rest.starts_with("ses_") || rest.starts_with("tp_");
-        let after = rest.trim_start_matches(|c: char| {
-            c.is_ascii_alphanumeric() || minted && matches!(c, '-' | '_')
-        });
-        let end = text.len() - after.len();
-        if end - start >= 32 {
-            found.push(start..end);
-        }
-        // Only a minted token can hold the next `cabin_`.
-        from = if minted { end } else { start };
-    }
-    found
+/// Where `text` has the secret part of a registry token.
+fn tokens(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.match_indices("cabin_").filter_map(|(at, prefix)| {
+        let start = at + prefix.len();
+        token_len(&text.as_bytes()[start..]).map(|len| start..start + len)
+    })
 }
 
 verus! {
@@ -224,6 +172,392 @@ fn userinfo_end(text: &[u8], has_host: bool) -> (at: Option<usize>)
         }
     }
     at
+}
+
+spec fn is_name(byte: u8) -> bool {
+    b'0' <= byte <= b'9' || b'A' <= byte <= b'Z' || b'a' <= byte <= b'z'
+}
+
+/// `url` takes either for the slashes of `://`.
+spec fn is_slash(byte: u8) -> bool {
+    byte == b'/' || byte == b'\\'
+}
+
+spec fn slashes(text: Seq<u8>, from: int, to: int) -> bool {
+    forall|i: int| from <= i < to ==> is_slash(#[trigger] text[i])
+}
+
+/// `start` is where the letters and digits before `colon` start.
+spec fn is_scheme(text: Seq<u8>, start: int, colon: int) -> bool {
+    &&& 0 <= start <= colon <= text.len()
+    &&& forall|i: int| start <= i < colon ==> is_name(#[trigger] text[i])
+    &&& start > 0 ==> !is_name(text[start - 1])
+}
+
+spec fn is_letter(byte: u8, lower: u8) -> bool {
+    byte == lower || byte == lower - 32
+}
+
+/// The schemes after which `url` needs no slash to read a host.
+spec fn is_special(name: Seq<u8>) -> bool {
+    ||| name.len() == 5 && is_letter(name[0], b'h') && is_letter(name[1], b't') && is_letter(
+        name[2],
+        b't',
+    ) && is_letter(name[3], b'p') && is_letter(name[4], b's')
+    ||| name.len() == 4 && is_letter(name[0], b'h') && is_letter(name[1], b't') && is_letter(
+        name[2],
+        b't',
+    ) && is_letter(name[3], b'p')
+    ||| name.len() == 3 && is_letter(name[0], b'f') && is_letter(name[1], b't') && is_letter(
+        name[2],
+        b'p',
+    )
+    ||| name.len() == 3 && is_letter(name[0], b'w') && is_letter(name[1], b's') && is_letter(
+        name[2],
+        b's',
+    )
+    ||| name.len() == 2 && is_letter(name[0], b'w') && is_letter(name[1], b's')
+}
+
+/// The scheme of a URL goes from `url` to the colon at `colon`. One letter is
+/// a Windows drive.
+spec fn is_url(text: Seq<u8>, url: int, colon: int) -> bool {
+    &&& 0 <= colon < text.len() && text[colon] == b':'
+    &&& is_scheme(text, url, colon) && colon - url >= 2
+    &&& colon + 1 < text.len() && is_slash(text[colon + 1]) || is_special(
+        text.subrange(url, colon),
+    )
+}
+
+fn after_slashes(text: &[u8], from: usize) -> (at: usize)
+    requires
+        from <= text@.len(),
+    ensures
+        from <= at <= text@.len(),
+        slashes(text@, from as int, at as int),
+        at < text@.len() ==> !is_slash(text@[at as int]),
+{
+    let mut at = from;
+    while at < text.len() && (text[at] == b'/' || text[at] == b'\\')
+        invariant
+            from <= at <= text@.len(),
+            slashes(text@, from as int, at as int),
+        decreases text@.len() - at,
+    {
+        at += 1;
+    }
+    at
+}
+
+fn letter(byte: u8, lower: u8) -> (is: bool)
+    requires
+        lower >= 32,
+    ensures
+        is == is_letter(byte, lower),
+{
+    byte == lower || byte == lower - 32
+}
+
+/// Where the scheme before `colon` starts, if it is a URL's.
+fn url_start(text: &[u8], colon: usize) -> (url: Option<usize>)
+    requires
+        colon < text@.len(),
+    ensures
+        match url {
+            Some(url) => is_url(text@, url as int, colon as int),
+            None => forall|url: int| !#[trigger] is_url(text@, url, colon as int),
+        },
+{
+    if text[colon] != b':' {
+        return None;
+    }
+    let mut url = colon;
+    while url > 0 && matches!(text[url - 1], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')
+        invariant
+            url <= colon < text@.len(),
+            forall|i: int| url <= i < colon ==> is_name(#[trigger] text@[i]),
+        decreases url,
+    {
+        url -= 1;
+    }
+    assert(forall|other: int| #[trigger] is_url(text@, other, colon as int) ==> other == url) by {
+        assert forall|other: int| #[trigger] is_url(text@, other, colon as int) implies other
+            == url by {
+            if other < url {
+                assert(is_name(text@[url - 1]));
+            } else if other > url {
+                assert(is_name(text@[other - 1]));
+            }
+        }
+    }
+    let len = colon - url;
+    let ghost name = text@.subrange(url as int, colon as int);
+    assert(forall|i: int| 0 <= i < len ==> #[trigger] name[i] == text@[url + i]);
+    let slash = colon + 1 < text.len() && (text[colon + 1] == b'/' || text[colon + 1] == b'\\');
+    let special = match len {
+        5 => letter(text[url], b'h') && letter(text[url + 1], b't') && letter(text[url + 2], b't')
+            && letter(text[url + 3], b'p') && letter(text[url + 4], b's'),
+        4 => letter(text[url], b'h') && letter(text[url + 1], b't') && letter(text[url + 2], b't')
+            && letter(text[url + 3], b'p'),
+        3 => letter(text[url], b'f') && letter(text[url + 1], b't') && letter(text[url + 2], b'p')
+            || letter(text[url], b'w') && letter(text[url + 1], b's') && letter(
+            text[url + 2],
+            b's',
+        ),
+        2 => letter(text[url], b'w') && letter(text[url + 1], b's'),
+        _ => false,
+    };
+    assert(special == is_special(name));
+    if len >= 2 && (slash || special) {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+/// The first URL whose colon is not before `from`: its start and its colon.
+fn next_url(text: &[u8], from: usize) -> (found: Option<(usize, usize)>)
+    requires
+        from <= text@.len(),
+    ensures
+        match found {
+            Some((url, colon)) => {
+                &&& from <= colon && is_url(text@, url as int, colon as int)
+                &&& forall|url: int, other: int| #[trigger]
+                    is_url(text@, url, other) && from <= other ==> colon <= other
+            },
+            None => forall|url: int, colon: int| #[trigger]
+                is_url(text@, url, colon) ==> colon < from,
+        },
+{
+    let mut colon = from;
+    while colon < text.len()
+        invariant
+            from <= colon <= text@.len(),
+            forall|url: int, other: int| #[trigger]
+                is_url(text@, url, other) && from <= other ==> colon <= other,
+        decreases text@.len() - colon,
+    {
+        if let Some(url) = url_start(text, colon) {
+            return Some((url, colon));
+        }
+        colon += 1;
+    }
+    None
+}
+
+/// Where the authority that starts at `start` ends.
+fn authority_end(text: &[u8], start: usize) -> (end: usize)
+    requires
+        start <= text@.len(),
+    ensures
+        start <= end <= text@.len(),
+        forall|i: int| start <= i < end ==> !ends_authority(#[trigger] text@[i]),
+        end < text@.len() ==> ends_authority(text@[end as int]),
+{
+    let mut end = start;
+    while end < text.len() && !matches!(text[end], b'/' | b'?' | b'#')
+        invariant
+            start <= end <= text@.len(),
+            forall|i: int| start <= i < end ==> !ends_authority(#[trigger] text@[i]),
+        decreases text@.len() - end,
+    {
+        end += 1;
+    }
+    end
+}
+
+/// Where to look for the next URL behind an authority.  That can be inside it,
+/// since `https://https:` ends where the slashes of the second URL start.  Any
+/// other URL inside it has its own authority there too.
+fn next_search(text: &[u8], start: usize, end: usize) -> (from: usize)
+    requires
+        start <= end <= text@.len(),
+    ensures
+        start <= from <= end,
+        forall|url: int, colon: int| #[trigger]
+            is_url(text@, url, colon) && start <= colon < from ==> !slashes(
+                text@,
+                colon + 1,
+                end as int,
+            ),
+{
+    let mut before = end;
+    while before > start && (text[before - 1] == b'/' || text[before - 1] == b'\\')
+        invariant
+            start <= before <= end <= text@.len(),
+            slashes(text@, before as int, end as int),
+        decreases before,
+    {
+        before -= 1;
+    }
+    let from = if before > start && text[before - 1] == b':' {
+        before - 1
+    } else {
+        end
+    };
+    assert forall|url: int, colon: int| #[trigger]
+        is_url(text@, url, colon) && start <= colon < from implies !slashes(
+        text@,
+        colon + 1,
+        end as int,
+    ) by {
+        if slashes(text@, colon + 1, end as int) {
+            assert(colon < before);
+            assert(colon + 1 < before ==> is_slash(text@[before - 1]));
+        }
+    }
+    from
+}
+
+/// `:` or `//` can stand before `user:password` at `i`.  A colon before a
+/// space cannot: the parser's messages have those.  Nor can that of `C:\`,
+/// since an escape in a Windows path is a common mistake.
+spec fn opens_userinfo(line: Seq<u8>, i: int) -> bool {
+    &&& 0 <= i && i + 1 < line.len()
+    &&& if line[i] == b':' {
+        line[i + 1] != b' ' && !(is_slash(line[i + 1]) && is_drive(line, i))
+    } else {
+        line[i] == b'/' && line[i + 1] == b'/'
+    }
+}
+
+spec fn is_drive(line: Seq<u8>, colon: int) -> bool {
+    &&& colon > 0 && is_name(line[colon - 1])
+    &&& colon > 1 ==> !is_name(line[colon - 2])
+}
+
+/// Where `line` can have `user:password`: from behind the first `:` or `//`
+/// that can stand before it to the last `@`.
+fn userinfo_in_line(line: &[u8]) -> (found: Option<(usize, usize)>)
+    ensures
+        match found {
+            Some((start, end)) => {
+                &&& start <= end < line@.len() && line@[end as int] == b'@'
+                &&& forall|i: int| end < i < line@.len() ==> #[trigger] line@[i] != b'@'
+                &&& exists|open: int| #[trigger]
+                    opens_userinfo(line@, open) && open < start && slashes(
+                        line@,
+                        open + 1,
+                        start as int,
+                    ) && forall|i: int| i < open ==> !#[trigger] opens_userinfo(line@, i)
+            },
+            None => forall|i: int, end: int| #[trigger]
+                opens_userinfo(line@, i) && i < end < line@.len() ==> #[trigger] line@[end] != b'@',
+        },
+{
+    let mut end = line.len();
+    while end > 0 && line[end - 1] != b'@'
+        invariant
+            end <= line@.len(),
+            forall|i: int| end <= i < line@.len() ==> #[trigger] line@[i] != b'@',
+        decreases end,
+    {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let end = end - 1;
+    let mut i = 0;
+    while i < end
+        invariant
+            i <= end < line@.len(),
+            line@[end as int] == b'@',
+            forall|j: int| end < j < line@.len() ==> #[trigger] line@[j] != b'@',
+            forall|j: int| j < i ==> !#[trigger] opens_userinfo(line@, j),
+        decreases end - i,
+    {
+        let slash = line[i + 1] == b'/' || line[i + 1] == b'\\';
+        let opens = match line[i] {
+            b':' => line[i + 1] != b' ' && !(slash && drive(line, i)),
+            b'/' => line[i + 1] == b'/',
+            _ => false,
+        };
+        assert(opens == opens_userinfo(line@, i as int));
+        if opens {
+            let start = after_slashes(line, i + 1);
+            assert(start > end ==> is_slash(line@[end as int]));
+            return Some((start, end));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn drive(line: &[u8], colon: usize) -> (is: bool)
+    requires
+        colon < line@.len(),
+    ensures
+        is == is_drive(line@, colon as int),
+{
+    colon > 0 && matches!(line[colon - 1], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z') && !(colon > 1
+        && matches!(line[colon - 2], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z'))
+}
+
+/// Only the marked kinds of token have `-` and `_` in them.
+spec fn in_token(text: Seq<u8>, i: int) -> bool {
+    is_name(text[i]) || (text[i] == b'-' || text[i] == b'_') && {
+        ||| text.len() > 3 && text[0] == b's' && text[1] == b'e' && text[2] == b's' && text[3]
+            == b'_'
+        ||| text.len() > 2 && text[0] == b't' && text[1] == b'p' && text[2] == b'_'
+    }
+}
+
+/// The length of the token that `text`, what follows `cabin_`, starts with.  A
+/// name can start like one, so only a long one counts; every issued token is
+/// longer.  `cabin-credentials` takes none over 512.
+fn token_len(text: &[u8]) -> (len: Option<usize>)
+    ensures
+        match len {
+            Some(len) => {
+                &&& 32 <= len <= 512 && len <= text@.len()
+                &&& forall|i: int| 0 <= i < len ==> #[trigger] in_token(text@, i)
+                &&& len < 512 && len < text@.len() ==> !in_token(text@, len as int)
+            },
+            None => text@.len() < 32 || exists|i: int| 0 <= i < 32 && !#[trigger] in_token(
+                text@,
+                i,
+            ),
+        },
+{
+    let marked = text.len() > 3 && text[0] == b's' && text[1] == b'e' && text[2] == b's' && text[3]
+        == b'_' || text.len() > 2 && text[0] == b't' && text[1] == b'p' && text[2] == b'_';
+    let mut len = 0;
+    while len < text.len() && len < 512
+        invariant_except_break
+            len <= text@.len(),
+            len <= 512,
+            forall|i: int| 0 <= i < len ==> #[trigger] in_token(text@, i),
+        invariant
+            marked == {
+                ||| text@.len() > 3 && text@[0] == b's' && text@[1] == b'e' && text@[2] == b's'
+                    && text@[3] == b'_'
+                ||| text@.len() > 2 && text@[0] == b't' && text@[1] == b'p' && text@[2] == b'_'
+            },
+        ensures
+            len <= text@.len(),
+            len <= 512,
+            forall|i: int| 0 <= i < len ==> #[trigger] in_token(text@, i),
+            len < 512 && len < text@.len() ==> !in_token(text@, len as int),
+        decreases text@.len() - len,
+    {
+        let inside = match text[len] {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => true,
+            b'-' | b'_' => marked,
+            _ => false,
+        };
+        assert(inside == in_token(text@, len as int));
+        if !inside {
+            break;
+        }
+        len += 1;
+    }
+    if len >= 32 {
+        Some(len)
+    } else {
+        None
+    }
 }
 
 } // verus!
@@ -345,6 +679,9 @@ mod tests {
                 "https://h/a@1,https://****@h",
             ),
             ("https://u:pw@https://u:pw@h", "https://****@https://****@h"),
+            (r"https://ws:\/u:pw@h", r"https://ws:\/****@h"),
+            // No host before the `#`.
+            ("https://#pw@h/i", "https://***@h/i"),
             // Other spellings of `://`.
             (
                 r"https:/u:pw@h https:\u:pw@h HTTP:u:pw@h",
