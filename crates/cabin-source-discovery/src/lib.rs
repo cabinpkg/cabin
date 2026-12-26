@@ -41,7 +41,7 @@ use thiserror::Error;
 /// into a list of `roots`, resolve their own build / vendor / cache
 /// directories into
 /// [`SourceDiscoveryRequest::excluded_directories`], and pass
-/// any per-path `--exclude` flags through, absolutized.
+/// any per-path `--exclude` flags through [`resolve_excludes`].
 #[derive(Debug, Clone)]
 pub struct SourceDiscoveryRequest {
     /// Absolute directories to walk.  Each root is walked
@@ -101,6 +101,19 @@ pub enum SourceDiscoveryError {
         path: String,
     },
 
+    /// An `--exclude` argument names no file or directory, such as a
+    /// package name, which `cabin build --exclude` takes.  Ignoring it
+    /// would leave in the files that the caller meant to exclude.
+    #[error("excluded path not found: {path}")]
+    #[diagnostic(
+        code(cabin::source_discovery::error),
+        help("`--exclude` takes a file or a directory here, not a package name")
+    )]
+    ExcludeNotFound {
+        /// The offending argument, taken against the current directory.
+        path: String,
+    },
+
     /// `ignore` returned an I/O error walking the tree.  The
     /// underlying error is preserved so callers can render it
     /// verbatim.
@@ -114,6 +127,35 @@ pub enum SourceDiscoveryError {
 /// test matches the walked entries.
 fn canonicalize_paths(paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     paths.iter().map(cabin_fs::canonicalize_or_input).collect()
+}
+
+/// `paths`, the `--exclude` arguments of a command, as
+/// [`SourceDiscoveryRequest::excluded_paths`]: relative ones are taken
+/// against `base`.
+///
+/// Whether a path is there is up to the filesystem, which Verus has no
+/// model of; the `--exclude` tests of `cabin fmt` and `cabin tidy` cover it.
+///
+/// # Errors
+/// Returns [`SourceDiscoveryError::ExcludeNotFound`] for a path that is
+/// not there or cannot be looked up.
+pub fn resolve_excludes(
+    base: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<PathBuf>, SourceDiscoveryError> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = base.join(path);
+            if path.exists() {
+                Ok(path)
+            } else {
+                Err(SourceDiscoveryError::ExcludeNotFound {
+                    path: path.display().to_string(),
+                })
+            }
+        })
+        .collect()
 }
 
 /// Discover every recognized C/C++ source or header file

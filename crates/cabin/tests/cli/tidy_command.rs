@@ -525,6 +525,13 @@ version = "0.1.0"
         .assert()
         .success()
         .stdout(predicate::str::contains("no C/C++ source files"));
+
+    cabin_with_fake_tidy()
+        .current_dir(dir.path())
+        .args(["tidy", "--exclude", "docs", "--exclude", "empty"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("excluded path not found"));
 }
 
 #[test]

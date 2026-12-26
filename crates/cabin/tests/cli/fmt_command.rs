@@ -145,6 +145,27 @@ fn exclude_path_skips_directory_descendants() {
     assert!(!read(&dir.path().join("vendored/dep.cc")).contains(MARKER));
 }
 
+/// `cabin build --exclude` takes a package name.  When no path has that
+/// name, `cabin fmt` must not rewrite the package.
+#[test]
+fn an_excluded_path_that_does_not_exist_is_refused() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml").write_str(VALID_MANIFEST).unwrap();
+    dir.child("src/main.cc")
+        .write_str("int main() {}\n")
+        .unwrap();
+
+    cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "--exclude", "cabin.toml", "--exclude", "hello"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("excluded path not found"))
+        .stderr(predicate::str::contains("not a package name"));
+
+    assert!(!read(&dir.path().join("src/main.cc")).contains(MARKER));
+}
+
 #[test]
 fn repeated_exclude_accumulates() {
     let dir = TempDir::new().unwrap();

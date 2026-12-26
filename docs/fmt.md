@@ -52,7 +52,7 @@ cabin fmt --exclude src/generated.cc --exclude vendored/
 ```
 
 `--exclude` may be repeated.  Each argument is a file or directory path resolved against the current
-working directory; a directory entry skips every descendant.
+working directory; a directory entry skips every descendant.  A path that does not exist is an error.
 
 ### Including VCS-ignored files
 
@@ -66,7 +66,7 @@ cabin fmt --no-ignore-vcs
 
 `--no-ignore-vcs` disables *only* the VCS ignore layer.  The walker still skips:
 
-- Cabin's built-in build / cache / vendor / VCS-state directories (see "What gets formatted" below);
+- Cabin's built-in build / cache / VCS-state directories (see "What gets formatted" below);
 - hidden files and directories inside the package (`.cache`, `.tools`, etc. - anything starting
   with a dot is treated as tool state, not developer-edited source).
 
