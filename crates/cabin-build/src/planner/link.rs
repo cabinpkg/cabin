@@ -86,26 +86,41 @@ pub(super) fn objective_c_argument(os: &str, archived: &[&Utf8Path]) -> (argumen
     None
 }
 
-/// The driver of a link that takes objects of `languages`: the C compiler
-/// for C alone, which keeps the C++ runtime out, else the lead compiler.
-pub(super) open spec fn linker_path(
+/// The language whose compiler drives a link that takes objects of
+/// `languages`: C for C alone, which keeps the C++ runtime out, else that of
+/// the lead compiler.
+pub(super) open spec fn linker_language(
     languages: Seq<SourceLanguage>, tools: ResolvedToolchain,
-) -> Option<Utf8PathBuf> {
+) -> SourceLanguage {
     let c_alone = languages.len() > 0
         && forall|i: int| 0 <= i < languages.len() ==> #[trigger] languages[i] is C;
     if c_alone || tools.cxx is None {
-        compiler_path(SourceLanguage::C, tools)
+        SourceLanguage::C
     } else {
-        compiler_path(SourceLanguage::Cxx, tools)
+        SourceLanguage::Cxx
     }
 }
 
-fn linker(languages: &[SourceLanguage], tools: &ResolvedToolchain) -> (path: Option<Utf8PathBuf>)
-    ensures path == linker_path(languages@, *tools),
+pub(super) open spec fn linker_path(
+    languages: Seq<SourceLanguage>, tools: ResolvedToolchain,
+) -> Option<Utf8PathBuf> {
+    compiler_path(linker_language(languages, tools), tools)
+}
+
+fn linker(languages: &[SourceLanguage], tools: &ResolvedToolchain) -> (found: Option<(
+    SourceLanguage,
+    Utf8PathBuf,
+)>)
+    ensures
+        match found {
+            Some((language, path)) => language == linker_language(languages@, *tools)
+                && linker_path(languages@, *tools) == Some(path),
+            None => linker_path(languages@, *tools) is None,
+        },
 {
     match (link_driver_language(languages), &tools.cxx, &tools.cc) {
-        (SourceLanguage::Cxx, Some(cxx), _) => Some(cxx.path.clone()),
-        (_, _, Some(cc)) => Some(cc.path.clone()),
+        (SourceLanguage::Cxx, Some(cxx), _) => Some((SourceLanguage::Cxx, cxx.path.clone())),
+        (_, _, Some(cc)) => Some((SourceLanguage::C, cc.path.clone())),
         _ => None,
     }
 }
@@ -249,6 +264,7 @@ pub(super) open spec fn links(
     &&& action.description@ == "LINK"@ + " "@ + path_text(parts.output)
     &&& action == (LinkAction {
         linker: action.linker,
+        clang_cl: request.clang_cl@.contains(linker_language(languages, *request.toolchain)),
         target: request.clang_target,
         sysroot: request.sysroot,
         output: parts.output,
@@ -283,7 +299,7 @@ pub(super) fn link_action(
         },
 {
     let os = request.platform.os.as_str();
-    let Some(linker) = linker(languages, request.toolchain) else {
+    let Some((language, linker)) = linker(languages, request.toolchain) else {
         return Err(Unlinkable::Driver);
     };
     let (rpath, rpath_link) = match run_paths(parts.loaded_from, kind, os, request.export) {
@@ -305,6 +321,7 @@ pub(super) fn link_action(
     };
     Ok(LinkAction {
         linker,
+        clang_cl: request.clang_cl.contains(&language),
         target: request.clang_target.clone(),
         sysroot: request.sysroot.clone(),
         description: described("LINK", &parts.output),
