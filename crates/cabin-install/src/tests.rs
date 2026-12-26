@@ -354,6 +354,37 @@ fn files_outside_bin_are_installed_and_their_directories_removed_with_them() {
     assert!(root.dir().join("include/y.h").exists());
 }
 
+#[test]
+fn a_newer_record_stops_changes_even_with_force() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [built(&dir, "tool", "original")];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+
+    let path = root.record();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["version"] = serde_json::json!(RECORD_VERSION + 1);
+    let bytes = serde_json::to_vec(&record).unwrap();
+    fs::write(&path, &bytes).unwrap();
+
+    let replacement = [built(&dir, "tool", "replacement")];
+    for err in [
+        root.packages().unwrap_err(),
+        root.install(package("b"), &replacement, true, never_waits)
+            .unwrap_err(),
+        root.uninstall("a", &[], never_waits).unwrap_err(),
+    ] {
+        assert_matches!(
+            err,
+            Error::Record { path: bad, reason }
+                if bad == path && reason == format!("it is version {}, not {RECORD_VERSION}", RECORD_VERSION + 1)
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(read(&root, "tool"), "original");
+}
+
 /// A version 1 record named the files in `bin/` alone.
 #[test]
 fn a_version_1_record_is_read() {
