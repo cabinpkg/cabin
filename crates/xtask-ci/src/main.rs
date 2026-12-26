@@ -365,23 +365,38 @@ fn merge_base(root: &std::path::Path) -> Option<String> {
 /// once they are committed.  A rename lists both paths, so moving files
 /// out of a surface selects it.
 fn changed_paths(root: &std::path::Path, base: &str) -> Result<Vec<String>> {
-    let mut paths = git(root, &["diff", "--no-renames", "--name-only", base, "--"])?;
-    paths.extend(git(root, &["ls-files", "--others", "--exclude-standard"])?);
-    Ok(paths)
+    // Git's quoted display paths hide the prefix used for scope selection.
+    let mut paths = git_output(
+        root,
+        &["diff", "--no-renames", "--name-only", "-z", base, "--"],
+    )?;
+    paths.push_str(&git_output(
+        root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?);
+    Ok(paths.split_terminator('\0').map(str::to_owned).collect())
 }
 
 fn commits_since(root: &std::path::Path, base: &str) -> Result<usize> {
-    Ok(git(root, &["rev-list", &format!("{base}..HEAD")])?.len())
+    Ok(git_lines(root, &["rev-list", &format!("{base}..HEAD")])?.len())
 }
 
 fn short(root: &std::path::Path, base: &str) -> String {
-    git(root, &["rev-parse", "--short", base])
+    git_lines(root, &["rev-parse", "--short", base])
         .ok()
         .and_then(|lines| lines.into_iter().next())
         .unwrap_or_else(|| base.to_owned())
 }
 
-fn git(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>> {
+fn git_lines(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>> {
+    Ok(git_output(root, args)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn git_output(root: &std::path::Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -390,11 +405,7 @@ fn git(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>> {
     if !out.status.success() {
         bail!("git {} failed", args.join(" "));
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Whether any regular file named `program` is on PATH (directories
@@ -470,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn a_committed_rename_lists_its_source_path() {
+    fn a_rename_and_an_untracked_file_select_both_surfaces_with_quoted_paths() {
         let scratch = assert_fs::TempDir::new().unwrap();
         let repo = scratch.path();
         // The machine's own git configuration (signing, identity) must
@@ -497,17 +508,24 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
         git(&["init", "-q", "."]);
+        git(&["config", "core.quotePath", "true"]);
         std::fs::create_dir(repo.join("docs")).unwrap();
-        std::fs::write(repo.join("docs/page.md"), "page\n").unwrap();
+        std::fs::write(repo.join("docs/頁.md"), "page\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.rs\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let base = git(&["rev-parse", "HEAD"]);
         git(&["mv", "docs", "elsewhere"]);
         git(&["commit", "-q", "-m", "move"]);
 
-        assert_eq!(
-            changed_paths(repo, &base).unwrap(),
-            ["docs/page.md", "elsewhere/page.md"]
-        );
+        std::fs::create_dir(repo.join("crates")).unwrap();
+        std::fs::write(repo.join("crates/新.rs"), "").unwrap();
+        std::fs::write(repo.join("crates/ignored.rs"), "").unwrap();
+
+        let mut paths = changed_paths(repo, &base).unwrap();
+        assert_eq!(paths, ["docs/頁.md", "elsewhere/頁.md", "crates/新.rs"]);
+        assert_eq!(scope::surfaces(&paths), scope::Surfaces::all());
+        paths.reverse();
+        assert_eq!(scope::surfaces(&paths), scope::Surfaces::all());
     }
 }
