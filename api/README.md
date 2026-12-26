@@ -667,11 +667,13 @@ nothing:
 The all-zero revision in the rule names no package: request it the same way
 to test the rule itself.
 
-The index still names a blocked revision. While it is the version's current
-one, the catalog names it too, and new resolutions pick it and fail to
-download it, until a member of the scope yanks the version, or publishes
-another revision and it is served. The bytes stay in the locked bucket, and
-copies already downloaded stay with their users.
+A block leaves the revision in the index. A new resolution can still
+select it and fail to download it until a yank or a replacement reaches
+the package document the client reads. A lockfile can keep selecting the
+blocked revision. The catalog can lag behind the package document during
+publication or while cached. Check the block with archive requests.
+The bytes stay in the locked bucket. Clients that already have matching
+bytes can keep using them.
 
 To lift a block, take its lines out the same way, but keep the source
 viewer's while another revision of the package is blocked: it covers them
