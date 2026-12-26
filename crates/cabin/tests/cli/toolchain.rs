@@ -517,13 +517,8 @@ sources = ["src/main.cc"]
         .success();
 }
 
-/// GCC and Clang search `CPATH` and its kin and read
-/// `MACOSX_DEPLOYMENT_TARGET`, which no command line names, so a new value
-/// rebuilds, and an unchanged environment rebuilds nothing.
 #[cfg(unix)]
-#[test]
-fn gcc_and_clang_variable_changes_rebuild() {
-    require_c_and_cxx_build_tools();
+fn variable_project() -> TempDir {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -556,6 +551,65 @@ int main() { std::printf("value=%d,%d oldest=%d\n", ENVDEP, c_value(), oldest); 
 "#,
         )
         .unwrap();
+    dir
+}
+
+/// Each path ends in the same character after a lossy conversion.
+#[cfg(target_os = "linux")]
+#[test]
+fn distinct_native_include_paths_rebuild() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    require_c_and_cxx_build_tools();
+    let project = || {
+        let dir = variable_project();
+        for (suffix, value) in [
+            (b"\xfe".as_slice(), 1),
+            (b"\xff", 2),
+            ("\u{fffd}".as_bytes(), 3),
+        ] {
+            dir.child(std::ffi::OsStr::from_bytes(suffix))
+                .child("envdep.h")
+                .write_str(&format!("#define ENVDEP {value}\n"))
+                .unwrap();
+        }
+        dir
+    };
+    let command = |dir: &Path, suffix: &[u8]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir)
+            .env("CABIN_CACHE_HOME", dir.join("cache"))
+            .env("CABIN_CONFIG_HOME", dir.join("config"))
+            .env("CPATH", dir.join(std::ffi::OsStr::from_bytes(suffix)));
+        cmd
+    };
+    let run = |dir: &Path, suffix: &[u8], expected: &str| {
+        command(dir, suffix)
+            .arg("run")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected.to_owned()));
+    };
+    let incremental = project();
+    run(incremental.path(), b"\xfe", "value=1,1");
+    run(incremental.path(), b"\xff", "value=2,2");
+    run(project().path(), b"\xff", "value=2,2");
+    command(incremental.path(), b"\xff")
+        .args(["-v", "build"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("ninja: no work to do."));
+    run(incremental.path(), "\u{fffd}".as_bytes(), "value=3,3");
+}
+
+/// GCC and Clang search `CPATH` and its kin and read
+/// `MACOSX_DEPLOYMENT_TARGET`, which no command line names, so a new value
+/// rebuilds, and an unchanged environment rebuilds nothing.
+#[cfg(unix)]
+#[test]
+fn gcc_and_clang_variable_changes_rebuild() {
+    require_c_and_cxx_build_tools();
+    let dir = variable_project();
     for (name, value) in [("one", 1), ("two", 2)] {
         dir.child(format!("{name}/envdep.h"))
             .write_str(&format!("#define ENVDEP {value}\n"))
