@@ -208,7 +208,11 @@ pub open spec fn mentions(condition: Condition, feature: bool) -> bool
 impl Condition {
     /// Parse a full `cfg(...)` expression.  The wrapping
     /// `cfg(...)` is required so the parser is symmetric with
-    /// the manifest text users write.
+    /// the manifest text users write; a manifest takes a key that does
+    /// not start with `cfg(` for the name of a target.
+    ///
+    /// Verus has no model of the text functions that find the wrapping;
+    /// `rejects_missing_cfg_prefix` covers it.
     ///
     /// # Errors
     /// Returns [`ConditionParseError::ExpectedCfgPrefix`] when the input is not
@@ -218,11 +222,7 @@ impl Condition {
     pub fn parse_cfg(input: &str) -> Result<Self, ConditionParseError> {
         let trimmed = input.trim();
         let inner = trimmed
-            .strip_prefix("cfg")
-            .ok_or_else(|| ConditionParseError::ExpectedCfgPrefix(trimmed.to_owned()))?
-            .trim_start();
-        let inner = inner
-            .strip_prefix('(')
+            .strip_prefix("cfg(")
             .ok_or_else(|| ConditionParseError::ExpectedCfgPrefix(trimmed.to_owned()))?;
         let inner = inner
             .strip_suffix(')')
@@ -2172,10 +2172,12 @@ mod tests {
 
     #[test]
     fn rejects_missing_cfg_prefix() {
-        assert_matches!(
-            Condition::parse_cfg(r#"os = "linux""#).unwrap_err(),
-            ConditionParseError::ExpectedCfgPrefix(_)
-        );
+        for input in [r#"os = "linux""#, r#"cfg (os = "linux")"#] {
+            assert_matches!(
+                Condition::parse_cfg(input).unwrap_err(),
+                ConditionParseError::ExpectedCfgPrefix(_)
+            );
+        }
     }
 
     #[test]

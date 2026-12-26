@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use cabin_manifest::edit::{self, DocumentMut};
+use cabin_manifest::edit::{self, DepTable, DocumentMut, Place};
 
 /// The manifest `cabin add` / `cabin remove` edits: the one `selection`
 /// picks, else the current package's.
@@ -40,6 +40,21 @@ pub(crate) fn selected_manifest(
         )?;
     }
     Ok(selected.manifest_path)
+}
+
+/// The table of `doc` that `--dev`, `--build` and `--platform` pick.
+/// `DepTable::from_flags` and `Place::on_platform` make the decisions.
+pub(crate) fn place(
+    doc: &DocumentMut,
+    dev: bool,
+    build: bool,
+    platform: Option<&str>,
+) -> Result<Place> {
+    let table = DepTable::from_flags(dev, build);
+    Ok(match platform {
+        Some(condition) => Place::on_platform(table, condition, doc)?,
+        None => table.into(),
+    })
 }
 
 /// Read and parse `manifest_path` into a format-preserving TOML

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::Args;
 
-use cabin_manifest::edit::{self, Declaration};
+use cabin_manifest::edit::{self, Declaration, DepTable};
 
 use crate::cli::term_verbosity::Reporter;
 
@@ -29,6 +29,11 @@ pub(crate) struct RemoveArgs {
     /// Remove from `[build-dependencies]` instead of `[dependencies]`.
     #[arg(long)]
     pub build: bool,
+
+    /// Remove the entry that is only for the platforms that match <CFG>, such as
+    /// `cfg(os = "linux")`.
+    #[arg(long, value_name = "CFG")]
+    pub platform: Option<String>,
 
     /// Report the change without writing the manifest.
     #[arg(short = 'n', long)]
@@ -54,24 +59,24 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
     )?;
     let mut doc = super::manifest_edit::read_document(&manifest_path)?;
 
-    let table = edit::DepTable::from_flags(args.dev, args.build);
-    let table_label = table.header();
+    let place = super::manifest_edit::place(&doc, args.dev, args.build, args.platform.as_deref())?;
 
     let mut removed = Vec::new();
     for dep in &args.deps {
-        if !edit::remove_dependency(&mut doc, table, dep) {
+        if !edit::remove_dependency(&mut doc, place.clone(), dep) {
             bail!(
-                "the dependency `{dep}` could not be found in `{table_label}`{}",
+                "the dependency `{dep}` could not be found in `{place}`{}",
                 elsewhere(&edit::declarations(&doc), dep)
             );
         }
-        removed.push((dep, table_label.to_owned()));
+        removed.push((dep, place.to_string()));
     }
     for dep in &args.deps {
         let places = edit::remove_dependency_uses(&mut doc, dep);
         removed.extend(places.into_iter().map(|place| (dep, place)));
     }
 
+    edit::check_condition_order(&doc)?;
     // All the flag decides here is whether the file is written, an effect
     // Verus has no model of.  That nothing else writes the manifest is
     // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
@@ -95,12 +100,20 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
 fn elsewhere(declared: &[Declaration], dep: &str) -> String {
     let unscoped = |name: &str| name.rsplit('/').next() == dep.rsplit('/').next();
     let help = if let Some(Declaration { place, .. }) = declared.iter().find(|it| it.name == dep) {
-        let flag = match place.as_str() {
-            "dev-dependencies" => "--dev",
-            "build-dependencies" => "--build",
-            _ => return format!("\n\nhelp: a dependency with the same name exists in `{place}`"),
+        let kind = match place.table {
+            DepTable::Normal => None,
+            DepTable::Dev => Some("--dev".to_owned()),
+            DepTable::Build => Some("--build".to_owned()),
         };
-        format!("pass `{flag}` to remove `{dep}` from `{place}`")
+        let platform = place.condition.as_ref();
+        let platform = platform.map(|condition| format!("--platform '{condition}'"));
+        let flags: Vec<String> = kind.into_iter().chain(platform).collect();
+        if flags.is_empty() {
+            format!("a dependency with the same name exists in `{place}`")
+        } else {
+            let flags = flags.join(" ");
+            format!("pass `{flags}` to remove `{dep}` from `{place}`")
+        }
     } else if let Some(Declaration { name, .. }) = declared.iter().find(|it| unscoped(&it.name)) {
         format!("a dependency with a similar name exists: `{name}`")
     } else {

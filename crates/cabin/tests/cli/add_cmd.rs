@@ -182,6 +182,101 @@ fn add_sets_and_clears_optional() {
 }
 
 #[test]
+fn add_and_remove_edit_the_table_of_a_platform() {
+    let dir = package_dir();
+    let manifest = dir.child("cabin.toml");
+    let edit = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .args(["--build", "--platform", r#"cfg(os = "linux")"#])
+            .assert()
+            .success()
+    };
+    let place = r#"target.'cfg(os = "linux")'.build-dependencies"#;
+    edit(&["add", "example/embed@^1"]).stdout(predicate::str::contains(format!(
+        "Adding example/embed@^1 to {place}"
+    )));
+    manifest.assert(format!(
+        "{PACKAGE_MANIFEST}\n[{place}]\n\"example/embed\" = \"^1\"\n"
+    ));
+    edit(&["remove", "example/embed"]).stdout(predicate::str::contains(format!(
+        "Removing example/embed from {place}"
+    )));
+    manifest.assert(PACKAGE_MANIFEST);
+
+    // Only a table for some platforms limits the target that links it.
+    let limit = predicate::str::contains("builds only for platforms with such an entry");
+    let add = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .arg("add")
+            .args(args)
+            .assert()
+    };
+    add(&["example/a@^1"]).success().stdout(limit.clone().not());
+    add(&["example/b@^1", "--platform", r#"cfg(os = "linux")"#])
+        .success()
+        .stdout(limit);
+
+    // The order of the conditions decides which `-DLEVEL` applies: neither
+    // command changes it.
+    for (command, conditions) in [
+        (
+            ["remove", "example/a", "--platform", r#"cfg(os = "linux")"#],
+            r#"
+[target.'cfg(os = "linux")'.dependencies."example/a"]
+version = "^1"
+
+[target.'cfg(family = "unix")'.profile]
+cflags = ["-DLEVEL=2"]
+
+[target.'cfg(os = "linux")'.profile]
+cflags = ["-DLEVEL=1"]
+"#,
+        ),
+        (
+            [
+                "add",
+                "example/a@^1",
+                "--platform",
+                r#"cfg(family = "unix")"#,
+            ],
+            r#"
+[target.'cfg(arch = "x86_64")'.profile]
+cflags = ["-DLEVEL=1"]
+
+[target.'cfg(os = "linux")'.profile]
+cflags = ["-DLEVEL=2"]
+
+[target.'cfg(arch = "x86_64")']
+dev-dependencies = {}
+
+[target]
+'cfg(family = "unix")'.profile.cflags = ["-DLEVEL=3"]
+"#,
+        ),
+    ] {
+        let ordered = format!("{PACKAGE_MANIFEST}{conditions}");
+        manifest.write_str(&ordered).unwrap();
+        cabin()
+            .current_dir(dir.path())
+            .args(command)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("where it first appears"));
+        manifest.assert(ordered);
+    }
+
+    cabin()
+        .current_dir(dir.path())
+        .args(["add", "example/embed@^1", "--platform", "x86_64-linux"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[target.x86_64-linux]"));
+}
+
+#[test]
 fn add_dev_targets_dev_dependencies() {
     let dir = package_dir();
     let manifest = dir.path().join("cabin.toml");
