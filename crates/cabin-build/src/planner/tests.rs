@@ -5681,6 +5681,7 @@ fn compile_actions_carry_per_target_effective_standards() {
     let graph = single_package_graph(package, "/abs/proj");
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
 
+    crate::validate_planned_standards(&bg).unwrap();
     // `core` overrides the package default with c++20.
     let core_compile = compile_for(&bg, "/core/");
     assert_eq!(
@@ -5707,6 +5708,12 @@ fn compile_actions_carry_per_target_effective_standards() {
         .find(|c| c.file.as_str().ends_with("main.cc"))
         .unwrap();
     assert!(cc.arguments.iter().any(|a| a == "-std=c++14"));
+    let c = bg
+        .compile_commands
+        .iter()
+        .find(|c| c.file.as_str().ends_with("util.c"))
+        .unwrap();
+    assert!(c.arguments.iter().any(|a| a == "-std=c11"));
 }
 
 #[test]
@@ -6224,9 +6231,7 @@ fn package_level_interface_range_binds_compiled_targets_without_that_language() 
 
 #[test]
 fn interface_override_unblocks_consumer() {
-    use cabin_core::{
-        CxxStandard, LanguageStandard, LanguageStandardSettings, StandardDeclaration,
-    };
+    use cabin_core::{LanguageStandard, LanguageStandardSettings};
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -6234,9 +6239,13 @@ fn interface_override_unblocks_consumer() {
             target_with_language(
                 "core",
                 TargetKind::Library,
-                &["src/core.cc"],
+                &["src/core.cc", "src/codec.c"],
                 &[],
                 LanguageStandardSettings {
+                    c_standard: Some(StandardDeclaration::Declared(CStandard::C17)),
+                    interface_c_standard: Some(StandardDeclaration::Declared(interface_req(
+                        CStandard::C11,
+                    ))),
                     cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
                     interface_cxx_standard: Some(StandardDeclaration::Declared(interface_req(
                         CxxStandard::Cxx17,
@@ -6247,9 +6256,10 @@ fn interface_override_unblocks_consumer() {
             target_with_language(
                 "app",
                 TargetKind::Executable,
-                &["src/main.cc"],
+                &["src/main.cc", "src/util.c"],
                 &["core"],
                 LanguageStandardSettings {
+                    c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
                     cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
                     ..Default::default()
                 },
@@ -6260,13 +6270,42 @@ fn interface_override_unblocks_consumer() {
     .unwrap();
     let graph = single_package_graph(package, "/abs/proj");
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
-    // The library's own objects still compile with its declared c++20
-    // implementation standard.
-    let core_compile = compile_for(&bg, "/core/");
-    assert_eq!(
-        core_compile.standard,
-        LanguageStandard::Cxx(CxxStandard::Cxx20)
-    );
+    crate::validate_planned_standards(&bg).unwrap();
+    let actions = compile_actions(&bg);
+    for (file, expected) in [
+        ("codec.c", LanguageStandard::C(CStandard::C17)),
+        ("core.cc", LanguageStandard::Cxx(CxxStandard::Cxx20)),
+        ("util.c", LanguageStandard::C(CStandard::C11)),
+        ("main.cc", LanguageStandard::Cxx(CxxStandard::Cxx17)),
+    ] {
+        let action = actions.iter().find(|a| a.source.ends_with(file)).unwrap();
+        assert_eq!(action.standard, expected, "{file}");
+    }
+
+    // Lower just one consumer standard below its interface minimum.
+    for (c, cxx, language, min) in [
+        (CStandard::C99, CxxStandard::Cxx17, "C", "c11"),
+        (CStandard::C11, CxxStandard::Cxx14, "C++", "c++17"),
+    ] {
+        let mut graph = graph.clone();
+        let app = &mut graph.packages[0].package.targets[1];
+        app.language.c_standard = Some(StandardDeclaration::Declared(c));
+        app.language.cxx_standard = Some(StandardDeclaration::Declared(cxx));
+        let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
+        assert_eq!(bg.standard_violations.len(), 1);
+        let err = crate::validate_planned_standards(&bg).unwrap_err();
+        let BuildError::PlannedStandard(PlannedStandardError::IncompatibleLanguageStandard(
+            payload,
+        )) = err
+        else {
+            panic!("unexpected standards error: {err}");
+        };
+        assert_eq!(payload.language, language);
+        assert_eq!(
+            payload.kind,
+            crate::InterfaceViolationKind::BelowMinimum { min }
+        );
+    }
 }
 
 #[test]
@@ -6295,7 +6334,8 @@ fn pure_c_dependency_imposes_no_cxx_requirement() {
     // The C library declares no interface, and its c11 is irrelevant
     // to the consumer's C++ side; `app` compiles no C sources, so its
     // effective C standard never compares against the dependency.
-    plan_with_standards(&graph, Dialect::GnuLike).unwrap();
+    let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
+    crate::validate_planned_standards(&bg).unwrap();
 }
 
 #[test]
@@ -6330,7 +6370,8 @@ fn package_level_implementation_default_creates_no_relevance() {
     let greet_pkg = make_pkg("greet", "/abs/greet", dep_proj, vec![]);
     let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
     let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
-    plan_with_standards(&graph, Dialect::GnuLike).unwrap();
+    let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
+    crate::validate_planned_standards(&bg).unwrap();
 }
 
 #[test]
