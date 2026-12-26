@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use cabin_core::PackageName;
 use cabin_fs::write_atomic;
+use vstd::prelude::*;
 
 pub use error::PackageError;
 pub use metadata::{PackageMetadata, SourceMetadata};
@@ -193,12 +194,14 @@ pub fn stage_with_project(
 
     let build_script = archive::build_script(files.iter().map(|file| file.rel_path.as_str()))?;
     let metadata = metadata::canonical_metadata(&validated.package, &checksum, build_script);
-    let unlisted_files =
-        if validated.package.include.is_empty() && validated.package.upstream.is_none() {
-            files.into_iter().map(|file| file.rel_path).collect()
-        } else {
-            Vec::new()
-        };
+    let unlisted_files = if directory_chooses_files(
+        &validated.package.include,
+        validated.package.upstream.as_ref(),
+    ) {
+        files.into_iter().map(|file| file.rel_path).collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(StagedPackage {
         name: validated.package.name.clone(),
@@ -210,6 +213,20 @@ pub fn stage_with_project(
         unlisted_files,
     })
 }
+
+verus! {
+
+/// Whether an archive has whatever the package directory holds: no
+/// `include` entry narrows it, and it is not a recipe, whose manifest
+/// names the patches.
+fn directory_chooses_files<I, U>(include: &[I], upstream: Option<&U>) -> (chooses: bool)
+    ensures
+        chooses <==> include@.len() == 0 && upstream is None,
+{
+    include.is_empty() && upstream.is_none()
+}
+
+} // verus!
 
 /// The files of `package`'s source tree, collected from the package
 /// tree at `root` and held to what every source tree must contain: the
