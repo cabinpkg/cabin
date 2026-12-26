@@ -140,9 +140,15 @@ system; see the precedence chain below):
   [runs without the network](package-index.md#offline-and-frozen-runs), under the SHA-256 of the
   index URL.
 - If a cached archive's bytes still hash to the expected value, it is reused as-is.
-- If a cached source directory exists and its `cabin.toml` matches the resolved name and version, it
-  is reused as-is.
-- A partial or corrupt source extraction is removed and re-extracted on the next non-`--frozen` run.
+- Cabin reuses an extracted source tree when the `<hex>.ok` file beside it marks extraction as
+  complete and its `cabin.toml` validates against the resolved package name and version.  If either
+  check fails, `--frozen` stops with an error.  Without `--frozen`, Cabin tries to rebuild the tree.
+
+Cabin does not check the other extracted files on reuse.  If a file is missing or damaged, wait
+until the cache is idle and remove the tree's `<hex>.ok` file.  Repeat the command that needs the
+package with the same cache and features.  If you used `--frozen`, replace it with
+`--locked --offline` to let Cabin use the cached archive without changing the lockfile or
+contacting the registry.
 
 The cache directory is `--cache-dir <path>`, else `CABIN_CACHE_DIR`, else
 [`[paths] cache-dir`](config.md#paths), else the per-user cache home: `CABIN_CACHE_HOME` used
