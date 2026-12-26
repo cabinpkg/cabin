@@ -1563,7 +1563,7 @@ new file mode 100644 /*
         // engine's per-file cap must reject before it is split into
         // line records (the OOM lever).
         let dir = TempDir::new().unwrap();
-        let big = vec![b'\n'; usize::try_from(MAX_PATCH_TARGET_BYTES + 1).unwrap()];
+        let big = vec![b'x'; usize::try_from(MAX_PATCH_TARGET_BYTES + 1).unwrap()];
         dir.child("big.txt").write_binary(&big).unwrap();
         let err = apply(
             &dir,
@@ -1575,7 +1575,15 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert_matches!(err, PatchError::TargetTooLarge { .. });
+        assert_matches!(
+            err,
+            PatchError::TargetTooLarge {
+                unit: "bytes",
+                size,
+                limit: MAX_PATCH_TARGET_BYTES,
+                ..
+            } if size == MAX_PATCH_TARGET_BYTES + 1
+        );
     }
 
     #[test]
@@ -1849,9 +1857,9 @@ new file mode 100644 /*
         // past it; a later patch could not even read the result, so
         // the growth is rejected rather than materialized.
         let dir = TempDir::new().unwrap();
-        // A target at exactly the cap (all newlines) passes the input
-        // check; appending one line pushes the output over.
-        let at_cap = vec![b'\n'; usize::try_from(MAX_PATCH_TARGET_BYTES).unwrap()];
+        // One line at the byte cap keeps the line cap out of the way.
+        let mut at_cap = vec![b'x'; usize::try_from(MAX_PATCH_TARGET_BYTES - 1).unwrap()];
+        at_cap.push(b'\n');
         dir.child("big.txt").write_binary(&at_cap).unwrap();
         let err = apply(
             &dir,
@@ -1862,7 +1870,16 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert_matches!(err, PatchError::TargetTooLarge { .. });
+        assert_matches!(
+            err,
+            PatchError::TargetTooLarge {
+                unit: "bytes",
+                size,
+                limit: MAX_PATCH_TARGET_BYTES,
+                ..
+            } if size == MAX_PATCH_TARGET_BYTES + b"added\n".len() as u64
+        );
+        assert!(read(&dir, "big.txt") == at_cap);
     }
 
     #[test]
