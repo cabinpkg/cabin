@@ -205,7 +205,7 @@ impl HttpIndex {
             Documents::Registry { client, .. } => client.take_auth(),
             Documents::Saved(_) => None,
         };
-        let config = documents.read("config.json", &config_url, "config", |body| {
+        let config = documents.read("config.json", &config_url, "config.json", |body| {
             let raw: RawRegistryConfig =
                 serde_json::from_slice(body).map_err(|err| IndexHttpError::InvalidConfig {
                     base_url: base.to_string(),
@@ -213,10 +213,11 @@ impl HttpIndex {
                 })?;
             HttpIndexConfig::from_raw(raw, &base)
         })?;
-        if let Documents::Registry { client, .. } = &mut documents
-            && let Some(auth) = auth.filter(|_| config.auth_required)
-        {
-            *client = client.clone().with_auth(auth);
+        if let Documents::Registry { client, .. } = &mut documents {
+            *client = client.clone().for_registry(base.as_str());
+            if let Some(auth) = auth.filter(|_| config.auth_required) {
+                *client = client.clone().with_auth(auth);
+            }
         }
 
         let packages_base = base.join(&format!("{}/", config.packages)).map_err(|err| {
@@ -1696,6 +1697,18 @@ mod tests {
         assert_eq!(index.api.as_deref(), Some("https://registry.cabinpkg.com"));
     }
 
+    /// What is missing is the registry's configuration, not a package.
+    #[test]
+    fn open_reports_a_missing_config_json() {
+        let server = StaticRegistry::start("{}", "fmt", "{}");
+        let url = format!("{}nowhere/", server.url);
+        let err = HttpIndex::open(&url, HttpClient::new()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "`config.json` was not found in the HTTP index"
+        );
+    }
+
     /// A registry without an `api` field opens with `api() == None`;
     /// the publish client turns that into its own clear error.
     #[test]
@@ -2037,7 +2050,8 @@ mod tests {
             tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
         );
         let addr = server.server_addr().to_ip().expect("loopback addr");
-        let base_url = format!("http://{addr}/");
+        // Below a path, which the advice to log in must name too.
+        let base_url = format!("http://{addr}/base/");
         let config_saw_bearer = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server_for_thread = std::sync::Arc::clone(&server);
         let config_saw_bearer_in_thread = std::sync::Arc::clone(&config_saw_bearer);
@@ -2047,7 +2061,7 @@ mod tests {
                     h.field.equiv("Authorization") && h.value == format!("Bearer {TOKEN}")
                 });
                 let path = req.url().to_string();
-                if path == "/config.json" {
+                if path == "/base/config.json" {
                     if authorized {
                         config_saw_bearer_in_thread
                             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2064,7 +2078,7 @@ mod tests {
                     );
                     continue;
                 }
-                if path == "/packages/fmt.json" {
+                if path == "/base/packages/fmt.json" {
                     let _ = req.respond(tiny_http::Response::from_string(PACKAGE));
                 } else {
                     let _ = req.respond(tiny_http::Response::empty(404));
@@ -2081,8 +2095,8 @@ mod tests {
             .unwrap_err();
         assert_matches!(
             err,
-            IndexHttpError::AuthRequired { .. },
-            "expected AuthRequired, got {err:?}"
+            IndexHttpError::AuthRequired { ref origin } if *origin == base_url,
+            "expected AuthRequired for {base_url}, got {err:?}"
         );
 
         // With the credential both requests succeed, and `config.json`

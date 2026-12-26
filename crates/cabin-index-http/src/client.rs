@@ -106,6 +106,10 @@ pub struct HttpClient {
     agent: ureq::Agent,
     max_body_bytes: usize,
     auth: Option<RegistryAuth>,
+    /// The URL of the registry whose metadata or search this client
+    /// reads, once [`HttpClient::for_registry`] gives it: `cabin login`
+    /// takes the whole URL, and a search goes to the API's origin.
+    registry: Option<String>,
 }
 
 impl HttpClient {
@@ -125,7 +129,14 @@ impl HttpClient {
             agent,
             max_body_bytes: MAX_BODY_BYTES,
             auth: None,
+            registry: None,
         }
+    }
+
+    /// Name the registry at `index_url` in a refused request's error.
+    pub(crate) fn for_registry(mut self, index_url: &str) -> Self {
+        self.registry = Some(index_url.to_owned());
+        self
     }
 
     /// Attach a registry credential: every request whose URL is on
@@ -214,7 +225,13 @@ impl HttpClient {
     /// [`IndexHttpError::Transport`] ("artifact not found (404)").
     #[tracing::instrument(name = "http_get", level = "debug", skip_all, fields(package = %label, status = tracing::field::Empty))]
     pub fn download_stream(&self, url: &str, label: &str) -> Result<Box<dyn Read>, IndexHttpError> {
-        let response = self.get(url, label).map_err(artifact_not_found)?;
+        // An archive host, which may be on another origin, refuses in its
+        // own name.
+        let client = Self {
+            registry: None,
+            ..self.clone()
+        };
+        let response = client.get(url, label).map_err(artifact_not_found)?;
         Ok(Box::new(self.capped(response)))
     }
 
@@ -280,7 +297,15 @@ impl HttpClient {
             // token stays that token's own failure, so an admitted
             // caller with an expired session is still told to log in.
             Err(ureq::Error::Status(status @ (401 | 403), response)) => {
-                let origin = origin_for_error(url);
+                // Outside Verus, which has no model of `ureq`'s response.
+                // The URL only goes into the error;
+                // `a_refused_download_names_the_host_that_refused` and
+                // `search_sends_the_index_token_to_the_api_origin_only`
+                // cover which one.
+                let origin = self
+                    .registry
+                    .clone()
+                    .unwrap_or_else(|| origin_for_error(url));
                 if status == 401 && auth.is_some() {
                     return Err(IndexHttpError::TokenRejected { origin });
                 }
@@ -847,6 +872,46 @@ mod tests {
                 );
             }
             other => panic!("expected AuthRequired, got {other:?}"),
+        }
+    }
+
+    /// The archive host may be on another origin than the registry.
+    #[test]
+    fn a_refused_download_names_the_host_that_refused() {
+        let server = AuthServer::start();
+        let err = HttpClient::new()
+            .for_registry("http://localhost:1/index/")
+            .download_stream(&format!("{}/needs-auth", server.url), "pkg")
+            .err();
+        assert!(
+            matches!(&err, Some(IndexHttpError::AuthRequired { origin }) if *origin == server.url),
+            "{err:?}"
+        );
+    }
+
+    /// `cabin login` refuses other registries, so no error advises it.
+    #[test]
+    fn a_registry_login_does_not_serve_gets_no_login_advice() {
+        let origin = "https://registry.example.com/".to_owned();
+        for err in [
+            IndexHttpError::AuthRequired {
+                origin: origin.clone(),
+            },
+            IndexHttpError::TokenRejected {
+                origin: origin.clone(),
+            },
+            IndexHttpError::ApiChanged {
+                origin,
+                api: "https://new.example.com".to_owned(),
+                minted_for: "https://old.example.com".to_owned(),
+            },
+        ] {
+            let message = err.to_string();
+            assert!(
+                message.contains("does not serve this registry"),
+                "{message}"
+            );
+            assert!(!message.contains("--index-url"), "{message}");
         }
     }
 

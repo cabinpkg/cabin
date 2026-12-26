@@ -149,8 +149,7 @@ pub(crate) const fn config_is_user_chosen(source: ConfigSource) -> bool {
 /// declared in user-level config, because
 /// [`cabin_core::SourceReplacementResolution`] records the hops it
 /// walked but not which file declared each of them.  The fallback is
-/// `cabin login` for the replacement's (mirror's) origin, which stores
-/// an origin-keyed session.
+/// a stored session, which is origin-keyed.
 pub(crate) fn index_origin_user_chosen(
     source: &ResolvedIndexSource,
     resolution: &cabin_core::SourceReplacementResolution,

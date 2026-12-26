@@ -247,10 +247,10 @@ atomic (sibling temp file + rename).  Credentials are deliberately **not** part 
 tables so a secret can never ride along in a published archive.
 
 Client-side, the stored `expires-at` is advisory: an expired session is withheld from requests
-and surfaced with a warning naming the expiry and the fix (`cabin login`), because the
-registry's own [uniform `401`](#minting-a-session-token) could never name the cause.  The
-server remains authoritative - a session revoked early still answers `401` with the token
-present.
+and surfaced with a message naming the expiry, and `cabin login` as the fix where it
+[serves the registry](#minting-a-session-token), because the registry's own uniform `401` could
+never name the cause.  The server remains authoritative - a session revoked early still answers
+`401` with the token present.
 
 ### Environment override
 
@@ -265,11 +265,11 @@ restriction a checked-out project could aim the index at a listener it started i
 the token; session storage is origin-keyed by construction and has no such hole.  Nor does the
 override record an API: it goes to the `api` origin that the registry's `config.json` names.
 
-`[source-replacement]` disqualifies the override even when the user declared the replacement in
-their own `config.toml`: a resolution records the hops it walked, not which file declared each of
-them, so the safe answer is the only available one.  Run `cabin login --index-url <mirror>` to
-store a token for the replacement's origin instead - that is origin-keyed, and it is already what
-`cabin login` does for a replaced source.
+`[source-replacement]` disqualifies the override for a loopback origin even when the user declared
+the replacement in their own `config.toml`: a resolution records the hops it walked, not which
+file declared each of them, so the safe answer is the only available one.  Run
+`cabin login --index-url <mirror>` to store a session for the loopback replacement instead: that
+is origin-keyed.
 
 Whenever the variable is set, an origin is refused it, and no stored credential answers either,
 Cabin says so before the registry's own "authentication required" error - a withheld credential is
@@ -337,7 +337,7 @@ registry's index serves its reads without it, and so does a `dl` host on another
 Cargo, whose tokens go to the api host named in `config.json`.  A stored session goes to no
 other `api` origin than the one it was minted for: `cabin search`, `cabin publish` and `cabin yank`
 fail if `config.json` names another, and a registry that moved its API to another origin needs a new
-`cabin login`.  The client follows no redirects: a `3xx` response fails the request.  Neither
+session.  The client follows no redirects: a `3xx` response fails the request.  Neither
 destination ever sees the token over plain `http` except loopback hosts (`127.0.0.0/8`, `::1`,
 `localhost`), which keeps local testing possible.
 On the [trusted-publishing](#publishing-from-github-actions) leg the client has no token yet: it
@@ -346,14 +346,16 @@ origin's exchange route to obtain one.
 `cabin publish -v` and `cabin yank -v` name the `api` URL they send the mutation to
 (`cabin: registry api = <api>`, on stderr).
 Client-side error mapping: a `401` to a request sent without a credential advises
-`cabin login --index-url <origin>` (the actionable path to a working read); a `401` to a request
-that carried one reports the token as rejected (revoked or expired), and a `403` to such a
-request reports a missing scope.  The
+`cabin login --index-url <URL>` (the actionable path to a working read).  A package metadata read
+or a search names the index's whole URL there, any other read the origin that refused, and none
+gives the advice for a registry that `cabin login` [does not serve](#minting-a-session-token).  A
+`401` to a request that carried a credential reports the token as rejected (revoked or expired),
+and a `403` to such a request reports a missing scope.  The
 `registry_private_alpha` [code](#error-envelope) on a tokenless `401` or any `403` from a
 [read route](#read-routes), or on a `403` from the API, instead reports the hosted registry's
 private-alpha status, since no login can clear it.  On an
 interactive terminal, `cabin publish` and `cabin yank` with no usable stored credential offer
-to run the login flow inline before contacting the registry - only for a registry the user
+to run the login flow inline before their API request - only for a registry the user
 chose (`--index-url` or user-level config), never one steered by a checked-out project's
 config, the same user-level-only rule `cabin login` itself enforces; non-interactive runs with
 an *expired* session fail with the expiry as the cause, since the registry's uniform `401`

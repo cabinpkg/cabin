@@ -78,20 +78,13 @@ impl HttpIndex {
         url.query_pairs_mut()
             .append_pair("q", query)
             .append_pair("limit", &limit.to_string());
-        // `cabin login`, which two of these advise, takes the index's
-        // whole URL: its origin alone may have another `config.json`.
         let origin = || self.base_url().to_owned();
-        let body = match client.for_api(api)?.get_bytes(url.as_str(), "search") {
+        let client = client.for_api(api)?.for_registry(self.base_url());
+        let body = match client.get_bytes(url.as_str(), "search") {
             Ok(body) => body,
             Err(IndexHttpError::PackageNotFound { .. }) => return Ok(None),
             Err(err) => {
                 return Err(match err {
-                    IndexHttpError::AuthRequired { .. } => {
-                        IndexHttpError::AuthRequired { origin: origin() }
-                    }
-                    IndexHttpError::TokenRejected { .. } => {
-                        IndexHttpError::TokenRejected { origin: origin() }
-                    }
                     IndexHttpError::ServerError { status: 503, .. } => {
                         IndexHttpError::SearchUnavailable { origin: origin() }
                     }

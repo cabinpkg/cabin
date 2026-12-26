@@ -50,7 +50,23 @@ pub const USER_AGENT: &str = concat!("cabin/", env!("CARGO_PKG_VERSION"));
 /// index a command falls back to when it needs an index and neither
 /// the CLI (`--index-path` / `--index-url`) nor the config
 /// (`[registry]`) names one.
+#[verus_verify]
 pub const DEFAULT_INDEX_URL: &str = "https://registry.cabinpkg.com";
+
+/// Whether `cabin login` serves the registry at the normalized `origin`,
+/// `None` for a URL that has none: only the hosted one, or one whose host
+/// is `loopback`, since the login's GitHub grant goes to no other.
+#[must_use]
+#[verus_spec(serves =>
+    ensures serves == (origin matches Some(origin)
+        && (origin@ == DEFAULT_INDEX_URL@ || loopback)),
+)]
+pub fn login_serves(origin: Option<&str>, loopback: bool) -> bool {
+    match origin {
+        Some(origin) => loopback || origin == DEFAULT_INDEX_URL,
+        None => false,
+    }
+}
 
 /// Error message for a registry *mutation* surface (`cabin publish
 /// --index-url` / `cabin yank`) used while the experimental

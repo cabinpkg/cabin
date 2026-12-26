@@ -1220,8 +1220,8 @@ api-url = "https://registry.example.com"
 /// End-to-end authenticated read path, with no experimental flag: an
 /// `auth-required` registry resolves only when a credential is
 /// available - via `CABIN_REGISTRY_TOKEN` or a prior `cabin login` -
-/// and the tokenless failure advises `cabin login` for the origin
-/// without mentioning any `-Z` flag.
+/// and the tokenless failure advises `cabin login` without mentioning
+/// any `-Z` flag.
 #[test]
 fn resolve_against_an_auth_required_registry_uses_the_credential() {
     let dir = TempDir::new().unwrap();
@@ -1232,7 +1232,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
 
     // Tokenless: `config.json` is public, so the first refused request
     // is the package read, and the error advises
-    // `cabin login --index-url <origin>`.
+    // `cabin login --index-url <URL>`.
     let assertion = cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -1524,12 +1524,13 @@ fn publish_with_an_expired_session_fails_actionably() {
 /// any network request.  The index URL carries a path here to pin
 /// the advice's URL choice: sessions are origin-keyed, but the
 /// recommended `cabin login` command must quote the full index URL -
-/// the origin alone would point it at the wrong `config.json`.
+/// the origin alone would point it at the wrong `config.json` - and
+/// hold it as one word for a shell.
 #[test]
 fn yank_with_an_expired_session_fails_actionably() {
     let dir = TempDir::new().unwrap();
     let base = dead_loopback_url();
-    let index_url = format!("{base}/idx");
+    let index_url = format!("{base}/a&b");
     let home = dir.path().join("config-home");
     write_session_credentials_full(&home, &base, TEST_TOKEN, PAST_EXPIRES_AT);
     let assertion = cabin()
@@ -1550,7 +1551,7 @@ fn yank_with_an_expired_session_fails_actionably() {
             &stderr,
             &format!(
                 "the stored session for `{base}` has expired (at {PAST_EXPIRES_AT}); run `cabin \
-                 login --index-url {index_url}` to start a new one"
+                 login --index-url '{index_url}'` to start a new one"
             )
         ),
         "expected the expired-session error in: {stderr}"
@@ -1621,12 +1622,39 @@ version = "0.1.0"
     );
 }
 
-/// The tokenless-read error for exactly `origin`.  Naming the origin
+/// The tokenless-read error for exactly the registry at `origin`.  Naming the origin
 /// is what makes the provenance assertions below structural: a run
 /// that silently fell back to some *other* registry cannot satisfy
 /// them by producing the same generic wording.
 fn auth_required_for(origin: &str) -> String {
-    format!("authentication required by registry `{origin}`")
+    format!("authentication required by registry `{origin}/`")
+}
+
+/// The warning about a withheld token advises no login that would be
+/// refused.  Cabin then refuses the plain `http` URL without a request.
+#[test]
+fn a_withheld_token_advises_no_login_that_would_be_refused() {
+    let home = TempDir::new().unwrap();
+    let assertion = cabin()
+        .args(["-Z", "remote-registry", "yank", "acme/demo@0.1.0"])
+        .args(["--index-url", "http://registry.example.com/"])
+        .env("CABIN_CONFIG_HOME", home.path())
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(
+            &stderr,
+            "CABIN_REGISTRY_TOKEN is set but was not used for `http://registry.example.com`"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        flat_contains(&stderr, "plain `http` is allowed only"),
+        "{stderr}"
+    );
+    assert!(!flat_contains(&stderr, "cabin login"), "{stderr}");
 }
 
 /// Stage an `auth-required` registry holding `acme/demo` 0.1.0 plus an

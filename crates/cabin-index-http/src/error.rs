@@ -12,27 +12,39 @@ fn with_retry(base: &str, retry_after_secs: Option<u64>) -> String {
     }
 }
 
+/// The advice to log in to the registry at `index_url`, continued by
+/// `rest`, or that this is not possible.
+fn login_advice(index_url: &str, rest: &str) -> String {
+    cabin_credentials::login_command(index_url).map_or_else(
+        || "; `cabin login` does not serve this registry".to_owned(),
+        |command| format!("; run `{command}`{rest}"),
+    )
+}
+
 /// Errors produced by the sparse HTTP index client.
 #[derive(Debug, Error)]
 pub enum IndexHttpError {
     #[error("invalid index URL `{url}`: {message}")]
     InvalidUrl { url: String, message: String },
 
-    #[error("package `{name}` was not found in HTTP index")]
+    #[error("`{name}` was not found in the HTTP index")]
     PackageNotFound { name: String },
 
     #[error("HTTP index request failed for `{name}`: server returned {status}")]
     ServerError { name: String, status: u16 },
 
     #[error(
-        "authentication required by registry `{origin}`; run `cabin login --index-url {origin}` \
-         to store a token, or unlock the system keychain if it holds one"
+        "authentication required by registry `{origin}`{}",
+        login_advice(
+            origin,
+            " to store a token, or unlock the system keychain if it holds one"
+        )
     )]
     AuthRequired { origin: String },
 
     #[error(
-        "registry `{origin}` rejected the token (revoked or expired); run `cabin login --index-url \
-         {origin}`, or replace `CABIN_REGISTRY_TOKEN` if it is set"
+        "registry `{origin}` rejected the token (revoked or expired){}",
+        login_advice(origin, ", or replace `CABIN_REGISTRY_TOKEN` if it is set")
     )]
     TokenRejected { origin: String },
 
@@ -62,9 +74,9 @@ pub enum IndexHttpError {
 
     #[error(
         "registry `{origin}` names the API `{api}`, but the stored session was made for \
-         `{}`, so its token was not sent there; if the registry has moved, run `cabin login --index-url \
-         {origin}` for a new session",
-        escape_control_chars(minted_for)
+         `{}`, so its token was not sent there{}",
+        escape_control_chars(minted_for),
+        login_advice(origin, " for a new session if the registry has moved")
     )]
     ApiChanged {
         origin: String,

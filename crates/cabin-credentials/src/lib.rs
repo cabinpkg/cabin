@@ -210,6 +210,40 @@ pub fn normalize_origin(url: &str) -> Result<String, CredentialsError> {
     Ok(parsed.origin().ascii_serialization())
 }
 
+/// Whether `cabin login` serves the registry at `index_url`: the
+/// default hosted registry, or one on a loopback host.
+///
+/// The rule is proved in [`cabin_core::registry::login_serves`].  Outside
+/// Verus are the origin and the host it is given, from `url`, of which
+/// Verus has no model;
+/// `login_serves_the_hosted_registry_and_loopback_only` covers them.
+#[must_use]
+pub fn login_serves(index_url: &str) -> bool {
+    cabin_core::registry::login_serves(
+        normalize_origin(index_url).ok().as_deref(),
+        url_is_loopback(index_url),
+    )
+}
+
+/// The command to advise for a login to the registry at `index_url`, or
+/// `None` where `cabin login` does not serve it.  It names the whole URL,
+/// since the origin of a registry below a path has another
+/// `config.json`, and quotes it, since a checked-out project may have
+/// chosen it.
+///
+/// [`login_serves`] decides whether there is one.  The rest is outside
+/// Verus, which has no model of `url` and `shlex`;
+/// `login_command_is_one_shell_command` covers it.
+#[must_use]
+pub fn login_command(index_url: &str) -> Option<String> {
+    if !login_serves(index_url) {
+        return None;
+    }
+    let url = url::Url::parse(index_url).ok()?;
+    let url = shlex::try_quote(url.as_str()).ok()?;
+    Some(format!("cabin login --index-url {url}"))
+}
+
 /// Whether `url`'s host is loopback: an IPv4 address in
 /// `127.0.0.0/8`, the IPv6 loopback `::1`, or the literal
 /// `localhost` name.  These are the only hosts a token may reach
@@ -1280,6 +1314,38 @@ mod tests {
                 !message.contains("user:pw"),
                 "credentials must be redacted for {input:?}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn login_serves_the_hosted_registry_and_loopback_only() {
+        for (url, served) in [
+            (cabin_core::registry::DEFAULT_INDEX_URL, true),
+            ("https://registry.cabinpkg.com:443/", true),
+            ("http://localhost:8080/base", true),
+            ("http://registry.cabinpkg.com/", false),
+            ("https://registry.example.com/", false),
+            ("https://user:pw@localhost/", false),
+            ("not a url", false),
+        ] {
+            assert_eq!(login_serves(url), served, "{url}");
+        }
+    }
+
+    #[test]
+    fn login_command_is_one_shell_command() {
+        for (url, command) in [
+            (
+                "https://registry.cabinpkg.com/base/",
+                Some("cabin login --index-url https://registry.cabinpkg.com/base/"),
+            ),
+            (
+                "http://localhost:8080/a&b;$(c)/\nd/",
+                Some("cabin login --index-url 'http://localhost:8080/a&b;$(c)/d/'"),
+            ),
+            ("https://registry.example.com/", None),
+        ] {
+            assert_eq!(login_command(url).as_deref(), command, "{url}");
         }
     }
 
