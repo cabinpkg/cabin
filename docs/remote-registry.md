@@ -49,14 +49,17 @@ token handling - `cabin login` / `cabin logout` plus
 
 When a command needs an index and neither the CLI (`--index-path` / `--index-url`) nor the
 config (`[registry]`, see [`config.md`](config.md#registry)) names one, Cabin uses its default
-hosted-registry index origin, `https://registry.cabinpkg.com`.  The default behaves exactly like
-a config-supplied URL: `[source-replacement]` applies to it, and `--offline` and `--frozen` read
+hosted-registry index origin, `https://registry.cabinpkg.com`.  If a project's own
+`.cabin/config.toml` selects an index, the [project trust rules](config.md#registry) apply
+even when it names that same URL.  `[source-replacement]` applies to the built-in default
+as well as to configured URLs.  With the default, `--offline` and `--frozen` read
 [what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  Resolving a project uses it only
 when the selected closure has versioned dependencies; a command that looks up packages by itself, such
 as `cabin add`, `cabin info`, `cabin install` or `cabin search`, may ask it whatever the project
-depends on.  It never applies to `cabin publish` or `cabin yank`, which keep requiring an explicitly
-named source (`cabin login` / `cabin logout` do fall back to it, since they
-manage credentials for exactly that hosted registry).  During the
+depends on.  With `cabin publish --dry-run` and no `--registry-dir`, the
+[verification build](package-format.md#publish-verification) can also read dependencies
+from the default registry.  Publishing and yanking require an explicit destination.
+`cabin login` and `cabin logout` fall back to the hosted registry.  During the
 private alpha, a project that needs the default registry fails with the
 [private-alpha refusal](#error-envelope) unless the caller is admitted.
 
