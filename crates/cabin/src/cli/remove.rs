@@ -61,6 +61,7 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
 
     let place = super::manifest_edit::place(&doc, args.dev, args.build, args.platform.as_deref())?;
 
+    let before = doc.clone();
     let mut removed = Vec::new();
     for dep in &args.deps {
         if !edit::remove_dependency(&mut doc, place.clone(), dep) {
@@ -75,6 +76,7 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
         let places = edit::remove_dependency_uses(&mut doc, dep);
         removed.extend(places.into_iter().map(|place| (dep, place)));
     }
+    edit::keep_separate_comments(before, &mut doc);
 
     edit::check_condition_order(&doc)?;
     // All the flag decides here is whether the file is written, an effect

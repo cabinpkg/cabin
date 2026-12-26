@@ -18,6 +18,7 @@
 
 use cabin_core::{Condition, FeatureEntry, merge_names};
 use thiserror::Error;
+use toml_edit::visit_mut::{self, VisitMut};
 use toml_edit::{Array, Decor, InlineTable, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
 
@@ -394,7 +395,8 @@ pub fn upsert_dependency(
 /// absent.  If the table becomes empty, the table header itself is
 /// removed too (matching `cargo remove`), and so is a `[target.'cfg(..)']`
 /// table that held nothing else.  An empty table stays where
-/// [`check_condition_order`] would otherwise fail.
+/// [`check_condition_order`] would otherwise fail.  All comments above a
+/// removed header are gone until [`keep_separate_comments`].
 ///
 /// Which tables are empty is read off the `toml_edit` document, which
 /// Verus has no model of; `remove_last_entry_drops_empty_table`,
@@ -557,6 +559,116 @@ pub fn remove_feature_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> {
     }
     changed
 }
+
+/// Finish the removals that made `doc` out of a clone of `before`: what an
+/// empty line separates from a header that is gone, such as a license at
+/// the top of the file, moves to the next header that is left, or to the
+/// end of the file.  The comment directly above a header goes with it.
+/// The position of a header identifies it, so `doc` must not have been
+/// parsed anew in between.
+///
+/// Verus proves where the lines that go with a header start, and where the
+/// removed headers in front of one that is left start (`after_last`).  It
+/// has no model of the `str` methods that tell which line is empty, nor of
+/// the `toml_edit` document.  Assumed is that every header of a parsed
+/// document has a position of its own, that these ascend in the order of
+/// the file, and that a removal changes none of them;
+/// `a_removed_header_takes_only_the_comment_directly_above_it` and
+/// `a_comment_apart_from_the_last_header_ends_the_file` cover it.
+pub fn keep_separate_comments(mut before: DocumentMut, doc: &mut DocumentMut) {
+    struct Headers<F>(F);
+    impl<F: FnMut(isize, &mut Decor)> VisitMut for Headers<F> {
+        fn visit_table_mut(&mut self, table: &mut Table) {
+            if let Some(position) = table.position() {
+                (self.0)(position, table.decor_mut());
+            }
+            visit_mut::visit_table_mut(self, table);
+        }
+    }
+
+    fn is_empty(line: &str) -> bool {
+        line.ends_with('\n') && line.trim().is_empty()
+    }
+    fn separate(above: &str) -> String {
+        let lines: Vec<&str> = above.split_inclusive('\n').collect();
+        let empty: Vec<bool> = lines.iter().map(|line| is_empty(line)).collect();
+        let separate = lines[..after_last(&empty)].concat();
+        if separate.trim().is_empty() {
+            String::new()
+        } else {
+            separate
+        }
+    }
+    // `carried` is empty, or it ends with an empty line.
+    fn push(carried: &mut String, text: &str) {
+        let follows = !carried.is_empty();
+        let lines = text.split_inclusive('\n');
+        carried.extend(lines.skip_while(|line| follows && is_empty(line)));
+    }
+
+    let mut headers = Vec::new();
+    Headers(|position, decor: &mut Decor| headers.push((position, text(decor.prefix()))))
+        .visit_document_mut(&mut before);
+    headers.sort();
+    let mut left = vec![false; headers.len()];
+    let index = |position| headers.binary_search_by_key(&position, |(position, _)| *position);
+    Headers(|position, _: &mut Decor| {
+        if let Ok(index) = index(position) {
+            left[index] = true;
+        }
+    })
+    .visit_document_mut(doc);
+
+    let carried_to = |index: usize| {
+        let mut carried = String::new();
+        for (_, above) in &headers[after_last(&left[..index])..index] {
+            push(&mut carried, &separate(above));
+        }
+        carried
+    };
+    Headers(|position, decor: &mut Decor| {
+        let mut above = index(position).map_or_default(carried_to);
+        if !above.is_empty() {
+            push(&mut above, &text(decor.prefix()));
+            decor.set_prefix(above);
+        }
+    })
+    .visit_document_mut(doc);
+    let mut end = carried_to(headers.len());
+    if !end.is_empty() {
+        let length = end.len();
+        push(&mut end, &text(Some(doc.trailing())));
+        if end.len() == length {
+            let comment = end.trim_end().len();
+            let line_end = end[comment..].find('\n').map_or(0, |at| at + 1);
+            end.truncate(comment + line_end);
+        }
+        doc.set_trailing(end);
+    }
+}
+
+verus! {
+
+/// The index behind the last of `marks` that is set, or 0.
+fn after_last(marks: &[bool]) -> (index: usize)
+    ensures
+        index <= marks@.len(),
+        index > 0 ==> marks@[index - 1],
+        forall|at: int| index <= at < marks@.len() ==> !#[trigger] marks@[at],
+{
+    let mut index = marks.len();
+    while index > 0 && !marks[index - 1]
+        invariant
+            index <= marks@.len(),
+            forall|at: int| index <= at < marks@.len() ==> !#[trigger] marks@[at],
+        decreases index,
+    {
+        index -= 1;
+    }
+    index
+}
+
+} // verus!
 
 /// Whether a declaration of `name` in `doc` serves a use.
 fn served_by(doc: &DocumentMut, name: &str) -> impl Fn(Use) -> bool + use<> {
@@ -1828,6 +1940,199 @@ zlib = "^1"
             !doc.to_string().contains("[dependencies]"),
             "empty table should be removed, got:\n{doc}"
         );
+    }
+
+    fn assert_without_zlib(before: &str, after: &str) {
+        let condition = r#"cfg(os = "linux")"#;
+        let place = Place {
+            table: DepTable::Normal,
+            condition: before.contains(condition).then(|| condition.to_owned()),
+        };
+        let mut doc = parse_document(before).unwrap();
+        assert!(remove_dependency(&mut doc, place, "zlib"));
+        remove_dependency_uses(&mut doc, "zlib");
+        keep_separate_comments(parse_document(before).unwrap(), &mut doc);
+        assert_eq!(doc.to_string(), after, "{before}");
+    }
+
+    #[test]
+    fn a_removed_header_takes_only_the_comment_directly_above_it() {
+        for (before, after) in [
+            // The first table of the file, without and with a comment of its own.
+            (
+                r#"# License
+
+[dependencies]
+zlib = "^1"
+
+[package]
+name = "demo"
+"#,
+                r#"# License
+
+[package]
+name = "demo"
+"#,
+            ),
+            (
+                r#"# Libraries
+  [dependencies]
+  zlib = "^1"
+[package]
+name = "demo"
+"#,
+                r#"[package]
+name = "demo"
+"#,
+            ),
+            // The header of an entry.
+            (
+                r#"# License
+
+[dependencies.zlib]
+version = "^1"
+
+[package]
+name = "demo"
+"#,
+                r#"# License
+
+[package]
+name = "demo"
+"#,
+            ),
+            // One in the middle, with a use behind it that goes too.
+            (
+                r#"[target.demo]
+type = "executable"
+
+# Section
+
+# Libraries
+[dependencies]
+zlib = "^1"
+# End
+
+# Compression
+
+# Used for logs
+[[target.demo.deps]]
+name = "zlib"
+
+# Text
+[[target.demo.deps]]
+name = "fmt"
+
+[features]
+"#,
+                r#"[target.demo]
+type = "executable"
+
+# Section
+
+# End
+
+# Compression
+
+# Text
+[[target.demo.deps]]
+name = "fmt"
+
+[features]
+"#,
+            ),
+            // Two headers at once.
+            (
+                r#"[package]
+name = "demo"
+
+# Platforms
+
+[target.'cfg(os = "linux")']
+
+# Linux
+
+# Libraries
+[target.'cfg(os = "linux")'.dependencies]
+zlib = "^1"
+
+[features]
+"#,
+                r#"[package]
+name = "demo"
+
+# Platforms
+
+# Linux
+
+[features]
+"#,
+            ),
+        ] {
+            assert_without_zlib(before, after);
+            assert_without_zlib(&before.replace('\n', "\r\n"), after);
+            let spaces = |text: &str| text.replace("\n\n", "\n \t\n");
+            assert_without_zlib(&spaces(before), &spaces(after));
+        }
+    }
+
+    #[test]
+    fn a_comment_apart_from_the_last_header_ends_the_file() {
+        for (before, after) in [
+            (
+                r#"[package]
+name = "demo"
+
+[dependencies]
+zlib = "^1"
+"#,
+                r#"[package]
+name = "demo"
+"#,
+            ),
+            (
+                r#"[package]
+name = "demo"
+
+# Section
+
+# Libraries
+[dependencies]
+zlib = "^1"
+"#,
+                r#"[package]
+name = "demo"
+
+# Section
+"#,
+            ),
+            (
+                r#"[package]
+name = "demo"
+
+# Section
+
+[dependencies]
+zlib = "^1"
+
+# End
+
+"#,
+                r#"[package]
+name = "demo"
+
+# Section
+
+# End
+
+"#,
+            ),
+        ] {
+            assert_without_zlib(before, after);
+            assert_without_zlib(&before.replace('\n', "\r\n"), after);
+            let spaces = |text: &str| text.replace("\n\n", "\n \t\n");
+            assert_without_zlib(&spaces(before), &spaces(after));
+        }
     }
 
     #[test]
