@@ -95,6 +95,8 @@ fn metadata_inside_member_directory_finds_root() {
         !ws.is_null(),
         "workspace section missing — root discovery failed"
     );
+    assert!(ws.get("default_members").is_none());
+    assert!(ws.get("excluded_members").is_none());
     let root = ws["root"].as_str().unwrap();
     assert!(
         root.ends_with(dir.path().file_name().unwrap().to_str().unwrap()),
