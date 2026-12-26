@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures.ts";
+import { buildArchive, fixtureFile } from "../src/lib/sourceArchiveFixture.ts";
+import { archive, expect, test } from "./fixtures.ts";
 
 /** Opens files of the fixture archive in the source viewer. */
 async function browse(page: Page) {
@@ -137,6 +138,49 @@ test.describe("signed in", () => {
         await expect(page).toHaveURL(/\/dashboard\/source/);
         await browse(page);
     });
+
+    for (const status of [401, 404]) {
+        test(`a ${status} while loading a large source directory reaches the dashboard`, async ({
+            page,
+        }) => {
+            // The directory alone exceeds the initial 64 KiB suffix.
+            const bytes = Buffer.from(
+                buildArchive([
+                    fixtureFile(
+                        "cabin.toml",
+                        '[package]\nname = "acme/widget"\n',
+                        8,
+                    ),
+                    ...Array.from({ length: 1200 }, (_, i) =>
+                        fixtureFile(`src/file-${i}.c`, "", 0),
+                    ),
+                ]),
+            );
+            let reads = 0;
+            await page.route(
+                "**/api/v1/user/source/acme/widget/2.1.0",
+                (route) => {
+                    reads += 1;
+                    return reads === 1
+                        ? archive(route, bytes)
+                        : route.fulfill({ status });
+                },
+            );
+            await page.goto(
+                "/dashboard/source/?name=acme%2Fwidget&version=2.1.0",
+            );
+            if (status === 401) {
+                await expect(
+                    page.locator("[data-shell-signed-out]"),
+                ).toBeVisible();
+            } else {
+                await expect(page.locator("[data-shell-error]")).toContainText(
+                    "only verified versions",
+                );
+            }
+            expect(reads).toBe(2);
+        });
+    }
 
     test("a malformed package name is refused", async ({ page }) => {
         await page.goto("/dashboard/source/?name=../x&version=2.1.0");
