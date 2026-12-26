@@ -11,6 +11,7 @@ fn compilers() -> Vec<Option<[&'static str; 2]>> {
         &[
             ["clang", "clang++"],
             ["gcc-14", "g++-14"],
+            ["gcc-15", "g++-15"],
             ["gcc-16", "g++-16"],
         ]
     } else if cfg!(target_arch = "x86_64") {
@@ -24,6 +25,19 @@ fn compilers() -> Vec<Option<[&'static str; 2]>> {
     std::iter::once(None)
         .chain(found.copied().map(Some))
         .collect()
+}
+
+#[cfg(unix)]
+fn gcc_compilers() -> Vec<[&'static str; 2]> {
+    let gcc: Vec<_> = compilers()
+        .into_iter()
+        .flatten()
+        .filter(|[cc, _]| cc.starts_with("gcc"))
+        .collect();
+    if gcc.is_empty() {
+        eprintln!("skipping .gch check without a supported GCC and G++ pair");
+    }
+    gcc
 }
 
 fn write(dir: &Path, path: &str, body: &str) {
@@ -332,11 +346,7 @@ int main(void) {
 #[test]
 fn a_hand_made_gch_beside_a_header_is_not_used() {
     require_c_and_cxx_build_tools();
-    let gcc = compilers()
-        .into_iter()
-        .flatten()
-        .filter(|[cc, _]| cc.starts_with("gcc"));
-    for [cc, cxx] in gcc {
+    for [cc, cxx] in gcc_compilers() {
         let dir = TempDir::new().unwrap();
         write(
             dir.path(),
@@ -418,16 +428,13 @@ fn the_search_directory_query_reads_no_gch() {
             dir: &Path,
         ) -> Result<RunOutput, RunError> {
             let output = ProcessRunner.run_in(argv, env, dir)?;
+            assert_eq!(output.status, 0, "{argv:?}: {}", output.stderr);
             self.0.borrow_mut().push_str(&output.stderr);
             Ok(output)
         }
     }
 
-    let gcc = compilers()
-        .into_iter()
-        .flatten()
-        .filter(|[cc, _]| cc.starts_with("gcc"));
-    for [_, cxx] in gcc {
+    for [_, cxx] in gcc_compilers() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "include/first.h", "#define VALUE 1\n");
         let include = dir.path().join("include").to_str().unwrap().to_owned();
