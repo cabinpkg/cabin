@@ -8,11 +8,9 @@ Where [`nlohmann-json-usage/`](../nlohmann-json-usage) is the minimal consumptio
 example walks a realistic JSON round trip: parse a document, read typed values out of nested
 objects and arrays, and serialize a derived summary back to JSON.
 
-This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-the pinned dependency against the registry index, downloads the package's
-[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies both
-checksums, rebuilds the source tree under Cabin's cache, and then builds normally; subsequent
-builds reuse the cache.
+This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves the
+pinned dependency against the registry index, downloads the package, verifies its checksum, and then
+builds normally; subsequent builds reuse the cache.
 
 ## Build and run
 

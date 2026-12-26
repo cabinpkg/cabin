@@ -11,11 +11,9 @@ then iterate a `SELECT` with the prepare/step/finalize statement API.
 The database lives in `:memory:`, so every run is deterministic and leaves no files behind.  To
 persist between runs, open a file path instead of `:memory:`.
 
-This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-the pinned dependency against the registry index, downloads the package's
-[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies both
-checksums, rebuilds the source tree under Cabin's cache, and then builds normally; subsequent
-builds reuse the cache.
+This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves the
+pinned dependency against the registry index, downloads the package, verifies its checksum, and then
+builds normally; subsequent builds reuse the cache.
 
 ## Build and run
 

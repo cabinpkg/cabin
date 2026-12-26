@@ -7,14 +7,12 @@ package directory.  The program includes the header-only JSON for Modern C++
 library, parses a small document, and prints two fields plus the
 compiled-in library version.
 
-This is **not** itself a port and does not vendor or copy any
-sources.  It demonstrates depending on a curated header-only C++
-library through an ordinary scoped registry package.  The first
-`cabin build` resolves the dependency against the registry index,
-downloads the package's [recipe](../../docs/artifacts.md#recipes)
-and the upstream archive it pins, verifies both checksums,
-rebuilds the source tree under Cabin's cache, and then builds
-normally; subsequent builds reuse the cache.
+This is **not** itself a port and does not vendor or copy any sources.
+It demonstrates depending on a curated header-only C++ library through
+an ordinary scoped registry package.  The first `cabin build` resolves
+the dependency against the registry index, downloads the package,
+verifies its checksum, and then builds normally; subsequent builds reuse
+the cache.
 
 ## Build and run
 
