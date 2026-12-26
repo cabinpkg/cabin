@@ -450,7 +450,10 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 /// Split `<name>@<version>` at its `@`.
 ///
 /// Not a URL, given by mistake: errors can only hide its password while the
-/// URL is whole.  No name has a colon.
+/// URL is whole.  No name has a colon (`PackageName::new`).
+///
+/// Outside Verus: `str::split_once` has no specification.
+/// `a_mistake_on_the_command_line_is_shown_without_credentials` covers it.
 pub(super) fn split_spec(spec: &str) -> Option<(&str, &str)> {
     spec.split_once('@').filter(|(name, _)| !name.contains(':'))
 }
