@@ -29,8 +29,12 @@
 
 use std::io;
 
-use miette::{GraphicalReportHandler, GraphicalTheme};
+use miette::{
+    GraphicalReportHandler, GraphicalTheme, MietteError, MietteSpanContents, SourceCode,
+    SourceSpan, SpanContents,
+};
 use termcolor::WriteColor;
+use vstd::prelude::*;
 
 pub use miette;
 
@@ -180,15 +184,124 @@ pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
     out
 }
 
-/// A diagnostic without the credentials that its message repeats.  They are
-/// hidden before miette wraps the message, which can split them.
+/// A diagnostic as [`render`] shows it.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[error("{message}")]
 #[diagnostic(forward(inner))]
-struct WithoutCredentials<'a> {
+struct Shown<'a> {
+    /// Without the credentials that the diagnostic's own message repeats.  They
+    /// are hidden before miette wraps the message, which can split them.
     message: String,
+    #[source_code]
+    snippet: Option<NearLabel<'a>>,
     inner: &'a dyn miette::Diagnostic,
 }
+
+/// Source text that a snippet shows from [`snippet_start`] on: miette panics
+/// when it indents a label by more than `u16::MAX` columns, and a file on one
+/// long line can ask for that.
+///
+/// Outside Verus: `SourceCode` and `SpanContents` are miette's traits, which
+/// have no specification.  Assumes that a diagnostic has one label, since a
+/// second one is indented from the first.
+/// `render_shows_the_text_near_a_label_far_into_a_line` covers it.
+struct NearLabel<'a>(&'a dyn SourceCode);
+
+impl std::fmt::Debug for NearLabel<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NearLabel")
+    }
+}
+
+impl SourceCode for NearLabel<'_> {
+    fn read_span<'a>(
+        &'a self,
+        span: &SourceSpan,
+        lines_before: usize,
+        lines_after: usize,
+    ) -> Result<Box<dyn SpanContents<'a> + 'a>, MietteError> {
+        let contents = self.0.read_span(span, lines_before, lines_after)?;
+        let (data, start) = (contents.data(), contents.span().offset());
+        let cut = snippet_start(&data[..span.offset() - start]);
+        if cut == 0 {
+            return Ok(contents);
+        }
+        // miette takes the name from the span alone, which is never cut.
+        Ok(Box::new(MietteSpanContents::new(
+            &data[cut..],
+            (start + cut, data.len() - cut).into(),
+            contents.line() + data[..cut].split(|&byte| byte == b'\n').count() - 1,
+            contents.column(),
+            contents.line_count(),
+        )))
+    }
+}
+
+verus! {
+
+/// A tab, the widest character, takes four columns.
+const MAX_BEFORE_LABEL: usize = 1000;
+
+spec fn is_line_start(text: Seq<u8>, at: int) -> bool {
+    &&& 0 <= at <= text.len()
+    &&& at > 0 ==> text[at - 1] == b'\n'
+    &&& forall|i: int| at <= i < text.len() ==> #[trigger] text[i] != b'\n'
+}
+
+spec fn in_character(byte: u8) -> bool {
+    0x80 <= byte < 0xC0
+}
+
+/// Where the snippet starts in `text`, which ends at the label: at the start,
+/// or in the label's line if that is too long, but not inside a character.
+fn snippet_start(text: &[u8]) -> (start: usize)
+    ensures
+        start <= text@.len(),
+        forall|line: int| #[trigger]
+            is_line_start(text@, line) ==> if text@.len() - line <= MAX_BEFORE_LABEL {
+                start == 0
+            } else {
+                &&& line < start && text@.len() - start <= MAX_BEFORE_LABEL
+                &&& start < text@.len() ==> !in_character(text@[start as int])
+                &&& forall|i: int| text@.len() - MAX_BEFORE_LABEL <= i < start ==> in_character(
+                    #[trigger] text@[i],
+                )
+            },
+{
+    let mut line = text.len();
+    while line > 0 && text[line - 1] != b'\n'
+        invariant
+            line <= text@.len(),
+            forall|i: int| line <= i < text@.len() ==> #[trigger] text@[i] != b'\n',
+        decreases line,
+    {
+        line -= 1;
+    }
+    assert(forall|other: int| #[trigger] is_line_start(text@, other) ==> other == line) by {
+        assert forall|other: int| #[trigger] is_line_start(text@, other) implies other
+            == line by {
+            assert(other < line ==> text@[line - 1] != b'\n');
+            assert(other > line ==> text@[other - 1] != b'\n');
+        }
+    }
+    if text.len() - line <= MAX_BEFORE_LABEL {
+        return 0;
+    }
+    let mut start = text.len() - MAX_BEFORE_LABEL;
+    while start < text.len() && 0x80 <= text[start] && text[start] < 0xC0
+        invariant
+            line < text@.len() - MAX_BEFORE_LABEL <= start <= text@.len(),
+            forall|i: int| text@.len() - MAX_BEFORE_LABEL <= i < start ==> in_character(
+                #[trigger] text@[i],
+            ),
+        decreases text@.len() - start,
+    {
+        start += 1;
+    }
+    start
+}
+
+} // verus!
 
 /// Render a [`miette::Diagnostic`] onto `writer`, emitting ANSI
 /// color when the writer reports it supports color.
@@ -210,8 +323,9 @@ struct WithoutCredentials<'a> {
 /// fails (wrapped via `io::Error::other`), or if writing the
 /// rendered bytes to `writer` or flushing it fails.
 pub fn render(diagnostic: &dyn miette::Diagnostic, writer: &mut dyn WriteColor) -> io::Result<()> {
-    let diagnostic = &WithoutCredentials {
+    let diagnostic = &Shown {
         message: cabin_core::hide_credentials_in_message(&diagnostic.to_string()),
+        snippet: diagnostic.source_code().map(NearLabel),
         inner: diagnostic,
     };
     let plain = render_with(GraphicalTheme::unicode_nocolor(), diagnostic)?;
@@ -337,6 +451,27 @@ mod tests {
         assert!(rendered.contains('\u{1b}'), "expected color: {rendered:?}");
         assert!(rendered.contains("name = \"demo\""));
         assert!(rendered.contains("here"));
+    }
+
+    #[test]
+    fn render_shows_the_text_near_a_label_far_into_a_line() {
+        // A tab is the widest character, `é` can be cut in two.
+        for filler in ["x", "\t", "é"] {
+            let line = format!("first = 1\nkey = {} ", filler.repeat(100_000));
+            let far = Spanned {
+                key: "key".to_owned(),
+                span: (line.len(), 5).into(),
+                src: format!("{line}wrong, rest\nlast = 1\n"),
+            };
+            let mut sink = termcolor::NoColor::new(Vec::new());
+            render(&far, &mut sink).expect("render should not fail");
+            let rendered = String::from_utf8(sink.into_inner()).unwrap();
+            assert!(rendered.contains("[2:"), "{filler:?}: {rendered}");
+            for shown in [" 2 │ ", " wrong, rest", "here", " 3 │ last = 1"] {
+                assert!(rendered.contains(shown), "{filler:?}: {rendered}");
+            }
+            assert!(!rendered.contains('\u{fffd}'), "{filler:?}: {rendered}");
+        }
     }
 
     #[test]
