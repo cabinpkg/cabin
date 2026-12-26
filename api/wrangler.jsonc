@@ -21,6 +21,8 @@
     },
     "observability": {
         "enabled": true,
+        // Keep search terms and OAuth callback codes out of sampled URLs.
+        "redact_query_string": true,
         "head_sampling_rate": 0.1
     },
     // Secrets, set via `wrangler secret put <NAME>` (never in this file):
