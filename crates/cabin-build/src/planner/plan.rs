@@ -239,7 +239,9 @@ pub(super) open spec fn stands_for(common: Common, request: &PlanRequest, named:
     exists|given: Given| #[trigger] puts_together(common, request, *named.0, named.1, given)
 }
 
-/// A header-only target, or one that a build script supplies.
+/// A header-only target, or one that a build script supplies. Only
+/// [`maps_valid`](super::unit::maps_valid) ties the second to the request:
+/// without it, any target passes for such a one.
 pub closed spec fn needs_nothing(request: &PlanRequest, named: Named) -> bool {
     ||| named.1.kind is HeaderOnly
     ||| exists|unit: Unit| #[trigger] says(unit, request, *named.0)
@@ -279,6 +281,9 @@ pub(super) open spec fn served(
 /// `actions` is the plan of `order`, one target after the other
 /// ([`served`]). `clean` is whether the planner recorded no violation. If
 /// it recorded one, any target can lack an action for a source, or have none.
+/// [`crate::validate_planned_standards`] refuses a graph that still holds
+/// one. `cabin check` drops some before that, and that it is called before a
+/// plan is written rests on plain code.
 ///
 /// No proof covers what the planner finds: `order` and what [`Given`]
 /// holds; the object, language and instruction sets of a source; what a
@@ -289,7 +294,8 @@ pub(super) open spec fn served(
 /// the target has, nor what the standard module and an [`Origin::Beside`]
 /// are made from. The files that flags name are open too, so that this still
 /// holds once `plan_for` has added them ([`lemma_finished`]). What the
-/// request's maps hold rests on [`maps_valid`](super::unit::maps_valid).
+/// request's maps hold rests on [`maps_valid`](super::unit::maps_valid), and
+/// with it whether a target needs any action ([`needs_nothing`]).
 pub closed spec fn fulfills(
     request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>,
 ) -> bool {
@@ -314,8 +320,10 @@ pub(super) open spec fn all_served(
 /// `actions` from `from` up to `end` are those of the target `named`, made
 /// from the request and from the settings the target's compiles share, as
 /// far as [`fulfills`] says.
-/// `reported` is what its build script reported, and `dirs` the directories
-/// of its manifest and of that script's output.
+/// `reported` is what its build script reported, as far as
+/// [`maps_valid`](super::unit::maps_valid) holds. `dirs` are the directories
+/// of its manifest and of that script's output, as the planner found them:
+/// no proof covers that these directories are those of its package.
 pub closed spec fn made_for(
     request: &PlanRequest, named: Named, actions: Seq<BuildAction>, from: int, end: int,
     reported: Option<&BuildScriptOutput>, dirs: (&Utf8Path, &Utf8Path),
@@ -621,7 +629,8 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Each function here keeps this, and no other code can change a plan.
+    /// Each function here keeps this. The plain ones below only read a plan:
+    /// one that changed it could break this without failing a proof.
     pub(super) closed spec fn holds(self) -> bool {
         exists|by: Evidence| self.backed(by)
     }

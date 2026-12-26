@@ -1241,8 +1241,10 @@ proof fn lemma_dyndep_is_input(edge: LoweredAction, bindings: Seq<(Variable, Str
 /// the planner's proof covers).
 ///
 /// Not part of this: that two spellings Ninja takes for one file, such as
-/// `o` and `./o`, are not both written, and that an edge names each
-/// default output.
+/// `o` and `./o`, are not both written, that an edge names each default
+/// output, and that the defaults ask for what a request selects. That the
+/// graph holds the plan of the request, and a clean one, rests on the plain
+/// code that hands it over.
 #[verifier::prophetic]
 spec fn whole<Q, R>(
     text: Seq<char>, graph: &BuildGraph, quoted: Seq<char>, runner: &str, host: (bool, usize), shell: Q, request: R,
