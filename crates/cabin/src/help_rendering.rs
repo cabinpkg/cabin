@@ -7,16 +7,17 @@
 //! `[aliases: …]` rendering.
 //!
 //! [`prepare_top_level_command`] is the single entry point.
-//! It mutates the clap command tree (hide the auto-injected
-//! `help` row, append the cargo-style `...` hint, attach the
-//! styled commands block and the `cabin help <command>`
-//! trailer) and hands the result back to the dispatcher.  The
+//! It keeps `help` out of the styled `Commands:` block by
+//! rendering the block before clap adds `help` or by hiding
+//! that row in a fully built tree. It adds the `...` hint
+//! and the `cabin help <command>` trailer. The
 //! canonical [`crate::cli::Cli::command`] tree consumed by
 //! [`crate::command_list`], [`crate::completions`], and
 //! [`crate::manpages`] is never touched, so the `...` marker
 //! stays out of `cabin --list`, shell completions, and man
 //! pages.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 
 use clap::CommandFactory;
@@ -40,9 +41,8 @@ const DOTS_ABOUT: &str = "See all commands with --list";
 ///
 /// The returned command is the canonical [`Cli::command`]
 /// tree with two changes:
-/// - clap's auto-injected `help` pseudo-subcommand is hidden
-///   so it never appears in the Commands block (`cabin help
-///   <cmd>` still works);
+/// - the Commands block is assembled before clap adds `help`,
+///   or with that row hidden when we need the full tree;
 /// - a cargo-style `... See all commands with --list` row
 ///   is appended as the last visible entry; the dispatcher
 ///   treats `cabin ...` as a shortcut for `cabin --list`.
@@ -50,13 +50,21 @@ const DOTS_ABOUT: &str = "See all commands with --list";
 /// The styled Commands block and the `cabin help <command>`
 /// trailer are then attached via `after_help` so the
 /// `HELP_TEMPLATE` renders the same layout cargo emits.
-pub(crate) fn prepare_top_level_command() -> clap::Command {
-    // `Command::build` forces clap to materialize its
-    // auto-injected `help` pseudo-subcommand so we can
-    // address it by name.
+pub(crate) fn prepare_top_level_command(arguments: &[OsString]) -> clap::Command {
     let mut cmd = Cli::command();
-    cmd.build();
-    let cmd = cmd.mut_subcommand("help", |sub| sub.hide(true)).subcommand(
+    // Building the tree expands nested `help` and propagates global
+    // flags before we add `...`, which takes no flags of its own.
+    // Both subcommands require an exact argument. A matching option
+    // value just takes the eager path too. Verus has no model of
+    // clap's command tree or OsString comparisons.
+    if arguments
+        .iter()
+        .any(|arg| arg == "help" || arg == DOTS_HINT)
+    {
+        cmd.build();
+        cmd = cmd.mut_subcommand("help", |sub| sub.hide(true));
+    }
+    let cmd = cmd.subcommand(
         clap::Command::new(DOTS_HINT)
             .about(DOTS_ABOUT)
             .disable_help_subcommand(true),

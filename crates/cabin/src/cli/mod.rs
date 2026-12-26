@@ -1355,7 +1355,7 @@ pub(crate) fn run(
         // and exits zero, matching the prior implicit behavior
         // (clap's auto help) but routed through the dispatcher
         // so the exit code is documented here.
-        crate::help_rendering::prepare_top_level_command()
+        crate::help_rendering::prepare_top_level_command(&[])
             .color(crate::term_setup::clap_color(color))
             .print_help()
             .context("failed to print top-level help")?;

@@ -63,8 +63,10 @@ fn hidden_subcommands_still_get_man_pages() {
 }
 
 #[test]
-fn no_arguments_prints_curated_help() {
-    assert_eq!(run_ok(&[]), run_ok(&["--help"]));
+fn bare_cabin_and_help_print_the_same_curated_help() {
+    let help = run_ok(&["--help"]);
+    assert_eq!(run_ok(&[]), help);
+    assert_eq!(run_ok(&["help"]), help);
 }
 
 #[test]
@@ -77,4 +79,22 @@ fn help_lists_a_command_before_the_command_list_hint() {
 #[test]
 fn dots_are_a_shortcut_for_the_command_list() {
     assert_eq!(run_ok(&["..."]), run_ok(&["--list"]));
+}
+
+#[test]
+fn help_describes_its_own_subcommands() {
+    assert!(run_ok(&["help", "help", "build"]).contains("cabin help build"));
+}
+
+#[test]
+fn dots_do_not_take_global_flags() {
+    assert_eq!(
+        run_ok(&["--color", "never", "..."]),
+        run_ok(&["--color", "never", "--list"])
+    );
+    cabin()
+        .args(["...", "--color", "never"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--color"));
 }
