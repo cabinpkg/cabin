@@ -58,28 +58,79 @@ pub(super) fn cxx(modules: bool) -> (t: Template)
     }
 }
 
+pub(super) open spec fn is_c(t: Template) -> bool {
+    &&& t.language == SourceLanguage::C
+    &&& t.main == BINARY_MAIN_C_TEMPLATE
+    &&& t.source_ext@ == "c"@ && t.header_ext@ == "h"@
+    &&& t.header_linkage == C_LINKAGE
+    &&& t.standard@ == r#"c-standard = "c17""#@
+}
+
+pub(super) fn c() -> (t: Template)
+    ensures is_c(t),
+{
+    Template {
+        language: SourceLanguage::C,
+        standard: r#"c-standard = "c17""#,
+        source_ext: "c",
+        header_ext: "h",
+        header_linkage: C_LINKAGE,
+        main: BINARY_MAIN_C_TEMPLATE,
+    }
+}
+
+/// Whether a source in `language` may be the program of a new package.
+pub(super) open spec fn takes(c: bool, language: SourceLanguage) -> bool {
+    c ==> language == SourceLanguage::C
+}
+
+/// The first of the existing programs that the new package can build,
+/// with the template for its language.  With `c`, C++ ones do not count,
+/// and only a `binary` without `modules` takes one.
+pub(super) fn first_program(binary: bool, modules: bool, c: bool, languages: &[SourceLanguage]) -> (first: Option<(usize, Template)>)
+    ensures
+        !binary || modules ==> first is None,
+        binary && !modules ==> match first {
+            Some((i, t)) => {
+                &&& i < languages@.len()
+                &&& takes(c, languages@[i as int])
+                &&& forall|j: int| 0 <= j < i ==> !takes(c, #[trigger] languages@[j])
+                &&& if languages@[i as int] == SourceLanguage::C { is_c(t) } else { is_cxx(t, false) }
+            },
+            None => forall|j: int| 0 <= j < languages@.len() ==> !takes(c, #[trigger] languages@[j]),
+        },
+{
+    if !binary || modules {
+        return None;
+    }
+    let mut i = 0;
+    while i < languages.len()
+        invariant
+            binary && !modules,
+            i <= languages@.len(),
+            forall|j: int| 0 <= j < i ==> !takes(c, #[trigger] languages@[j]),
+        decreases languages@.len() - i,
+    {
+        if let SourceLanguage::C = languages[i] {
+            return Some((i, self::c()));
+        }
+        if !c {
+            return Some((i, cxx(false)));
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(super) fn select(c: bool, modules: bool) -> (result: Option<Template>)
     ensures
         result.is_none() == (c && modules),
-        result matches Some(t) ==> if c {
-            t.language == SourceLanguage::C && t.standard@ == r#"c-standard = "c17""#@ &&
-                t.source_ext@ == "c"@ && t.header_ext@ == "h"@ &&
-                t.header_linkage == C_LINKAGE && t.main == BINARY_MAIN_C_TEMPLATE
-        } else {
-            is_cxx(t, modules)
-        },
+        result matches Some(t) ==> if c { is_c(t) } else { is_cxx(t, modules) },
 {
     if c && modules {
         None
     } else if c {
-        Some(Template {
-            language: SourceLanguage::C,
-            standard: r#"c-standard = "c17""#,
-            source_ext: "c",
-            header_ext: "h",
-            header_linkage: C_LINKAGE,
-            main: BINARY_MAIN_C_TEMPLATE,
-        })
+        Some(self::c())
     } else {
         Some(cxx(modules))
     }

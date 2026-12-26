@@ -1,8 +1,9 @@
 # `cabin new` and `cabin init`
 
-`cabin new` and `cabin init` generate a single-package project with a `cabin.toml`, a `src/` tree
-and a `.gitignore`. Libraries also get public headers unless you use `--modules`.
-Both commands generate identical files for the same name and options.
+`cabin new` and `cabin init` generate a single-package project.  In an empty directory both
+generate identical files for the same name and options: a `cabin.toml`, a `src/` tree and a
+`.gitignore`.  Libraries also get public headers unless you use `--modules`.  `cabin init` can
+[take a program that is already there](#binary-scaffold-default) instead of a new one.
 
 - `cabin new <path>` creates a new directory at `<path>` and fills it with the scaffold.  `<path>`
   must not already exist.
@@ -50,9 +51,14 @@ type = "executable"
 sources = ["src/main.cc"]
 ```
 
-`src/main.cc` is a minimal `int main` that prints a greeting and returns zero.  An existing
-`src/main.cc` is preserved unchanged so re-running `cabin init` over a partially scaffolded project
-never clobbers user code.
+`src/main.cc` is a minimal `int main` that prints a greeting and returns zero.
+
+When the directory already has a program, `cabin init` leaves it unchanged and lists it in `sources`
+instead.  It takes the first of `main.cc`, `main.cpp`, `main.cxx` and `main.c` that is in `src/`, or
+else beside `cabin.toml`; with `--c` only `main.c` counts, and with `--modules` it always uses
+`src/main.cc`.  For a C program the manifest declares `c-standard = "c17"`.  Add the program's other
+source files to `sources` yourself, and [the second standard](language-standards.md) when it mixes C
+and C++.
 
 ## Library scaffold (`--lib`)
 
