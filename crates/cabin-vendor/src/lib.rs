@@ -1287,18 +1287,15 @@ mod tests {
         let plan = VendorPlan::new(vec![entry("fmt", "10.2.1", archive, &checksum)]).unwrap();
         let err = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap_err();
         match err {
-            VendorError::StaleArtifact { path, .. } => {
-                // Match by suffix because the vendor canonicalizes
-                // its root, which on macOS turns `/var/...` into
-                // `/private/var/...`.  The relative tail is what
-                // matters for the diagnostic; normalize separators
-                // so the Windows legs compare the same tail.
-                let rendered = path.to_string_lossy().replace('\\', "/");
-                assert!(
-                    rendered.contains("archives/fmt/fmt-10.2.1-"),
-                    "stale-artifact path should point at the destination archive, got: {}",
-                    path.display()
-                );
+            VendorError::StaleArtifact {
+                path,
+                expected,
+                actual,
+            } => {
+                assert_eq!(fs::read(&target).unwrap(), b"stale");
+                assert_eq!(expected, checksum);
+                assert_eq!(actual, hex_digest(&Sha256::digest(b"stale")));
+                assert_eq!(path, fs::canonicalize(&target).unwrap());
             }
             other => panic!("expected StaleArtifact, got {other:?}"),
         }
