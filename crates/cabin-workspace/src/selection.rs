@@ -129,6 +129,16 @@ impl ResolvedSelection {
         self.covers(&graph.primary_packages)
     }
 
+    /// Only the selected packages can gain edges in the dev-aware probe.
+    /// Verus cannot inspect `PackageGraph`. The selection must index this
+    /// graph, whose declarations include dev dependencies even before they
+    /// are activated. See `a_reachable_package_must_be_selected_to_add_dev_edges`.
+    pub fn declares_dev_dependencies(&self, graph: &PackageGraph) -> bool {
+        self.packages
+            .iter()
+            .any(|&i| dev::declares_dev(&graph.packages[i].package.dependencies))
+    }
+
     /// Every package reachable from `self.packages` by walking
     /// `WorkspacePackage::deps` transitively (path and patch edges, plus
     /// registry edges once registry sources are loaded), in ascending
@@ -724,6 +734,41 @@ spdlog = "^1"
             )
             .unwrap();
         dir
+    }
+
+    #[test]
+    fn a_reachable_package_must_be_selected_to_add_dev_edges() {
+        let dir = three_member_workspace_app_lib_unrelated();
+        dir.child("packages/lib/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "lib"
+version = "0.1.0"
+
+[dependencies]
+fmt = "^10"
+
+[dev-dependencies]
+helper = { path = "../helper" }
+"#,
+            )
+            .unwrap();
+        let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+        let app = resolve_package_selection(
+            &graph,
+            &PackageSelection {
+                mode: SelectionMode::ExplicitPackages(vec!["app".into()]),
+                exclude: vec![],
+            },
+        )
+        .unwrap();
+        assert!(
+            app.closure(&graph)
+                .contains(&graph.index_of("lib").unwrap())
+        );
+        assert!(!app.declares_dev_dependencies(&graph));
+        let all = resolve_package_selection(&graph, &PackageSelection::current_package()).unwrap();
+        assert!(all.declares_dev_dependencies(&graph));
     }
 
     #[test]

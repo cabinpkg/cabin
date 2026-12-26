@@ -44,13 +44,14 @@ impl WorkspacePrep {
     }
 }
 
-/// The initial graph omits dev edges. Reload it before resolution so
-/// normal dependencies of a dev path package also reach the resolver.
+/// The initial graph omits dev edges. If selected packages declare any,
+/// reload before resolution so normal dependencies of dev path packages
+/// also reach the resolver.
 ///
 /// Verus checks which primary indices activate dev edges. It cannot
 /// check the filesystem loader. We rely on the selection indexing this
-/// graph and the reload binding those names to the same packages, as
-/// exercised by the offline dev-path replay in `vendor_offline`.
+/// graph and on stable manifests and patches during one invocation.
+/// The offline dev-path replay in `vendor_offline` exercises the reload.
 pub(crate) fn probe_workspace(
     manifest_path: &Path,
     graph: PackageGraph,
@@ -66,6 +67,9 @@ pub(crate) fn probe_workspace(
         .iter()
         .map(|i| graph.packages[*i].package.name.as_str().to_owned())
         .collect();
+    if !selected.declares_dev_dependencies(&graph) {
+        return Ok((graph, dev_for));
+    }
     let probe = cabin_workspace::load_workspace_with_options(
         manifest_path,
         &cabin_workspace::WorkspaceLoadOptions {
@@ -130,4 +134,29 @@ fn load(manifest_path: &Path, no_patches: bool, user_config_only: bool) -> Resul
         active_patches,
         graph,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use assert_fs::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn dev_activation_keeps_the_primary_even_without_dev_dependencies() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let manifest = dir.child("cabin.toml");
+        manifest
+            .write_str(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+"#,
+            )
+            .unwrap();
+        let graph = cabin_workspace::load_workspace(manifest.path()).unwrap();
+        let selection = PackageSelection::current_package();
+        let (_, dev_for) = probe_workspace(manifest.path(), graph, &selection, &[], true).unwrap();
+        assert_eq!(dev_for, BTreeSet::from(["app".to_owned()]));
+    }
 }
