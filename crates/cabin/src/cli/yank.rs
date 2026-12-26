@@ -133,7 +133,7 @@ pub(crate) fn yank(
 /// an exact `SemVer` version.  Ranges, requirements, and a missing
 /// version are rejected.
 fn parse_spec(spec: &str) -> Result<(PackageName, semver::Version)> {
-    let Some((name, version)) = spec.split_once('@') else {
+    let Some((name, version)) = super::add::split_spec(spec) else {
         bail!(
             "invalid package spec `{spec}`: expected `<name>@<version>` with an exact SemVer \
              version, e.g. `fmtlib/fmt@10.2.1`"

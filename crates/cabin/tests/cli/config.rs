@@ -1439,3 +1439,33 @@ fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
         assert!(!stderr.contains("SECRET"), "{text}: {stderr}");
     }
 }
+
+/// The same for a value on the command line.
+#[test]
+fn a_mistake_on_the_command_line_is_shown_without_credentials() {
+    let url = "https://user:SECRET@example.com/a/b";
+    let token = "cabin_ses_SECRET-SECRET-SECRET-SECRET-SECRET";
+    for (args, shown) in [
+        (&["add", url][..], "invalidpackagename"),
+        (&["info", url], "invalidpackagename"),
+        (&["install", url], "invalidpackagename"),
+        (&["-Z", "remote-registry", "yank", url], "<name>@<version>"),
+        // These errors are clap's.
+        (&["build", "--target", url], "https://***********@example"),
+        (&["login", token], "unexpectedargument'cabin_"),
+        (&["--color", "always", "login", token], "unexpectedargument"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml")
+            .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+            .unwrap();
+        let assertion = cabin()
+            .args(args)
+            .current_dir(dir.path())
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert!(stderr.contains(shown), "{args:?}: {stderr}");
+        assert!(!stderr.contains("SECRET"), "{args:?}: {stderr}");
+    }
+}

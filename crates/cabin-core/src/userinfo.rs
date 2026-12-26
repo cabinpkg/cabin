@@ -367,14 +367,16 @@ fn authority_end(text: &[u8], start: usize) -> (end: usize)
     end
 }
 
-/// Where to look for the next URL behind an authority.  That can be inside it,
-/// since `https://https:` ends where the slashes of the second URL start.  Any
-/// other URL inside it has its own authority there too.
+/// Where to look for the next URL behind an authority: at its end, or at the
+/// colon of a URL that starts in it and whose slashes reach the end, as in
+/// `https://https:`.  One whose authority starts in it is not looked at, since
+/// an `@` there ends the userinfo of both.
 fn next_search(text: &[u8], start: usize, end: usize) -> (from: usize)
     requires
         start <= end <= text@.len(),
     ensures
         start <= from <= end,
+        from < end ==> text@[from as int] == b':' && slashes(text@, from + 1, end as int),
         forall|url: int, colon: int| #[trigger]
             is_url(text@, url, colon) && start <= colon < from ==> !slashes(
                 text@,
@@ -433,7 +435,9 @@ fn userinfo_in_line(line: &[u8]) -> (found: Option<(usize, usize)>)
     ensures
         match found {
             Some((start, end)) => {
-                &&& start <= end < line@.len() && line@[end as int] == b'@'
+                &&& start <= end < line@.len() && line@[end as int] == b'@' && !is_slash(
+                    line@[start as int],
+                )
                 &&& forall|i: int| end < i < line@.len() ==> #[trigger] line@[i] != b'@'
                 &&& exists|open: int| #[trigger]
                     opens_userinfo(line@, open) && open < start && slashes(
@@ -609,6 +613,7 @@ mod tests {
                 r#"u = "https://u:#pw@h/i" x"#,
                 r#"u = "https://*****@h/i" x"#,
             ),
+            (r#"u = "https://u:p w@h/i""#, r#"u = "https://*****@h/i""#),
             // The mistake is in the scheme.
             ("u = https//pw@h/i", "u = https//**@h/i"),
             ("u = https: //pw@h/i", "u = https: //**@h/i"),
@@ -680,8 +685,9 @@ mod tests {
             ),
             ("https://u:pw@https://u:pw@h", "https://****@https://****@h"),
             (r"https://ws:\/u:pw@h", r"https://ws:\/****@h"),
-            // No host before the `#`.
+            // No host before the first `#` or `/`.
             ("https://#pw@h/i", "https://***@h/i"),
+            ("abc:/u:p/w@h", "abc:/*****@h"),
             // Other spellings of `://`.
             (
                 r"https:/u:pw@h https:\u:pw@h HTTP:u:pw@h",
@@ -709,8 +715,14 @@ mod tests {
     /// These would take minutes if every match read on to the end.
     #[test]
     fn a_long_message_is_searched_once() {
-        for part in ["aa:/", "https://", "https://a@", "cabin_ses_"] {
-            let message = part.repeat(100_000);
+        for part in [
+            "aa:/",
+            "https://",
+            "https://a@",
+            r",https:\\a",
+            "cabin_ses_",
+        ] {
+            let message = format!("https://h{}", part.repeat(100_000));
             assert_eq!(hide_credentials_in_message(&message).len(), message.len());
         }
     }

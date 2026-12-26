@@ -22,9 +22,10 @@
 //!   `render_to_string` always emits the no-color theme (used
 //!   by tests so output stays byte-stable across terminals);
 //!   [`render`] picks the colored or no-color theme from the
-//!   writer's own [`WriteColor::supports_color`] report and
-//!   escapes terminal control characters quoted from untrusted
-//!   text (manifests, config files, registry responses).
+//!   writer's own [`WriteColor::supports_color`] report, hides
+//!   credentials, and escapes terminal control characters quoted
+//!   from untrusted text (manifests, config files, registry
+//!   responses).
 
 use std::io;
 
@@ -201,7 +202,8 @@ struct WithoutCredentials<'a> {
 /// config key, a registry message), so control characters in the
 /// report are escaped. miette's own color is control sequences
 /// too, so a report that needed escaping is written without
-/// color.
+/// color. The message can also repeat a URL with a password or a
+/// token, and those are hidden.
 ///
 /// # Errors
 /// Returns an [`io::Error`] if `GraphicalReportHandler::render_report`

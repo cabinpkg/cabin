@@ -447,10 +447,18 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
     Ok(path)
 }
 
+/// Split `<name>@<version>` at its `@`.
+///
+/// Not a URL, given by mistake: errors can only hide its password while the
+/// URL is whole.  No name has a colon.
+pub(super) fn split_spec(spec: &str) -> Option<(&str, &str)> {
+    spec.split_once('@').filter(|(name, _)| !name.contains(':'))
+}
+
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no
 /// requirement.
 pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
-    match spec.split_once('@') {
+    match split_spec(spec) {
         Some((name, req)) => (name.trim(), Some(req.trim())),
         None => (spec, None),
     }
