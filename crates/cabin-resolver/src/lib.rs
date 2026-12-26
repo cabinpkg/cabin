@@ -1518,7 +1518,14 @@ mod tests {
             Some(cabin_core::Checksum::parse(&format!("sha256:{REV_B}")).unwrap());
 
         let err = resolve(&input, &index).unwrap_err();
-        assert_matches!(err, ResolveError::LockedChecksumMismatch { name, .. } if name == "fmt");
+        assert_matches!(
+            err,
+            ResolveError::LockedChecksumMismatch { name, version, expected, actual }
+                if name == "fmt"
+                    && version == "10.2.1"
+                    && expected == format!("sha256:{REV_B}")
+                    && actual == format!("sha256:{REV_A}")
+        );
     }
 
     /// A locked entry without a checksum cannot pin a revision of a
