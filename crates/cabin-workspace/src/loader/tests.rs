@@ -1870,15 +1870,15 @@ c-standard = { workspace = true }
             r#"[package]
 name = "app"
 version = "0.1.0"
+
+[dependencies]
+root = { path = "../.." }
 "#,
         )
         .unwrap();
     let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
-    let root = graph
-        .packages
-        .iter()
-        .find(|p| p.package.name.as_str() == "root")
-        .unwrap();
+    let root = &graph.packages[graph.root_package.unwrap()];
+    assert_eq!(root.package.name.as_str(), "root");
     assert_eq!(
         root.package.language.c_standard,
         Some(cabin_core::StandardDeclaration::Inherited(
@@ -1892,6 +1892,7 @@ version = "0.1.0"
         .find(|p| p.package.name.as_str() == "app")
         .unwrap();
     assert!(app.package.language.is_empty());
+    assert_eq!(graph.root_package, Some(app.deps[0].index));
 }
 
 #[test]
