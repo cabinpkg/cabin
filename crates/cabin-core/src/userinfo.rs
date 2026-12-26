@@ -60,44 +60,56 @@ fn without_userinfo(raw: &str) -> Option<String> {
 /// from a line's first URL to its last `@`, everything is hidden.
 #[must_use]
 pub fn hide_credentials(text: &str) -> String {
-    hide(text, &['\n'], |line| {
+    hide(text, line_end, |line| {
         userinfo_in_line(line.as_bytes()).map(|(start, end)| start..end)
     })
 }
 
 /// `message` with `*` for the same as in [`hide_credentials`], but no more
 /// than that: a message can name a URL and, after it, `name@version`.  So a
-/// space ends a URL here, also one in a password.  [`hide_credentials`] is for
-/// a value by itself.
+/// space ends a URL here, except in quotes.
 ///
 /// Every error and warning passes here, since any of them can repeat a value,
 /// and a URL can stand where another value belongs.
 #[must_use]
 pub fn hide_credentials_in_message(message: &str) -> String {
-    hide(message, &[' ', '\t', '\n'], userinfo_in_word)
+    hide(message, |text| word_end(text.as_bytes()), userinfo_in_word)
 }
 
-/// `text` with `*` for the tokens and the `userinfo` of its pieces, which
-/// `separators`, each of one byte, divide.
+/// `value` with `*` for the credentials that [`hide_credentials_in_message`]
+/// hides in it when it stands in quotes, for an error about a part of it.
+#[must_use]
+pub fn hide_credentials_in_value(value: &str) -> String {
+    hide(value, str::len, userinfo_in_word)
+}
+
+/// `text` with `*` for the tokens and the `userinfo` of its pieces.
+/// `piece_end` says where the first one ends, and one byte divides two.
 ///
-/// Outside Verus, like [`userinfo_in_word`] and [`tokens`]: `str::split` and
-/// `match_indices`, which visit every piece, and `url` have no specification.
-/// What they decide with is proved below, and the tests cover the whole.
+/// Outside Verus, like the functions it calls up to [`tokens`]: the methods of
+/// `str` that visit every piece, and `url`, have no specification.  What they
+/// decide with is proved below, and the tests cover the whole.
 fn hide<I: IntoIterator<Item = Range<usize>>>(
     text: &str,
-    separators: &[char],
+    piece_end: fn(&str) -> usize,
     userinfo: fn(&str) -> I,
 ) -> String {
     let mut shown = text.as_bytes().to_vec();
     let mut start = 0;
-    for piece in text.split(separators) {
+    while start < text.len() {
+        let end = start + piece_end(&text[start..]);
+        let piece = &text[start..end];
         for hidden in userinfo(piece).into_iter().chain(tokens(piece)) {
             shown[start + hidden.start..start + hidden.end].fill(b'*');
         }
-        start += piece.len() + 1;
+        start = end + 1;
     }
     // Whole characters became ASCII, so this loses nothing.
     String::from_utf8_lossy(&shown).into_owned()
+}
+
+fn line_end(text: &str) -> usize {
+    text.find('\n').unwrap_or(text.len())
 }
 
 /// Where `word` has the `user:password` of a URL.  More can stand before a
@@ -118,6 +130,13 @@ fn userinfo_in_word(word: &str) -> Vec<Range<usize>> {
             break;
         }
         from = next_search(bytes, start, end);
+    }
+    // Before the first one can be a URL that lost its scheme.
+    let before = &bytes[..next_url(bytes, 0).map_or(bytes.len(), |(url, _)| url)];
+    if let Some((start, end)) = userinfo_in_line(before)
+        && lost_scheme(before, start, end)
+    {
+        found.push(start..end);
     }
     found
 }
@@ -346,6 +365,186 @@ fn next_url(text: &[u8], from: usize) -> (found: Option<(usize, usize)>)
         colon += 1;
     }
     None
+}
+
+spec fn is_quote(byte: u8) -> bool {
+    byte == b'`' || byte == b'"' || byte == b'\''
+}
+
+spec fn is_space(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t' || byte == b'\n'
+}
+
+/// The first white space of `text` from `from` on, or its end, is at `at`.
+spec fn is_next_space(text: Seq<u8>, from: int, at: int) -> bool {
+    &&& from <= at <= text.len()
+    &&& at < text.len() ==> is_space(text[at])
+    &&& forall|i: int| from <= i < at ==> !is_space(#[trigger] text[i])
+}
+
+fn next_space(text: &[u8], from: usize) -> (at: usize)
+    requires
+        from <= text@.len(),
+    ensures
+        is_next_space(text@, from as int, at as int),
+{
+    let mut at = from;
+    while at < text.len() && !matches!(text[at], b' ' | b'\t' | b'\n')
+        invariant
+            from <= at <= text@.len(),
+            forall|i: int| from <= i < at ==> !is_space(#[trigger] text@[i]),
+        decreases text@.len() - at,
+    {
+        at += 1;
+    }
+    at
+}
+
+/// The first `quote` from `from` on is at `at`, on the same line.
+spec fn closes(text: Seq<u8>, from: int, quote: u8, at: int) -> bool {
+    &&& from <= at < text.len()
+    &&& text[at] == quote
+    &&& forall|i: int| from <= i < at ==> #[trigger] text[i] != quote && text[i] != b'\n'
+}
+
+fn close_quote(text: &[u8], from: usize, quote: u8) -> (close: Option<usize>)
+    requires
+        from <= text@.len(),
+        is_quote(quote),
+    ensures
+        match close {
+            Some(at) => closes(text@, from as int, quote, at as int),
+            None => forall|at: int| !closes(text@, from as int, quote, at),
+        },
+{
+    let mut at = from;
+    while at < text.len() && text[at] != b'\n'
+        invariant
+            from <= at <= text@.len(),
+            forall|i: int| from <= i < at ==> #[trigger] text@[i] != quote && text@[i] != b'\n',
+        decreases text@.len() - at,
+    {
+        if text[at] == quote {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The first word of `text` ends at `end`.  Up to a quote that it opens and
+/// that closes later on the line, all is one word, since a password can have a
+/// space.
+spec fn ends_word(text: Seq<u8>, end: int) -> bool {
+    exists|space: int| #[trigger]
+        is_next_space(text, 0, space) && match open_at_end(text.subrange(0, space)) {
+            Some(quote) => {
+                ||| exists|close: int| #[trigger]
+                    closes(text, space, quote, close) && is_next_space(text, close, end)
+                ||| (forall|close: int| !closes(text, space, quote, close)) && end == space
+            },
+            None => end == space,
+        }
+}
+
+fn word_end(text: &[u8]) -> (end: usize)
+    ensures
+        ends_word(text@, end as int),
+{
+    let space = next_space(text, 0);
+    let Some(quote) = open_quote(vstd::slice::slice_subrange(text, 0, space)) else {
+        return space;
+    };
+    match close_quote(text, space, quote) {
+        Some(close) => next_space(text, close),
+        None => space,
+    }
+}
+
+/// Whether a quote opens at `i`.  One after a letter or a digit is an
+/// apostrophe or closes another one.
+spec fn opens(word: Seq<u8>, i: int) -> bool {
+    is_quote(word[i]) && (i == 0 || !is_name(word[i - 1]))
+}
+
+/// The quote that is open at the end of `word`.
+spec fn open_at_end(word: Seq<u8>) -> Option<u8>
+    decreases word.len(),
+{
+    if word.len() == 0 {
+        None
+    } else {
+        let i = word.len() - 1;
+        match open_at_end(word.drop_last()) {
+            Some(quote) => if word[i] == quote { None } else { Some(quote) },
+            None => if opens(word, i) { Some(word[i]) } else { None },
+        }
+    }
+}
+
+fn open_quote(word: &[u8]) -> (quote: Option<u8>)
+    ensures
+        quote == open_at_end(word@),
+        quote matches Some(quote) ==> is_quote(quote),
+{
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < word.len()
+        invariant
+            i <= word@.len(),
+            quote == open_at_end(word@.take(i as int)),
+            quote matches Some(quote) ==> is_quote(quote),
+        decreases word@.len() - i,
+    {
+        let byte = word[i];
+        assert(word@.take(i + 1).drop_last() =~= word@.take(i as int));
+        quote = match quote {
+            Some(open) if byte == open => None,
+            Some(open) => Some(open),
+            None if matches!(byte, b'`' | b'"' | b'\'')
+                && (i == 0 || !matches!(word[i - 1], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')) => Some(byte),
+            None => None,
+        };
+        i += 1;
+    }
+    assert(word@.take(i as int) =~= word@);
+    quote
+}
+
+spec fn two_colons(word: Seq<u8>, i: int) -> bool {
+    word[i] == b':' && word[i + 1] == b':'
+}
+
+/// Whether the userinfo at `start..end` is of a URL that lost its scheme.
+/// C++ names have `::`, and a path can have `//`, but no colon after it.
+fn lost_scheme(word: &[u8], start: usize, end: usize) -> (lost: bool)
+    requires
+        start <= end <= word@.len(),
+    ensures
+        lost <==> {
+            &&& exists|i: int| 0 <= i < end && start <= i + 1 && #[trigger] word@[i] == b':'
+            &&& forall|i: int| 0 <= i < end - 1 ==> !#[trigger] two_colons(word@, i)
+        },
+{
+    let mut colon = false;
+    let mut i = 0;
+    while i < end
+        invariant
+            i <= end <= word@.len(),
+            colon <==> exists|j: int| 0 <= j < i && start <= j + 1 && #[trigger] word@[j] == b':',
+            forall|j: int| 0 <= j < i && j < end - 1 ==> !#[trigger] two_colons(word@, j),
+        decreases end - i,
+    {
+        if word[i] == b':' {
+            if i + 1 < end && word[i + 1] == b':' {
+                assert(two_colons(word@, i as int));
+                return false;
+            }
+            colon = colon || start <= i + 1;
+        }
+        i += 1;
+    }
+    colon
 }
 
 /// Where the authority that starts at `start` ends.
@@ -699,6 +898,23 @@ mod tests {
                 "ftp:u:pw@h ws:u:pw@h wss:u:pw@h",
                 "ftp:****@h ws:****@h wss:****@h",
             ),
+            // A space in quotes, whether the value starts with the URL or not.
+            (
+                r#"no 'a/b@https://u:p w@h' or "X=https://u:1 2 3@h/i" for a/b@1.0"#,
+                r#"no 'a/b@https://*****@h' or "X=https://*******@h/i" for a/b@1.0"#,
+            ),
+            (
+                "`cc --url=https://u:p w@h` and ' u:p w@h/i'",
+                "`cc --url=https://*****@h` and ' u:***@h/i'",
+            ),
+            ("\"x https://u:p'w@h\"", "\"x https://*****@h\""),
+            ("'x https://u:p'w@h' a/b@1.0", "'x https://*****@h' a/b@1.0"),
+            ("`https://u:p w@h", "`https://u:p w@h"),
+            // No scheme, or one that `url` does not take for one.
+            ("no `u:p/w@h/i`, a/b@1.0", "no `u:***@h/i`, a/b@1.0"),
+            ("//u:pw@h x:/u:pw@h", "//****@h x:/u:**@h"),
+            ("u:pw@h/?to=https://h/", "u:**@h/?to=https://h/"),
+            ("u:pw@[::1]:80", "u:**@[::1]:80"),
             // Hiding twice changes nothing.
             ("https://****@h/i", "https://****@h/i"),
         ] {
@@ -708,9 +924,29 @@ mod tests {
             "no https://example.com/a@1.0/c.zip (https://example.com/@b), a/b@1.0",
             r"no C:\work\@scope\lib\cabin.toml: a@b",
             "no b@https://example.com/b.zip (git@example.com:a/b), a@://",
+            "no build//packages/fmt@10/cabin.toml",
             "no `cabin_manifest_integration_tests_for_windows`, cabin_tp_utils",
+            "can't use `https://h/i` or 'https://h' for `a/b:c`, ns::name@1.0 or a/b@1.0",
         ] {
             assert_eq!(hide_credentials_in_message(message), message);
+        }
+    }
+
+    #[test]
+    fn a_value_is_hidden_as_in_quotes() {
+        for value in [
+            "https://u:p w@h/i",
+            "a/b@https://u:p w@h",
+            "u:p w@h/i",
+            " my https://u:p w@h",
+            "fmtlib::fmt@10",
+            "https://github.com/fmtlib/fmt@10",
+        ] {
+            let hidden = hide_credentials_in_value(value);
+            assert_eq!(
+                hide_credentials_in_message(&format!("no '{value}' for a/b@1.0")),
+                format!("no '{hidden}' for a/b@1.0")
+            );
         }
     }
 
@@ -723,6 +959,8 @@ mod tests {
             "https://a@",
             r",https:\\a",
             "cabin_ses_",
+            "`https://h ",
+            "'\"`https://h ",
         ] {
             let message = format!("https://h{}", part.repeat(100_000));
             assert_eq!(hide_credentials_in_message(&message).len(), message.len());

@@ -281,7 +281,7 @@ version = "0.1.0"
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            r#"package scope ".." in "../evil" is not valid"#,
+            r#"the scope of package name "../evil" is not valid"#,
         ));
     // Manifest validation rejects the name before any registry write.
     assert!(!registry.exists(), "the registry must not be created");

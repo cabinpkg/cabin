@@ -26,10 +26,10 @@ pub enum ValidationError {
     PackageNameTooManySlashes(String),
 
     #[error(
-        "package scope {scope:?} in {name:?} is not valid; scopes must consist only of ASCII lowercase letters, ASCII digits, and `-`, must not start or end with `-`, and must be at most 39 characters{hint}",
+        "the scope of package name {name:?} is not valid; scopes must consist only of ASCII lowercase letters, ASCII digits, and `-`, must not start or end with `-`, and must be at most 39 characters{hint}",
         hint = lowercase_hint(name)
     )]
-    InvalidPackageScope { name: String, scope: String },
+    InvalidPackageScope { name: String },
 
     #[error(
         "package name {name:?} is not valid; `{device}` is a Windows device name (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, or `lpt1`-`lpt9`), which Windows cannot use as the package's build directory"

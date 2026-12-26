@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -1443,6 +1444,19 @@ pub(crate) fn run(
     }
 }
 
+/// `value` for a lookup of the names in it, whose error can show a part of a
+/// URL, which by itself is none.  A name has no `@`, so no valid value changes.
+///
+/// Outside Verus: `str::contains` has no specification.
+/// `a_feature_name_is_never_changed` covers it.
+pub(crate) fn names_without_credentials(value: &str) -> Cow<'_, str> {
+    if value.contains('@') {
+        cabin_core::hide_credentials_in_value(value).into()
+    } else {
+        value.into()
+    }
+}
+
 /// Convert raw `--features` flag values into a `SelectionRequest`.
 /// Validation against package declarations happens later, in feature
 /// resolution and `BuildConfiguration::resolve`.
@@ -1453,7 +1467,7 @@ pub(crate) fn build_selection_request(
 ) -> cabin_core::SelectionRequest {
     let mut features: BTreeSet<String> = BTreeSet::new();
     for raw in feature_args {
-        for token in raw.split(',') {
+        for token in names_without_credentials(raw).split(',') {
             let trimmed = token.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1782,6 +1796,21 @@ pub(crate) fn absolutise(path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_name_is_never_changed() {
+        // It looks like a registry token.
+        let name = "cabin_tp_enable_the_experimental_backend_tests";
+        assert_eq!(names_without_credentials(name), name);
+        assert_eq!(
+            names_without_credentials("https://u:a,b@h"),
+            "https://*****@h"
+        );
+        assert_eq!(
+            add::split_features(&[name.to_owned(), "x https://u:a b@h".to_owned()]),
+            [name, "x", "https://*****@h"]
+        );
+    }
 
     #[test]
     fn rendered_templates_round_trip_through_parser() {

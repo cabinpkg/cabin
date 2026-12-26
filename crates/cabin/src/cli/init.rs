@@ -65,8 +65,8 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
         && !parent.is_dir()
     {
         bail!(
-            "parent directory {} does not exist; create it first or pass a path under an existing directory",
-            parent.display()
+            "the parent directory of `{}` does not exist; create it first or pass a path under an existing directory",
+            target.display()
         );
     }
 

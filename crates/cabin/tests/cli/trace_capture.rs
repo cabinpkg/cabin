@@ -117,12 +117,12 @@ fn quiet_suppresses_the_trace_location_line() {
 // Windows file names cannot hold control characters.
 #[cfg(unix)]
 #[test]
-fn the_trace_location_line_escapes_control_characters() {
+fn the_trace_location_line_hides_credentials_and_escapes_control_characters() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let traces = dir
         .path()
-        .join("t\u{1b}]8;;https://example.com\u{7}\u{202e}\r");
+        .join("https:/user:SECRET@h/t\u{1b}]8;;https://example.com\u{7}\u{202e}\r\n");
 
     let output = traced(dir.path(), &traces)
         .arg("metadata")
@@ -136,7 +136,7 @@ fn the_trace_location_line_escapes_control_characters() {
         "{stderr:?}"
     );
     assert!(
-        stderr.contains(r"t\u{1b}]8;;https://example.com\u{7}\u{202e}\r"),
+        stderr.contains(r"https:/***********@h/t\u{1b}]8;;https://example.com\u{7}\u{202e}\r\n"),
         "{stderr:?}"
     );
 }
