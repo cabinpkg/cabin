@@ -176,7 +176,7 @@ Each version's metadata:
 | `build-script` | no | none | The [build script](build-scripts.md) the version's archive holds in its root: `"build.c"` or `"build.cpp"`, and no other value.  A build runs a registry package's script only when this field declares it.  A Cabin older than this field rejects a package document that carries it. |
 | `yanked` | no | `false` | When `true`, the resolver selects this version only for a lockfile that [already pins it](lockfile.md#yanked-versions). |
 | `revision` | no | `null` | The version's **current** packaging revision: the one a fetch uses when no lockfile pins another.  Must name a key of `revisions`. |
-| `revisions` | no | `{}` | Every fetchable packaging revision of this version, keyed by revision id.  See [Packaging revisions](#packaging-revisions). |
+| `revisions` | no | `{}` | The current and superseded packaging revisions of this version, keyed by revision id.  See [Packaging revisions](#packaging-revisions). |
 | `features` | no | omitted | Declared `[features]`, validated like a manifest's table.  Resolution selects a version for a feature request only when this table declares the feature; an entry that omits the field loads and declares only an empty `default`. |
 | `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained, so older entries that omit the field continue to load.  See [Standard metadata](#standard-metadata). |
 | `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing, so older entries that omit the field continue to load.  See [Links metadata](#links-metadata). |
@@ -246,10 +246,11 @@ Each entry of a version's `revisions` map takes this exact shape:
 | `source` | yes | Where this revision's archive lives.  See [Source artifact](#source-artifact). |
 | `resolution` | no | This revision's `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, and `links`, in the version entry's encoding and with the same omission defaults, when they differ from the version's.  Absent: the revision resolves exactly as the version does.  Schema 2 only, and never on the current revision. |
 
-Superseded revisions stay listed, and their archives stay in place, so a lockfile that pins one
-keeps building.  `revision` and `revisions` may be **absent together** - a resolver-only fixture that
-carries no archives at all.  Such a version resolves, but any command that has to materialize it
-fails.
+Superseded revisions stay listed so existing lockfiles can resolve them.  The archives stay
+in place, but a registry can [block a download](#sparse-http-index).
+
+`revision` and `revisions` may be **absent together** in a resolver-only fixture that carries
+no archives.  Such a version resolves, but any command that has to materialize it fails.
 
 ## Source artifact
 
@@ -497,8 +498,12 @@ Error mapping:
 - `404` on a package metadata URL -> the package has no versions: a direct dependency on it fails
   with ``package "<name>" was not found in index``, a transitive requirement surfaces as a
   resolution conflict, and an unselected version's dependency on it does not fail the run.
-- `3xx` or `5xx` -> ``HTTP index request failed for `<name>`: server returned <code>``; redirects are
-  never followed.
+- If an archive download returns `403` without a recognized registry code, check whether the
+  registry has blocked that revision, even if it is still listed.  If the request used a token,
+  also check its scope.  The status alone does not explain the refusal.  Keep any pinned
+  checksum until you have verified a replacement.
+- For redirects and other unrecognized HTTP errors, Cabin reports the status code.  It never
+  follows redirects.
 - Malformed JSON -> ``invalid package metadata from HTTP index for `<name>`: ...``.
 - Mismatched checksum on a downloaded archive -> the same artifact error (`checksum mismatch for
   ...`).

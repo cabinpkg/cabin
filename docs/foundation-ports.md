@@ -294,12 +294,14 @@ immutable.  A packaging-only correction that changes the source package - a mani
 `[[package.upstream.copy]]` addition, a new or revised patch under `[package.upstream].patches` -
 therefore reaches the registry as a new
 [packaging revision](package-index.md#packaging-revisions) of the same version: the archive's
-changed bytes give it a new revision id, and both revisions stay listed and fetchable.  A comment in
+changed bytes give it a new revision id, and both revisions stay listed.  A comment in
 a port's `cabin.toml` can reach the published one, so editing it can be such a change too.
 
-Consumers are unaffected until they ask to be.  A lockfile that already pins the old revision keeps
-resolving its graph and fetching exactly those bytes; a fresh resolution, or an explicit
-`cabin update`, picks up the corrected revision.
+A lockfile that pins the old revision keeps its graph and requires exactly those bytes.
+If the registry [blocks the old archive](package-index.md#sparse-http-index), a new download
+fails.  Cabin can still reuse a cached copy that matches the checksum.  A fresh resolution
+or an explicit [`cabin update`](lockfile.md#cabin-update) picks up the correction if it
+selects that version.  A correction does not lift a version's yank.
 
 A respin may also correct what resolution consumes - the published package's `dependencies`,
 `build-dependencies`, `build-script`, `features`, `standards`, or `links`: each revision keeps its

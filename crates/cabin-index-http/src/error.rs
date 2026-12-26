@@ -1,5 +1,6 @@
 use cabin_core::escape_control_chars;
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Append the registry's `Retry-After` seconds to the over-budget
 /// message when the response carried a usable value, mirroring the
@@ -30,7 +31,7 @@ pub enum IndexHttpError {
     #[error("`{name}` was not found in the HTTP index")]
     PackageNotFound { name: String },
 
-    #[error("HTTP index request failed for `{name}`: server returned {status}")]
+    #[error("HTTP request failed for `{name}`: server returned {status}")]
     ServerError { name: String, status: u16 },
 
     #[error(
@@ -56,7 +57,7 @@ pub enum IndexHttpError {
     )]
     PrivateAlpha { origin: String },
 
-    #[error("registry `{origin}` refused the request: the token does not have the required scope")]
+    #[error("registry `{origin}` refused the request (403). The token may lack the required scope")]
     MissingScope { origin: String },
 
     #[error("{}", with_retry(
@@ -143,3 +144,36 @@ pub enum IndexHttpError {
     )]
     UnsafePackageName { name: String },
 }
+
+impl IndexHttpError {
+    /// Extra guidance for errors from [`crate::HttpClient::download_stream`].
+    /// A block can precede authentication. A credentialed 403 without an
+    /// admission code maps to `MissingScope` even when a block caused it.
+    /// Verus cannot inspect this enum's unrelated `PathBuf` and `IndexError`
+    /// payloads. The CLI exercises plain and coded refusals on the wire.
+    #[must_use]
+    pub fn archive_advice(&self) -> Option<&'static str> {
+        let status = match self {
+            Self::ServerError { status, .. } => Some(*status),
+            _ => None,
+        };
+        archive_advice(status, matches!(self, Self::MissingScope { .. }))
+    }
+}
+
+verus! {
+
+const CHECK_REVISION: &str = "check whether this archive revision is blocked. Keep any pinned checksum until you verify a replacement";
+
+fn archive_advice(status: Option<u16>, missing_scope: bool) -> (advice: Option<&'static str>)
+    ensures
+        advice == if missing_scope || status == Some(403) { Some(CHECK_REVISION) } else { None },
+{
+    if missing_scope || matches!(status, Some(403)) {
+        Some(CHECK_REVISION)
+    } else {
+        None
+    }
+}
+
+} // verus!

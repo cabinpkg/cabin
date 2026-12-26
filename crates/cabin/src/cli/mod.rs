@@ -481,10 +481,9 @@ pub(crate) enum Command {
     Logout(crate::cli::login::LogoutArgs),
     /// Yank or un-yank a published version on a remote registry.
     ///
-    /// Requires `-Z remote-registry`.  Sets the version's yanked
-    /// flag through the registry API: a yanked version is excluded
-    /// from new resolution, but its archive stays downloadable so
-    /// existing lockfiles keep building.  `--undo` clears the flag.
+    /// Requires `-Z remote-registry`.  A yank excludes the version
+    /// from new resolution.  Existing pins still resolve.  Yanking
+    /// alone does not block downloads.  `--undo` clears the flag.
     #[command(hide = true)]
     Yank(crate::cli::yank::YankArgs),
     /// Format codes using clang-format.
