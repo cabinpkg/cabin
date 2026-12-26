@@ -201,6 +201,7 @@ mod tests {
         let other = "build \u{e9}: b".as_bytes();
         for (name, answer, status, reads) in [
             ("utf8", "Build file encoding: UTF-8", 0, true),
+            ("failed", "Build file encoding: UTF-8", 1, false),
             ("ansi", "Build file encoding: ANSI", 0, false),
             ("old", "unknown tool 'wincodepage'", 1, false),
         ] {
