@@ -203,11 +203,11 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-/// Run the program and compare its last line.
+/// Run the program, which prints `line` alone.
 fn prints(dir: &Path, driver: &Path, args: &[&str], line: &str) {
     let run = run(dir, driver, args).success();
     let output = String::from_utf8_lossy(&run.get_output().stdout).replace("\r\n", "\n");
-    assert!(output.ends_with(&format!("\n{line}\n")), "{output}");
+    assert_eq!(output, format!("{line}\n"));
 }
 
 const MANIFEST: &str = r#"[package]
@@ -320,7 +320,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         let cabin_in = |args: &[&str]| run(dir, &driver, args).success();
         let program = |expected: &str| prints(dir, &driver, &["run", "-j", "4"], expected);
         program("42");
-        cabin_in(&["-v", "build"]).stdout(predicate::str::contains("ninja: no work to do."));
+        cabin_in(&["-v", "build"]).stderr(predicate::str::contains("ninja: no work to do."));
 
         let db = compile_commands(&build_dir(dir, &driver));
         let modules = |source: &str| {
@@ -398,7 +398,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         program("48");
         cabin_in(&["clean", "--gc", "--max-age", "2"]);
         assert!(one.iter().all(|path| !path.exists()));
-        cabin_in(&["-v", "build"]).stdout(predicate::str::contains("ninja: no work to do."));
+        cabin_in(&["-v", "build"]).stderr(predicate::str::contains("ninja: no work to do."));
         cabin_in(&["check", "-j", "4"]);
         program("48");
         cabin_in(&["clean"]);
@@ -490,7 +490,7 @@ int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
         if name == "search" {
             run(dir, &driver, &["-v", "build"])
                 .success()
-                .stdout(predicate::str::contains("ninja: no work to do."));
+                .stderr(predicate::str::contains("ninja: no work to do."));
         }
         write(dir, "a/base.h", "#define OFFSET 49\n");
         program("149");
@@ -543,7 +543,7 @@ fn the_compiler_checks_the_selected_file_and_cabin_the_import_edges() {
         project(dir, &driver);
         let fail = |manifest: &str| {
             write(dir, "cabin.toml", manifest);
-            build_scripts::printed(&run(dir, &driver, &["build", "-j", "4"]).failure())
+            build_scripts::printed(&run(dir, &driver, &["build", "-j", "4"]).failure()).1
         };
         let missing = fail(&MANIFEST.replace("first/nested.hpp", "first/missing.hpp"));
         assert!(missing.contains("missing.hpp"), "{missing}");
@@ -766,8 +766,9 @@ int main() { std::size_t skip = answer(); puts(&VALUE[skip]); }
     // A check still needs the interface, but skips the dependency's implementation.
     write(dir, "lib/only.h", "#error should not be checked\n");
     run(dir, driver, &["check", "-j", "4"]).success();
-    let output = build_scripts::printed(&run(dir, driver, &["build"]).failure());
-    assert!(output.contains("should not be checked"), "{output}");
+    run(dir, driver, &["build"])
+        .failure()
+        .stderr(predicate::str::contains("should not be checked"));
     eprintln!(
         "generated header unit and named importer {} {}",
         driver.display(),

@@ -167,10 +167,10 @@ fn terminal_line(line: &str, color: bool) -> String {
 
 /// Run Ninja and filter its housekeeping lines (`ninja: Entering
 /// directory …`, `ninja: no work to do.`, `[N/M] …` progress)
-/// from stdout so the default surface stays terse.  Compiler
-/// warnings, errors, and any non-housekeeping line from Ninja or
-/// the toolchain pass through on stdout (Ninja funnels each
-/// action's own stdout/stderr onto its stdout stream).  What they
+/// so the default surface stays terse.  Compiler warnings, errors,
+/// and any non-housekeeping line from Ninja or the toolchain pass
+/// through on stderr (Ninja funnels each action's own
+/// stdout/stderr onto its stdout stream).  What they
 /// quote can come from any source or manifest of the build, so every
 /// line reaches the terminal as [`terminal_line`] spells it; the
 /// returned [`NinjaRun`] holds it decoded by [`lossy_lines`].
@@ -218,8 +218,8 @@ pub(crate) fn run_ninja(
         .spawn()?;
 
     let stderr_thread = child.stderr.take().map(|stderr| {
-        // Locked a line at a time: the other stream of the child may be
-        // bound for stderr too (`Reporter::on_stderr`).
+        // Locked a line at a time: the other stream of the child is
+        // bound for stderr too.
         let mut sink = reporter.err();
         std::thread::spawn(move || {
             let mut captured = String::new();
@@ -234,7 +234,7 @@ pub(crate) fn run_ninja(
 
     let mut captured_stdout = String::new();
     if let Some(stdout) = child.stdout.take() {
-        let mut sink = reporter.out();
+        let mut sink = reporter.err();
         for line in lossy_lines(BufReader::new(stdout)) {
             captured_stdout.push_str(&line);
             captured_stdout.push('\n');

@@ -1111,11 +1111,7 @@ sources = ["src/main.c"]
         .failure()
         .get_output()
         .clone();
-    let shown = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let shown = String::from_utf8_lossy(&output.stderr);
     // Ninja may print the `FAILED:` output with either separator.
     assert!(
         shown

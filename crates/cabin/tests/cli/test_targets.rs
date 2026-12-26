@@ -183,6 +183,9 @@ fn short_alias_builds_and_runs_passing_test() {
         ),
         "expected passing summary, got: {stdout}"
     );
+    assert!(!stdout.contains("Compiling"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    assert!(stderr.contains("Compiling demo v"), "{stderr}");
 }
 
 /// Single-package fixture with one library and three passing

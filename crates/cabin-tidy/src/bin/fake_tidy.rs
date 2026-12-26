@@ -13,7 +13,7 @@
 //!   - if its contents contain the sentinel marker
 //!     `// CABIN-TIDY-FAIL`, emit a deterministic
 //!     `<path>:1:1: warning: fake-clang-tidy diagnostic`-shaped
-//!     line on stderr and remember to exit 1;
+//!     line on stdout, as the real driver does, and remember to exit 1;
 //!   - otherwise, in non-quiet mode, print a "checked" status
 //!     line on stdout;
 //!   - in `-quiet` mode, print nothing for clean files.
@@ -101,10 +101,11 @@ fn main() -> ExitCode {
         };
         if body.contains(FAIL_MARKER) {
             had_failure = true;
-            eprintln!(
+            println!(
                 "{}:1:1: warning: fake-clang-tidy diagnostic [test-check]",
                 path.display()
             );
+            eprintln!("1 warning generated.");
         } else if !quiet {
             println!("checked {}", path.display());
         }

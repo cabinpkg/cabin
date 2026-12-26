@@ -112,7 +112,7 @@ pub(crate) fn yank(
              one to locate the registry API origin"
         );
     };
-    reporter.aux_verbose(format_args!(
+    reporter.verbose(format_args!(
         "cabin: registry api = {}",
         cabin_core::escape_control_chars(api)
     ));

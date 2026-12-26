@@ -195,19 +195,13 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
             let stdout = String::from_utf8(output.stdout)
                 .unwrap()
                 .replace("\r\n", "\n");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success(),
-                "{compilers:?} {args:?}: {stdout}{stderr}"
-            );
-            stdout
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(output.status.success(), "{compilers:?} {args:?}: {stderr}");
+            (stdout, stderr)
         };
         let run = |args: &[&str], expected: &str| {
-            let stdout = cabin_with(&[&["run"][..], args].concat());
-            assert!(
-                stdout.ends_with(expected),
-                "{compilers:?} {args:?}: {stdout}"
-            );
+            let (stdout, _) = cabin_with(&[&["run"][..], args].concat());
+            assert_eq!(stdout, expected, "{compilers:?} {args:?}");
         };
 
         cabin_with(&["check"]);
@@ -215,7 +209,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
         let main = database(&build, "main.cc");
         assert!(!forces_header(&main), "{main:?}");
         run(&[], "42 1 1\n");
-        let no_op = cabin_with(&["-v", "build"]);
+        let (_, no_op) = cabin_with(&["-v", "build"]);
         assert!(
             no_op.contains("ninja: no work to do."),
             "{compilers:?}: {no_op}"
@@ -323,11 +317,11 @@ int main(void) {
         .replace("\r\n", "\n");
     assert!(
         output.status.success(),
-        "{stdout}{}",
+        "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     // 40 alone if `added.cc` compiled without the header.
-    assert!(stdout.ends_with("\n42\n"), "{stdout}");
+    assert_eq!(stdout, "42\n");
 }
 
 /// GCC reads `c.h.gch` in place of `c.h` when that is the first file a
@@ -403,7 +397,7 @@ int main() { std::printf("%d\n", VALUE); return 0; }
                 .current_dir(dir.path())
                 .assert()
                 .success()
-                .stdout(predicate::str::ends_with("1\n"));
+                .stdout("1\n");
         }
     }
 }

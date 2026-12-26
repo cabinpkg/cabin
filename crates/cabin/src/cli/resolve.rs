@@ -468,7 +468,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
 
     // Every fetched archive was hashed this run, cache hits included.
     for pkg in &pipeline.fetched {
-        reporter.aux_verbose(format_args!(
+        reporter.verbose(format_args!(
             "cabin: checksum matched for {} {} ({})",
             pkg.name.as_str(),
             pkg.version,
@@ -715,9 +715,9 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         if needs_write {
             cabin_lockfile::write_lockfile(&lockfile_path, &new_lockfile)
                 .with_context(|| format!("failed to write {}", lockfile_path.display()))?;
-            reporter.aux_verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
+            reporter.verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
         } else {
-            reporter.aux_verbose(format_args!(
+            reporter.verbose(format_args!(
                 "cabin: {} is up to date",
                 lockfile_path.display()
             ));
@@ -1137,9 +1137,9 @@ pub(crate) fn run_artifact_pipeline(
                 .with_context(|| format!("failed to write {}", lockfile_path.display()))?;
             request
                 .reporter
-                .aux_verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
+                .verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
         } else {
-            request.reporter.aux_verbose(format_args!(
+            request.reporter.verbose(format_args!(
                 "cabin: {} is up to date",
                 lockfile_path.display()
             ));

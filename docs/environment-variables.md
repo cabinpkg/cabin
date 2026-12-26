@@ -245,16 +245,16 @@ directory (`clean`), so the four environment variables have no effect on them.
 - Verbose mode prints one Cabin-owned line per active variable on stderr with arg counts only (e.g.
   `cabin: applying CPPFLAGS (2 args)`).
 - Commands that invoke the Ninja backend (`cabin build`, `cabin run`, and `cabin test`) also pass
-  `-v` to Ninja when Cabin verbosity is verbose or higher.  Ninja then prints the full compile,
-  archive, and link commands on stdout, including any tokens contributed by these environment
-  variables.
+  `-v` to Ninja when Cabin verbosity is verbose or higher.  Cabin writes the compile, archive, and
+  link commands that Ninja then shows to stderr.  They can hold tokens contributed by these
+  environment variables.
 - Very-verbose mode additionally prints the parsed argv tokens on stderr before the build backend
   runs.
 - Be careful: environment flag values can contain local include paths or sensitive tokens.  Treat
   verbose and very-verbose logs as command-line output.
-- Machine-readable stdout (`cabin metadata --format json`, `cabin tree --format json`, ...) stays
-  clean: all chatter routes to stderr.  The metadata JSON view reflects the applied flags through
-  the per-package `toolchain.build_flags_per_package` block.
+- None of this goes to [stdout](cargo-inspired-interface.md#output-streams), so `cabin metadata
+  --format json` stays parseable.  The metadata JSON view reflects the applied flags
+  through the per-package `toolchain.build_flags_per_package` block.
 
 #### `LD` is not honored
 

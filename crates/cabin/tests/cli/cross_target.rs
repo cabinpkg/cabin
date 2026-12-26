@@ -1229,8 +1229,8 @@ int main(void) {
             .args(["--bin", "capp", "--", "arg"])
             .assert()
             .success()
-            .stdout(predicate::str::contains("/tools/runner.sh --emulate /"))
-            .stdout(predicate::str::contains(format!(
+            .stderr(predicate::str::contains("/tools/runner.sh --emulate /"))
+            .stderr(predicate::str::contains(format!(
                 "/build/.targets/{triple}/dev/packages/app/capp`"
             )));
         cabin_with_config()

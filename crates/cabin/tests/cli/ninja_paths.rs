@@ -254,7 +254,7 @@ fn special_character_paths_rebuild_only_what_changed() {
         .current_dir(&dir)
         .assert()
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 
     // A failing compile through `cabin depfile` fails the build and
     // recovers once fixed.
@@ -267,7 +267,7 @@ fn special_character_paths_rebuild_only_what_changed() {
         .current_dir(&dir)
         .assert()
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 }
 
 /// `clang-cl` writes its own depfile, so its objects depend on headers
@@ -331,12 +331,12 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
     assert!(ninja(&root, &["-n"]).contains("no work to do"));
 
     cabin_clang_cl(&["check"]);
-    cabin_clang_cl(&["-v", "check"]).stdout(predicate::str::contains("ninja: no work to do."));
+    cabin_clang_cl(&["-v", "check"]).stderr(predicate::str::contains("ninja: no work to do."));
     set_header(3);
     cabin_clang_cl(&["-v", "check"])
-        .stdout(predicate::str::contains("a.cc.o"))
-        .stdout(predicate::str::contains("b.c.o"))
-        .stdout(predicate::str::contains("plain.cc.o").not());
+        .stderr(predicate::str::contains("a.cc.o"))
+        .stderr(predicate::str::contains("b.c.o"))
+        .stderr(predicate::str::contains("plain.cc.o").not());
 }
 
 #[cfg(unix)]
@@ -559,7 +559,7 @@ int main(void) {{ printf("value=%d\n", lib_{last}() + app_{last}()); return 0; }
         .current_dir(&dir)
         .assert()
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 }
 
 /// The fake Ninja does not say how it reads its files, like one older

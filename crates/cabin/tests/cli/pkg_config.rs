@@ -185,7 +185,8 @@ fn a_package_supplies_a_library_of_the_system_to_those_that_need_it() {
         // pkg-config's flags.
         return;
     }
-    let unasked = printed(&cabin_in_workspace(Some(&absent), &["run", "--bin", "app"]).failure());
+    let (_, unasked) =
+        printed(&cabin_in_workspace(Some(&absent), &["run", "--bin", "app"]).failure());
     assert!(
         unasked.contains("cabin::system_deps::executable_not_found")
             && unasked.contains("CABIN_PKG_CONFIG"),
@@ -195,8 +196,8 @@ fn a_package_supplies_a_library_of_the_system_to_those_that_need_it() {
     build_greet_sdk(dir.path(), "sdk", "one", None);
     write_greet_module(&fixtures, dir.path(), "sdk", "1.2.3");
     for bin in ["app", "appxx"] {
-        let ran = printed(&cabin_in_workspace(None, &["run", "--bin", bin]).success());
-        assert!(ran.contains("\nsdk: one\n"), "{ran}");
+        let (stdout, _) = printed(&cabin_in_workspace(None, &["run", "--bin", bin]).success());
+        assert_eq!(stdout, "sdk: one\n");
     }
     cabin_in_workspace(None, &["test", "-p", "tested"]).success();
 }

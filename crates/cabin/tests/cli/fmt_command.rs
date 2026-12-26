@@ -37,7 +37,7 @@ fn write_mode_formats_in_place() {
         .arg("fmt")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Formatted 1 file"));
+        .stderr(predicate::str::contains("Formatted 1 file"));
 
     let body = read(&dir.path().join("src/main.cc"));
     assert!(body.contains(MARKER), "expected marker, got: {body:?}");
@@ -56,7 +56,7 @@ fn check_mode_passes_when_already_formatted() {
         .args(["fmt", "--check"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("already up to date"));
+        .stderr(predicate::str::contains("already up to date"));
 
     let body = read(&dir.path().join("src/main.cc"));
     assert!(body.contains(MARKER));
@@ -71,26 +71,24 @@ fn check_mode_fails_when_files_would_be_reformatted() {
         .unwrap();
 
     // At default verbosity a failing `--check` reports both the
-    // formatter's per-file diagnostic on stderr and a Cabin-owned
-    // banner on stdout.
+    // formatter's per-file diagnostic and a Cabin-owned banner.
     let assertion = cabin_with_fake_formatter()
         .current_dir(dir.path())
         .args(["fmt", "--check"])
         .assert()
         .failure();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         stderr.contains("[-Wclang-format-violations]"),
         "expected formatter diagnostic on stderr, got: {stderr}"
     );
     assert!(
-        stdout.contains("Failed") && stdout.contains("cabin fmt --check"),
-        "expected Cabin-owned failure banner on stdout, got: {stdout}"
+        stderr.contains("Failed") && stderr.contains("cabin fmt --check"),
+        "expected Cabin-owned failure banner on stderr, got: {stderr}"
     );
     // One of the two checked files is clean: the count is of files
     // checked, not of files to reformat.
-    assert!(stdout.contains("at least one of 2 files"), "{stdout}");
+    assert!(stderr.contains("at least one of 2 files"), "{stderr}");
 
     let body = read(&dir.path().join("src/main.cc"));
     assert!(!body.contains(MARKER), "check mode mutated file: {body}");
@@ -380,14 +378,14 @@ fn unreadable_directory_reports_source_discovery_once() {
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
     let assertion = assert_cmd::assert::Assert::new(output.unwrap());
     if let Some(error) = walk_error {
-        let assertion = assertion.failure().stdout("");
+        let code = cabin_diagnostics::code::SOURCE_DISCOVERY_ERROR;
+        let assertion = assertion
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::starts_with(code));
         let stderr = stderr_with_wrapping_joined(&assertion);
         assert!(stderr.contains("locked"), "{stderr}");
-        for once in [
-            "source discovery failed",
-            &error.to_string(),
-            cabin_diagnostics::code::SOURCE_DISCOVERY_ERROR,
-        ] {
+        for once in ["source discovery failed", &error.to_string(), code] {
             assert_eq!(
                 stderr.matches(&once.replace(' ', "")).count(),
                 1,
@@ -469,14 +467,14 @@ fn verbose_mode_lists_selected_package_and_file_count() {
         .args(["fmt", "--verbose"])
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stdout.contains("formatting 1 file"),
-        "verbose fmt must report file count: {stdout}"
+        stderr.contains("formatting 1 file"),
+        "verbose fmt must report file count: {stderr}"
     );
     assert!(
-        stdout.contains("hello"),
-        "verbose fmt must name the selected package: {stdout}"
+        stderr.contains("hello"),
+        "verbose fmt must name the selected package: {stderr}"
     );
 }
 
@@ -490,14 +488,14 @@ fn very_verbose_lists_command_lines() {
         .args(["fmt", "-vv"])
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stdout.contains("--style=file"),
-        "very-verbose fmt must echo the formatter command: {stdout}"
+        stderr.contains("--style=file"),
+        "very-verbose fmt must echo the formatter command: {stderr}"
     );
     assert!(
-        stdout.contains("-i"),
-        "very-verbose fmt must echo the write-mode flag: {stdout}"
+        stderr.contains("-i"),
+        "very-verbose fmt must echo the write-mode flag: {stderr}"
     );
 }
 

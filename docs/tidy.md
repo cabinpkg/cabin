@@ -24,8 +24,9 @@ cabin tidy
 
 Cabin generates `build/<profile>/compile_commands.json` for the selected packages and runs
 `run-clang-tidy -p build/<profile> -quiet <files>` over every recognized C/C++ source.  The `-quiet`
-argument hides `run-clang-tidy`'s per-file progress chatter so only real diagnostics reach stderr;
-pass `-v` / `--verbose` to drop `-quiet` and see the driver's full progress output.
+argument asks `run-clang-tidy` for less output; pass `-v` / `--verbose` to drop it.
+Cabin passes on both output streams of `run-clang-tidy`, which prints the findings on stdout, and
+writes its own status lines to stderr.
 
 `cabin tidy` neither runs [build scripts](build-scripts.md) nor applies what they reported: the
 compilation database lacks the include directories, definitions, and sources a script adds, so a
@@ -184,11 +185,10 @@ The walk skips the same directories `cabin fmt` skips:
 
 `cabin tidy` honors Cabin's standard verbosity flags:
 
-- `-q` / `--quiet` suppresses Cabin-owned status output but does not suppress clang-tidy diagnostics
-  - `run-clang-tidy` inherits stderr directly.
+- `-q` / `--quiet` suppresses Cabin-owned status output but not what `run-clang-tidy` prints.
 - `-v` / `--verbose` adds a per-invocation summary describing the selected packages, the file count,
   the compile database path, and the resolved jobs setting; it also drops `-quiet` from the spawned
-  `run-clang-tidy` command so the driver's own progress output appears.
+  `run-clang-tidy` command.
 - `-vv` (or `-v -v`) additionally echoes the spawned tidy command line.
 
 ## Dev dependencies

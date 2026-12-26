@@ -45,7 +45,7 @@ fn clean_removes_build_dir() {
         .args(["clean"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Removed"));
+        .stderr(predicate::str::contains("Removed"));
 
     assert_eq!(
         dir_entries(&dir.path().join("build")),
@@ -80,7 +80,7 @@ fn clean_succeeds_when_build_dir_missing() {
         .args(["clean"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("does not exist"));
+        .stderr(predicate::str::contains("does not exist"));
 }
 
 #[test]
@@ -93,17 +93,32 @@ fn clean_dry_run_lists_paths_and_keeps_files() {
         .args(["clean", "--dry-run"])
         .assert()
         .success()
+        .stderr(
+            predicate::str::contains("Removed 2 paths").and(predicate::str::contains("(dry-run")),
+        )
         .get_output()
         .clone();
+    cabin()
+        .current_dir(dir.path())
+        .args(["clean", "--dry-run", "--quiet"])
+        .assert()
+        .success()
+        .stdout(output.stdout.clone())
+        .stderr("");
+    // The paths are what the command was asked for, and all stdout holds.
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("dry-run"));
-    assert!(stdout.contains("Removed"));
-    assert!(stdout.contains(&host_path("/build")));
+    let paths: Vec<&str> = stdout.lines().collect();
+    assert_eq!(paths.len(), 2, "{stdout}");
+    assert!(paths[0].ends_with(&host_path("/build/dev")), "{stdout}");
+    assert!(paths[1].ends_with(&host_path("/build/release")), "{stdout}");
 
-    assert!(
-        dir.path().join("build").exists(),
-        "dry run must not delete files"
-    );
+    for file in [
+        "build/dev/build.ninja",
+        "build/dev/packages/hello/hello",
+        "build/release/packages/hello/hello",
+    ] {
+        assert!(dir.path().join(file).exists(), "a dry run deleted {file}");
+    }
 }
 
 #[test]

@@ -102,7 +102,7 @@ export API int number() { return std::vector<int>{stored()}.front(); }
     let idle = |command: &str| {
         app(&["-v", command])
             .success()
-            .stdout(predicate::str::contains("ninja: no work to do."));
+            .stderr(predicate::str::contains("ninja: no work to do."));
     };
 
     prints(&["run"], 42);
@@ -120,10 +120,14 @@ export API int number() { return std::vector<int>{stored()}.front(); }
 
     app(&["check"]).success();
     idle("check");
-    write(dir, "main.cc", "import std;\nstd::vector<int> v = 42;\n");
+    write(
+        dir,
+        "main.cc",
+        "import std;\nstd::vector<int> v = undeclared_symbol;\n",
+    );
     app(&["check"])
         .failure()
-        .stdout(predicate::str::contains("main.cc"));
+        .stderr(predicate::str::contains("undeclared_symbol"));
     write(dir, "main.cc", MAIN);
 
     // `cl.exe` builds the module, but clang-tidy cannot read it.

@@ -676,7 +676,7 @@ fn installing_again_replaces_and_uninstall_removes() {
     install(&tools, &root)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Replacing"));
+        .stderr(predicate::str::contains("Replacing"));
     assert_eq!(output_of(&installed(&root, "one")), "one v2\n");
     assert!(list(&root).starts_with("tools v0.2.0 ("));
 
@@ -837,7 +837,7 @@ void say_hello() {{ std::cout << "fmt {version}\n"; }}
     install()
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "registry dependencies: 1, without a lockfile",
         ));
     assert!(!lockfile.exists(), "an install wrote the lockfile");
@@ -859,7 +859,7 @@ void say_hello() {{ std::cout << "fmt {version}\n"; }}
             .args(flags)
             .assert()
             .success()
-            .stdout(predicate::str::contains(
+            .stderr(predicate::str::contains(
                 "registry dependencies: 1, 1 at the versions",
             ));
         assert_eq!(output_of(&installed(&root, "app")), "fmt 10.2.1\n");

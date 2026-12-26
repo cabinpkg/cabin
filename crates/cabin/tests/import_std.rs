@@ -283,7 +283,7 @@ fn mingw(gcc: &Toolchain) {
         .arg(&gcc.cxx)
         .assert()
         .success()
-        .stdout(predicate::str::ends_with("42\n").or(predicate::str::ends_with("42\r\n")));
+        .stdout(predicate::str::diff("42\n").normalize());
 }
 
 #[test]
@@ -327,9 +327,7 @@ fn exercise(toolchain: &Toolchain, flags: &str) {
             u8::from(gnu)
         ))
         .unwrap();
-        run("extension", &["run"])
-            .success()
-            .stdout(predicate::str::ends_with("\n42\n"));
+        run("extension", &["run"]).success().stdout("42\n");
         toolchain
             .project(&dir, &format!("{flags} {override_flag}"))
             .arg("build")
@@ -339,12 +337,10 @@ fn exercise(toolchain: &Toolchain, flags: &str) {
     }
     manifest.write_str(MANIFEST).unwrap();
     main.write_str(MAIN).unwrap();
-    run("build", &["run"])
-        .success()
-        .stdout(predicate::str::ends_with("\n42\n"));
+    run("build", &["run"]).success().stdout("42\n");
     run("build", &["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
     toolchain
         .project(&dir, &format!("{flags} -std=c++20"))
         .arg("build")
@@ -373,18 +369,16 @@ fn exercise(toolchain: &Toolchain, flags: &str) {
         .assert()
         .success();
     main.write_str(&MAIN.replace("40, 2", "41, 2")).unwrap();
-    run("build", &["run"])
-        .success()
-        .stdout(predicate::str::ends_with("\n43\n"));
+    run("build", &["run"]).success().stdout("43\n");
     run("checked", &["check"]).success();
     run("checked", &["-v", "check"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
-    main.write_str("import std;\nstd::vector<int> v = 42;\n")
+        .stderr(predicate::str::contains("ninja: no work to do."));
+    main.write_str("import std;\nstd::vector<int> v = undeclared_symbol;\n")
         .unwrap();
     run("checked", &["check"])
         .failure()
-        .stdout(predicate::str::contains("main.cc"));
+        .stderr(predicate::str::contains("undeclared_symbol"));
 
     two_users(&dir, |command| run("both", &[command]));
 }
@@ -414,7 +408,7 @@ fn header_unit(toolchain: &Toolchain) {
         .arg("run")
         .assert()
         .success()
-        .stdout(predicate::str::ends_with("\n42\n"));
+        .stdout("42\n");
 }
 
 fn two_users(dir: &TempDir, run: impl Fn(&str) -> assert_cmd::assert::Assert) {
@@ -460,9 +454,7 @@ int main() { ::printf("%d\n", std::max(0, number() + read_number())); }
 "#,
     )
     .unwrap();
-    run("run")
-        .success()
-        .stdout(predicate::str::ends_with("\n42\n"));
+    run("run").success().stdout("42\n");
     let ninja = std::fs::read_to_string(dir.child("both/dev/build.ninja")).unwrap();
     assert_eq!(ninja.matches("/std.o: cxx_compile ").count(), 1);
     let link = ninja
@@ -544,11 +536,11 @@ export int offset() { return 2; }
         .write_str("#define VENDOR_VECTOR\n#define VALUE 40\n")
         .unwrap();
     module.write_str("export module another;\n").unwrap();
-    run().failure().stdout(predicate::str::contains(
+    run().failure().stderr(predicate::str::contains(
         "declares `another`, expected `std`",
     ));
     module.write_str(source).unwrap();
-    run().success().stdout(predicate::str::ends_with("\n42\n"));
+    run().success().stdout("42\n");
     let provider = std::fs::read_dir(dir.child("build/dev/.std"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -565,7 +557,7 @@ export int offset() { return 2; }
             .args(["run", "--build-dir", "priority"])
             .assert()
             .success()
-            .stdout(predicate::str::ends_with(format!("\n{answer}\n")));
+            .stdout(format!("{answer}\n"));
     };
     priority(42);
     user.child("vector")
@@ -579,11 +571,11 @@ export int offset() { return 2; }
     ));
     std::fs::remove_file(different.path()).unwrap();
     header.write_str("#define VALUE 41\n").unwrap();
-    run().success().stdout(predicate::str::ends_with("\n43\n"));
+    run().success().stdout("43\n");
     module
         .write_str(&source.replace("return 2", "return 3"))
         .unwrap();
-    run().success().stdout(predicate::str::ends_with("\n44\n"));
+    run().success().stdout("44\n");
     vendor
         .child("second/vector")
         .write_str("#define VALUE 42\n")
@@ -591,7 +583,7 @@ export int offset() { return 2; }
     metadata
         .write_str(&json.replace("first", "second"))
         .unwrap();
-    run().success().stdout(predicate::str::ends_with("\n45\n"));
+    run().success().stdout("45\n");
 
     shared_user(&dir, configured);
     shared_dependency(&dir, toolchain);
@@ -813,11 +805,7 @@ sources = ["print.cc"]
             toolchain.manifest_flags(&[])
         ))
         .unwrap();
-    configured()
-        .arg("run")
-        .assert()
-        .success()
-        .stdout(predicate::str::ends_with("\n42\n"));
+    configured().arg("run").assert().success().stdout("42\n");
 }
 
 // The client uses an ordinary library. Both Cabin's link and the

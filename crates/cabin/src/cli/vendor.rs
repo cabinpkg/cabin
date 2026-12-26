@@ -372,8 +372,7 @@ fn emit_vendor_summary(
             ));
         }
     }
-    // Like `cargo vendor`'s ready-to-paste config snippet: an
-    // instruction on plain stdout, not a banner.
+    // An instruction, not a banner.
     reporter.note(format_args!(
         "To build offline, run: cabin build --offline --index-path {}",
         report.vendor_dir.display()

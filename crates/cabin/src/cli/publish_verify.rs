@@ -897,7 +897,7 @@ fn build_and_run(
             runner: prepared.runner.clone(),
         },
         &mut cabin_test::StreamingSink {
-            stdout: results.out(),
+            stdout: results.err(),
             stderr: results.err(),
         },
     )?;

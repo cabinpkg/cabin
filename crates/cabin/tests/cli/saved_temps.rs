@@ -135,7 +135,7 @@ fn each_gcc_compile_keeps_its_own_files() {
             write(dir.path(), &invalid, "int invalid = ;\n");
             for _ in 0..2 {
                 let failed = app("check").failure();
-                failed.stdout(predicate::str::contains("int invalid = ;"));
+                failed.stderr(predicate::str::contains("int invalid = ;"));
             }
             write(dir.path(), &invalid, "int fixed;\n");
             app("check").success();

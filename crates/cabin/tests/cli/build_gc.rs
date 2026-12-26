@@ -2,7 +2,7 @@
 //! collects on its own, what `cabin clean --gc` collects, and how both
 //! cooperate with a process using the build directory.
 
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead, BufReader, Read as _};
 use std::process::Stdio;
 
 use cabin_build::gc::BuildDirLock;
@@ -103,7 +103,7 @@ fn build_collects_outputs_unused_for_over_max_age() {
     pass_active_days(dir, 1);
     cabin_in(dir, &["build"])
         .success()
-        .stdout(predicate::str::contains("unused for over 30 active days"));
+        .stderr(predicate::str::contains("unused for over 30 active days"));
     assert!(!object(dir, "main.cc").exists());
     assert!(!object(dir, "helper.c").exists());
     assert!(object(dir, "app.cc").exists() && object(dir, "util.c").exists());
@@ -116,7 +116,7 @@ fn build_collects_outputs_unused_for_over_max_age() {
 
     cabin_in(dir, &["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 }
 
 #[test]
@@ -163,10 +163,15 @@ fn auto_false_leaves_collection_to_clean_gc() {
     assert!(object(dir, "main.cc").exists());
 
     let before = dir_files(&dir.join("build"));
+    let quiet = cabin_in(dir, &["clean", "--gc", "--dry-run", "--quiet"])
+        .success()
+        .stderr("");
     cabin_in(dir, &["clean", "--gc", "--dry-run"])
         .success()
-        .stdout(predicate::str::contains("(dry-run"))
+        .stdout(quiet.get_output().stdout.clone())
+        .stderr(predicate::str::contains("(dry-run"))
         .stdout(predicate::str::contains(host_path("src/main.cc.")))
+        .stdout(predicate::str::contains(host_path("src/helper.c.")))
         .stdout(predicate::str::contains(host_path("src/main.cc.obj.d")).not())
         .stdout(predicate::str::contains(host_path("src/helper.c.obj.d")).not());
     assert_eq!(
@@ -214,6 +219,16 @@ fn clean_gc_flags_override_the_policy() {
     assert!(object(dir, "app.cc").exists());
 }
 
+/// Reads through the line that says that Cabin waits for a lock.  A
+/// warning may come first.
+fn read_until_blocking(stderr: &mut impl BufRead) -> String {
+    let mut read = String::new();
+    while !read.contains("Blocking") {
+        assert_ne!(stderr.read_line(&mut read).unwrap(), 0, "{read}");
+    }
+    read
+}
+
 #[test]
 fn collection_waits_for_processes_using_the_build_dir() {
     require_c_and_cxx_build_tools();
@@ -226,18 +241,16 @@ fn collection_waits_for_processes_using_the_build_dir() {
     let lock = BuildDirLock::shared(&dir.join("build"), || {}).unwrap();
     cabin_in(dir, &["build", "-v"])
         .success()
-        .stdout(predicate::str::contains("in use by another process"));
+        .stderr(predicate::str::contains("in use by another process"));
     assert!(object(dir, "main.cc").exists());
 
     let mut clean = spawn_cabin(dir, &["clean", "--gc"]);
-    let mut stdout = BufReader::new(clean.stdout.take().unwrap());
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    assert!(line.contains("Blocking"), "{line}");
+    let mut stderr = BufReader::new(clean.stderr.take().unwrap());
+    let mut line = read_until_blocking(&mut stderr);
     assert!(object(dir, "main.cc").exists());
 
     drop(lock);
-    stdout.read_to_string(&mut line).unwrap();
+    stderr.read_to_string(&mut line).unwrap();
     assert!(clean.wait().unwrap().success(), "{line}");
     assert!(!object(dir, "main.cc").exists());
 }
@@ -263,14 +276,12 @@ fn builds_of_one_profile_tree_take_turns() {
         .success();
 
     let mut build = spawn_cabin(dir, &["build"]);
-    let mut stdout = BufReader::new(build.stdout.take().unwrap());
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    assert!(line.contains("Blocking"), "{line}");
+    let mut stderr = BufReader::new(build.stderr.take().unwrap());
+    let mut line = read_until_blocking(&mut stderr);
     assert_eq!(fs::read(&ninja).unwrap(), written);
 
     drop(tree);
-    stdout.read_to_string(&mut line).unwrap();
+    stderr.read_to_string(&mut line).unwrap();
     assert!(build.wait().unwrap().success(), "{line}");
     assert_ne!(fs::read(&ninja).unwrap(), written);
     assert!(object(dir, "app.cc").is_file());
@@ -283,13 +294,23 @@ fn run_collects_after_the_program_exits() {
     let dir = tmp.path();
     build_then_rename(dir);
     pass_active_days(dir, 31);
-    let assert = cabin_in(dir, &["run"]).success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-    let ran = stdout.find("demo-ran").expect("the program ran");
-    let removed = stdout
-        .find("Removed")
-        .expect("unused outputs were collected");
-    assert!(ran < removed, "{stdout}");
+    // Both streams go to one file, which keeps the order of the writes.
+    let log = dir.join("log.txt");
+    let file = fs::File::create(&log).unwrap();
+    let status = std_command(&cabin_with_config())
+        .args(["run", "--manifest-path"])
+        .arg(dir.join("cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.join("build"))
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .unwrap();
+    let log = fs::read_to_string(&log).unwrap();
+    assert!(status.success(), "{log}");
+    let ran = log.find("demo-ran").expect("the program ran");
+    let removed = log.find("Removed").expect("unused outputs were collected");
+    assert!(ran < removed, "{log}");
     assert!(!object(dir, "main.cc").exists());
 }
 
@@ -344,7 +365,7 @@ int main(void) {
 }
 
 /// `cabin` as a child the test talks to while it runs, isolated as
-/// [`cabin()`] isolates it.  Its stderr goes to the test's own.
+/// [`cabin()`] isolates it.
 pub(super) fn spawn_cabin(dir: &Path, args: &[&str]) -> std::process::Child {
     spawn(&cabin(), dir, args)
 }
@@ -372,6 +393,7 @@ pub(super) fn spawn(template: &Command, dir: &Path, args: &[&str]) -> std::proce
         .arg(dir.join("build"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap()
 }
@@ -401,7 +423,10 @@ fn an_unreadable_gc_state_shows_its_cause_once() {
     write_minimal_project(dir);
     claim_build_dir(&dir.join("build"), dir);
     fs::create_dir_all(dir.join("build/.cabin-gc/state.json")).unwrap();
-    let assert = cabin_in(dir, &["clean", "--gc"]).failure().stdout("");
+    let assert = cabin_in(dir, &["clean", "--gc"])
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assert);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }

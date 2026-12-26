@@ -240,7 +240,7 @@ deps = ["blas"]
             .arg(dir.join("build"))
             .assert()
             .success();
-        String::from_utf8_lossy(&output.get_output().stdout).into_owned()
+        String::from_utf8_lossy(&output.get_output().stderr).into_owned()
     };
     cabin_in(&["build"]);
     assert!(cabin_in(&["-v", "build"]).contains("ninja: no work to do."));

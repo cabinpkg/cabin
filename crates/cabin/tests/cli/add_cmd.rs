@@ -34,8 +34,8 @@ fn add_hints_to_link_the_dep_in_a_target() {
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains("to link it"))
-        .stdout(predicate::str::contains("deps = [\"fmtlib/fmt\"]"));
+        .stderr(predicate::str::contains("to link it"))
+        .stderr(predicate::str::contains("deps = [\"fmtlib/fmt\"]"));
 }
 
 /// One write at the end, so a name that fails leaves the others out too.
@@ -71,7 +71,7 @@ fn add_takes_several_dependencies_or_adds_none() {
 
     add(&["madler/zlib@^1", "fmtlib/fmt@^10", "--no-default-features"])
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             r#"deps = ["madler/zlib", "fmtlib/fmt"]"#,
         ));
     dir.child("cabin.toml").assert(format!(
@@ -96,24 +96,22 @@ fn a_dry_run_of_add_or_remove_leaves_the_manifest_alone() {
             .arg("--dry-run")
             .assert()
     };
-    dry_run(&["add", "madler/zlib@^1"])
-        .success()
-        .stdout(predicate::str::contains(
-            "Adding madler/zlib@^1 to dependencies",
-        ))
-        .stderr("cabin: warning: aborting add due to dry run\n");
+    dry_run(&["add", "madler/zlib@^1"]).success().stderr(
+        predicate::str::starts_with("      Adding madler/zlib@^1 to dependencies\n").and(
+            predicate::str::ends_with("\ncabin: warning: aborting add due to dry run\n"),
+        ),
+    );
     dry_run(&["add", "zlib@^1"]).failure();
     dry_run(&["remove", "madler/zlib"]).failure();
     manifest.assert(PACKAGE_MANIFEST);
 
     let declared = format!("{PACKAGE_MANIFEST}\n[dependencies]\n\"madler/zlib\" = \"^1\"\n");
     manifest.write_str(&declared).unwrap();
-    dry_run(&["remove", "madler/zlib"])
-        .success()
-        .stdout(predicate::str::contains(
-            "Removing madler/zlib from dependencies",
-        ))
-        .stderr("cabin: warning: aborting remove due to dry run\n");
+    dry_run(&["remove", "madler/zlib"]).success().stderr(
+        r"    Removing madler/zlib from dependencies
+cabin: warning: aborting remove due to dry run
+",
+    );
     manifest.assert(declared);
 }
 
@@ -134,7 +132,7 @@ fn add_sets_and_clears_optional() {
     };
     add(&["madler/zlib@^1", "--optional"])
         .success()
-        .stdout(predicate::str::contains(r#"`extra = ["dep:madler/zlib"]`"#));
+        .stderr(predicate::str::contains(r#"`extra = ["dep:madler/zlib"]`"#));
     let optional = format!(
         r#"{package}
 [dependencies]
@@ -153,7 +151,7 @@ fn add_sets_and_clears_optional() {
     manifest.assert(predicate::str::contains("\"^2\", optional = true"));
     add(&["madler/zlib", "--no-optional"])
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing dep:madler/zlib from features.zlib",
         ));
     manifest.assert(format!(
@@ -194,13 +192,13 @@ fn add_and_remove_edit_the_table_of_a_platform() {
             .success()
     };
     let place = r#"target.'cfg(os = "linux")'.build-dependencies"#;
-    edit(&["add", "example/embed@^1"]).stdout(predicate::str::contains(format!(
+    edit(&["add", "example/embed@^1"]).stderr(predicate::str::contains(format!(
         "Adding example/embed@^1 to {place}"
     )));
     manifest.assert(format!(
         "{PACKAGE_MANIFEST}\n[{place}]\n\"example/embed\" = \"^1\"\n"
     ));
-    edit(&["remove", "example/embed"]).stdout(predicate::str::contains(format!(
+    edit(&["remove", "example/embed"]).stderr(predicate::str::contains(format!(
         "Removing example/embed from {place}"
     )));
     manifest.assert(PACKAGE_MANIFEST);
@@ -214,10 +212,10 @@ fn add_and_remove_edit_the_table_of_a_platform() {
             .args(args)
             .assert()
     };
-    add(&["example/a@^1"]).success().stdout(limit.clone().not());
+    add(&["example/a@^1"]).success().stderr(limit.clone().not());
     add(&["example/b@^1", "--platform", r#"cfg(os = "linux")"#])
         .success()
-        .stdout(limit);
+        .stderr(limit);
 
     // The order of the conditions decides which `-DLEVEL` applies: neither
     // command changes it.
@@ -285,7 +283,7 @@ fn add_dev_targets_dev_dependencies() {
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Adding fmtlib/fmt@^10 to dev-dependencies",
         ));
 
@@ -339,7 +337,7 @@ version = "0.1.0"
                 .args(args)
                 .assert()
                 .success()
-                .stdout(format!("      Adding {added} to build-dependencies\n"));
+                .stderr(format!("      Adding {added} to build-dependencies\n"));
         }
         assert_eq!(
             fs::read_to_string(&manifest).unwrap(),
@@ -460,7 +458,7 @@ version = "0.2.0"
         .args(["add", "--path", "./mylib/"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Adding mylib (local) to dependencies",
         ));
 
@@ -655,7 +653,7 @@ fn add_scoped_registry_dependency_writes_a_quoted_key() {
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Adding fmtlib/fmt@^10 to dependencies",
         ));
 
@@ -837,7 +835,7 @@ version = "0.1.0"
         .arg(&root)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Adding fmtlib/fmt@^10 to dependencies",
         ));
 
@@ -977,7 +975,7 @@ fn add_writes_the_newest_release_of_the_index() {
             for _ in 0..2 {
                 add("example/mathlib")
                     .success()
-                    .stdout(predicate::str::contains(format!(
+                    .stderr(predicate::str::contains(format!(
                         "Adding example/mathlib@{version} to dependencies"
                     )));
                 assert_eq!(fs::read_to_string(&manifest).unwrap(), after(&added));

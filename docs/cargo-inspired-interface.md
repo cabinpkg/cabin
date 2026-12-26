@@ -57,7 +57,7 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 | `--all-features` / `--no-default-features` | Feature selection | identical |
 | `-r`, `--release` | Compatibility alias for `--profile release` | identical |
 | `--profile <name>` | Build profile | same flag; Cabin has `dev` and `release` built in, and not Cargo's `test`, `bench` and `debug` |
-| `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | same flag; Cabin has it on these commands only |
+| `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | same flag; Cabin has it on these commands only, and `cabin clean --dry-run` always lists the paths on stdout, where Cargo does with `-v` |
 | `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | same flag, for a positive number; Cargo also takes `default` and negative numbers |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
@@ -73,6 +73,17 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 | `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
 | `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
 | `--list` | Print every subcommand (including distribution helpers hidden from `--help`) and exit | identical wording; `cabin --help` is curated for day-to-day use, `cabin --list` is the full directory |
+
+### Output streams
+
+Stdout holds what a command was asked for: the output of the program `cabin run` starts, the results
+of `cabin test`, and what commands like `cabin metadata` and `cabin tree` list.  Cabin's status
+lines, warnings and errors, and what the compilers and linkers of a build print go to stderr, so
+`cabin run > out.txt` keeps only the program's own output, and a failing build still explains itself
+on the terminal.  What a build script prints
+[goes to files](build-scripts.md#when-a-script-runs).  Two exceptions: `cabin tidy` also leaves what
+`run-clang-tidy` prints on stdout there, its progress with the findings, and a command that prints
+JSON may list its warnings [in the document](language-standards.md#publish-checks) instead.
 
 ### Environment variables
 
