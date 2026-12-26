@@ -136,12 +136,24 @@ fn check_scanner(
         .map_err(|e| format!("cannot check `{scanner}` for clang-cl {version}: {e}"))?;
     let banner = output.combined();
     let detected = cabin_core::compiler::parse_llvm_version(&banner.lines().collect::<Vec<_>>());
-    if matching_release(version, output.status, detected.as_ref()) {
+    // Verus lacks contracts for split_whitespace, split('.') and parsing
+    // u32. Assume parse_llvm_version preserves the first parseable LLVM
+    // token and parse_with_suffix reads leading digits per component as
+    // for the driver. clang_cl_and_its_scanner_read_suffixed_releases_alike
+    // exercises both parsers before matching_release.
+    let parsed = detected
+        .as_ref()
+        .and_then(|v| CompilerVersion::parse_with_suffix(&v.raw));
+    if matching_release(version, output.status, parsed.as_ref()) {
         Ok(())
     } else {
-        let found = detected.map_or_else(|| "unknown".to_owned(), |v| v.to_string());
+        let found = detected.map_or_else(
+            || "unknown".to_owned(),
+            |v| cabin_core::escape_control_chars(&v.raw),
+        );
         Err(format!(
-            "clang-cl {version} needs a matching clang-scan-deps, but `{scanner}` reported {found} (exit status {})",
+            "clang-cl {} needs a matching clang-scan-deps, but `{scanner}` reported {found} (exit status {})",
+            cabin_core::escape_control_chars(&version.raw),
             output.status,
         ))
     }
@@ -460,15 +472,42 @@ fn scanner_for<'a>(
     None
 }
 
+spec fn digits_and_dots(bytes: Seq<u8>) -> bool {
+    forall|i: int| 0 <= i < bytes.len() ==> #[trigger] bytes[i] == b'.'
+        || b'0' <= bytes[i] <= b'9'
+}
+
+fn numeric_token(raw: &str) -> (numeric: bool)
+    ensures numeric == digits_and_dots(raw.spec_bytes()),
+{
+    for byte in seen: raw.as_bytes()
+        invariant
+            forall|j: int| 0 <= j < seen.index() ==> #[trigger] raw.spec_bytes()[j] == b'.'
+                || b'0' <= raw.spec_bytes()[j] <= b'9',
+    {
+        if *byte != b'.' && (*byte < b'0' || *byte > b'9') {
+            assert(raw.spec_bytes()[seen.index()] == *byte);
+            return false;
+        }
+    }
+    true
+}
+
+/// The shared archiver parser supplies the scanner token. Read it like
+/// the Clang driver and require identical tokens for suffixed releases.
+/// Numeric releases compare by component, including leading zeroes.
 fn matching_release(
     compiler: &CompilerVersion, status: i32, scanner: Option<&CompilerVersion>,
 ) -> (valid: bool)
     ensures
         valid == (status == 0 && (scanner matches Some(v)
-            && v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch)),
+            && v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch
+            && (v.raw@ == compiler.raw@ || (digits_and_dots(encode_utf8(v.raw@))
+                && digits_and_dots(encode_utf8(compiler.raw@)))))),
 {
     status == 0 && matches!(scanner, Some(v) if
-        v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch)
+        v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch
+        && (v.raw == compiler.raw || (numeric_token(&v.raw) && numeric_token(&compiler.raw))))
 }
 
 /// Filter [`module_support`] for the compile database that `cabin tidy` generates.
@@ -736,6 +775,59 @@ mod tests {
         assert!(
             unknown.contains("could not read the MSVC version") && !unknown.contains("detected")
         );
+    }
+
+    #[test]
+    fn clang_cl_and_its_scanner_read_suffixed_releases_alike() {
+        let scanner = Utf8Path::new("clang-scan-deps.exe");
+        for (driver, tool, status, matches) in [
+            ("21.0.0git", "21.0.0git", 0, true),
+            ("20.1.2-rc2", "20.1.2-rc2", 0, true),
+            ("20.1.2-rc2", "20.1.2-rc2", 1, false),
+            ("20.1.2-rc2", "20.1.3-rc2", 0, false),
+            ("20.1.2-rc2", "20.1.2-rc3", 0, false),
+            ("20.1.2", "20.1.2-rc2", 0, false),
+            ("20.1.2-rc2", "20.1.2", 0, false),
+            ("20.01.2", "20.1.2", 0, true),
+        ] {
+            let compiler = cabin_core::parse_cxx_version_output(&format!("clang version {driver}"));
+            let runner = crate::detect::test_support::FakeRunner::new().with(
+                scanner.as_std_path(),
+                &["--version"],
+                &format!("LLVM version {tool}"),
+                "",
+                status,
+            );
+            let checked = check_scanner(&runner, scanner, compiler.version.as_ref().unwrap());
+            assert_eq!(checked.is_ok(), matches, "{driver}, {tool}: {checked:?}");
+            if let Err(reason) = checked {
+                assert!(
+                    reason.contains(&format!("clang-cl {driver} needs")),
+                    "{reason}"
+                );
+                assert!(reason.contains(&format!("reported {tool} (")), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn scanner_mismatches_escape_both_version_tokens() {
+        let scanner = Utf8Path::new("clang-scan-deps.exe");
+        let compiler = cabin_core::parse_cxx_version_output("clang version 20.1.2\u{1b}[2K");
+        let runner = crate::detect::test_support::FakeRunner::new().with(
+            scanner.as_std_path(),
+            &["--version"],
+            "LLVM version 20.1.2\u{202e}rc",
+            "",
+            0,
+        );
+        let reason =
+            check_scanner(&runner, scanner, compiler.version.as_ref().unwrap()).unwrap_err();
+        assert!(
+            reason.contains(r"clang-cl 20.1.2\u{1b}[2K needs"),
+            "{reason}"
+        );
+        assert!(reason.contains(r"reported 20.1.2\u{202e}rc ("), "{reason}");
     }
 
     #[test]
