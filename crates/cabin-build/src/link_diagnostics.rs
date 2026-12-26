@@ -631,12 +631,17 @@ ld: symbol(s) not found for architecture arm64
 
     #[test]
     fn lists_every_unlinked_dep_when_multiple_declared() {
-        let diag = diagnose(ninja_link_failure(), Dialect::GnuLike, |_, _| {
-            Some(deps(&["fmt", "spdlog", "zlib"], &[]))
-        })
-        .unwrap();
-        let LinkDiagnostic::DeclaredButUnlinked { unlinked, .. } = &diag;
-        assert_eq!(unlinked, &normal(&["fmt", "spdlog", "zlib"]));
+        for info in [
+            deps(&["fmt", "spdlog", "zlib"], &[]),
+            deps(&["zlib", "fmt", "png", "spdlog"], &["png"]),
+        ] {
+            let diag = diagnose(ninja_link_failure(), Dialect::GnuLike, |_, _| {
+                Some(info.clone())
+            })
+            .unwrap();
+            let LinkDiagnostic::DeclaredButUnlinked { unlinked, .. } = &diag;
+            assert_eq!(unlinked, &normal(&["fmt", "spdlog", "zlib"]));
+        }
     }
 
     // ---- render --------------------------------------------------
