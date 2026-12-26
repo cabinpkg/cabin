@@ -33,7 +33,8 @@ use crate::legs::notifications::{expect_publications, expect_yank_sent};
 use crate::legs::revisions::{UNYANKED, YANKED};
 use crate::legs::session;
 use crate::servers::{
-    d1, d1_quiet, d1_rows, delete_catalog, delete_upload, stored_document, stored_upload,
+    d1, d1_quiet, d1_rows, delete_catalog, delete_upload, put_object, stored_document,
+    stored_upload,
 };
 use crate::step;
 use crate::text::{capture, contains};
@@ -483,6 +484,10 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         }
         search_finds(smoke, flag == YANKED, "from the rows before the pass")?;
         // The Worker keeps its last good copy; the pass stores a new one.
+        put_object("registry-index/catalog.json", inputs.work, b"{")?;
+        smoke.check("/catalog.json", &[503])?;
+        smoke.expect_body("catalog is unavailable")?;
+        search_finds(smoke, flag == YANKED, "with a truncated catalog")?;
         delete_catalog(inputs.work)?;
         smoke.check("/catalog.json", &[503])?;
         smoke.expect_body("catalog is unavailable")?;

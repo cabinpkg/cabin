@@ -80,7 +80,6 @@ async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Pac
 /// error: the publish pass stores the first with the first package, and
 /// replaces it by one without packages once every version is yanked.
 async fn read_catalog(env: &Env) -> worker::Result<Rc<[Package]>> {
-    let packages = search::packages(&stored_catalog(env).await?)
-        .map_err(|err| worker::Error::RustError(format!("the stored catalog is bad: {err}")))?;
+    let (_, packages) = stored_catalog(env).await?;
     Ok(packages.into())
 }

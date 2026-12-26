@@ -14,7 +14,7 @@ use crate::error;
 use crate::governor::{Consume, Decision, OpPool};
 use crate::governor_client::{self, Gate};
 use crate::routes::{Route, match_route};
-use crate::{breaker, publication, quota, sql, telemetry, upload, verify};
+use crate::{breaker, publication, quota, search, sql, telemetry, upload, verify};
 
 use super::{
     Authn, authenticate, error_response, governor_refusal_response, has_verify_scope, js_int,
@@ -260,7 +260,7 @@ pub(super) async fn catalog_response(
             return Ok(refusal);
         }
         let bytes = match stored_catalog(env).await {
-            Ok(bytes) => bytes,
+            Ok((bytes, _)) => bytes,
             Err(err) => {
                 console_error!("catalog: {err}");
                 return error_response(503, "the package catalog is unavailable");
@@ -277,8 +277,10 @@ pub(super) async fn catalog_response(
 
 /// Both callers charge one ordinary read before this GET. Check the
 /// same object's size before buffering it, never a separate HEAD that
-/// might have seen a different generation.
-pub(super) async fn stored_catalog(env: &Env) -> worker::Result<Vec<u8>> {
+/// might have seen a different generation. Parse once so a broken copy
+/// cannot enter the edge cache or become a website refresh target. Keep
+/// the exact bytes for the website's provenance hash.
+pub(super) async fn stored_catalog(env: &Env) -> worker::Result<(Vec<u8>, Vec<search::Package>)> {
     let catalog = env
         .bucket("INDEX")?
         .get(publication::CATALOG_KEY)
@@ -286,11 +288,14 @@ pub(super) async fn stored_catalog(env: &Env) -> worker::Result<Vec<u8>> {
         .await?
         .ok_or_else(|| worker::Error::RustError("the stored catalog is missing".to_owned()))?;
     documents::check_catalog_bytes(catalog.size()).map_err(worker::Error::RustError)?;
-    catalog
+    let bytes = catalog
         .body()
         .ok_or_else(|| worker::Error::RustError("the stored catalog has no body".to_owned()))?
         .bytes()
-        .await
+        .await?;
+    let packages = search::packages(&bytes)
+        .map_err(|_| worker::Error::RustError("the stored catalog is invalid".to_owned()))?;
+    Ok((bytes, packages))
 }
 
 /// The synthetic edge-cache identity for immutable verified archives:
