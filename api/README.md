@@ -308,8 +308,8 @@ Cloudflare has already billed. Beyond what it prints:
    (`src/sql/packages.rs`). Opening beyond the allowlist (its check is
    in `src/glue/mod.rs`) needs Workers Paid: the free plan's CPU limit
    fails large publishes and downloads, and its Durable Object quotas
-   fail the governed paths first. It also needs a limit on each account's
-   share of the catalog ("The catalog's size").
+   fail the governed paths first. Either policy first needs a limit on
+   each account's share of the catalog ("The catalog's size").
 5. Re-enable the `registry-verify` workflow if the wipe disabled it, and
    dispatch it once.
 
@@ -436,9 +436,8 @@ affected. Those in the INDEX bucket still get new versions, but once 100
 packages have an open change, a yank in a further one does not reach its
 document there: act soon.
 
-No quota keeps one account from filling it: the defaults allow 20 packages
-of 2 MiB each. Only the accounts in `ALLOWED_GITHUB_IDS` can publish;
-limit each account's share before that list grows.
+The quotas set no limit on one account's share of the catalog. Add one
+before `ALLOWED_GITHUB_IDS` admits more publishers.
 
 Yanked versions do not count, so yanking large ones, which takes a member
 of their scope, brings the catalog back with the next pass. Otherwise
