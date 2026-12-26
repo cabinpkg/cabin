@@ -25,6 +25,7 @@ const VERIFY_MAX_PATH_LEN: &str = "VERIFY_MAX_PATH_LEN";
 /// sources legitimately compress past `ratio_cap`, such as a
 /// repetitive generated table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub struct Limits {
     pub ratio_cap: u64,
     pub abs_cap_bytes: u64,

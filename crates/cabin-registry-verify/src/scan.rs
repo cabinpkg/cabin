@@ -21,6 +21,8 @@
 //! this pass.
 
 #[vstd::prelude::verus_verify]
+mod budget;
+#[vstd::prelude::verus_verify]
 mod layout;
 
 use std::collections::{BTreeSet, HashSet};
@@ -32,22 +34,6 @@ use crate::{Limits, Reason};
 /// The archive root entry the consistency pass parses; the one
 /// layout invariant `cabin-artifact` extraction relies on.
 const ROOT_MANIFEST: &str = "cabin.toml";
-
-/// The ratio cap only engages above a floor of this base plus
-/// [`FLOOR_BYTES_PER_ENTRY`] per permitted entry (by default
-/// 4 MiB + 10000 x 2 KiB, about 23.5 MiB, far below anything that
-/// could distress the runner).  Legitimate sources can compress far past
-/// the ratio cap: at the packager's deflate level, 1 MiB of a
-/// repeated generated-table line shrinks to about 2.5 KiB, a ratio
-/// near 400, so without the floor such a small archive would be
-/// rejected.  Zip framing plays no part: headers are stored
-/// uncompressed and never counted in the decompressed total.
-const RATIO_FLOOR_BASE_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Floor growth per permitted entry (see [`RATIO_FLOOR_BASE_BYTES`]).
-/// Nothing per entry is counted against the floor, so this term only
-/// scales the floor with the entry cap.
-const FLOOR_BYTES_PER_ENTRY: u64 = 2048;
 
 // Unix `st_mode` type field, read from the high 16 bits of the
 // external attributes independently of the version-made-by system
@@ -78,14 +64,7 @@ pub(crate) type Contents = BTreeSet<String>;
 /// an error: a container that will not parse in the strict profile is
 /// a hostile or corrupt archive.
 pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> ScanOutcome {
-    let compressed_size = bytes.len() as u64;
-    let floor = RATIO_FLOOR_BASE_BYTES
-        .saturating_add((limits.max_entries as u64).saturating_mul(FLOOR_BYTES_PER_ENTRY));
-    let cap = limits
-        .ratio_cap
-        .saturating_mul(compressed_size)
-        .max(floor)
-        .min(limits.abs_cap_bytes);
+    let cap = budget::decompressed_cap(bytes.len(), limits);
     match parse(bytes, cap, limits) {
         Ok((bytes, files)) => ScanOutcome::Manifest { bytes, files },
         Err(reason) => ScanOutcome::Reject(reason),
@@ -326,6 +305,29 @@ fn classify_path(path: &str) -> Option<Reason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overflowing_ratio_is_clamped_to_the_absolute_limit() {
+        let limits = Limits {
+            ratio_cap: 1 << 63,
+            abs_cap_bytes: u64::MAX - 1,
+            ..Limits::default()
+        };
+        assert_eq!(budget::decompressed_cap(2, &limits), u64::MAX - 1);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn an_overflowing_floor_is_clamped_to_the_absolute_limit() {
+        for max_entries in [usize::MAX / 2048, usize::MAX / 2048 + 1] {
+            let limits = Limits {
+                max_entries,
+                abs_cap_bytes: u64::MAX - 1,
+                ..Limits::default()
+            };
+            assert_eq!(budget::decompressed_cap(1, &limits), u64::MAX - 1);
+        }
+    }
 
     #[test]
     fn a_stored_slice_over_the_budget_is_rejected() {

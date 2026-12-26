@@ -39,6 +39,7 @@ guarded-modules = [
   "cabin-package/scaffold/template",
   "cabin-publish/order",
   "cabin-publish/queue",
+  "cabin-registry-verify/scan/budget",
   "cabin-registry-verify/scan/layout",
   "cabin-workspace/reorder",
   "cabin-workspace/selection/dev",
