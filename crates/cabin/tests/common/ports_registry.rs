@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use cabin_publish::upstream::{ArchiveFetch, stage_committed_package};
 
@@ -82,31 +82,28 @@ pub fn stage_ports_registry(ports_dir: &Path, cache_dir: &Path, work_dir: &Path)
 /// calling process.  Staging downloads the pinned real upstream
 /// archives, so callers must be `#[ignore = "requires external
 /// network"]` tests; sharing one registry keeps the ignored example
-/// suite from re-downloading the whole set per test.
+/// suite from re-downloading the whole set per test.  A staging failure
+/// poisons the lock, so the other tests fail at once instead of
+/// downloading the set again.
 pub fn pinned_ports_registry() -> &'static Path {
-    static STAGED: OnceLock<StagedCommitted> = OnceLock::new();
-    STAGED
-        .get_or_init(|| {
-            let root = assert_fs::TempDir::new().expect("pinned-ports staging dir");
-            let ports_dir =
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
-                    .join(std::env::var_os("FOUNDATION_PORTS_DIR").expect(
-                        "set FOUNDATION_PORTS_DIR to the pinned catalog's ports directory",
-                    ));
-            let registry = stage(
-                &ports_dir,
-                &root.path().join("cache"),
-                root.path(),
-                ArchiveFetch::CacheOrDownload,
-            );
-            StagedCommitted {
-                _root: root,
-                registry,
-            }
-        })
-        .registry
-        .as_path()
+    static STAGED: LazyLock<StagedCommitted> = LazyLock::new(|| {
+        let root = assert_fs::TempDir::new().expect("pinned-ports staging dir");
+        let ports_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(
+            std::env::var_os("FOUNDATION_PORTS_DIR")
+                .expect("set FOUNDATION_PORTS_DIR to the pinned catalog's ports directory"),
+        );
+        let registry = stage(
+            &ports_dir,
+            &root.path().join("cache"),
+            root.path(),
+            ArchiveFetch::CacheOrDownload,
+        );
+        StagedCommitted {
+            _root: root,
+            registry,
+        }
+    });
+    &STAGED.registry
 }
 
 /// Keeps the staging `TempDir` alive for the whole test process so
