@@ -51,12 +51,9 @@
 //! `synthetic_bounds_do_not_admit_prereleases` /
 //! `explicit_successor_prerelease_bounds_stay_approximate` tests).
 
+use cabin_core::version_req::{Edge, Span, allowed};
 use pubgrub::Ranges;
-use semver::{BuildMetadata, Comparator, Op, Prerelease, Version, VersionReq};
-
-#[vstd::prelude::verus_verify]
-mod span;
-use span::{Edge, Operator, Span, span};
+use semver::{BuildMetadata, Comparator, Prerelease, Version, VersionReq};
 
 /// Build a [`Version`] from its parts using the empty build-metadata tag.
 fn version(major: u64, minor: u64, patch: u64, pre: Prerelease) -> Version {
@@ -180,23 +177,11 @@ pub(crate) fn req_to_range(req: &VersionReq) -> Result<Ranges<Version>, RangeCon
 /// interval `[I.J.0, I.(J+1).0)`, matching semver's documented
 /// equivalences.
 ///
-/// Returns `None` for operators this build of `cabin-resolver`
-/// does not recognize. `semver::Op` is `#[non_exhaustive]`, so a
-/// future semver release may add variants this match does not
-/// cover; falling back to [`Ranges::full`] would silently widen
-/// the constraint into an unconstrained dependency.  The caller
+/// Returns `None` for an operator that [`allowed`] does not know.
+/// Falling back to [`Ranges::full`] would silently widen the
+/// constraint into an unconstrained dependency.  The caller
 /// surfaces the `None` as a [`RangeConversionError`] instead.
 fn comparator_to_range(cmp: &Comparator) -> Option<Ranges<Version>> {
-    let op = match cmp.op {
-        Op::Exact | Op::Wildcard => Operator::Exact,
-        Op::Greater => Operator::Greater,
-        Op::GreaterEq => Operator::GreaterEq,
-        Op::Less => Operator::Less,
-        Op::LessEq => Operator::LessEq,
-        Op::Tilde => Operator::Tilde,
-        Op::Caret => Operator::Caret,
-        _ => return None,
-    };
     // `None` past the last version there can be.
     let bound = |edge| match edge {
         Edge::Release(major, minor, patch) => Some(version(major, minor, patch, Prerelease::EMPTY)),
@@ -207,9 +192,7 @@ fn comparator_to_range(cmp: &Comparator) -> Option<Ranges<Version>> {
     };
     let from = |low| bound(low).map_or_else(Ranges::empty, Ranges::higher_than);
     let below = |high| bound(high).map_or_else(Ranges::full, Ranges::strictly_lower_than);
-    // The parser gives only a full version a pre-release tag, as `span` asks.
-    let tagged = !cmp.pre.is_empty();
-    Some(match span(op, cmp.major, cmp.minor, cmp.patch, tagged) {
+    Some(match allowed(cmp)? {
         Span::All => Ranges::full(),
         Span::Nothing => Ranges::empty(),
         Span::From(low) => from(low),
@@ -221,6 +204,7 @@ fn comparator_to_range(cmp: &Comparator) -> Option<Ranges<Version>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use semver::Op;
 
     fn req(s: &str) -> VersionReq {
         VersionReq::parse(s).unwrap()
@@ -776,7 +760,7 @@ mod tests {
     }
 
     /// Every known [`semver::Op`] variant takes a translated path in
-    /// [`comparator_to_range`], not the fail-closed `None` arm.  That
+    /// [`allowed`], not the fail-closed `None` arm.  That
     /// arm is unreachable from this build: `semver::Op` is
     /// `#[non_exhaustive]` and downstream code cannot construct an
     /// unknown variant.  A variant a newer semver adds reaches it

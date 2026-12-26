@@ -1,10 +1,15 @@
-//! Lenient `SemVer` version-requirement parsing.
+//! Lenient `SemVer` version-requirement parsing, and the versions that a
+//! requirement's comparators allow.
 //!
 //! `semver::VersionReq` only accepts comma-separated comparator
 //! lists.  Cabin manifests and index entries follow the
 //! npm-flavored form where space and comma are both accepted.
 
 use vstd::prelude::*;
+
+#[verus_verify]
+mod span;
+pub use span::{Bound, Edge, Relation, Span};
 
 /// Parse `raw` as a `SemVer` requirement, accepting either comma-
 /// or space-separated comparator lists.  Bare operators (`>= 1.2`)
@@ -54,11 +59,50 @@ pub(crate) fn normalize(input: &str) -> String {
     comparators.join(", ")
 }
 
+/// The versions `comparator` allows.  This is exact for releases only: the
+/// span may hold pre-releases that `comparator` does not match.  `None`
+/// when `semver`, whose operators may grow, adds one that Cabin does not
+/// know.
+#[must_use]
+pub fn allowed(comparator: &semver::Comparator) -> Option<Span> {
+    let op = operator(comparator.op)?;
+    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
+    Some(span::span(op, major, minor, patch, tagged(comparator)))
+}
+
+/// [`allowed`] as a lower and an upper bound, for a program that compares
+/// versions itself.  `None` also when only a version above the last major
+/// would do.
+#[must_use]
+pub fn bounds(comparator: &semver::Comparator) -> Option<(Option<Bound>, Option<Bound>)> {
+    let op = operator(comparator.op)?;
+    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
+    span::bounds(op, major, minor, patch, tagged(comparator))
+}
+
+fn operator(op: semver::Op) -> Option<span::Operator> {
+    Some(match op {
+        semver::Op::Exact | semver::Op::Wildcard => span::Operator::Exact,
+        semver::Op::Greater => span::Operator::Greater,
+        semver::Op::GreaterEq => span::Operator::GreaterEq,
+        semver::Op::Less => span::Operator::Less,
+        semver::Op::LessEq => span::Operator::LessEq,
+        semver::Op::Tilde => span::Operator::Tilde,
+        semver::Op::Caret => span::Operator::Caret,
+        _ => return None,
+    })
+}
+
+/// The parser gives only a full version a pre-release tag, as [`span`] asks.
+fn tagged(comparator: &semver::Comparator) -> bool {
+    !comparator.pre.is_empty()
+}
+
 verus! {
 
 /// The leftmost component that is not zero, raised by one, with zeros
 /// behind it. One at its ceiling carries into the next.
-pub open spec fn bumped(major: u64, minor: u64, patch: u64) -> Option<(u64, u64, u64)> {
+pub(crate) open spec fn bumped(major: u64, minor: u64, patch: u64) -> Option<(u64, u64, u64)> {
     if major > 0 {
         if major < u64::MAX { Some(((major + 1) as u64, 0, 0)) } else { None }
     } else if minor > 0 {
@@ -75,25 +119,17 @@ pub open spec fn bumped(major: u64, minor: u64, patch: u64) -> Option<(u64, u64,
 /// non-zero segment and zero out everything to its right, per the
 /// Cargo/npm caret rule.
 ///
-/// This is the single source of truth shared by the two crates that
-/// turn caret requirements into a concrete bound in different output
-/// forms - the resolver (`PubGrub` `Ranges`) and `cabin-system-deps`
-/// (pkg-config `<` strings) - so the subtle zero-major / zero-minor
-/// cases cannot drift apart.  Callers that allow *partial* comparators
-/// (an absent minor or patch, e.g. `^0` or `^0.0`) must apply their
-/// own widening policy before calling this, because those forms are
-/// not expressible as a leftmost-non-zero bump of a single triple.
+/// [`span::span`] handles *partial* comparators (an absent minor or patch)
+/// itself: filled up with zeros, `^0` and `^0.0` would allow only `0.0.0`.
 ///
 /// Returns `None` when the bump has no representable result.  The
 /// major is the leftmost segment, so a major already at the `u64`
-/// ceiling cannot be bumped (`^MAX.J.K`) and yields `None`; callers
-/// map that onto an unbounded upper (drop the `<` / leave the range
-/// open above).  A minor or patch at the ceiling instead carries into
+/// ceiling cannot be bumped (`^MAX.J.K`) and yields `None`: the
+/// range is open above.  A minor or patch at the ceiling instead carries into
 /// the next-higher segment (`^0.MAX.K` ⇒ `Some((1, 0, 0))`,
 /// `^0.0.MAX` ⇒ `Some((0, 1, 0))`), so the saturated major is the
 /// only `None` case.
-#[must_use]
-pub fn caret_upper_bound(major: u64, minor: u64, patch: u64) -> (bound: Option<(u64, u64, u64)>)
+pub(crate) fn caret_upper_bound(major: u64, minor: u64, patch: u64) -> (bound: Option<(u64, u64, u64)>)
     ensures bound == bumped(major, minor, patch),
 {
     if major > 0 {

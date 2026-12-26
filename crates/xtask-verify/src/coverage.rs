@@ -74,4 +74,24 @@ pub fn missing<'a>(required: &'a [String], present: &[String]) -> (absent: Optio
     None
 }
 
+/// A name that is in `names` more than once.
+pub fn repeated(names: &[String]) -> (twice: Option<&String>)
+    ensures
+        twice.is_none() <==> forall|i: int, j: int| #![auto] 0 <= i < j < names.len() ==>
+            names[i]@ != names[j]@,
+        twice matches Some(name) ==> names@.contains(*name),
+{
+    for at in 0..names.len()
+        invariant
+            forall|i: int, j: int| #![auto] 0 <= i < j < at ==> names[i]@ != names[j]@,
+    {
+        let before = &names[..at];
+        assert(forall|i: int| 0 <= i < at ==> before[i] == names[i]);
+        if before.contains(&names[at]) {
+            return Some(&names[at]);
+        }
+    }
+    None
+}
+
 } // verus!

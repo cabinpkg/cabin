@@ -29,6 +29,7 @@ use camino::Utf8PathBuf;
 use miette::Diagnostic;
 use thiserror::Error;
 
+use cabin_core::version_req::{Bound, Relation, bounds, parse_lenient};
 use cabin_env::CABIN_PKG_CONFIG as CABIN_PKG_CONFIG_ENV;
 
 /// Default executable name Cabin spawns when [`CABIN_PKG_CONFIG_ENV`]
@@ -562,11 +563,11 @@ fn build_constraints(name: &str, requirement: &str) -> Result<ConstraintArgv, Pk
 /// `SemVer` so the caller can fall back to forwarding its
 /// `op version` pairs as written.
 fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
-    let req = cabin_core::version_req::parse_lenient(raw).ok()?;
+    let req = parse_lenient(raw).ok()?;
     let mut out: Vec<(String, String)> = Vec::new();
     for comp in &req.comparators {
-        for pair in comparator_to_pkg_config(comp) {
-            out.push(pair);
+        for (op, version) in comparator_to_pkg_config(comp) {
+            out.push((op.to_owned(), version));
         }
     }
     // `*` parses as `VersionReq` with no comparators; the call site
@@ -577,84 +578,36 @@ fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(String, String)> {
-    // pkg-config compares string version triples segment-wise.
-    // Render minor / patch when present; for partial requirements
-    // (e.g. `>= 1`) drop the missing segments so the comparison
-    // matches what `>= 1` means to pkg-config (any 1.x.y).
-    let base = render_version(comp);
-    // A partial version names a whole series: `=1.2` is `1.2.*`, `>1.2`
-    // is `>=1.3`, and `<=1.2` is `<1.3`, whereas pkg-config would
-    // compare `1.2` as one version below `1.2.0`.  `>=` and `<` agree
-    // either way.
-    let partial = comp.patch.is_none();
-    let floor = lower_bound(comp);
-    match comp.op {
-        semver::Op::Exact if partial => wildcard_to_pkg_config(comp),
-        // Kept exact: `>= 1.2, <= 1.2.0` would also admit `1.2rc1`, which
-        // pkg-config sorts between them, so a module reporting `1.2` fails
-        // `=1.2.0`.
-        semver::Op::Exact => vec![("=".to_owned(), base)],
-        // The bound is only text, so a saturated major's successor is
-        // still spelled exactly.
-        semver::Op::Greater if partial => vec![(
-            ">=".to_owned(),
-            wildcard_upper_bound(comp).unwrap_or_else(|| (u128::from(comp.major) + 1).to_string()),
-        )],
-        semver::Op::Greater => vec![(">".to_owned(), base)],
-        semver::Op::GreaterEq => vec![(">=".to_owned(), floor)],
-        semver::Op::Less => vec![("<".to_owned(), floor)],
-        semver::Op::LessEq if partial => wildcard_upper_bound(comp)
-            .map(|next| ("<".to_owned(), next))
-            .into_iter()
-            .collect(),
-        semver::Op::LessEq => vec![("<=".to_owned(), base)],
-        semver::Op::Tilde => tilde_to_pkg_config(comp),
-        semver::Op::Caret => caret_to_pkg_config(comp),
-        // `1.*` parses as Wildcard with major=1, minor=None.
-        semver::Op::Wildcard => wildcard_to_pkg_config(comp),
-        _ => Vec::new(),
-    }
-}
-
-/// pkg-config has no wildcard primitive; expand a series into a `>=` /
-/// `<` range with the next bumped segment.
-fn wildcard_to_pkg_config(comp: &semver::Comparator) -> Vec<(String, String)> {
-    let mut out = vec![(">=".to_owned(), lower_bound(comp))];
-    if let Some(upper) = wildcard_upper_bound(comp) {
-        out.push(("<".to_owned(), upper));
-    }
-    out
-}
-
-/// The comparator's version as a `>=` or `<` bound: missing segments
-/// read as zero and trailing zeros dropped ([`series_start`]), so every
-/// spelling of that version an installed module may report (`1.2`,
-/// `1.2.0`) lands on the side `SemVer` puts it.  A pre-release is kept as
-/// written; pkg-config has no `SemVer` pre-release ordering.
-fn lower_bound(comp: &semver::Comparator) -> String {
-    if comp.pre.is_empty() {
-        series_start(comp.major, comp.minor.unwrap_or(0), comp.patch.unwrap_or(0))
-    } else {
-        render_version(comp)
-    }
-}
-
-fn render_version(comp: &semver::Comparator) -> String {
-    let mut out = comp.major.to_string();
-    if let Some(minor) = comp.minor {
-        out.push('.');
-        out.push_str(&minor.to_string());
-        if let Some(patch) = comp.patch {
-            out.push('.');
-            out.push_str(&patch.to_string());
+/// What [`bounds`] gives for `comp`, in pkg-config's operators and text.
+/// The bounds are proven for releases by number.  pkg-config compares text,
+/// segment by segment.  That it agrees where the requirement names no
+/// pre-release is for `pkg_config_accepts_the_releases_that_a_requirement_does`,
+/// which also names the exception.  pkg-config has no `SemVer` pre-release
+/// ordering, so a pre-release is kept as written.
+fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(&'static str, String)> {
+    let Some((low, high)) = bounds(comp) else {
+        // Above the last major.  The bound is only text, so the one after
+        // it is still spelled exactly.
+        return vec![(">=", (u128::from(comp.major) + 1).to_string())];
+    };
+    let constraint = |bound: Bound| {
+        let (major, minor, patch) = bound.version;
+        let named = (major, Some(minor), Some(patch)) == (comp.major, comp.minor, comp.patch);
+        let mut written = format!("{major}.{minor}.{patch}");
+        let mut shortest = series_start(major, minor, patch);
+        if named && !comp.pre.is_empty() {
+            written = format!("{written}-{}", comp.pre);
+            shortest.clone_from(&written);
         }
-    }
-    if !comp.pre.is_empty() {
-        out.push('-');
-        out.push_str(comp.pre.as_str());
-    }
-    out
+        match bound.relation {
+            Relation::Equal => ("=", written),
+            Relation::Above => (">", written),
+            Relation::AtLeast => (">=", shortest),
+            Relation::Below => ("<", shortest),
+            Relation::AtMost => ("<=", written),
+        }
+    };
+    low.into_iter().chain(high).map(constraint).collect()
 }
 
 /// The version a series starts at, spelled with its trailing zero
@@ -667,85 +620,6 @@ fn series_start(major: u64, minor: u64, patch: u64) -> String {
         (0, 0) => major.to_string(),
         (_, 0) => format!("{major}.{minor}"),
         _ => format!("{major}.{minor}.{patch}"),
-    }
-}
-
-/// The start of the next major series.  `None` when `major + 1`
-/// overflows `u64`; the caller then drops the `<` constraint.
-fn next_major_series(major: u64) -> Option<String> {
-    major.checked_add(1).map(|m| series_start(m, 0, 0))
-}
-
-/// The start of the next minor series.  A minor at the `u64` ceiling
-/// carries into the next major (`~1.MAX` ⇒ `< 2`); `None` only when the
-/// major is also saturated.
-fn next_minor_series(major: u64, minor: u64) -> Option<String> {
-    match minor.checked_add(1) {
-        Some(m) => Some(series_start(major, m, 0)),
-        None => next_major_series(major),
-    }
-}
-
-/// The next patch.  A patch at the ceiling carries into the next minor
-/// (then major).
-fn next_patch_series(major: u64, minor: u64, patch: u64) -> Option<String> {
-    match patch.checked_add(1) {
-        Some(p) => Some(series_start(major, minor, p)),
-        None => next_minor_series(major, minor),
-    }
-}
-
-fn tilde_to_pkg_config(comp: &semver::Comparator) -> Vec<(String, String)> {
-    // `~1.2.3` ≡ `>=1.2.3, <1.3.0`
-    // `~1.2` ≡ `>=1.2.0, <1.3.0`
-    // `~1` ≡ `>=1.0.0, <2.0.0`
-    let base = lower_bound(comp);
-    let upper = match (comp.minor, comp.patch) {
-        (Some(minor), _) => next_minor_series(comp.major, minor),
-        (None, _) => next_major_series(comp.major),
-    };
-    let mut out = vec![(">=".to_owned(), base)];
-    if let Some(upper) = upper {
-        out.push(("<".to_owned(), upper));
-    }
-    out
-}
-
-fn caret_to_pkg_config(comp: &semver::Comparator) -> Vec<(String, String)> {
-    // Cargo / npm caret rules: bump the leftmost non-zero
-    // segment.
-    let lower = lower_bound(comp);
-    let mut out = vec![(">=".to_owned(), lower)];
-    if let Some(upper) = caret_upper_bound(comp) {
-        out.push(("<".to_owned(), upper));
-    }
-    out
-}
-
-fn caret_upper_bound(comp: &semver::Comparator) -> Option<String> {
-    // `^I` widens across the whole major series (`<(I+1).0.0`,
-    // including `^0` ⇒ `<1.0.0`), and `^0.0` (patch unspecified)
-    // widens to `<0.1.0`.  Neither is a leftmost-non-zero bump of a
-    // single triple, so resolve those partial forms here and defer
-    // every other form, with an absent patch read as 0, to the shared
-    // kernel.
-    let (major, minor, patch) = match (comp.minor, comp.patch) {
-        (Some(minor), Some(patch)) => (comp.major, minor, patch),
-        (Some(0), None) if comp.major == 0 => return Some(series_start(0, 1, 0)),
-        (Some(minor), None) => (comp.major, minor, 0),
-        (None, _) => return next_major_series(comp.major),
-    };
-    cabin_core::version_req::caret_upper_bound(major, minor, patch)
-        .map(|(major, minor, patch)| series_start(major, minor, patch))
-}
-
-fn wildcard_upper_bound(comp: &semver::Comparator) -> Option<String> {
-    match (comp.minor, comp.patch) {
-        (None, _) => next_major_series(comp.major),
-        (Some(minor), None) => next_minor_series(comp.major, minor),
-        // `1.2.*` leaves `patch` unset and takes the arm above; a set
-        // patch bounds at the next patch.
-        (Some(minor), Some(patch)) => next_patch_series(comp.major, minor, patch),
     }
 }
 
@@ -1023,8 +897,61 @@ mod tests {
         assert_eq!(pairs(">=1.2.0"), [">= 1.2"]);
         assert_eq!(pairs("<1.2.0"), ["< 1.2"]);
         assert_eq!(pairs("^0.0"), [">= 0", "< 0.1"]);
+        assert_eq!(pairs("^0.0.0"), [">= 0", "< 0.0.1"]);
         assert_eq!(pairs("~1.0.0"), [">= 1", "< 1.1"]);
         assert_eq!(pairs(">=1.2.0-rc1"), [">= 1.2.0-rc1"]);
+        assert_eq!(pairs("<1.2.0-rc1"), ["< 1.2.0-rc1"]);
+        assert_eq!(pairs("^1.2.0-rc1"), [">= 1.2.0-rc1", "< 2"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pkg_config_accepts_the_releases_that_a_requirement_does() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        // Without an exact version that ends in zero: `=1.2.0` refuses an
+        // installed `1.2`, as docs/system-dependencies.md says.
+        for requirement in [
+            "=1.2", "=1.2.3", ">1.2", ">1.2.0", ">1.2.3", ">=1.2.0", "<1.2.0", "<=1.2", "<=1.2.0",
+            "<=1.2.3", "~1", "~1.2.3", "^0", "^0.0", "^0.0.0", "^0.1.0", "^1.2.0", ">1, <10", "*",
+        ] {
+            let allowed = parse_lenient(requirement).unwrap();
+            let argv = build_constraints("installed", requirement).unwrap().argv;
+            for (version, release) in [
+                ("0", "0.0.0"),
+                ("0.0.0", "0.0.0"),
+                ("0.0.1", "0.0.1"),
+                ("0.1", "0.1.0"),
+                ("1", "1.0.0"),
+                ("1.2", "1.2.0"),
+                ("1.2.0", "1.2.0"),
+                ("1.2.3", "1.2.3"),
+                ("1.2.10", "1.2.10"),
+                ("1.3", "1.3.0"),
+                ("2", "2.0.0"),
+                ("2.0.0", "2.0.0"),
+                ("10.1", "10.1.0"),
+            ] {
+                let module = format!("Name: x\nDescription: x\nVersion: {version}\n");
+                std::fs::write(dir.path().join("installed.pc"), module).unwrap();
+                let answer = std::process::Command::new("pkg-config")
+                    .arg("--exists")
+                    .args(&argv)
+                    .env("PKG_CONFIG_PATH", dir.path())
+                    .status();
+                if answer
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    eprintln!("skipping: pkg-config is not on PATH");
+                    return;
+                }
+                assert_eq!(
+                    answer.unwrap().success(),
+                    allowed.matches(&release.parse().unwrap()),
+                    "installed {version}, required {requirement}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1048,6 +975,8 @@ mod tests {
         assert_eq!(pairs(&format!(">{max}.{max}")), [format!(">= {past_max}")]);
         assert!(pairs(&format!("<={max}")).is_empty());
         assert_eq!(pairs("=1.2.3"), ["= 1.2.3"]);
+        assert_eq!(pairs(">1.2.3"), ["> 1.2.3"]);
+        assert_eq!(pairs("<=1.2.3"), ["<= 1.2.3"]);
         assert_eq!(pairs("^1.2.3"), [">= 1.2.3", "< 2"]);
     }
 
