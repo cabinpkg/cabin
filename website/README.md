@@ -200,9 +200,11 @@ under `[dependencies]` in `cabin.toml`.
 
 The viewer page carries the URL of the version's published archive on the
 registry's static archive host (`ARCHIVES_ORIGIN` in `src/lib/constants.ts`),
-and `src/scripts/source.ts` range-reads the archive from there in the
-visitor's browser: anonymously, with no cookie or other credential, and
-never the whole archive at once. It is the site's only cross-origin fetch,
+and `src/scripts/source.ts` requests byte ranges from there in the
+visitor's browser without cookies or other credentials. The initial
+request for the last 64 KiB can cover a small archive in full. The viewer
+requires a matching `206 Partial Content` response and rejects a `200 OK`.
+It is the site's only cross-origin fetch,
 so that host is the one entry beside `'self'` in the `connect-src` of
 `public/_headers`, and the host must allow the site's origin to send
 `Range` and to read `Content-Range`.
