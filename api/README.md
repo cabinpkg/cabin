@@ -212,12 +212,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://cabinpkg.com/api/v1/user      
 After a route change, also check that `https://cabinpkg.com/api/auth/login`
 redirects to GitHub and that `https://cabinpkg.com/` and
 `https://cabinpkg.com/login/denied` (where refused sign-ins land) are
-still the website. `/healthz` answers `200` in every service mode:
-monitoring that must notice a tripped breaker reads `/catalog.json` with
-a token and treats a `503` with `registry_over_budget` as the signal
-(the governor and verifier routes answer in every mode;
-`writes_blocked` shows in the alert mail and in
-`cargo registry-diagnose`).
+still the website. `/healthz` answers `200` in every service mode.
+Monitor `/catalog.json` with an admitted token. A `503` with
+`registry_over_budget` can mean a read pause, or on a cache miss an
+exhausted allowance or an unreachable governor. Check the service mode
+and governor usage with `cargo registry-diagnose`. A `429` is the
+caller's daily read limit. A `503` without a code can mean there is no
+readable catalog yet. A write pause alone does not stop reads.
 
 ### Secrets and provisioning
 
@@ -304,10 +305,12 @@ Cloudflare has already billed. Beyond what it prints:
 4. Decide the access policy: a wider `ALLOWED_GITHUB_IDS`, or open
    sign-up. Reopening anonymous reads is a code change (`Route::is_public`
    in `src/routes.rs`, `auth-required` in `src/documents.rs`), not a data
-   flip, and first needs the catalog's corpus scan off the request path
-   (`src/sql/packages.rs`). Opening beyond the allowlist (its check is
-   in `src/glue/mod.rs`) needs Workers Paid: the free plan's CPU limit
-   fails large publishes and downloads, and its Durable Object quotas
+   flip. First check that INDEX holds the published catalog and an
+   admitted `GET /catalog.json` returns the same bytes after the old
+   edge copy expires (60 seconds). The website build needs that catalog.
+   Opening beyond the allowlist in `src/glue/mod.rs` needs Workers Paid.
+   The free plan's CPU limit fails large publishes and downloads,
+   and its Durable Object quotas
    fail the governed paths first. Either policy first needs a limit on
    each account's share of the catalog ("The catalog's size").
 5. Re-enable the `registry-verify` workflow if the wipe disabled it, and
@@ -426,13 +429,13 @@ node_modules/.bin/wrangler d1 execute DB --remote --command \
 
 #### The catalog's size
 
-The catalog is composed in one piece, from at most 8 MiB of metadata
-(`documents::MAX_CATALOG_METADATA_BYTES`). Over that, `/catalog.json`
-fails, the publish pass completes no change, and the
-stalled-publication alert arrives; the Worker's log names the size.
-Search goes on answering from the last stored catalog, without what
-changed since. The package documents the Worker answers with are not
-affected. Those in the INDEX bucket still get new versions, but once 100
+The publish pass composes the catalog from at most 8 MiB of metadata.
+The rendered document must also fit in 8 MiB, the most a reader buffers.
+Over either limit the pass leaves the previous catalog in INDEX, completes
+no change and logs the size. The stalled-publication alert follows.
+Search and `/catalog.json` can still show the last stored catalog,
+without what changed since. The Worker still answers with current package
+documents. Those in the INDEX bucket still get new versions, but once 100
 packages have an open change, a yank in a further one does not reach its
 document there: act soon.
 
@@ -441,10 +444,8 @@ before `ALLOWED_GITHUB_IDS` admits more publishers.
 
 Yanked versions do not count, so yanking large ones, which takes a member
 of their scope, brings the catalog back with the next pass. Otherwise
-compose it in parts, or raise the limit after measuring. Both need a
-change to search too: it reads one stored document, and answers `503`
-once that is over its own limit (`search::MAX_CATALOG_BYTES`), of which
-no alert tells.
+compose it in parts, or raise the limit after measuring. In either case
+account for the memory used by concurrent readers, including search.
 
 #### Verification
 
@@ -675,8 +676,9 @@ These are accepted risks.
   upload in UPLOADS (`uploads/<upload_id>.zip`, the row's `upload_id`);
   copy it back once its size and SHA-256 match the row. Never delete an
   UPLOADS object by hand: a row may still name it.
-- The catalog: search answers `503` while INDEX has no `catalog.json`,
-  except where a Worker still holds a copy, and the log says that the
-  stored catalog is missing. The publish pass stores it only along with a
-  changed package, so yank any version and un-yank it. That does nothing
-  while the metadata is over the limit ("The catalog's size").
+- The catalog: `/catalog.json` and search answer `503` while INDEX has no
+  catalog, except where the edge or search still holds a copy. The log
+  names a missing object. The publish pass regenerates it only
+  when it processes a package change within the size limits ("The
+  catalog's size"). Preserve the existing yank state. An un-yank can
+  be rate limited.

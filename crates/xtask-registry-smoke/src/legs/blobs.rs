@@ -484,6 +484,8 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         search_finds(smoke, flag == YANKED, "from the rows before the pass")?;
         // The Worker keeps its last good copy; the pass stores a new one.
         delete_catalog(inputs.work)?;
+        smoke.check("/catalog.json", &[503])?;
+        smoke.expect_body("catalog is unavailable")?;
         search_finds(smoke, flag == YANKED, "without the stored catalog")?;
         let purged = smoke.purged_urls()?.len();
         smoke.check(BREAKER_CRON, &[200])?;

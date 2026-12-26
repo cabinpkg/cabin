@@ -31,6 +31,7 @@ use xtask_registry_admin::{display, results};
 use crate::bytes::{frame, replace_all, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{PRIVATE_ALPHA, uniform_401_with};
+use crate::legs::finale::BREAKER_CRON;
 use crate::servers::{
     d1_json, d1_quiet, delete_upload, stored_archive, stored_document, stored_upload,
 };
@@ -235,13 +236,8 @@ fn pending_invisibility(smoke: &mut Smoke, inputs: &PublishInputs<'_>) -> Result
             text(&smoke.body)
         );
     }
-    smoke.check("/catalog.json", &[200])?;
-    if contains(
-        &smoke.body,
-        format!(r#""name":"{}""#, scoped_name(inputs)).as_bytes(),
-    ) {
-        bail!("the catalog lists a pending package: {}", text(&smoke.body));
-    }
+    smoke.check("/catalog.json", &[503])?;
+    smoke.expect_body("catalog is unavailable")?;
     smoke.as_publisher();
     // The source viewer gates on verified the same way; a valid range
     // makes sure the 404 is the gate, not the range policy (checked
@@ -454,18 +450,10 @@ fn real_verification(
     delete_upload(upload_id, inputs.work)?;
 
     smoke.as_publisher();
-    smoke.check("/catalog.json", &[200])?;
-    smoke.expect_body(&format!(
-        r#""name":"{}","latest":"{}","versions":[{{"version":"{}","revision":"{}""#,
-        scoped_name(inputs),
-        inputs.version,
-        inputs.version,
-        inputs.rev
-    ))?;
     smoke.check(inputs.package_path, &[200])?;
     smoke.expect_body(&format!(r#""name":"{}""#, scoped_name(inputs)))?;
     smoke.expect_body(r#""0.2.0""#)?;
-    // The same request put the document into INDEX.
+    // Check INDEX before cron can repair a missing package document.
     let document = inputs.package_path.trim_start_matches('/');
     if stored_document(document, inputs.work)?.as_deref() != Some(&smoke.body[..]) {
         bail!("INDEX does not hold the package document the verdict changed");
@@ -474,6 +462,17 @@ fn real_verification(
     // the per-version revisions map with the canonical source path.
     smoke.expect_body(&format!(r#""revision":"{}""#, inputs.rev))?;
     smoke.expect_body(&format!("../../{key}"))?;
+    // The catalog first appears on the publish pass.
+    smoke.check("/catalog.json", &[503])?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    smoke.check("/catalog.json", &[200])?;
+    smoke.expect_body(&format!(
+        r#""name":"{}","latest":"{}","versions":[{{"version":"{}","revision":"{}""#,
+        scoped_name(inputs),
+        inputs.version,
+        inputs.version,
+        inputs.rev
+    ))?;
     // This is the first verified download (a cache-miss fill), so it
     // also proves the outward answer to an authenticated request never
     // licenses a shared cache: the `public` freshness header lives only

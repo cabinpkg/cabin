@@ -5,12 +5,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use worker::{Bucket, D1Database, Env, Request, Response, console_error};
+use worker::{D1Database, Env, Request, Response, console_error};
 
 use crate::auth::AuthContext;
-use crate::glue::read::{charge_read, package_cache_ttl_secs};
+use crate::glue::read::{charge_read, package_cache_ttl_secs, stored_catalog};
 use crate::glue::{error_response, json_response, now_epoch_ms, read_gate};
-use crate::publication;
 use crate::search::{self, Package};
 
 thread_local! {
@@ -61,8 +60,7 @@ async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Pac
         // The copy stays due: the next caller may have a read left.
         return Ok(held().map(|(packages, _)| packages).ok_or(refusal));
     }
-    let index = env.bucket("INDEX")?;
-    let packages = match read_catalog(&index).await {
+    let packages = match read_catalog(env).await {
         Ok(packages) => packages,
         Err(err) => {
             console_error!("search: {err}");
@@ -81,19 +79,8 @@ async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Pac
 /// The packages of the catalog INDEX holds. That none is stored is an
 /// error: the publish pass stores the first with the first package, and
 /// replaces it by one without packages once every version is yanked.
-async fn read_catalog(index: &Bucket) -> worker::Result<Rc<[Package]>> {
-    let unusable = |why: &str| worker::Error::RustError(format!("the stored catalog {why}"));
-    let catalog = index
-        .get(publication::CATALOG_KEY)
-        .execute()
-        .await?
-        .ok_or_else(|| unusable("is missing"))?;
-    let size = catalog.size();
-    if size > search::MAX_CATALOG_BYTES {
-        return Err(unusable(&format!("has {size} bytes, too many to search")));
-    }
-    let body = catalog.body().ok_or_else(|| unusable("has no body"))?;
-    let packages = search::packages(&body.bytes().await?)
-        .map_err(|err| unusable(&format!("is bad: {err}")))?;
+async fn read_catalog(env: &Env) -> worker::Result<Rc<[Package]>> {
+    let packages = search::packages(&stored_catalog(env).await?)
+        .map_err(|err| worker::Error::RustError(format!("the stored catalog is bad: {err}")))?;
     Ok(packages.into())
 }

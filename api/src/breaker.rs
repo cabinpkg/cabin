@@ -72,7 +72,7 @@ pub const OVER_BUDGET_CODE: &str = "registry_over_budget";
 pub const OVER_BUDGET_DETAIL: &str =
     "registry writes are temporarily disabled: the free-plan budget is exhausted";
 pub const OVER_BUDGET_READS_DETAIL: &str =
-    "registry downloads are temporarily disabled: the registry's read budget is exhausted";
+    "the registry's read budget temporarily prevents this request";
 pub const OVER_BUDGET_RETRY_AFTER_SECS: u64 = 900;
 
 /// The fail-closed detail when the cost governor cannot answer: any

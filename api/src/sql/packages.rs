@@ -166,17 +166,15 @@ statements! {
     /// The catalog (`GET /catalog.json`): every scope's verified,
     /// non-yanked versions with their current revision's stored
     /// metadata, grouped and ordered in host-testable Rust
-    /// (`documents::catalog_json`).  A scan of the verified corpus like
-    /// [`SEARCH_VERIFIED_VERSIONS`], so it stays off unauthenticated
-    /// routes: the read plane's private-alpha admission check covers
-    /// it, and opening that plane to anonymous reads must first take
-    /// the scan off the request path - the edge cache spares only hits,
-    /// and concurrent misses each scan.
+    /// (`documents::catalog_json`). Only the scheduled publish pass
+    /// runs either scan. Return no rows if a change since the size
+    /// check (generation `?1`) could put the response over the bound.
     CATALOG_VERSIONS =
         "SELECT c.scope, c.name, c.version, c.revision, c.metadata_json \
          FROM current_revisions c \
          JOIN versions v ON v.scope = c.scope AND v.name = c.name AND v.version = c.version \
-         WHERE v.yanked = 0";
+         WHERE v.yanked = 0 AND ?1 = \
+               (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'catalog_generation')";
 
     /// The bytes of metadata [`CATALOG_VERSIONS`] would read, asked for
     /// ahead of it (`documents::check_catalog_size`): a second scan of

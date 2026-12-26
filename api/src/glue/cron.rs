@@ -178,11 +178,15 @@ async fn try_refresh_website(env: &Env, db: &D1Database, hook: &str) -> worker::
     // What the website's anonymous deploy fetch gets, by the read
     // plane's own admission rule.
     let target = if Route::Catalog.is_public() {
-        let mut catalog = super::read::catalog_response(db).await?;
+        if super::read_gate(env, db, false).await?.is_some() {
+            return Ok(());
+        }
+        let mut catalog = super::read::catalog_response(env, None, None).await?;
         if catalog.status_code() != 200 {
-            return Err(worker::Error::RustError(
-                "the catalog did not compose".to_owned(),
-            ));
+            return Err(worker::Error::RustError(format!(
+                "the catalog answered {}",
+                catalog.status_code()
+            )));
         }
         Target::Available(auth::hex(&Sha256::digest(catalog.bytes().await?)))
     } else {

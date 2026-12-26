@@ -18,10 +18,11 @@ use xtask_registry_admin::{display, results};
 use crate::bytes::{frame, replace_all, retarget_hash, revision_of, sha256_hex, tamper_zip};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{SESSION_TOKENS_PATH, TRUSTPUB_TOKENS_PATH, uniform_401_with};
+use crate::legs::finale::BREAKER_CRON;
 use crate::legs::notifications::{at_daily_limit, at_scope_unyank_limit};
 use crate::servers::{d1, d1_json, d1_quiet};
 use crate::step;
-use crate::text::{capture, contains};
+use crate::text::capture;
 
 /// What earlier legs leave behind that this span reads.  The paths are
 /// passed in rather than rebuilt here; `rev` is not among them because
@@ -158,18 +159,16 @@ fn yank_cycle(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &str)
     smoke.expect_body(r#""changed":true"#)?;
     smoke.check(inputs.package_path, &[200])?;
     smoke.expect_body(r#""yanked":true"#)?;
-    // Its only version yanked, the package leaves the catalog.
+    // The catalog changes only on the next pass, even with a cold cache.
     let listed = format!(
         r#""name":"{}/{}","latest":"{}""#,
         inputs.scope, inputs.name, inputs.version
     );
     smoke.check("/catalog.json", &[200])?;
-    if contains(&smoke.body, listed.as_bytes()) {
-        bail!(
-            "the catalog lists a yanked version: {}",
-            capture(&smoke.body)
-        );
-    }
+    smoke.expect_body(&listed)?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    smoke.check("/catalog.json", &[200])?;
+    smoke.expect_body(r#""packages":[]"#)?;
     // The session packages listing mirrors the row: the seeded user
     // created the package, its version is verified by now, and
     // currently yanked.
@@ -194,6 +193,7 @@ fn yank_cycle(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &str)
     smoke.expect_body(r#""changed":true"#)?;
     smoke.check(inputs.package_path, &[200])?;
     smoke.expect_body(r#""yanked":false"#)?;
+    smoke.check(BREAKER_CRON, &[200])?;
     smoke.check("/catalog.json", &[200])?;
     smoke.expect_body(&listed)
 }
@@ -484,6 +484,8 @@ fn reads_blocked(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &s
         bail!("a read under reads_blocked answered {got}");
     }
     over_budget(smoke, "the read 503 must carry Retry-After: 900")?;
+    smoke.check("/catalog.json", &[503])?;
+    over_budget(smoke, "the catalog 503 must carry Retry-After: 900")?;
     smoke.wcheck("/api/v1/packages?q=withdep", &[503])?;
     smoke.expect_body("registry_over_budget")?;
     // The artifact route is the verify scope's exemption, which the

@@ -74,9 +74,10 @@ use crate::governor::{Consume, Decision, OpPool};
 use crate::governor_client::{self, Gate};
 use crate::{documents, publication, sql, upload};
 
-use super::read::{check_catalog_size, package_document};
+use super::read::package_document;
 use super::{
-    changed_rows, iso8601_from_ms, js_int, non_negative, now_iso8601, post_json, web_origin,
+    CountRecord, changed_rows, iso8601_from_ms, js_int, non_negative, now_iso8601, post_json,
+    web_origin,
 };
 
 #[derive(Deserialize)]
@@ -423,14 +424,32 @@ async fn try_publish(env: &Env, db: &D1Database) -> worker::Result<()> {
     }
     // Over the limit the changes stay open, which fires the publication
     // alert, while their packages' documents are already in INDEX.
-    check_catalog_size(db).await?;
+    let preflight = db
+        .batch(vec![
+            db.prepare(sql::CATALOG_GENERATION),
+            db.prepare(sql::CATALOG_METADATA_BYTES),
+        ])
+        .await?;
+    let measured = generation(result(&preflight, 0)?)?;
+    let bytes = result(&preflight, 1)?
+        .results::<CountRecord>()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| worker::Error::RustError("empty SUM(...) result".to_owned()))?;
+    documents::check_catalog_size(non_negative(bytes.n)).map_err(worker::Error::RustError)?;
     let results = db
         .batch(vec![
             db.prepare(sql::CATALOG_GENERATION),
-            db.prepare(sql::CATALOG_VERSIONS),
+            db.prepare(sql::CATALOG_VERSIONS)
+                .bind(&[js_int(measured)])?,
         ])
         .await?;
     let generation = generation(result(&results, 0)?)?;
+    // A placement or yank in between makes the guarded SELECT empty.
+    // Leave the changes open instead of publishing an empty catalog.
+    if generation != measured {
+        return Ok(());
+    }
     let rows: Vec<documents::CatalogRow> = result(&results, 1)?.results()?;
     drop(results);
     let body = documents::catalog_json(&rows).map_err(worker::Error::RustError)?;
