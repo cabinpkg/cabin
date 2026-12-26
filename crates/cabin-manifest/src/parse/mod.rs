@@ -237,20 +237,28 @@ pub struct WorkspaceTable {
 
 /// Read and parse `cabin.toml` from `path`.
 ///
+/// Verus has no model of the parser's errors, by which a failure becomes
+/// [`ManifestError::TomlAt`] or [`ManifestError::Invalid`].  The CLI's
+/// `invalid_toml_manifest_renders_source_snippet` covers the first,
+/// `the_removed_system_key_stops_a_root_and_a_member_manifest` the second.
+///
 /// # Errors
-/// Returns [`ManifestError::Io`] when `path` cannot be read, and
+/// Returns [`ManifestError::Io`] when `path` cannot be read,
+/// [`ManifestError::TomlAt`] (the source-annotated form) where
+/// [`parse_manifest_str`] returns [`ManifestError::Toml`], and
+/// [`ManifestError::Invalid`] around its other errors.  Those include
 /// [`ManifestError::TooLarge`] for a file over [`MAX_MANIFEST_BYTES`],
-/// of which no more than one byte past the limit is read.  TOML
-/// syntax/deserialization failures are returned as
-/// [`ManifestError::TomlAt`] (the source-annotated form of
-/// [`ManifestError::Toml`]); all other validation failures from
-/// [`parse_manifest_str`] are propagated unchanged.
+/// of which no more than one byte past the limit is read.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestError> {
     let path = path.as_ref();
     let io_error = |source| ManifestError::Io {
         path: path.to_path_buf(),
         source,
+    };
+    let invalid = |error| ManifestError::Invalid {
+        path: path.to_path_buf(),
+        error: Box::new(error),
     };
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -259,14 +267,14 @@ pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestE
                 .read_to_end(&mut bytes)
         })
         .map_err(io_error)?;
-    check_manifest_size(bytes.len())?;
+    check_manifest_size(bytes.len()).map_err(invalid)?;
     let text = String::from_utf8(bytes)
         .map_err(|source| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, source)))?;
     parse_manifest_str(&text).map_err(|err| match err {
         ManifestError::Toml(source) => ManifestError::TomlAt(Box::new(
             crate::error::ManifestParseError::from_toml(path.to_path_buf(), text, source),
         )),
-        other => other,
+        other => invalid(other),
     })
 }
 

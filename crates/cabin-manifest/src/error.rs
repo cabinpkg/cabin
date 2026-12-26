@@ -45,6 +45,16 @@ pub enum ManifestError {
     #[diagnostic(transparent)]
     TomlAt(Box<ManifestParseError>),
 
+    /// Any other error in a manifest, as returned by `load_manifest`.
+    /// `error` is no `source`: whoever shows the innermost error of a
+    /// chain would lose the path.
+    #[error("{error} (in {path})", path = path.display())]
+    #[diagnostic(forward(error))]
+    Invalid {
+        path: PathBuf,
+        error: Box<ManifestError>,
+    },
+
     #[error("manifest contains neither a [package] nor a [workspace] table")]
     EmptyManifest,
 

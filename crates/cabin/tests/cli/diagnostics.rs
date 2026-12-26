@@ -336,20 +336,24 @@ members = ["app"]
         .write_str(PACKAGE)
         .unwrap();
 
-    for project in ["root", "workspace"] {
+    for (project, manifest) in [
+        ("root", "root/cabin.toml"),
+        ("workspace", "workspace/app/cabin.toml"),
+    ] {
         let assertion = cabin()
             .args(["metadata", "--color", "never", "--manifest-path"])
             .arg(dir.path().join(project).join("cabin.toml"))
             .assert()
             .failure();
         // The helper drops the spaces along with the line wrapping.
-        let stderr = stderr_with_wrapping_joined(&assertion);
+        let stderr = stderr_with_wrapping_joined(&assertion).replace('\\', "/");
         for expected in [
             "cabin::manifest::system_dependency_removed",
             "dependency\"zlib\"in[dependencies]sets`system`,whichisnolongersupported",
             "help:replacetheentry",
+            manifest,
         ] {
-            assert!(stderr.contains(expected), "{project}: {stderr}");
+            assert_eq!(stderr.matches(expected).count(), 1, "{project}: {stderr}");
         }
     }
 }
