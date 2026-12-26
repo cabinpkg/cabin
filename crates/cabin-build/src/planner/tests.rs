@@ -10238,28 +10238,44 @@ fn a_gnu_compile_without_a_cabin_pch_starts_with_the_empty_header() {
 fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
     let graph = pch_graph();
     let tc = toolchain_with_cc();
-    for (dialect, flag) in [
-        (Dialect::GnuLike, "-include-pch"),
-        (Dialect::GnuLike, "-include"),
-        (Dialect::Msvc, "/FIconfig.h"),
-        (Dialect::Msvc, "-Yupch.h"),
+    for (dialect, flag, next) in [
+        (Dialect::GnuLike, "-include-pch", "other.h"),
+        (Dialect::GnuLike, "-include", "other.h"),
+        (Dialect::GnuLike, "-includeother.h", "-g"),
+        (Dialect::GnuLike, "-imacros", "other.h"),
+        (Dialect::GnuLike, "-imacrosother.h", "-g"),
+        (Dialect::GnuLike, "--include", "other.h"),
+        (Dialect::GnuLike, "--include=other.h", "-g"),
+        (Dialect::GnuLike, "--imacros", "other.h"),
+        (Dialect::GnuLike, "--imacros=other.h", "-g"),
+        (Dialect::Msvc, "/FIconfig.h", "/Zi"),
+        (Dialect::Msvc, "-Yupch.h", "/Zi"),
     ] {
-        let build_flags = HashMap::from([(
-            0,
+        let flags = vec![flag.to_owned(), next.to_owned()];
+        for build_flags in [
             ResolvedProfileFlags {
-                cxxflags: vec![flag.to_owned(), "other.h".to_owned()],
+                cflags: flags.clone(),
                 ..Default::default()
             },
-        )]);
-        let mut req = plan_request_with_pch(&graph, &tc);
-        req.dialect = dialect;
-        req.build_flags = &build_flags;
-        let error = plan(&req).unwrap_err();
-        assert_matches!(
-            &error,
-            BuildError::PchFlagConflict { flag: found, .. } if found == flag,
-            "{error}"
-        );
+            ResolvedProfileFlags {
+                cxxflags: flags.clone(),
+                ..Default::default()
+            },
+        ] {
+            let build_flags = HashMap::from([(0, build_flags)]);
+            let mut req = plan_request_with_pch(&graph, &tc);
+            req.dialect = dialect;
+            if dialect == Dialect::Msvc {
+                req.pch = Some(pch_formats(cabin_driver::PchFormat::Msvc));
+            }
+            req.build_flags = &build_flags;
+            let error = plan(&req).unwrap_err();
+            assert_matches!(
+                &error,
+                BuildError::PchFlagConflict { flag: found, .. } if found == flag,
+                "{error}"
+            );
+        }
     }
     // Only a compile that reads the header refuses one, and an include
     // path is no forced include.
