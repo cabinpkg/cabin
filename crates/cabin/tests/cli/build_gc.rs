@@ -2,7 +2,7 @@
 //! collects on its own, what `cabin clean --gc` collects, and how both
 //! cooperate with a process using the build directory.
 
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead, BufReader, Read as _};
 use std::process::Stdio;
 
 use cabin_build::gc::BuildDirLock;
@@ -219,6 +219,16 @@ fn clean_gc_flags_override_the_policy() {
     assert!(object(dir, "app.cc").exists());
 }
 
+/// Reads through the line that says that Cabin waits for a lock.  A
+/// warning may come first.
+fn read_until_blocking(stderr: &mut impl BufRead) -> String {
+    let mut read = String::new();
+    while !read.contains("Blocking") {
+        assert_ne!(stderr.read_line(&mut read).unwrap(), 0, "{read}");
+    }
+    read
+}
+
 #[test]
 fn collection_waits_for_processes_using_the_build_dir() {
     require_c_and_cxx_build_tools();
@@ -236,9 +246,7 @@ fn collection_waits_for_processes_using_the_build_dir() {
 
     let mut clean = spawn_cabin(dir, &["clean", "--gc"]);
     let mut stderr = BufReader::new(clean.stderr.take().unwrap());
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
-    assert!(line.contains("Blocking"), "{line}");
+    let mut line = read_until_blocking(&mut stderr);
     assert!(object(dir, "main.cc").exists());
 
     drop(lock);
@@ -269,9 +277,7 @@ fn builds_of_one_profile_tree_take_turns() {
 
     let mut build = spawn_cabin(dir, &["build"]);
     let mut stderr = BufReader::new(build.stderr.take().unwrap());
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
-    assert!(line.contains("Blocking"), "{line}");
+    let mut line = read_until_blocking(&mut stderr);
     assert_eq!(fs::read(&ninja).unwrap(), written);
 
     drop(tree);
