@@ -146,12 +146,10 @@ impl HttpIndex {
     /// malformed, uses a non-`http(s)` scheme, uses plain `http` for a
     /// host other than loopback, carries credentials, or fails to join
     /// the `config.json` path.  Returns
-    /// [`IndexHttpError::InvalidConfig`] when the request for `config.json`
-    /// is answered with a 404, or with a 401 that is not a
-    /// [`IndexHttpError::PrivateAlpha`], when it is not valid JSON, or when
-    /// its `schema`/`kind`/`packages`/`archives`/
+    /// [`IndexHttpError::InvalidConfig`] when `config.json` is not
+    /// valid JSON or its `schema`/`kind`/`packages`/`archives`/
     /// `auth-required`/`api`/`dl` fields fail validation.  Propagates the
-    /// other fetch errors of [`HttpClient::get_bytes`].
+    /// fetch errors of [`HttpClient::get_bytes`].
     pub fn open(base_url: &str, client: HttpClient) -> Result<Self, IndexHttpError> {
         Self::open_with(base_url, |_| Documents::Registry {
             client,
@@ -204,41 +202,22 @@ impl HttpIndex {
             })?;
 
         let auth = match &mut documents {
-            Documents::Registry { client, .. } => {
-                *client = client.clone().for_registry(base.as_str());
-                client.take_auth()
-            }
+            Documents::Registry { client, .. } => client.take_auth(),
             Documents::Saved(_) => None,
         };
-        let config = documents
-            .read("config.json", &config_url, "config.json", |body| {
-                let raw: RawRegistryConfig =
-                    serde_json::from_slice(body).map_err(|err| IndexHttpError::InvalidConfig {
-                        base_url: base.to_string(),
-                        message: format!("config.json is not valid JSON: {err}"),
-                    })?;
-                HttpIndexConfig::from_raw(raw, &base)
-            })
-            // A registry may answer 401 for a path it does not have, and
-            // `config.json` is read without a credential, so no login helps.
-            // Outside Verus, which has no model of `IndexHttpError`:
-            // `open_reports_a_missing_config_json` and
-            // `config_json_is_public_and_every_other_route_requires_the_credential`
-            // cover the two errors, and
-            // `a_saved_index_replays_the_last_online_read` that others stay.
-            .map_err(|err| match err {
-                IndexHttpError::PackageNotFound { .. } | IndexHttpError::AuthRequired { .. } => {
-                    IndexHttpError::InvalidConfig {
-                        base_url: base.to_string(),
-                        message: "it has no public config.json".to_owned(),
-                    }
-                }
-                err => err,
-            })?;
-        if let Documents::Registry { client, .. } = &mut documents
-            && let Some(auth) = auth.filter(|_| config.auth_required)
-        {
-            *client = client.clone().with_auth(auth);
+        let config = documents.read("config.json", &config_url, "config.json", |body| {
+            let raw: RawRegistryConfig =
+                serde_json::from_slice(body).map_err(|err| IndexHttpError::InvalidConfig {
+                    base_url: base.to_string(),
+                    message: format!("config.json is not valid JSON: {err}"),
+                })?;
+            HttpIndexConfig::from_raw(raw, &base)
+        })?;
+        if let Documents::Registry { client, .. } = &mut documents {
+            *client = client.clone().for_registry(base.as_str());
+            if let Some(auth) = auth.filter(|_| config.auth_required) {
+                *client = client.clone().with_auth(auth);
+            }
         }
 
         let packages_base = base.join(&format!("{}/", config.packages)).map_err(|err| {
@@ -1726,7 +1705,7 @@ mod tests {
         let err = HttpIndex::open(&url, HttpClient::new()).unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("invalid file registry at `{url}`: it has no public config.json")
+            "`config.json` was not found in the HTTP index"
         );
     }
 
@@ -2106,14 +2085,6 @@ mod tests {
                 }
             }
         });
-
-        // Where the registry is not, a login would fail the same way.
-        let elsewhere = format!("{base_url}elsewhere/");
-        let err = HttpIndex::open(&elsewhere, HttpClient::new()).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            format!("invalid file registry at `{elsewhere}`: it has no public config.json")
-        );
 
         // Without a credential `open` succeeds - `config.json` is the
         // login bootstrap - and the first protected request fails with

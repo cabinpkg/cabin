@@ -27,7 +27,7 @@ pub enum IndexHttpError {
     #[error("invalid index URL `{url}`: {message}")]
     InvalidUrl { url: String, message: String },
 
-    #[error("package `{name}` was not found in HTTP index")]
+    #[error("`{name}` was not found in the HTTP index")]
     PackageNotFound { name: String },
 
     #[error("HTTP index request failed for `{name}`: server returned {status}")]

@@ -346,12 +346,11 @@ origin's exchange route to obtain one.
 `cabin publish -v` and `cabin yank -v` name the `api` URL they send the mutation to
 (`cabin: registry api = <api>`, on stderr).
 Client-side error mapping: a `401` to a request sent without a credential advises
-`cabin login --index-url <URL>` (the actionable path to a working read): an index read or a search
-names the index's whole URL there, and gives no such advice for a registry that `cabin login`
-[does not serve](#minting-a-session-token).  Nor does a refusal of `config.json` or by an archive
-host on another origin, since no token is sent there.  A `401` to a request that carried a credential
-reports the token as rejected (revoked or expired), and a `403` to such a request reports a
-missing scope.  The
+`cabin login --index-url <URL>` (the actionable path to a working read).  A package metadata read
+or a search names the index's whole URL there, any other read the origin that refused, and none
+gives the advice for a registry that `cabin login` [does not serve](#minting-a-session-token).  A
+`401` to a request that carried a credential reports the token as rejected (revoked or expired),
+and a `403` to such a request reports a missing scope.  The
 `registry_private_alpha` [code](#error-envelope) on a tokenless `401` or any `403` from a
 [read route](#read-routes), or on a `403` from the API, instead reports the hosted registry's
 private-alpha status, since no login can clear it.  On an
