@@ -1813,8 +1813,14 @@ app v0.1.0 (workspace)
 
     #[test]
     fn explain_target_returns_owning_package_and_kind_flags() {
-        let graph = three_pkg_graph();
-        let mut graph = graph;
+        let mut graph = three_pkg_graph();
+        // app and lib are members. Their transitive dependency util is
+        // loaded first but outside the workspace.
+        graph.packages.reverse();
+        graph.packages[1].deps[0].index = 0;
+        graph.is_workspace_root = true;
+        graph.root_package = Some(2);
+        graph.primary_packages = vec![2, 1];
         let target = cabin_core::Target {
             name: cabin_core::TargetName::new("util").unwrap(),
             kind: cabin_core::TargetKind::Library,
@@ -1840,9 +1846,44 @@ app v0.1.0 (workspace)
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
-        graph.packages[2].package.targets.push(target);
-        let exp = explain_target(&graph, &[2], "util").unwrap();
+        let mut test = target.clone();
+        test.kind = cabin_core::TargetKind::Test;
+        test.sources = vec![Utf8PathBuf::from("tests/check.c")];
+        test.deps = vec!["util:util".into(), "helper".into()];
+        test.required_features = vec!["simd".to_owned(), "checks".to_owned()];
+        let mut helper = target.clone();
+        helper.name = cabin_core::TargetName::new("helper").unwrap();
+        let lib = &mut graph.packages[1].package;
+        for feature in &test.required_features {
+            lib.features.features.insert(feature.clone(), Vec::new());
+        }
+        lib.targets.extend([helper, test]);
+        graph.packages[2].package.targets.push(target.clone());
+        graph.packages[0].package.targets.push(target);
+
+        assert_matches!(
+            explain_target(&graph, &[2, 1], "util"),
+            Err(ExplainError::AmbiguousTargetName { name, owners })
+                if name == "util" && owners == ["app", "lib"]
+        );
+        assert_matches!(
+            explain_target(&graph, &[], "util"),
+            Err(ExplainError::AmbiguousTargetName { name, owners })
+                if name == "util" && owners == ["util", "lib", "app"]
+        );
+        let selected = explain_target(&graph, &[1], "util").unwrap();
+        assert_eq!(selected.package, "lib");
+        assert_eq!(selected.target, "util");
+        assert_eq!(selected.target_kind, "test");
+        assert_eq!(selected.languages, ["c"]);
+        assert_eq!(selected.deps, ["util:util", "helper"]);
+        assert_eq!(selected.required_features, ["simd", "checks"]);
+        assert!(selected.is_buildable && selected.is_test && selected.is_dev_only);
+
+        let exp = explain_target(&graph, &[0], "util").unwrap();
         assert_eq!(exp.package, "util");
+        assert!(exp.deps.is_empty());
+        assert!(exp.required_features.is_empty());
         assert_eq!(exp.target, "util");
         assert_eq!(exp.target_kind, "library");
         assert_eq!(exp.languages, vec!["c".to_owned(), "cxx".to_owned()]);
