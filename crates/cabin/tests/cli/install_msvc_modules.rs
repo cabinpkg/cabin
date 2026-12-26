@@ -154,6 +154,25 @@ export int answer();
         );
         let refused = install().assert().failure();
         refused.stderr(predicate::str::contains("local.hpp` is a private input"));
+        // It also reports a header behind a link that leads out of the
+        // package. For `cl`, Cabin gives back only the root's spelling.
+        let outside = temp.path().join("Outside");
+        write(&outside, "Away.hpp", "#define UNIT 1\n");
+        run(
+            package,
+            "cmd",
+            &["/C", "mklink", "/J", r"src\Link", outside.to_str().unwrap()],
+        );
+        write(
+            package,
+            "src/public.cppm",
+            &interface.replace("<unit.hpp>", "\"Link/Away.hpp\""),
+        );
+        let named = if cxx == "cl" { "away.hpp" } else { "Away.hpp" };
+        let refused = install().assert().failure();
+        refused.stderr(predicate::str::contains(format!(
+            "{named}` is a private input"
+        )));
         temp.close().unwrap();
         fs::rename(prefix, dir.path().join("moved")).unwrap();
 
