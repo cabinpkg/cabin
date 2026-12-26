@@ -301,8 +301,17 @@ Once a script has succeeded, later builds reuse its result until something it de
   only on what they name, compared by content; a directory stands for every file beneath it, and
   for where each symbolic link beneath it points, not for what the link leads to.
 
-A file a script writes again with the same content keeps its modification time, so nothing that
-includes it compiles again.
+Cabin checks generated files by size and modification time until the script runs again.  If you
+replace one while keeping both, run `cabin clean`.  When the script runs again, Cabin checks
+the contents and times against the last successful run before restoring the times of files the
+script writes unchanged.  A missing or damaged output can therefore cause other files from that
+script to rebuild too.
+
+Cabin advances backdated new or changed files to at least the start of the run so Ninja sees
+changes to files it tracks.  The build fails if the filesystem cannot keep a file at least that
+new, or an unchanged file at least as new as before.  On Windows, hard links share the latest of
+the times their names require.  As for source edits, the clock must distinguish the run from
+older builds.
 
 ### A file the linker reads
 

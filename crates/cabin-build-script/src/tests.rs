@@ -506,6 +506,78 @@ fn a_failed_run_leaves_no_result() {
 }
 
 #[test]
+fn a_vanished_output_cannot_be_refreshed() {
+    let Some(fixture) = Fixture::new("same") else {
+        return;
+    };
+    let missing = fixture.out().join("missing.h");
+    let error = crate::ensure_time(missing.as_std_path(), UNIX_EPOCH).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_changed_file_cannot_keep_its_previous_time() {
+    let out = assert_fs::TempDir::new().unwrap();
+    let path = out.path().join("generated.h");
+    let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let started = old + Duration::from_secs(100);
+    fs::write(&path, "first").unwrap();
+    fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
+    let before = crate::snapshot(out.path());
+    fs::write(&path, "again").unwrap();
+    fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
+    crate::restore(out.path(), &before, started).unwrap();
+    let published = fs::metadata(&path).unwrap().modified().unwrap();
+    assert!(published >= started);
+    // Simulate a stale listing with the same observation and write boundary.
+    let files = crate::snapshot(out.path());
+    fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
+    crate::synchronize_links(out.path(), &files).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), published);
+    // Model a reader returning the rounded-down time after a successful write.
+    let rounded = started - Duration::from_nanos(1);
+    assert!(crate::check_time(&path, rounded, started).is_err());
+}
+
+/// Windows allows a script to write two names for one file. Exercise
+/// the restore step directly so Unix tests can cover this case too.
+#[test]
+fn restoring_one_name_does_not_backdate_another_link_to_the_same_file() {
+    let earlier = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let later = earlier + Duration::from_secs(100);
+    let started = later + Duration::from_secs(100);
+    // A check may have regenerated a.h without updating its object.
+    // Even if both contents now match, a.h must keep the newer time.
+    for (previous, minimum) in [("one", started), ("two", later)] {
+        let Some(fixture) = Fixture::new("same") else {
+            return;
+        };
+        let out = fixture.out();
+        fs::create_dir_all(&out).unwrap();
+        let [a, b] = ["a.h", "b.h"].map(|name| out.join(name));
+        for (file, bytes, time) in [(&a, previous, later), (&b, "two", earlier)] {
+            fs::write(file, bytes).unwrap();
+            fs::set_times_nofollow(file, fs::FileTimes::new().set_modified(time)).unwrap();
+        }
+        let before = crate::snapshot(out.as_std_path());
+        fs::remove_file(&a).unwrap();
+        fs::hard_link(&b, &a).unwrap();
+        crate::restore(out.as_std_path(), &before, started).unwrap();
+        // Even a transient read failure for b must not let a write
+        // through it lower the shared time.
+        let unreadable = Err(std::io::Error::other("cannot inspect b.h"));
+        let result = crate::refresh(unreadable, earlier, |time| {
+            fs::set_times_nofollow(&b, fs::FileTimes::new().set_modified(time))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::metadata(a).unwrap().modified().unwrap(), minimum);
+        for entry in fs::read_dir(&out).unwrap() {
+            assert!(entry.unwrap().metadata().unwrap().modified().unwrap() >= minimum);
+        }
+    }
+}
+
+#[test]
 fn an_unchanged_output_keeps_its_time_and_any_file_the_script_reads_reruns_one_that_names_none() {
     let Some(fixture) = Fixture::new("same") else {
         return;
@@ -523,18 +595,21 @@ fn an_unchanged_output_keeps_its_time_and_any_file_the_script_reads_reruns_one_t
     let script = fixture.script();
     assert!(run(&script).unwrap().is_empty());
     let [same, copied] = ["same.h", "table.h"].map(|name| fixture.out().join(name));
-    let earlier = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    for file in [&same, &copied] {
-        let file = fs::File::options().write(true).open(file).unwrap();
-        file.set_modified(earlier).unwrap();
-    }
+    let modified = |file: &Utf8Path| fs::metadata(file).unwrap().modified().unwrap();
+    let earlier = modified(&same);
     let table = fixture.root.join("src").join("table.def");
     fs::write(table, "2\n").unwrap();
 
     run(&script).unwrap();
-    let modified = |file: &Utf8Path| fs::metadata(file).unwrap().modified().unwrap();
     assert_eq!(modified(&same), earlier);
-    assert_ne!(modified(&copied), earlier);
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "#define SAME 1\n2\n");
+
+    // An externally backdated file cannot vouch for a previous output.
+    let backdated = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::set_times_nofollow(&same, fs::FileTimes::new().set_modified(backdated)).unwrap();
+    assert!(load(&script).is_none());
+    run(&script).unwrap();
+    assert!(modified(&same) > backdated);
 
     assert!(load(&script).is_some());
     // Another executable, another environment, or another version of

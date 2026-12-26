@@ -82,6 +82,8 @@ use cabin_sandbox::{Confinement, SandboxError};
 use camino::{Utf8Path, Utf8PathBuf};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
+#[cfg(verus_only)]
+use vstd::pervasive::FnWithRequiresEnsures as _;
 use vstd::prelude::verus;
 #[cfg(verus_only)]
 use vstd::prelude::{SpecAdd, SpecOrd, View, int};
@@ -227,8 +229,24 @@ pub fn find(root: &Utf8Path) -> Result<Option<&'static str>, Error> {
 
 verus! {
 
-/// `load` parses and hashes the suffix after `end`. Reuse requires the
-/// entire stamp to be that report under its recomputed key.
+/// The first line binds the times we may restore. The second
+/// binds that digest and the exact report to this run's inputs.
+fn split_stamp(stamp: &[u8]) -> (parts: Option<(&[u8], &[u8])>)
+    ensures
+        parts is Some <==> stamp.len() > 64 && stamp@[64] == b'\n',
+        parts matches Some((outputs, rest)) ==> outputs@.len() == 64
+            && stamp@ == outputs@.push(b'\n') + rest@,
+{
+    if stamp.len() <= 64 || stamp[64] != b'\n' {
+        return None;
+    }
+    let (outputs, rest) = stamp.split_at(64);
+    let rest = rest.split_at(1).1;
+    assert(stamp@ =~= outputs@.push(b'\n') + rest@);
+    Some((outputs, rest))
+}
+
+/// The entire line up to `end` must be the expected digest.
 fn matches_key(stamp: &[u8], end: usize, key: &[u8]) -> (reuse: bool)
     ensures
         reuse <==> end < stamp.len() && end == key.len()
@@ -262,6 +280,7 @@ fn matches_key(stamp: &[u8], end: usize, key: &[u8]) -> (reuse: bool)
 /// result is checked again as after the run.
 pub fn load(script: &Script<'_>) -> Option<Outputs> {
     let stamp = fs::read(script.dir.join(BUILD_SCRIPT_STAMP)).ok()?;
+    let (outputs, stamp) = split_stamp(&stamp)?;
     let end = stamp.iter().position(|byte| *byte == b'\n')?;
     let (env, regions) = script.prepare().ok()?;
     let text = &stamp[end + 1..];
@@ -271,10 +290,11 @@ pub fn load(script: &Script<'_>) -> Option<Outputs> {
         &regions,
         script.toolchain_identity,
         &report.inputs,
+        outputs,
         text,
     )
     .ok()?;
-    matches_key(&stamp, end, key.as_bytes()).then_some(report.targets)
+    matches_key(stamp, end, key.as_bytes()).then_some(report.targets)
 }
 
 /// Run `script` confined and return what it reported.  [`load`] answers
@@ -294,8 +314,15 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
     let dir = &regions.dir;
     // A run that fails leaves no result, whatever it leaves in `out`.
     let stamp = dir.join(BUILD_SCRIPT_STAMP);
+    let last = fs::read(&stamp).unwrap_or_default();
     removed(&stamp, fs::remove_file(&stamp))?;
-    let before = snapshot(&regions.out);
+    let mut before = snapshot(&regions.out);
+    // An older copy can already contain what the script is about
+    // to write. Its date says nothing about the last successful run.
+    let outputs = identity(&before);
+    if !matches_key(&last, outputs.len(), outputs.as_bytes()) {
+        before.clear();
+    }
     let owned = OWNED.map(|name| dir.join(name));
     // Removed, not emptied: on Windows a program can leave a junction
     // where a directory it wrote stood empty, and a run granted that
@@ -320,6 +347,7 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
         stdout: create(&stdout)?,
         stderr: create(&stderr)?,
     };
+    let started = SystemTime::now();
     let finished = cabin_sandbox::run(confinement)
         .map_err(Error::from)
         .and_then(|status| {
@@ -330,7 +358,7 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
                     log: stderr,
                 });
             }
-            accept(script, &env, &regions, &before)
+            accept(script, &env, &regions, &before, started)
         });
     match finished {
         // No stamp keeps a compile from naming a file that stays.
@@ -351,7 +379,8 @@ fn accept(
     script: &Script<'_>,
     env: &BTreeMap<String, OsString>,
     regions: &Regions,
-    before: &BTreeMap<PathBuf, (String, SystemTime)>,
+    before: &Snapshot,
+    started: SystemTime,
 ) -> Result<Outputs, Error> {
     let owned = OWNED.map(|name| regions.dir.join(name));
     let [out, result_dir, ..] = &owned;
@@ -369,17 +398,18 @@ fn accept(
     };
     let report = result::parse(&text, script, regions)
         .map_err(|(line, invalid)| Error::Result { line, invalid })?;
-    restore(out, before);
+    let outputs = restore(out, before, started)?;
     let key = key(
         env,
         regions,
         script.toolchain_identity,
         &report.inputs,
+        outputs.as_bytes(),
         &text,
     )?;
     let stamp = regions.dir.join(BUILD_SCRIPT_STAMP);
-    cabin_fs::write_atomic(&stamp, [key.as_bytes(), b"\n", &text].concat())
-        .map_err(failed("write", &stamp))?;
+    let record = [outputs.as_bytes(), b"\n", key.as_bytes(), b"\n", &text].concat();
+    cabin_fs::write_atomic(&stamp, record).map_err(failed("write", &stamp))?;
     Ok(report.targets)
 }
 
@@ -629,11 +659,14 @@ fn key(
     regions: &Regions,
     toolchain_identity: &str,
     inputs: &[PathBuf],
+    outputs: &[u8],
     report: &[u8],
 ) -> Result<String, Error> {
     let mut key = Sha256::new();
     add(&mut key, env!("CARGO_PKG_VERSION"));
     add(&mut key, toolchain_identity);
+    // Bind the saved snapshot without reading generated files on an idle build.
+    add(&mut key, outputs);
     for (name, value) in env {
         add(&mut key, name);
         add(&mut key, value.as_encoded_bytes());
@@ -726,30 +759,55 @@ fn walk(
     dir: &Path,
     visit: &mut dyn FnMut(&Path, &Metadata) -> Result<bool, Error>,
 ) -> Result<(), Error> {
+    walk_with(dir, |path, _| fs::symlink_metadata(path), visit)
+}
+
+fn walk_with(
+    dir: &Path,
+    stat: fn(&Path, &fs::DirEntry) -> io::Result<Metadata>,
+    visit: &mut dyn FnMut(&Path, &Metadata) -> Result<bool, Error>,
+) -> Result<(), Error> {
     let mut entries = fs::read_dir(dir)
         .and_then(Iterator::collect::<io::Result<Vec<_>>>)
         .map_err(failed("read", dir))?;
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(failed("read", &path))?;
+        let metadata = stat(&path, &entry).map_err(failed("read", &path))?;
         if visit(&path, &metadata)? && metadata.is_dir() {
-            walk(&path, visit)?;
+            walk_with(&path, stat, visit)?;
         }
     }
     Ok(())
 }
 
-/// The files of `out` before a run empties it, for [`restore`].  One
-/// that cannot be read is left out: all this saves is rebuilding.
-fn snapshot(out: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
+type Snapshot = BTreeMap<PathBuf, (Option<String>, SystemTime)>;
+
+/// The previous contents and times are evidence for restoring times
+/// only if this digest matches the one we published. File names are
+/// NUL-free, file digests are nonempty hex, and published times are
+/// at least the start of their generating run, after the Unix epoch.
+fn identity(files: &Snapshot) -> String {
+    let mut key = Sha256::new();
+    for (path, (digest, time)) in files {
+        add(&mut key, path.as_os_str().as_encoded_bytes());
+        add(&mut key, digest.as_deref().unwrap_or_default());
+        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        add(&mut key, since.as_nanos().to_string());
+    }
+    hex_digest(&key.finalize())
+}
+
+/// The files of `out` before a run empties it, for [`restore`].
+/// Missing data can only lose a chance to save work.
+fn snapshot(out: &Path) -> Snapshot {
     let mut files = BTreeMap::new();
     if fs::symlink_metadata(out).is_ok_and(|metadata| metadata.is_dir()) {
         let _ = walk(out, &mut |path, metadata| {
             if metadata.is_file()
-                && let (Ok(hash), Ok(modified)) = (hash(path), metadata.modified())
+                && let Ok(modified) = metadata.modified()
             {
-                files.insert(path.to_owned(), (hash, modified));
+                files.insert(path.to_owned(), (hash(path).ok(), modified));
             }
             Ok(true)
         });
@@ -757,18 +815,150 @@ fn snapshot(out: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
     files
 }
 
-/// Give each file the run wrote back as it was the modification time it
-/// had, so nothing that reads the file is rebuilt.
-fn restore(out: &Path, before: &BTreeMap<PathBuf, (String, SystemTime)>) {
-    let _ = walk(out, &mut |path, metadata| {
-        if metadata.is_file()
-            && let Some((old, modified)) = before.get(path)
-            && hash(path).is_ok_and(|new| new == *old)
-        {
-            let _ = fs::set_times_nofollow(path, FileTimes::new().set_modified(*modified));
+verus! {
+
+/// Restore the old time only on a positive digest match. That time
+/// remains a lower bound even when the attempt to restore it fails.
+fn minimum_time<T: Copy, F: Fn(T)>(
+    previous: Option<(&[u8], T)>, current: Option<&[u8]>, started: T, restore: F,
+) -> (time: T)
+    requires previous is Some ==> restore.requires((previous.unwrap().1,)),
+    ensures
+        if previous is Some && current is Some && previous.unwrap().0@ == current.unwrap()@ {
+            &&& time == previous.unwrap().1
+            &&& restore.ensures((time,), ())
+        } else {
+            time == started
+        },
+{
+    if let (Some((old, modified)), Some(new)) = (previous, current) {
+        if old.len() == new.len() && old.starts_with(new) {
+            assert(old@ =~= new@);
+            restore(modified);
+            return modified;
+        }
+        proof {
+            if old@ == new@ {
+                assert forall|i: int| 0 <= i < new.len() implies #[trigger] old@[i] == new@[i] by {}
+            }
+        };
+    }
+    started
+}
+
+/// Only advance a time known to be earlier. Writing blindly on a read
+/// error could backdate another hard link. The clock comparison and
+/// filesystem effects come from the caller.
+fn refresh<T, E, F: Fn(T) -> Result<(), E>>(
+    earlier: Result<bool, E>, minimum: T, set: F,
+) -> (result: Result<(), E>)
+    requires set.requires((minimum,)),
+    ensures match earlier {
+        Ok(true) => set.ensures((minimum,), result),
+        Ok(false) => result is Ok,
+        Err(error) => result == Err(error),
+    },
+{
+    match earlier {
+        Ok(true) => set(minimum),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A filesystem can round even a successful timestamp update down.
+fn recorded<T>(time: T, earlier: bool) -> (valid: Option<T>)
+    ensures valid == if earlier { None } else { Some(time) },
+{
+    if earlier { None } else { Some(time) }
+}
+
+} // verus!
+
+/// Assuming collision-free file digests and a filesystem clock that
+/// distinguishes this run from older builds, a changed output must
+/// be newer than its previous consumers before we publish the stamp.
+fn restore(out: &Path, before: &Snapshot, started: SystemTime) -> Result<String, Error> {
+    let mut files = Snapshot::new();
+    walk(out, &mut |path, metadata| {
+        if metadata.is_file() {
+            let previous = before
+                .get(path)
+                .and_then(|(sum, time)| sum.as_ref().map(|digest| (digest.as_bytes(), *time)));
+            let current = hash(path).ok();
+            let minimum = minimum_time(
+                previous,
+                current.as_ref().map(String::as_bytes),
+                started,
+                |time| {
+                    let _ = fs::set_times_nofollow(path, FileTimes::new().set_modified(time));
+                },
+            );
+            files.insert(path.to_owned(), (current, minimum));
         }
         Ok(true)
-    });
+    })?;
+    // Windows permits hard links. Restoring one name can backdate
+    // another, even when both contents match. A previous check may
+    // have updated a header without rebuilding its objects. From
+    // here on only increase times, preserving every name's bound.
+    for (path, (_, minimum)) in &files {
+        ensure_time(path, *minimum).map_err(failed("set the modification time of", path))?;
+    }
+    // Read back after the last possible change through another name.
+    for (path, (_, minimum)) in &mut files {
+        let time = fs::symlink_metadata(path)
+            .and_then(|m| m.modified())
+            .map_err(failed("read the modification time of", path))?;
+        *minimum = check_time(path, time, *minimum)?;
+    }
+    #[cfg(windows)]
+    synchronize_links(out, &files)?;
+    Ok(identity(&files))
+}
+
+fn check_time(path: &Path, time: SystemTime, minimum: SystemTime) -> Result<SystemTime, Error> {
+    recorded(time, time < minimum).ok_or_else(|| {
+        failed("keep the modification time of", path)(io::Error::other(
+            "the filesystem stored an earlier time",
+        ))
+    })
+}
+
+fn ensure_time(path: &Path, minimum: SystemTime) -> io::Result<()> {
+    let modified = fs::symlink_metadata(path).and_then(|m| m.modified());
+    advance(path, modified, minimum)
+}
+
+fn advance(path: &Path, modified: io::Result<SystemTime>, minimum: SystemTime) -> io::Result<()> {
+    refresh(modified.map(|time| time < minimum), minimum, |time| {
+        fs::set_times_nofollow(path, FileTimes::new().set_modified(time))
+    })
+}
+
+// Ninja caches times from directory listings on Windows. On NTFS,
+// setting a time through one hard link can leave another entry stale
+// even when a handle opened through either name sees the new time.
+// Each name can safely write back the shared time we just verified.
+#[cfg(any(windows, test))]
+fn synchronize_links(out: &Path, files: &Snapshot) -> Result<(), Error> {
+    let listed = |_: &Path, entry: &fs::DirEntry| entry.metadata();
+    walk_with(out, listed, &mut |path, metadata| {
+        if let Some((_, time)) = files.get(path) {
+            advance(path, metadata.modified(), *time)
+                .map_err(failed("set the modification time of", path))?;
+        }
+        Ok(true)
+    })?;
+    walk_with(out, listed, &mut |path, metadata| {
+        if let Some((_, time)) = files.get(path) {
+            let seen = metadata
+                .modified()
+                .map_err(failed("read the modification time of", path))?;
+            check_time(path, seen, *time)?;
+        }
+        Ok(true)
+    })
 }
 
 /// Refuse a directory the script wrote when it is, or holds, anything
