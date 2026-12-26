@@ -5,6 +5,7 @@ import { createPackageSearch } from "./packageSearch.ts";
 import { getPaginationItems } from "./pagination.ts";
 import {
     browsePackages,
+    getSearchCountLabel,
     paginateItems,
     parseSearchParams,
     withSearchQuery,
@@ -24,6 +25,18 @@ const first = Array.from({ length: DEFAULT_SEARCH_PER_PAGE }, (_, i) => ({
     description: null,
     keywords: [],
 }));
+
+test("an empty catalog reports current listings separately from an unmatched query", () => {
+    const empty = browsePackages([]);
+    assert.equal(
+        getSearchCountLabel(empty, ""),
+        "No packages are currently listed.",
+    );
+    assert.equal(
+        getSearchCountLabel(empty, "widget"),
+        'No packages match "widget".',
+    );
+});
 
 test("packages after the first page are browsable and searchable", () => {
     const perPage = DEFAULT_SEARCH_PER_PAGE;
