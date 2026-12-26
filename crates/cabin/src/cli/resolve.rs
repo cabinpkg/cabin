@@ -1370,13 +1370,10 @@ pub(crate) fn http_client(
 /// against, and the lockfile the run just settled on.  Each resolved
 /// registry package contributes exactly one fetch entry.
 ///
-/// The lockfile is the revision authority: its checksum names the
-/// packaging revision to materialize, and a pinned-but-superseded
-/// revision is fetched from its own `revisions` entry - that is the
-/// fetchability guarantee that keeps existing lockfiles building
-/// across respins.  A lockfile entry without a checksum falls back to
-/// the version-level source and checksum, and fails when the index
-/// lists no checksum either.
+/// The lockfile checksum selects the archive from the matching
+/// `revisions` entry even after a respin.  A failed download cannot
+/// switch the plan to a newer revision.  Without a pin, planning
+/// requires the index's current revision.
 ///
 /// `access` decides whether HTTP-resolved sources get the opener of
 /// their download here (so `cabin-artifact` stays HTTP-free) or

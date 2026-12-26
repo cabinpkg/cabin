@@ -1537,10 +1537,7 @@ mod tests {
         assert_matches!(err, ResolveError::LockedChecksumMissing { name, .. } if name == "fmt");
     }
 
-    /// The lockfile checksum pins a packaging revision, and a
-    /// superseded revision stays valid: published revisions remain
-    /// fetchable, so a respin must never break `--locked` builds
-    /// that pin the older bytes.
+    /// A respin leaves the old checksum valid for locked resolution.
     #[test]
     fn locked_checksum_matching_a_superseded_revision_resolves() {
         let mut index = build_index(vec![entry("fmt", vec![("10.2.1", vec![], false)])]);
