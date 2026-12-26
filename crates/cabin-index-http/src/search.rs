@@ -49,7 +49,8 @@ impl HttpIndex {
     /// The errors of [`HttpIndex::api`] and
     /// [`crate::HttpClient::get_bytes`],
     /// [`IndexHttpError::InvalidConfig`] for an `api` over plain `http`
-    /// beyond loopback, [`IndexHttpError::SearchUnavailable`] for a 503
+    /// beyond loopback, [`IndexHttpError::ApiChanged`] for one the
+    /// credential was not minted for, [`IndexHttpError::SearchUnavailable`] for a 503
     /// without a code, and [`IndexHttpError::InvalidSearchReply`] for a
     /// reply that is not the documented one.
     pub fn search(
@@ -81,7 +82,10 @@ impl HttpIndex {
         // `cabin login`, which two of these advise, takes the index's
         // whole URL: its origin alone may have another `config.json`.
         let origin = || self.base_url().to_owned();
-        let body = match client.for_api(api)?.get_bytes(url.as_str(), "search") {
+        let body = match client
+            .for_api(self.base_url(), api)?
+            .get_bytes(url.as_str(), "search")
+        {
             Ok(body) => body,
             Err(IndexHttpError::PackageNotFound { .. }) => return Ok(None),
             Err(err) => {

@@ -41,6 +41,7 @@ const PRIVATE_ALPHA_CODE: &str = "registry_private_alpha";
 pub struct RegistryAuth {
     origin: String,
     token: Token,
+    api_url: Option<String>,
 }
 
 impl RegistryAuth {
@@ -59,7 +60,20 @@ impl RegistryAuth {
                 message: other.to_string(),
             },
         })?;
-        Ok(Self { origin, token })
+        Ok(Self {
+            origin,
+            token,
+            api_url: None,
+        })
+    }
+
+    /// Hold the token to the API it was minted for, when that is known
+    /// (`cabin_credentials::TokenLookup::api_url`): a `config.json` that
+    /// names another one later does not get it.
+    #[must_use]
+    pub fn minted_for(mut self, api_url: Option<String>) -> Self {
+        self.api_url = api_url;
+        self
     }
 
     /// Whether the credential may be attached to a request for
@@ -80,6 +94,7 @@ impl std::fmt::Debug for RegistryAuth {
         f.debug_struct("RegistryAuth")
             .field("origin", &self.origin)
             .field("token", &self.token)
+            .field("api_url", &self.api_url)
             .finish()
     }
 }
@@ -123,13 +138,28 @@ impl HttpClient {
         self
     }
 
-    /// This client for the `api` origin of the registry its credential
-    /// belongs to: the one other place a token may go
+    /// This client for the `api` origin of the registry at `index`, which
+    /// its credential belongs to: the one other place a token may go
     /// (`docs/remote-registry.md`, "When the token is sent").
-    pub(crate) fn for_api(&self, api: &str) -> Result<Self, IndexHttpError> {
+    pub(crate) fn for_api(&self, index: &str, api: &str) -> Result<Self, IndexHttpError> {
         let mut client = self.clone();
         if let Some(auth) = client.auth.take() {
-            client.auth = Some(RegistryAuth::for_index_url(api, auth.token)?);
+            let scoped = RegistryAuth::for_index_url(api, auth.token)?;
+            // Outside Verus: whether two URLs have one origin is `url`'s
+            // answer, of which Verus has no model;
+            // `search_sends_a_session_only_to_the_api_it_was_made_for`
+            // covers it.
+            if let Some(minted_for) = auth.api_url
+                && !cabin_credentials::normalize_origin(&minted_for)
+                    .is_ok_and(|origin| origin == scoped.origin)
+            {
+                return Err(IndexHttpError::ApiChanged {
+                    origin: index.to_owned(),
+                    api: scoped.origin,
+                    minted_for: origin_for_error(&minted_for),
+                });
+            }
+            client.auth = Some(scoped);
         }
         Ok(client)
     }

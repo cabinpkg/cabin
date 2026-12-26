@@ -1337,7 +1337,8 @@ fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
 /// `credentials.toml`) for the index origin, if there is one.
 /// `HttpIndex::open` keeps it for package metadata and artifact
 /// downloads only on a registry that declares `auth-required`;
-/// `HttpIndex::search` sends it to the registry's API on any.
+/// `HttpIndex::search` sends it to the registry's API on any, though a
+/// stored session only to the API it was made for.
 ///
 /// `user_chosen` reports how the caller arrived at `url`; it gates
 /// the origin-key-less `CABIN_REGISTRY_TOKEN` override, see

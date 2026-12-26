@@ -420,9 +420,8 @@ pub(crate) fn registry_auth_for_index_url(
         }
         return Ok(None);
     };
-    Ok(Some(cabin_index_http::RegistryAuth::for_index_url(
-        index_url, token,
-    )?))
+    let auth = cabin_index_http::RegistryAuth::for_index_url(index_url, token)?;
+    Ok(Some(auth.minted_for(lookup.api_url)))
 }
 
 fn surface_warning(reporter: Reporter, warning: Option<String>) {

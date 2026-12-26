@@ -60,6 +60,18 @@ pub enum IndexHttpError {
     ))]
     ReadRateLimited { retry_after_secs: Option<u64> },
 
+    #[error(
+        "registry `{origin}` names the API `{api}`, but the stored session was made for \
+         `{}`, so its token was not sent; if the registry has moved, run `cabin login --index-url \
+         {origin}` for a new session",
+        escape_control_chars(minted_for)
+    )]
+    ApiChanged {
+        origin: String,
+        api: String,
+        minted_for: String,
+    },
+
     #[error("the registry `{origin}` cannot search its packages right now; try again later")]
     SearchUnavailable { origin: String },
 

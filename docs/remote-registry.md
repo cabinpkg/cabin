@@ -236,7 +236,8 @@ api-url = "https://cabinpkg.com"
 Keys are normalized index origins - scheme + host + port, no path, no trailing slash.  All
 three fields are required and unknown fields are rejected; `api-url` is the
 [`api`](#registry-configuration) origin the session was minted for, so `cabin logout` can
-revoke without re-reading `config.json`.  A file this client cannot read - the pre-session
+revoke without re-reading `config.json`, and `cabin search` can refuse to send the token to another
+one.  A file this client cannot read - the pre-session
 `token`-only shape included, whose long-lived keys no registry accepts any more - holds no
 usable session: reads treat it as absent (with a warning naming the state) and the next
 `cabin login` replaces it wholesale.  On Unix the file is created with mode `0600`, and
@@ -261,7 +262,8 @@ user-level).  Any other registry always uses the stored session, and so does a l
 that a workspace- or package-level `.cabin/config.toml` picked or that a `[source-replacement]`
 hop rewrote the index onto.  The override carries no origin key of its own, so without that
 restriction a checked-out project could aim the index at a listener it started itself and collect
-the token; session storage is origin-keyed by construction and has no such hole.
+the token; session storage is origin-keyed by construction and has no such hole.  Nor does the
+override record an API: it goes to the `api` origin that the registry's `config.json` names.
 
 `[source-replacement]` disqualifies the override even when the user declared the replacement in
 their own `config.toml`: a resolution records the hops it walked, not which file declared each of
@@ -332,9 +334,11 @@ under, on package metadata and artifact requests, and only when that registry de
 `auth-required`, and (b) the [`api`](#registry-configuration) origin declared by that index's
 `config.json`, where the mutation routes and [search](#search) live - and nowhere else: a public
 registry's index serves its reads without it, and so does a `dl` host on another origin.  This mirrors
-Cargo, whose tokens go to the api host named in `config.json`.  The client follows no redirects: a
-`3xx` response fails the request.  Neither destination ever sees the token over plain `http` except loopback hosts
-(`127.0.0.0/8`, `::1`, `localhost`), which keeps local testing possible.
+Cargo, whose tokens go to the api host named in `config.json`.  `cabin search` sends a stored session
+only to the `api` origin the session was minted for, and fails if `config.json` names another; a
+registry that moved its API needs a new `cabin login`.  The client follows no redirects: a `3xx` response fails the request.  Neither destination ever sees the token
+over plain `http` except loopback hosts (`127.0.0.0/8`, `::1`, `localhost`), which keeps local testing
+possible.
 On the [trusted-publishing](#publishing-from-github-actions) leg the client has no token yet: it
 discovers `api` from the same `config.json` read and presents the run's OIDC token to that
 origin's exchange route to obtain one.

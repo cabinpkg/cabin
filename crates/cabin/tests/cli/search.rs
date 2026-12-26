@@ -168,6 +168,44 @@ fn search_sends_the_index_token_to_the_api_origin_only() {
     }
 }
 
+/// A stored session is good for the API it was made for, whatever
+/// `config.json` names since.
+#[test]
+fn search_sends_a_session_only_to_the_api_it_was_made_for() {
+    let api = Registry::answering(200, FOUND);
+    let index = Registry::start(|_| serde_json::json!({ "api": api.url }), 404, "");
+    let origin = index.url.strip_suffix("/base").unwrap();
+    let home = TempDir::new().unwrap();
+    let search = |minted_for: &str| {
+        home.child("credentials.toml")
+            .write_str(&format!(
+                r#"[registries."{origin}"]
+token = "cabin_ses_test"
+expires-at = "2999-01-01T00:00:00.000Z"
+api-url = "{minted_for}"
+"#
+            ))
+            .unwrap();
+        cabin()
+            .current_dir(home.path())
+            .env("CABIN_CONFIG_HOME", home.path())
+            .args(["search", "mathlib", "--index-url", &index.url])
+            .assert()
+    };
+    search(r"http://127.0.0.1:1/\u001b")
+        .failure()
+        .stderr(predicate::str::contains("made for `http://127.0.0.1:1`"))
+        .stderr(predicate::str::contains("its token was not sent"));
+    assert_eq!(api.requests(), Vec::<String>::new());
+
+    // The origin decides: the API's path may change.
+    search(api.url.strip_suffix("/base").unwrap()).success();
+    assert_eq!(
+        api.requests(),
+        ["/base/api/v1/packages?q=mathlib&limit=10 Bearer cabin_ses_test"]
+    );
+}
+
 /// `CABIN_REGISTRY_TOKEN` names no registry, so one that a
 /// `[source-replacement]` chose does not get it.  An explicit
 /// `--index-url` is not replaced.
