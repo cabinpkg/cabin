@@ -1,3 +1,4 @@
+use super::standard_compat::flat_contains;
 use super::*;
 
 fn manifest_for(name: &str, version: &str, deps: &[(&str, &str)]) -> String {
@@ -656,6 +657,62 @@ fn fetch_refuses_an_archive_whose_dependency_says_workspace_false() {
         .stderr(predicate::str::contains(
             r#"dependency "zlib" sets `workspace = false`"#,
         ));
+}
+
+/// The manifest of a package or recipe that does not load is in a
+/// directory that is gone once the command ends, so the error names the
+/// package instead.
+#[test]
+fn fetch_names_the_package_whose_manifest_does_not_load() {
+    const NOT_TOML: &str = "version = ";
+    const REFUSED: &str = r#"version = "10.2.1"
+[dependencies]
+zlib = { version = "1", workspace = false }"#;
+    let dir = TempDir::new().unwrap();
+    write_app_using_fmt(dir.path(), Some(APP_MAIN));
+    let index = dir.path().join("index");
+    let quoted = "string values must be quoted";
+    let refused = "sets `workspace = false`";
+    for (kind, file, body, expected) in [
+        ("archive", "cabin.toml", NOT_TOML, quoted),
+        ("archive", "cabin.toml", REFUSED, refused),
+        ("recipe", "cabin.toml", NOT_TOML, quoted),
+        ("recipe", "cabin.toml", REFUSED, refused),
+        ("recipe", "README.md", "", "failed to read manifest"),
+        (
+            "recipe",
+            "cabin.toml",
+            r#"version = "10.2.1""#,
+            "declares no",
+        ),
+    ] {
+        let manifest = format!("[package]\nname = \"fmt\"\n{body}\n");
+        let hex = make_archive(&index.join("archives/fmt.zip"), &[(file, &manifest)]);
+        write_index_entry_of(
+            &index,
+            "fmt",
+            "10.2.1",
+            "{}",
+            &hex,
+            kind,
+            "archives/fmt.zip",
+        );
+        let _ = fs::remove_file(dir.path().join("app/cabin.lock"));
+        let assertion = cabin()
+            .args(["fetch", "--manifest-path"])
+            .arg(dir.path().join("app/cabin.toml"))
+            .arg("--index-path")
+            .arg(&index)
+            .arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        for expected in [expected, "fmt 10.2.1"] {
+            assert!(flat_contains(&stderr, expected), "{kind}: {stderr}");
+        }
+        assert!(!flat_contains(&stderr, ".partial."), "{kind}: {stderr}");
+    }
 }
 
 #[test]

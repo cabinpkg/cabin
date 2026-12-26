@@ -153,7 +153,7 @@ fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
             }
             _ => Reason::ManifestInvalid,
         },
-        RecipeError::NoUpstream { .. } => Reason::ManifestInvalid,
+        RecipeError::NoUpstream => Reason::ManifestInvalid,
     })
 }
 

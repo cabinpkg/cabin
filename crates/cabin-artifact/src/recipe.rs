@@ -36,11 +36,8 @@ pub enum RecipeError {
         source: Box<cabin_manifest::ManifestError>,
     },
 
-    #[error(
-        "the manifest at {} declares no `[package.upstream]` to rebuild the package from",
-        path.display()
-    )]
-    NoUpstream { path: PathBuf },
+    #[error("the manifest declares no `[package.upstream]` to rebuild the package from")]
+    NoUpstream,
 
     #[error(
         "the recipe holds `{0}`, which is not its manifest, a patch the manifest declares or a root build script"
@@ -102,10 +99,10 @@ impl Recipe {
                 source: Box::new(source),
             })?;
         let Some(package) = parsed.package else {
-            return Err(RecipeError::NoUpstream { path });
+            return Err(RecipeError::NoUpstream);
         };
         let Some(upstream) = package.upstream.clone() else {
-            return Err(RecipeError::NoUpstream { path });
+            return Err(RecipeError::NoUpstream);
         };
         Ok(Self {
             dir: dir.to_path_buf(),

@@ -222,15 +222,27 @@ pub enum ArtifactError {
     #[error("failed to extract archive {}: {}", path.display(), escape(detail))]
     Extract { path: PathBuf, detail: String },
 
-    #[error(
-        "failed to parse extracted manifest at {}: {source}",
-        path.display()
-    )]
+    /// `source` names the package in place of the file's path.
+    #[error("failed to load a package's manifest: {source}")]
     Manifest {
-        path: PathBuf,
         #[source]
         source: Box<cabin_manifest::ManifestError>,
     },
+}
+
+impl ArtifactError {
+    /// [`ArtifactError::Manifest`] for the package or recipe `name
+    /// version`.  The CLI shows the innermost error alone, and the file is
+    /// in a directory that does not outlive the fetch.
+    pub(crate) fn manifest(
+        name: &cabin_core::PackageName,
+        version: &semver::Version,
+        source: cabin_manifest::ManifestError,
+    ) -> Self {
+        Self::Manifest {
+            source: Box::new(source.located_at(format!("cabin.toml of {name} {version}"))),
+        }
+    }
 }
 
 #[cfg(test)]

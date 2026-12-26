@@ -428,10 +428,17 @@ fn rebuild_recipe(
     let mut recipe_dir: OsString = dest.as_os_str().to_owned();
     recipe_dir.push(".recipe");
     let recipe_dir = PathBuf::from(recipe_dir);
-    let failed = |source| ArtifactError::Recipe {
-        name: entry.name.as_str().to_owned(),
-        version: entry.version.to_string(),
-        source,
+    // Verus has no model of these errors;
+    // `fetch_names_the_package_whose_manifest_does_not_load` covers both.
+    let failed = |source| match source {
+        RecipeError::Manifest { source, .. } => {
+            ArtifactError::manifest(&entry.name, &entry.version, *source)
+        }
+        source => ArtifactError::Recipe {
+            name: entry.name.as_str().to_owned(),
+            version: entry.version.to_string(),
+            source,
+        },
     };
     let rebuilt = fs::create_dir_all(&recipe_dir)
         .map_err(|source| ArtifactError::Io {

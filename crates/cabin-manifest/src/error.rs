@@ -486,6 +486,34 @@ impl Diagnostic for ManifestParseError {
     }
 }
 
+impl ManifestError {
+    /// This error of `load_manifest` with `place` instead of the file's
+    /// path, for a file whose path says nothing to the user.
+    ///
+    /// Verus has no model of the parser's errors; the CLI's
+    /// `fetch_names_the_package_whose_manifest_does_not_load` covers the
+    /// three that `load_manifest` returns.
+    #[must_use]
+    pub fn located_at(self, place: String) -> Self {
+        match self {
+            Self::Io { source, .. } => Self::Io {
+                path: place.into(),
+                source,
+            },
+            Self::Invalid { error, .. } => Self::Invalid {
+                path: place.into(),
+                error,
+            },
+            Self::TomlAt(err) => Self::TomlAt(Box::new(ManifestParseError::from_toml(
+                place.into(),
+                err.source_text.inner().clone(),
+                err.source,
+            ))),
+            other => other,
+        }
+    }
+}
+
 impl ManifestParseError {
     /// Build a [`ManifestParseError`] from a `toml::de::Error`
     /// plus the path and full text Cabin already has at parse
