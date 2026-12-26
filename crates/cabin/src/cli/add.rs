@@ -448,13 +448,14 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 
 /// Split `<name>@<version>` at its `@`.
 ///
-/// Not a URL, given by mistake: errors can only hide its password while the
-/// URL is whole.  No name has a colon (`PackageName::new`).
+/// Not a URL with a password, given by mistake: errors can only hide that while
+/// the URL is whole.  No name has a colon (`PackageName::new`).
 ///
-/// Outside Verus: `str::split_once` has no specification.
-/// `a_mistake_on_the_command_line_is_shown_without_credentials` covers it.
+/// Outside Verus: `str::split_once` and `str::contains` have no specification.
+/// `a_mistake_on_the_command_line_is_shown_without_credentials` covers them.
 pub(super) fn split_spec(spec: &str) -> Option<(&str, &str)> {
-    spec.split_once('@').filter(|(name, _)| !name.contains(':'))
+    spec.split_once('@')
+        .filter(|(name, _)| !(name.contains(":/") && cabin_core::url_contains_credentials(spec)))
 }
 
 /// The package that `name` names.  The error hides the password of a URL given

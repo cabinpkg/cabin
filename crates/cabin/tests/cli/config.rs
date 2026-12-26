@@ -1456,6 +1456,12 @@ fn a_mistake_on_the_command_line_is_shown_without_credentials() {
         (&["info", url], "invalidpackagename"),
         (&["install", url], "invalidpackagename"),
         (&["-Z", "remote-registry", "yank", url], "<name>@<version>"),
+        // Neither has a password.
+        (&["info", "fmtlib::fmt@10"], "name`fmtlib::fmt`"),
+        (
+            &["info", "https://github.com/fmtlib/fmt@10"],
+            "name`https://github.com/fmtlib/fmt`",
+        ),
         // These errors are clap's.
         (
             &["build", "--target", "https://user:SECRET@example.com/a/b"],
