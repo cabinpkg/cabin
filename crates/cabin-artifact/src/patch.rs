@@ -1947,6 +1947,27 @@ int b;
     }
 
     #[test]
+    fn overlapping_hunks_leave_the_original_untouched() {
+        let dir = tree(&[("a.txt", "x\n")]);
+        // Both starts agree with the net line count of the preceding hunks.
+        let err = apply(
+            &dir,
+            r"--- a/a.txt
++++ b/a.txt
+@@ -1,1 +1,1 @@
+-x
++y
+@@ -1,1 +1,1 @@
+-x
++z
+",
+        )
+        .unwrap_err();
+        assert_matches!(err, PatchError::Malformed { detail, .. } if detail.contains("overlap"));
+        assert_eq!(read(&dir, "a.txt"), b"x\n");
+    }
+
+    #[test]
     fn malformed_diffs_are_rejected() {
         let dir = tree(&[("a.txt", "x\n")]);
         for (patch, why) in [
@@ -1980,7 +2001,7 @@ int b;
             ),
             (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n",
-                "overlapping hunks",
+                "inconsistent new-side start",
             ),
             (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n+z\n",
