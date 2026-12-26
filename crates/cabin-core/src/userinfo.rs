@@ -66,7 +66,9 @@ pub fn hide_credentials(text: &str) -> String {
 }
 
 /// `message` with `*` for the same as in [`hide_credentials`], but no more
-/// than that: a message can name a URL and, after it, `name@version`.
+/// than that: a message can name a URL and, after it, `name@version`.  So a
+/// space ends a URL here, also one in a password.  [`hide_credentials`] is for
+/// a value by itself.
 ///
 /// Every error and warning passes here, since any of them can repeat a value,
 /// and a URL can stand where another value belongs.
