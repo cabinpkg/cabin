@@ -215,6 +215,13 @@ mod tests {
                 "acme/log",
             ]
         );
+        let query = parse_query(Some("fmt"), Some("1")).unwrap();
+        let answer: serde_json::Value =
+            serde_json::from_str(&search_json(&packages, &query)).unwrap();
+        assert_eq!(answer["total"], 6);
+        assert_eq!(answer["packages"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["packages"][0]["name"], "fmtlib/fmt");
+
         assert_eq!(names(&packages, " FmtLib/FMT "), ["fmtlib/fmt"]);
         // A dependency's name is in the catalog, but is not searched.
         assert!(names(&packages, "zlib").is_empty());
