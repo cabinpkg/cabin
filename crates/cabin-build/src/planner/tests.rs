@@ -10182,6 +10182,51 @@ fn plan_request_with_pch<'a>(
     req
 }
 
+#[test]
+fn only_declared_sources_are_subject_to_precompiled_header_exclusions() {
+    let mut graph = pch_graph();
+    let words = &mut graph.packages[0].package.targets[0];
+    words.pch.exclude.insert("src/x.c".into());
+    let outputs = HashMap::from([(
+        (0, "words".to_owned()),
+        BuildScriptOutput {
+            sources: vec!["src/x.c".into(), "src/ex.cc".into()],
+            ..Default::default()
+        },
+    )]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request_with_pch(&graph, &tc);
+    req.build_script_outputs = &outputs;
+    let bg = plan(&req).unwrap();
+    let compiles = compile_actions(&bg);
+    for (source, header) in [("x.c", "c_pch.h"), ("ex.cc", "pch.h")] {
+        let path = format!("src/{source}");
+        let declared = compiles
+            .iter()
+            .find(|c| c.source == format!("/abs/proj/{path}"))
+            .unwrap();
+        assert_eq!(declared.pch, None, "{source}");
+        let generated = compiles
+            .iter()
+            .find(|c| c.source.ends_with(format!(".build-script/out/{path}")))
+            .unwrap();
+        let Some(PchUse::Binary(pch)) = &generated.pch else {
+            panic!("missing binary header for {source}");
+        };
+        assert_eq!(pch.header, format!("/abs/proj/src/{header}"));
+        let producer = precompiles(&bg)
+            .into_iter()
+            .find(|c| c.object == pch.artifact)
+            .unwrap();
+        assert_eq!(producer.source, pch.header);
+        assert_eq!(producer.standard, generated.standard);
+        assert_eq!(
+            producer.arguments.instruction_sets,
+            generated.arguments.instruction_sets
+        );
+    }
+}
+
 /// A GNU compile without a precompiled header of Cabin's starts with
 /// `-imacros` and the profile directory's empty header, ahead of the
 /// user's own flags.
