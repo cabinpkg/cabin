@@ -51,6 +51,7 @@ use cabin_core::{escape_control_chars, is_valid_interface_define, macro_name};
 use cabin_package::archive::EXCLUDED_DIR_NAMES;
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
+use vstd::prelude::*;
 
 use crate::Script;
 
@@ -170,6 +171,172 @@ pub(crate) const NOT_LINKABLE: &str =
 pub(crate) const NOT_LIB: &str = "is not a `.lib` file, which is what an MSVC-style link takes";
 pub(crate) const UNWATCHED: &str = "is neither a file of the package the script may read nor under a directory a `CABIN_SDK_*` variable names";
 
+verus! {
+
+/// Isolate the first line before decoding it. A later line's invalid
+/// UTF-8 must not mask an earlier directive error. The caller decodes
+/// only this prefix and advances to the suffix only on success.
+fn first_line(bytes: &[u8]) -> (parts: (&[u8], &[u8]))
+    ensures
+        !parts.0@.contains(b'\n'),
+        bytes.len() > 0 ==> parts.1.len() < bytes.len(),
+        parts.0@ == bytes@ && parts.1.len() == 0
+            || bytes@ == parts.0@ + seq![b'\n'] + parts.1@,
+{
+    for (i, byte) in seen: bytes.iter().enumerate()
+        invariant
+            forall|j: int| 0 <= j < seen.index() ==> bytes@[j] != b'\n',
+    {
+        if *byte == b'\n' {
+            let line = &bytes[..i];
+            let rest = &bytes[i + 1..];
+            assert(bytes@ =~= line@ + seq![b'\n'] + rest@);
+            return (line, rest);
+        }
+    }
+    (bytes, &[])
+}
+
+// The log is erased by Verus. It records the actual answers of the
+// stateful parser: retrying a refused directive could accept it as a
+// duplicate, even though the first call changed the parser's state.
+type Visits<'a, E> = Seq<(usize, &'a [u8], Result<(), E>)>;
+
+struct Visitor<'a, E, F> {
+    handler: F,
+    calls: Ghost<Visits<'a, E>>,
+}
+
+impl<'a, E, F: FnMut(usize, &'a [u8]) -> Result<(), E>> Visitor<'a, E, F> {
+    fn new(handler: F) -> (v: Self)
+        ensures v.handler == handler, v.calls@.len() == 0,
+    {
+        Self { handler, calls: Ghost(Seq::empty()) }
+    }
+
+    // Verus gives a FnMut call's result but no count of its side
+    // effects. Invoke the parser once per recorded visit. A retry
+    // could change the duplicate check even if its answer were ignored.
+    fn call(&mut self, n: usize, raw: &'a [u8]) -> (answer: Result<(), E>)
+        requires old(self).handler.requires((n, raw)),
+        ensures
+            final(self).handler == old(self).handler,
+            old(self).handler.ensures((n, raw), answer),
+            final(self).calls@ == old(self).calls@.push((n, raw, answer)),
+    {
+        let answer = (self.handler)(n, raw);
+        self.calls = Ghost(self.calls@.push((n, raw, answer)));
+        answer
+    }
+}
+
+#[verifier::prophetic]
+spec fn accepted<'a, E, F: FnMut(usize, &'a [u8]) -> Result<(), E>>(
+    bytes: Seq<u8>, calls: Visits<'a, E>, handler: F,
+) -> bool
+    decreases calls.len(),
+{
+    if calls.len() == 0 {
+        bytes.len() == 0
+    } else {
+        let (n, raw, answer) = calls.last();
+        let prefix = bytes.take(bytes.len() - raw.len() - 1);
+        &&& n == calls.len()
+        &&& answer is Ok
+        &&& handler.ensures((n, raw), answer)
+        &&& !raw@.contains(b'\n')
+        &&& bytes == prefix + raw@ + seq![b'\n']
+        &&& accepted(prefix, calls.drop_last(), handler)
+    }
+}
+
+#[verifier::prophetic]
+spec fn rejected<'a, E, F: FnMut(usize, &'a [u8]) -> Result<(), E>>(
+    bytes: Seq<u8>, calls: Visits<'a, E>, handler: F, n: usize, error: E,
+) -> bool {
+    let (number, raw, answer) = calls.last();
+    &&& n > 0
+    &&& n == calls.len()
+    &&& number == n
+    &&& !raw@.contains(b'\n')
+    &&& answer == Err(error)
+    &&& handler.ensures((n, raw), answer)
+    &&& exists|prefix: Seq<u8>|
+        #[trigger] accepted(prefix, calls.drop_last(), handler)
+        && prefix.len() < bytes.len()
+        && (bytes == prefix + raw@ || (prefix + raw@ + seq![b'\n']).is_prefix_of(bytes))
+}
+
+/// The caller supplies a fresh visitor with no input restrictions.
+/// UTF-8 decoding lacks a vstd contract and directive validation can
+/// consult the filesystem. The parser tests cover those outcomes.
+fn visit_lines<'a, E, F: FnMut(usize, &'a [u8]) -> Result<(), E>>(
+    bytes: &'a [u8], visitor: &mut Visitor<'a, E, F>,
+) -> (result: Result<(), (usize, E)>)
+    requires
+        old(visitor).calls@.len() == 0,
+        forall|n: usize, raw: &'a [u8]| #[trigger] old(visitor).handler.requires((n, raw)),
+    ensures
+        final(visitor).calls@.len() <= bytes.len(),
+        match result {
+            Ok(_) => {
+                let calls = final(visitor).calls@;
+                ||| accepted(bytes@, calls, old(visitor).handler)
+                ||| bytes.len() > 0 && bytes@.last() != b'\n'
+                    && accepted(bytes@ + seq![b'\n'], calls, old(visitor).handler)
+            },
+            Err((n, error)) => rejected(bytes@, final(visitor).calls@, old(visitor).handler, n, error),
+        },
+{
+    let mut remaining = bytes;
+    let mut number = 0usize;
+    let ghost mut prefix = Seq::<u8>::empty();
+    while !remaining.is_empty()
+        invariant
+            visitor.handler == old(visitor).handler,
+            bytes@ == prefix + remaining@,
+            bytes.len() == prefix.len() + remaining.len(),
+            number <= prefix.len(),
+            visitor.calls@.len() == number,
+            accepted(prefix, visitor.calls@, visitor.handler),
+            forall|n: usize, raw: &'a [u8]| #[trigger] visitor.handler.requires((n, raw)),
+        decreases remaining.len(),
+    {
+        let (raw, rest) = first_line(remaining);
+        number += 1;
+        let ghost next = prefix + raw@ + seq![b'\n'];
+        if raw.len() != remaining.len() {
+            assert(bytes@ =~= next + rest@);
+            assert(next.is_prefix_of(bytes@));
+        }
+        let ghost prior = visitor.calls@;
+        let outcome = visitor.call(number, raw);
+        assert(visitor.calls@.drop_last() =~= prior);
+        assert(visitor.calls@.last() == (number, raw, outcome));
+        if let Err(error) = outcome {
+            assert(prefix.len() < bytes.len());
+            assert(raw.len() == remaining.len() ==> bytes@ == prefix + raw@);
+            assert(accepted(prefix, visitor.calls@.drop_last(), visitor.handler));
+            assert(rejected(bytes@, visitor.calls@, visitor.handler, number, error));
+            return Err((number, error));
+        }
+        assert(next.take(next.len() - raw.len() - 1) =~= prefix);
+        assert(accepted(next, visitor.calls@, visitor.handler));
+        if raw.len() == remaining.len() {
+            assert(bytes@.last() == raw@.last());
+            assert(raw@.contains(raw@.last()));
+            assert(bytes@.last() != b'\n');
+            return Ok(());
+        }
+        proof { prefix = next; }
+        remaining = rest;
+    }
+    assert(bytes@ =~= prefix);
+    Ok(())
+}
+
+} // verus!
+
 /// Read a result file, refusing it whole at the first line that breaks
 /// a rule: nothing of a refused file is applied.
 pub(crate) fn parse(
@@ -177,27 +344,23 @@ pub(crate) fn parse(
     script: &Script<'_>,
     regions: &Regions,
 ) -> Result<Report, (usize, Invalid)> {
-    let text = std::str::from_utf8(bytes).map_err(|error| {
-        let before = &bytes[..error.valid_up_to()];
-        (
-            before.split(|byte| *byte == b'\n').count(),
-            Invalid::NotUtf8,
-        )
-    })?;
     let mut report = Report::default();
     let mut seen = HashSet::new();
     // Each `external` line's target and number, in the lines' order.
     let mut external = Vec::new();
-    for (index, line) in text.split('\n').enumerate() {
+    let mut visitor = Visitor::new(|number, raw| {
+        let line = std::str::from_utf8(raw).map_err(|_| Invalid::NotUtf8)?;
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() || line.starts_with('#') || !seen.insert(line) {
-            continue;
+            return Ok(());
         }
-        directive(line, script, regions, &mut report).map_err(|invalid| (index + 1, invalid))?;
+        directive(line, script, regions, &mut report)?;
         if let Some(target) = line.strip_prefix("external ") {
-            external.push((target, index + 1));
+            external.push((target, number));
         }
-    }
+        Ok(())
+    });
+    visit_lines(bytes, &mut visitor)?;
     for (target, line) in external {
         let output = &report.targets[target];
         if output.link_files.is_empty() && output.pkg_config.is_empty() {
@@ -473,4 +636,22 @@ fn input(path: &str, regions: &Regions) -> Result<PathBuf, Invalid> {
             problem: UNWATCHED,
         })
     }
+}
+
+#[test]
+fn the_handler_runs_once_per_line_through_the_first_refusal() {
+    let mut calls = Vec::new();
+    let mut visitor = Visitor::new(|number, raw| {
+        calls.push((number, raw));
+        if raw == b"bad" {
+            Err("refused")
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(
+        visit_lines(b"ok\n\nbad\nlater\n", &mut visitor),
+        Err((3, "refused"))
+    );
+    assert_eq!(calls, [(1, &b"ok"[..]), (2, b""), (3, b"bad")]);
 }
