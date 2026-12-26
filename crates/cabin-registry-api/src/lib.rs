@@ -2399,7 +2399,7 @@ mod tests {
     /// paces on, and the server's detail reaches the user verbatim.
     #[test]
     fn publish_maps_an_upload_limit_429_to_quota_exceeded() {
-        for code in UPLOAD_LIMIT_CODES {
+        for code in ["daily_upload_limit_exceeded", "pending_limit_exceeded"] {
             let mock = MockApi::respond_with_headers(
                 429,
                 format!(
