@@ -203,8 +203,8 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
   and `<package>-<target>.pc` any other.  `Cflags` holds the include directory and the defines,
   `Libs` the library alone, and `Libs.private` what it links.  A link with an archive needs them
   all, so ask with `--static`.  A shared library has linked what it uses, so its `Libs` holds all
-  a link with it names.  Meson and other build systems that read pkg-config files find the
-  library the same way.
+  a link with it names.  So does that of a header-only library, whose code is compiled into the
+  program.  Meson and other build systems that read pkg-config files find the library the same way.
 
 Both name every file relative to where they are found, so the root can be moved or renamed, and
 what was installed into a staging directory works from its final place.  Neither names a file of
@@ -233,6 +233,10 @@ What the files do not say:
   as data.
 - Defines and link names that would make a line of a pkg-config file longer than 32 KiB stop the
   installation, since pkg-config does not read such a line as one.
+- When two packages name the same library in `link-libs`, `Libs` can hold it twice, since a linker
+  that searches left to right may need it after both.  pkgconf can drop the first mention, so a
+  static system library can come after one that it needs, which GNU `ld` then does not search again.
+  Name the needed library again after pkg-config's flags.
 - pkgconf prints a `(` or `)` of a define as it is, so a Makefile that hands the flags to a shell
   again has to quote them.
 - freedesktop's `pkg-config` splits the paths of a root whose path holds a space; pkgconf does not.

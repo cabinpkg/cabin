@@ -132,6 +132,31 @@ pub(crate) fn split<'a>(
     }
 }
 
+/// The arguments of `Libs` and of `Libs.private`, which pkg-config gives
+/// only to a static link. An archive leaves what it links to that; the
+/// rest of a link beside a shared library, or for a library without a file
+/// of its own, every program needs.
+pub(crate) fn pkg_config_lines(own: Option<String>, rest: Vec<String>, dynamic: bool) -> (out: (
+    Vec<String>,
+    Vec<String>,
+))
+    ensures
+        out.0@ + out.1@ == (match own { Some(own) => seq![own], None => seq![] }) + rest@,
+        out.1@ == if own.is_some() && !dynamic { rest@ } else { seq![] },
+{
+    let private = own.is_some() && !dynamic;
+    let mut libs = Vec::new();
+    if let Some(own) = own {
+        libs.push(own);
+    }
+    if private {
+        return (libs, rest);
+    }
+    let mut rest = rest;
+    libs.append(&mut rest);
+    (libs, Vec::new())
+}
+
 pub(crate) open spec fn edge(
     files: Seq<File>, path: Seq<char>, target: usize, count: usize, i: int, row: Option<usize>,
 ) -> bool {

@@ -526,7 +526,8 @@ fn pc_argument(argument: &str) -> String {
 /// program needs only for a static link, which `pkg-config --static`
 /// asks for and every link with an archive is.  A link with a shared
 /// library names nothing the library itself has linked, so all the
-/// link of a program names beside it is in `Libs`.
+/// link of a program names beside it is in `Libs`.  So is what a
+/// header-only library links: that code is compiled into the program.
 fn pkg_config(
     name: &str,
     version: &semver::Version,
@@ -548,7 +549,7 @@ fn pkg_config(
         .chain(defines.map(|define| pc_argument(&format!("-D{define}"))))
         .collect();
     let frameworks = export.frameworks.iter();
-    let private: Vec<String> = rest
+    let rest: Vec<String> = rest
         .map(in_lib)
         .chain(
             export
@@ -570,12 +571,7 @@ fn pkg_config(
         library.name,
         cflags.join(" ")
     );
-    let own: Vec<String> = own.into_iter().map(in_lib).collect();
-    let (libs, private) = if export.shared {
-        (own.into_iter().chain(private).collect(), Vec::new())
-    } else {
-        (own, private)
-    };
+    let (libs, private) = links::pkg_config_lines(own.map(in_lib), rest, export.shared);
     if !libs.is_empty() {
         let _ = writeln!(pc, "Libs: {}", libs.join(" "));
     }
@@ -705,11 +701,12 @@ mod tests {
         export.own_file = false;
         let files = written("headers", &export);
         assert_eq!(files[0].0, "lib/pkgconfig/greet-headers.pc");
-        assert!(!files[0].1.contains("Libs: "), "{}", files[0].1);
+        // `pkg-config --libs` gives it all, without `--static`.
+        assert!(!files[0].1.contains("Libs.private: "), "{}", files[0].1);
         assert!(
-            files[0]
-                .1
-                .contains("Libs.private: ${libdir}/libgreet.a ${libdir}/libbase.a"),
+            files[0].1.contains(
+                "Libs: ${libdir}/libgreet.a ${libdir}/libbase.a -lm -framework CoreFoundation"
+            ),
             "{}",
             files[0].1
         );
