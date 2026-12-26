@@ -302,21 +302,28 @@ mod tests {
         ignores
     }
 
-    #[cfg(unix)]
     #[test]
     fn open_lock_file_opens_only_a_regular_file() {
+        use std::io::Write;
+
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("lock");
+        open_lock_file(&path).unwrap().write_all(b"owner").unwrap();
         drop(open_lock_file(&path).unwrap());
-        drop(open_lock_file(&path).unwrap());
-        std::fs::remove_file(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"owner");
 
+        open_lock_file(&mkdir(tmp.path().join("dir"))).unwrap_err();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_lock_file_does_not_create_a_symlink_target() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lock");
         let target = tmp.path().join("target");
         std::os::unix::fs::symlink(&target, &path).unwrap();
         open_lock_file(&path).unwrap_err();
         assert!(!target.exists());
-
-        open_lock_file(&mkdir(tmp.path().join("dir"))).unwrap_err();
     }
 
     #[test]
