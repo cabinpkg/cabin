@@ -17,7 +17,7 @@ Foundation ports are consumed as ordinary registry packages under the `cabin-por
 
 ```toml
 [dependencies]
-"cabin-ports/zlib" = "=1.3.1"
+"cabin-ports/zlib" = "=1.4.0"
 ```
 
 The dependency key needs quotes (scoped names contain `/`), and the requirement names the plain
@@ -55,7 +55,7 @@ ports/<prefix>/<name>/<version>/
                    never published
 ```
 
-`<prefix>` is the first two characters of `<name>`, as in `ports/zl/zlib/1.3.1/`.
+`<prefix>` is the first two characters of `<name>`, as in `ports/zl/zlib/1.4.0/`.
 
 The manifest's identity must agree with the directory layout: `<name>/` fixes `[package].name` at
 exactly `cabin-ports/<name>`, so the directory is itself a valid package name, and `<version>/`
@@ -76,12 +76,12 @@ amalgamation, for example); prefer `.tar.gz` when the upstream publishes one.
 
 ### Manifest
 
-[`ports/zl/zlib/1.3.1/cabin.toml`](https://github.com/cabin-ports/ports/blob/main/ports/zl/zlib/1.3.1/cabin.toml)
+[`ports/zl/zlib/1.4.0/cabin.toml`](https://github.com/cabin-ports/ports/blob/main/ports/zl/zlib/1.4.0/cabin.toml)
 is a typical port manifest: the pinned upstream archive, the package identity and
 [`license`](manifest.md#license), an [`include`](manifest.md#package) list that keeps upstream's
 `contrib/` out of the package, one `library` target keyed `z` that compiles zlib's C sources with
 the archive root on the include path and claims the `"z"` [`links`](manifest.md#links) identity,
-and a Unix-only define its sources need.  [Publishing ports as registry
+and the defines its sources need on each platform.  [Publishing ports as registry
 packages](#publishing-ports-as-registry-packages) gives the rules a port manifest must meet.
 
 ## Materialization pipeline
@@ -227,9 +227,10 @@ manifest less its `[package.upstream]` table.  That repository's `tools/prepare-
 and its workflow uploads it with `cabin publish` ([Publish automation](#publish-automation)).  The
 rules a port's manifest must meet:
 
-- **Identity.**  `cabin-ports/<name>` and the upstream version, verbatim, fixed by the port's
-  directories ([Anatomy](#anatomy-of-a-foundation-port)): `cjson/` declares `cabin-ports/cjson`,
-  and the upstream `cJSON` spelling stays in the upstream URL and sources.
+- **Identity.**  `cabin-ports/<name>` and the upstream version, spelled as SemVer (zlib's 1.4 is
+  `1.4.0`), fixed by the port's directories ([Anatomy](#anatomy-of-a-foundation-port)): `cjson/`
+  declares `cabin-ports/cjson`, and the upstream `cJSON` spelling stays in the upstream URL and
+  sources.
 - **Target keys.**  A target key directly determines its artifact stem, so a port states the
   intended native artifact name directly: `cabin-ports/zlib` keys its sole library target `z`
   (producing `libz.a` / `z.lib`), `cabin-ports/googletest` keys its target `gtest`.  No target

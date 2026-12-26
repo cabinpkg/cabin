@@ -35,7 +35,7 @@ dependencies = ["cabin-ports/zlib"]
 
 [[package]]
 name = "cabin-ports/zlib"
-version = "1.3.1"
+version = "1.4.0"
 source = "index"
 checksum = "sha256:..."
 ```
@@ -48,11 +48,11 @@ cabin build
 cabin run
 ```
 
-Expected output (versions are whatever the resolved packages pin):
+Expected output (upstream names the zlib release 1.4; its package version is 1.4.0):
 
 ```
 libpng version: 1.6.59
-zlib version: 1.3.1
+zlib version: 1.4
 ```
 
 ## Prebuilt configuration, no configure step
@@ -60,9 +60,9 @@ zlib version: 1.3.1
 libpng normally generates `pnglibconf.h` during its build.  Cabin never runs a port's upstream build
 system, so the libpng package uses a declarative `[[package.upstream.copy]]` step to place the
 upstream **prebuilt**
-config (`scripts/pnglibconf.h.prebuilt`) at `pnglibconf.h`.  The hand-written SIMD optimizations
-(ARM NEON, Intel SSE) are compiled out (`PNG_ARM_NEON_OPT=0`, `PNG_INTEL_SSE_OPT=0`) so the portable
-source set links on every architecture.
+config (`scripts/pnglibconf.h.prebuilt`) at `pnglibconf.h`.  Per-architecture `sources` and defines
+in the package's manifest add the SIMD code that upstream's CMake build enables by default, such as
+SSE2 on x86 and NEON on AArch64.
 
 ## Caching and offline
 

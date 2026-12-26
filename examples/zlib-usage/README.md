@@ -2,14 +2,14 @@
 
 A consumer example for the `cabin-ports/zlib` registry package,
 published from the curated
-[`ports/zl/zlib/1.3.1/`](https://github.com/cabin-ports/ports/tree/main/ports/zl/zlib/1.3.1/)
+[`ports/zl/zlib/1.4.0/`](https://github.com/cabin-ports/ports/tree/main/ports/zl/zlib/1.4.0/)
 package directory.  The program links against zlib and prints
 `zlibVersion()`.
 
 This is **not** itself a port and does not vendor or copy zlib
 sources.  It demonstrates how to depend on a published registry
 package from a normal Cabin package.  The first `cabin build`
-resolves `"cabin-ports/zlib" = "=1.3.1"` against the registry
+resolves `"cabin-ports/zlib" = "=1.4.0"` against the registry
 index, downloads the package's
 [recipe](../../docs/artifacts.md#recipes) and the upstream
 archive it pins, verifies both checksums, rebuilds the source
@@ -24,10 +24,11 @@ cabin build
 cabin run
 ```
 
-Expected output (the version is whatever the resolved package pins):
+Expected output (upstream names the release 1.4; its package version is
+1.4.0):
 
 ```
-zlib version: 1.3.1
+zlib version: 1.4
 ```
 
 ## Offline

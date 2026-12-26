@@ -9,9 +9,9 @@ target that links GoogleTest.  The dependency is a
 for the selected packages, so the `test` target links it while
 `cabin build` ignores it entirely.
 
-The package builds the GoogleTest library only (no `gtest_main`, no
-GoogleMock), so the test source supplies its own two-line `main`
-calling `InitGoogleTest` + `RUN_ALL_TESTS`.
+The package builds GoogleTest and GoogleMock into one library, `gtest`,
+and has no `gtest_main`, so the test source supplies its own two-line
+`main` calling `InitGoogleTest` + `RUN_ALL_TESTS`.
 
 This is **not** itself a port and does not vendor or copy GoogleTest
 sources.  The first `cabin test` resolves the dependency against the

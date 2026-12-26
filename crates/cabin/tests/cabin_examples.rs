@@ -433,14 +433,29 @@ fn zlib_usage_builds_and_runs() {
     // `src/main.cc`.
     require_c_and_cxx_build_tools();
     let dir = copy_example("zlib-usage");
-    run_port_build_then_run(&PortBuildRun {
+    let stdout = run_port_build_then_run(&PortBuildRun {
         label: "zlib-usage",
         manifest: dir.path().join("cabin.toml"),
         build_dir: dir.path().join("build"),
         cache_dir: dir.path().join("cache"),
         index_path: Some(pinned_ports_registry().to_path_buf()),
-        expected_stdout: &["zlib version: 1.3"],
+        expected_stdout: &[],
     });
+    assert_zlib_1_4_0(&dir, &stdout);
+}
+
+/// The example linked and resolved zlib 1.4.0, whose `zlibVersion()`
+/// says `1.4`.
+fn assert_zlib_1_4_0(dir: &TempDir, stdout: &str) {
+    assert!(
+        stdout.lines().any(|line| line == "zlib version: 1.4"),
+        "{stdout}"
+    );
+    let lockfile = std::fs::read_to_string(dir.path().join("cabin.lock")).unwrap();
+    assert!(
+        lockfile.contains("name = \"cabin-ports/zlib\"\nversion = \"1.4.0\"\n"),
+        "{lockfile}"
+    );
 }
 
 #[test]
@@ -567,14 +582,15 @@ fn libpng_usage_builds_and_runs() {
     // libpng and zlib are both C; the consumer is C too.
     require_c_and_cxx_build_tools();
     let dir = copy_example("libpng-usage");
-    run_port_build_then_run(&PortBuildRun {
+    let stdout = run_port_build_then_run(&PortBuildRun {
         label: "libpng-usage",
         manifest: dir.path().join("cabin.toml"),
         build_dir: dir.path().join("build"),
         cache_dir: dir.path().join("cache"),
         index_path: Some(pinned_ports_registry().to_path_buf()),
-        expected_stdout: &["libpng version: 1.6.59", "zlib version: 1.3"],
+        expected_stdout: &["libpng version: 1.6.59"],
     });
+    assert_zlib_1_4_0(&dir, &stdout);
 }
 
 #[test]

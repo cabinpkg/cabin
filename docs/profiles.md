@@ -255,7 +255,7 @@ load-bearing ways:
   whose link reaches any of the package's targets, through private edges too, emitted as
   `-l<name>` *after* every archive so GNU `ld`'s left-to-right resolution finds the symbols.
   `ldflags`, by contrast, apply only to the declaring package's own link.  This is what lets a
-  static-library dependency (e.g. sqlite3 needing `-lpthread -ldl -lm` on Unix) carry its
+  static-library dependency (e.g. sqlite3 needing `-lpthread -ldl -lm` on Linux) carry its
   system-library requirements to consumers without every consumer re-declaring them.
 - **It is validated and trusted.** Each entry must be a bare library name (a leading
   alphanumeric/underscore followed by alphanumerics and `_ . + -`); a leading `-`, a path separator,
