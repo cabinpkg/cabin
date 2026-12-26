@@ -185,6 +185,10 @@ fn load_workspace_inner(
         excluded_member_paths,
         default_members: workspace_default_members,
     } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path)?;
+    // The root package, when present, precedes the sorted members even if
+    // its manifest path sorts after theirs. Keep this order for the graph.
+    let (root_package_path, member_paths) =
+        primary_manifest_paths.split_at(usize::from(root_manifest.package.is_some()));
     let mut workspaces = Workspaces::new(&manifest_path, root_manifest.workspace.as_ref());
 
     let registry_lookup = build_registry_lookup(registry, patches)?;
@@ -225,11 +229,10 @@ fn load_workspace_inner(
         reject_external_workspace_markers(&package, &manifest_path, &registry_lookup)?;
 
         let (package, inherits_from) = if package.workspace_marker().is_some() {
-            // Which manifests are a member's rests on the file system, of
-            // which Verus has no model.
-            // `a_member_behind_a_link_inherits_from_the_workspace_that_loads_it`
-            // covers both answers.
-            let shared = if primary_manifest_paths.contains(&manifest_path) {
+            let shared = if own_workspace::is_primary(
+                root_package_path.contains(&manifest_path),
+                member_paths.binary_search(&manifest_path),
+            ) {
                 workspaces.loaded(&package, &manifest_path)?
             } else {
                 workspaces.nearest(&package, &manifest_path, parsed.workspace.as_ref())?
