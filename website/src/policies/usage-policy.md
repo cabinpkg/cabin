@@ -90,9 +90,10 @@ account with the same name. A user scope can only be claimed by the matching
 GitHub user; an organization scope can only be claimed by an active member of
 the matching organization with the admin role. Because a claim is bound to the
 GitHub account's numeric ID at claim time, renaming or recycling a GitHub
-login later does not transfer or release a claimed scope. There is no
-reservation list, and scope disputes are handled manually by the Cabin
-maintainers.
+login later does not transfer or release a claimed scope. Some names are
+reserved, and a name easily confused with a claimed one is normally refused:
+see [Scopes](/docs/remote-registry/#scopes). Scope disputes are handled
+manually by the Cabin maintainers.
 
 Package names within a scope are managed by the members of that scope. Scope
 owners can invite and remove members, and an invited account joins the scope
@@ -126,11 +127,12 @@ packages you depend on.
 Publishers are responsible for what they publish and for having the rights
 needed to publish it. Packages in the `cabin-ports` scope are curated
 [foundation ports](/docs/foundation-ports/) that the Cabin maintainers publish
-themselves. Each is a recipe (a manifest, with any patches and build script)
-for an upstream archive it pins by URL and checksum, and its license
+themselves. Each is a source package: files from an upstream release with any
+patches applied, a manifest, and in some cases a build script. Its license
 declaration states the terms upstream gives for the files the package
-includes. The maintainers are responsible for those recipes, and rely on
-upstream's declarations rather than on an audit of the upstream sources.
+includes. The maintainers review the sources they publish and answer for what
+they publish, but they rely on upstream's statements about the license: no
+review certifies it.
 
 To report a license declaration you believe is wrong, see the "Reporting"
 section below.
@@ -206,9 +208,10 @@ scope.
 This policy covers Cabin itself, not the packages hosted on the registry: for
 an issue in a package, seek guidance from the members of its scope and their
 specific policies. The Cabin maintainers publish the packages of the
-`cabin-ports` scope: report a vulnerability in one of their recipes or patches
-through the private report link in this section's first paragraph, and one in
-the upstream code a package builds to that upstream project.
+`cabin-ports` scope: report a vulnerability in one of their manifests, build
+scripts or patches through the private report link in this section's first
+paragraph, and one in the upstream code a package builds to that upstream
+project.
 
 Thank you for taking the time to responsibly disclose any issues you find.
 
