@@ -870,6 +870,12 @@ explicitly selected toolset is honored.
   a batch file through `cmd.exe`, which re-parses its command line and acts on `&`, `|`, `%`, and
   other characters inside arguments that Cabin cannot quote safely, so a dependency's define could
   run commands.  Point the tool at an executable (`.exe`) instead.
+- **A registry package needs ASCII names for a GCC-style toolchain on Windows.** GNU `ar`, `as`, and
+  `ld`, and GCC before 13, read their command line in the system code page, for which Windows can
+  replace a character by another one.  Cabin therefore refuses to build a registry package's target
+  if its table or the package's `[profile]` holds non-ASCII text.
+  Build it with `cl` or `clang-cl` instead.  A local package is not checked, so keep its names to
+  characters of the system code page.
 - **pkg-config is not asked under MSVC.** A build script's `pkg-config` line is refused in a build
   with an MSVC toolchain: the MSVC `cl` / `link` command line cannot consume pkg-config's GNU-style
   `-L` / `-lfoo` / `-pthread` output, and on Windows the `.pc` files come from MinGW/msys2 and

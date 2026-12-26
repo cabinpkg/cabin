@@ -252,6 +252,13 @@ pub enum BuildError {
         case_folded: bool,
     },
 
+    /// GNU tools on Windows can read another name than a registry package
+    /// has.
+    #[error(
+        "target {target:?} of a registry package has a file name, directory or define that is not ASCII, which tools of a GCC-style toolchain can misread on Windows; build with cl or clang-cl instead"
+    )]
+    NonAsciiNamesForGnuTools { target: String },
+
     #[error("target {0:?} has no source files; nothing to build")]
     EmptyTargetSources(String),
 
