@@ -4694,39 +4694,77 @@ fn cl_cxx_compiles_take_zc_cplusplus() {
 
 #[test]
 fn qualified_target_selector_picks_specific_target() {
-    let greet_proj = Package::new(
-        pkg_name("greet"),
-        version(),
-        vec![target("greet", TargetKind::Library, &["src/greet.cc"], &[])],
-        Vec::new(),
-    )
-    .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![
-            target("app", TargetKind::Executable, &["src/main.cc"], &["greet"]),
-            target("other", TargetKind::Executable, &["src/other.cc"], &[]),
-        ],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
-    let tc = toolchain();
-    let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector::parse("app:app")]);
-    let bg = plan(&req).unwrap();
-    // Only app:app and greet:greet should appear; not app:other.
-    let outs: Vec<String> = bg
-        .actions
-        .iter()
-        // Normalize separators: output paths join with `\` on Windows.
-        .map(|a| primary_output(a).to_string().replace('\\', "/"))
-        .collect();
-    assert!(outs.iter().any(|o| o.ends_with("/packages/app/app")));
-    assert!(!outs.iter().any(|o| o.contains("/packages/app/other")));
+    let tc = toolchain_with_cc();
+    for (ext, language, driver) in [
+        ("c", SourceLanguage::C, "/usr/bin/cc"),
+        ("cc", SourceLanguage::Cxx, "/usr/bin/g++"),
+    ] {
+        let library = format!("src/greet.{ext}");
+        let main = format!("src/main.{ext}");
+        let greet_proj = Package::new(
+            pkg_name("greet"),
+            version(),
+            vec![target("greet", TargetKind::Library, &[&library], &[])],
+            Vec::new(),
+        )
+        .unwrap();
+        let app_proj = Package::new(
+            pkg_name("app"),
+            version(),
+            vec![
+                target("app", TargetKind::Executable, &[&main], &["greet"]),
+                target("other", TargetKind::Executable, &["src/other.cc"], &[]),
+            ],
+            vec![dep("greet", "../greet")],
+        )
+        .unwrap();
+        let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
+        let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+        let graph = PackageGraph {
+            is_workspace_root: true,
+            root_dir: app_pkg.manifest_dir.clone(),
+            root_manifest_path: app_pkg.manifest_path.clone(),
+            ..graph_with(vec![greet_pkg, app_pkg], vec![0, 1], Some(1))
+        };
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.selected_packages = Some(&[0]);
+        req.selected = Some(vec![ManifestTargetSelector::parse("app")]);
+        assert_matches!(
+            plan(&req),
+            Err(BuildError::UnknownTargetReference(name)) if name == "app"
+        );
+
+        req.selected = Some(vec![ManifestTargetSelector::parse("app:app")]);
+        let bg = plan(&req).unwrap();
+        let [
+            BuildAction::Compile(greet),
+            BuildAction::Archive(archive),
+            BuildAction::Compile(app),
+            BuildAction::Link(link),
+        ] = bg.actions.as_slice()
+        else {
+            panic!("expected only the library and the selected executable");
+        };
+        assert_eq!(greet.source, Utf8Path::new("/abs/greet").join(library));
+        assert_eq!(app.source, Utf8Path::new("/abs/app").join(main));
+        for compile in [greet, app] {
+            assert_eq!(compile.standard.language(), language);
+            assert_eq!(compile.compiler, driver);
+        }
+        assert_eq!(archive.inputs, std::slice::from_ref(&greet.object));
+        assert_eq!(link.linker, driver);
+        assert_eq!(link.inputs, [app.object.clone(), archive.output.clone()]);
+        assert!(link.output.ends_with("packages/app/app"));
+        assert_eq!(bg.default_outputs, std::slice::from_ref(&link.output));
+        assert_eq!(
+            bg.target_outputs,
+            BTreeMap::from([(("app".into(), "app".into()), link.output.clone())])
+        );
+
+        req.selected_packages = Some(&[1]);
+        req.selected = Some(vec![ManifestTargetSelector::parse("app")]);
+        assert_eq!(plan(&req).unwrap().default_outputs, bg.default_outputs);
+    }
 }
 
 #[test]
