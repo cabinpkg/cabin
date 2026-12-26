@@ -177,18 +177,23 @@ pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec
     if let Some(base) = base {
         let blob = |path: &str| git(root, &["cat-file", "blob", &format!("{base}:{path}")]);
         let previous = modules(&blob(MANIFEST)?)?;
-        // Propose where each module is now. A copy beside the original is no
-        // move. `coverage` decides whether each has a guarded place of its own.
+        let unmoved = previous
+            .iter()
+            .filter(|name| root.join(source(name)).exists())
+            .cloned()
+            .collect::<Vec<_>>();
+        require(&unmoved, &guarded, "removed verification guard")?;
+        // The file name only finds a place to propose. `coverage` decides, for
+        // any proposal, that every module has a guarded place of its own.
         let places = previous
             .iter()
             .map(|name| {
                 let file = Path::new(name).file_name();
-                guarded
+                let found = guarded
                     .iter()
-                    .filter(|_| !guarded.contains(name) && !root.join(source(name)).exists())
                     .find(|new| !previous.contains(new) && Path::new(new).file_name() == file)
-                    .unwrap_or(name)
-                    .clone()
+                    .filter(|_| !guarded.contains(name));
+                found.unwrap_or(name).clone()
             })
             .collect::<Vec<_>>();
         require(&places, &guarded, "removed verification guard")?;
