@@ -6,14 +6,16 @@ use cabin_core::{ResolvedToolchain, SourceLanguage, TargetKind, link_driver_lang
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 use cabin_driver::{ArchiveAction, LinkAction, LinkOutput, SharedLibraryFormat, path_str};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
 use super::PlanRequest;
 use super::compile::described;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
-use super::sources::contains;
+#[cfg(verus_only)]
+use super::sources::is_objective_c;
+use super::sources::{contains, objective_c};
 use crate::trusted::path_from;
 
 verus! {
@@ -53,6 +55,34 @@ fn apple(os: &str) -> (apple: bool)
     ensures apple == is_apple(os@),
 {
     os == "macos" || os == "ios"
+}
+
+/// What a link passes, given the sources of the archives it takes, to load
+/// each of their objects that defines an Objective-C class or category.
+/// Without it Apple's linker takes from an archive only what defines a
+/// symbol that the link needs, and no symbol stands for a category.
+pub(super) fn objective_c_argument(os: &str, archived: &[&Utf8Path]) -> (argument: Option<
+    &'static str,
+>)
+    ensures
+        argument is Some == (is_apple(os@)
+            && exists|i: int| 0 <= i < archived@.len() && is_objective_c(#[trigger] archived@[i])),
+        argument matches Some(argument) ==> argument@ == "-Wl,-ObjC"@,
+{
+    if !apple(os) {
+        return None;
+    }
+    for source in seen: archived
+        invariant
+            is_apple(os@),
+            forall|i: int| 0 <= i < seen.index() ==> !is_objective_c(#[trigger] archived@[i]),
+    {
+        assert(archived@[seen.index() as int] == *source);
+        if objective_c(source) {
+            return Some("-Wl,-ObjC");
+        }
+    }
+    None
 }
 
 /// The driver of a link that takes objects of `languages`: the C compiler

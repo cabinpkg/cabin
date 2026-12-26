@@ -204,7 +204,8 @@ link-file z /opt/zlib/lib/libz.a
   `link-file` files where the target's archive would go.
 - The rest of the target stands: its `deps`, its declared interface standards, its
   [`links`](manifest.md#links) claim, and the `link-libs` and `frameworks` of its package's
-  profile.  A link uses the C++ driver when one of the manifest's sources is C++.
+  profile.  A link uses the C++ driver when one of the manifest's sources is C++, and on Apple
+  platforms loads [Objective-C categories](targets.md#cc-source-languages) when one is Objective-C.
 - An external target takes at least one `link-file` or `pkg-config` line, and no `define` or
   `source` line.
 - Cabin plans the build from the manifest before the script has run, so the manifest's description

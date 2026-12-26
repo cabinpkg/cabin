@@ -550,6 +550,94 @@ extern "C" int cxx_length() { return (int)std::string([@"Cabin" UTF8String]).siz
     }
 }
 
+/// Nothing refers to a category by symbol, so a program finds the methods
+/// of one in a static library only if its link loads the object that holds
+/// it: here in a program two archives away, and in a shared library.
+#[cfg(target_os = "macos")]
+#[test]
+fn categories_in_a_static_library_reach_the_program() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    for (path, text) in [
+        (
+            "cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[profile]
+frameworks = ["Foundation"]
+
+[target.words]
+type = "library"
+sources = ["category.m"]
+
+[target.count]
+type = "library"
+sources = ["count.m"]
+deps = ["words"]
+
+[target.shared]
+type = "shared-library"
+sources = ["shared.c"]
+deps = ["count"]
+
+[target.app]
+type = "executable"
+sources = ["main.c"]
+deps = ["count"]
+
+[target.through-shared]
+type = "executable"
+sources = ["through_shared.c"]
+deps = ["shared"]
+"#,
+        ),
+        (
+            "category.m",
+            r#"#import <Foundation/Foundation.h>
+@interface NSString (Words)
+- (int)countWords;
+@end
+@implementation NSString (Words)
+- (int)countWords { return (int)[[self componentsSeparatedByString:@" "] count]; }
+@end
+"#,
+        ),
+        (
+            "count.m",
+            r#"#import <Foundation/Foundation.h>
+@interface NSString (Words)
+- (int)countWords;
+@end
+int count(void) { return [@"one two three" countWords]; }
+"#,
+        ),
+        (
+            "main.c",
+            "int count(void);\nint main(void) { return count() != 3; }\n",
+        ),
+        (
+            "shared.c",
+            "int count(void);\nint shared_count(void) { return count(); }\n",
+        ),
+        (
+            "through_shared.c",
+            "int shared_count(void);\nint main(void) { return shared_count() != 3; }\n",
+        ),
+    ] {
+        dir.child(path).write_str(text).unwrap();
+    }
+    for program in ["app", "through-shared"] {
+        cabin()
+            .current_dir(dir.path())
+            .args(["run", "--bin", program])
+            .assert()
+            .success();
+    }
+}
+
 #[test]
 fn cabin_test_runs_pure_c_test_executable() {
     require_c_and_cxx_build_tools();

@@ -1715,6 +1715,9 @@ fn emit_actions(
                 // warns on a repeated library, so its links name each
                 // once; other linkers search left to right.
                 let mut link_arguments = ldflags.to_vec();
+                let archived = lowering::archived_sources(tid, &resolved_deps, req);
+                let objective_c = link::objective_c_argument(&req.platform.os, &archived);
+                link_arguments.extend(objective_c.map(str::to_owned));
                 link_arguments.extend(collect_system_link_args(
                     tid,
                     &resolved_deps,
