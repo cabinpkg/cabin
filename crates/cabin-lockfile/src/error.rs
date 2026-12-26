@@ -14,8 +14,8 @@ pub enum LockfileError {
     #[error(transparent)]
     Io(io::Error),
 
-    #[error("failed to parse cabin.lock")]
-    Toml(#[from] toml::de::Error),
+    #[error("failed to parse cabin.lock: {0}")]
+    Toml(String),
 
     #[error("failed to serialize cabin.lock")]
     TomlSer(#[from] std::fmt::Error),

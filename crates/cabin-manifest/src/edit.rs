@@ -16,7 +16,7 @@
 //! the `{ workspace = true }` marker shapes it rewrites must stay in
 //! step with the marker shapes the parser accepts.
 
-use cabin_core::{Condition, FeatureEntry, merge_names};
+use cabin_core::{Condition, FeatureEntry, hide_credentials, merge_names};
 use thiserror::Error;
 use toml_edit::{Array, Decor, InlineTable, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
@@ -29,8 +29,8 @@ use crate::ManifestError;
 #[derive(Debug, Error)]
 pub enum EditError {
     /// The manifest text was not valid TOML.
-    #[error("failed to parse manifest")]
-    Parse(#[from] toml_edit::TomlError),
+    #[error("failed to parse manifest: {0}")]
+    Parse(String),
     /// A dependency table key was present but held a non-table value
     /// (e.g. `dependencies = 5`).
     #[error("`{table}` exists in the manifest but is not a table")]
@@ -308,7 +308,9 @@ pub struct NewDependency {
 /// # Errors
 /// Returns [`EditError::Parse`] when `text` is not valid TOML.
 pub fn parse_document(text: &str) -> Result<DocumentMut, EditError> {
-    text.parse::<DocumentMut>().map_err(EditError::from)
+    // The parser quotes the manifest.
+    text.parse::<DocumentMut>()
+        .map_err(|err| EditError::Parse(hide_credentials(&err.to_string())))
 }
 
 /// Insert `dep` into the chosen table, or update it in place if a key

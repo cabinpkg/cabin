@@ -98,11 +98,12 @@ pub enum CompilerWrapperResolutionError {
     /// The user (or a manifest layer) asked for a specific wrapper
     /// but Cabin could not find a matching executable.
     #[error(
-        "compiler wrapper `{kind}` was requested by {source_label} but could not be found",
+        "compiler wrapper `{wrapper}` was requested by {source_label} but could not be found",
         source_label = source_label(*selected_from)
     )]
     NotFound {
-        kind: CompilerWrapperKind,
+        /// As the user wrote it, without the password of a URL.
+        wrapper: String,
         selected_from: CompilerWrapperSource,
     },
     /// `CABIN_COMPILER_WRAPPER` carried an invalid value.  The
@@ -195,7 +196,7 @@ pub fn resolve_compiler_wrapper(
     let kind = CompilerWrapperKind::from_spec(&wrapper);
     let path = crate::resolve::locate(&wrapper, &inputs.env, &inputs.probe).ok_or(
         CompilerWrapperResolutionError::NotFound {
-            kind: kind.clone(),
+            wrapper: cabin_core::hide_credentials(&wrapper.display()),
             selected_from: source,
         },
     )?;
@@ -591,17 +592,23 @@ mod tests {
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&[]);
-        let inputs = make_inputs(Some(request("ccache")), &manifest, &host, env, existing);
-        let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
-        match err {
-            CompilerWrapperResolutionError::NotFound {
-                kind: actual_kind,
-                selected_from,
-            } => {
-                assert_eq!(actual_kind, kind("ccache"));
-                assert_eq!(selected_from, CompilerWrapperSource::Cli);
+        let mut inputs = make_inputs(None, &manifest, &host, env, existing);
+        for (given, shown) in [
+            ("/opt/ccache", "/opt/ccache"),
+            ("https://u:p w@h/ccache", "https://*****@h/ccache"),
+        ] {
+            inputs.cli = Some(request(given));
+            let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
+            match err {
+                CompilerWrapperResolutionError::NotFound {
+                    wrapper,
+                    selected_from,
+                } => {
+                    assert_eq!(wrapper, shown);
+                    assert_eq!(selected_from, CompilerWrapperSource::Cli);
+                }
+                other => panic!("expected NotFound, got {other:?}"),
             }
-            other => panic!("expected NotFound, got {other:?}"),
         }
     }
 

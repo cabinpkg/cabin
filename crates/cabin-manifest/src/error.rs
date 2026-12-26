@@ -1,9 +1,11 @@
 use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use cabin_core::TargetKind;
 use cabin_core::ValidationError;
+use cabin_core::hide_credentials;
 use miette::Diagnostic;
 use thiserror::Error;
 
@@ -33,7 +35,7 @@ pub enum ManifestError {
 
     #[error("failed to parse cabin.toml: {0}")]
     #[diagnostic(code(cabin::manifest::parse_error))]
-    Toml(#[from] toml::de::Error),
+    Toml(TomlError),
 
     /// [`ManifestError::Toml`] as returned by `load_manifest`, which
     /// knows the on-disk path and original text.  Wraps a
@@ -280,7 +282,7 @@ pub enum ManifestError {
     InvalidConditionalTargetTable {
         raw: String,
         #[source]
-        source: Box<toml::de::Error>,
+        source: Box<TomlError>,
     },
 
     #[error(transparent)]
@@ -439,6 +441,33 @@ pub enum ManifestError {
     SystemProvidedRemoved,
 }
 
+/// The TOML parser's error.  The parser quotes the manifest, so this holds its
+/// words without the credentials that may stand there.
+#[derive(Debug, Error)]
+#[error("{shown}")]
+pub struct TomlError {
+    /// The error as the parser shows it, with the line it is on.
+    shown: String,
+    message: String,
+    span: Option<Range<usize>>,
+}
+
+impl From<toml::de::Error> for TomlError {
+    fn from(err: toml::de::Error) -> Self {
+        Self {
+            shown: hide_credentials(&err.to_string()),
+            message: hide_credentials(err.message()),
+            span: err.span(),
+        }
+    }
+}
+
+impl From<toml::de::Error> for ManifestError {
+    fn from(err: toml::de::Error) -> Self {
+        Self::Toml(err.into())
+    }
+}
+
 /// Source-annotated form of a TOML parse failure.  Carries the
 /// original file path, the source text and, when the parser
 /// provides one, the byte span for the diagnostic snippet.
@@ -450,14 +479,15 @@ pub enum ManifestError {
 #[error("could not parse Cabin manifest at {path}", path = path.display())]
 pub struct ManifestParseError {
     pub path: PathBuf,
-    /// Snippet text with a virtual line ending when the parser points at EOF.
+    /// Snippet text without credentials, with a virtual line ending when the
+    /// parser points at EOF.
     pub source_text: miette::NamedSource<String>,
     /// The parser's explanation, shown next to the caret or in the help.
     pub label_message: String,
-    /// Only `source.span()` distinguishes a missing span from a real `0..0`.
+    /// Only the span of `source` distinguishes a missing span from a real `0..0`.
     pub span: miette::SourceSpan,
     #[source]
-    pub source: toml::de::Error,
+    pub source: TomlError,
 }
 
 impl Diagnostic for ManifestParseError {
@@ -467,7 +497,7 @@ impl Diagnostic for ManifestParseError {
 
     fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
         let help = "check that the manifest is valid TOML";
-        Some(Box::new(if self.source.span().is_some() {
+        Some(Box::new(if self.source.span.is_some() {
             format!("{help}; the caret above marks where the parser stopped")
         } else {
             format!("{help}: {}", self.label_message)
@@ -479,7 +509,7 @@ impl Diagnostic for ManifestParseError {
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
-        self.source.span()?;
+        self.source.span.as_ref()?;
         Some(Box::new(std::iter::once(
             miette::LabeledSpan::new_with_span(Some(self.label_message.clone()), self.span),
         )))
@@ -506,7 +536,7 @@ impl ManifestError {
             },
             Self::TomlAt(err) => Self::TomlAt(Box::new(ManifestParseError::from_toml(
                 place.into(),
-                err.source_text.inner().clone(),
+                err.source_text.inner(),
                 err.source,
             ))),
             other => other,
@@ -515,12 +545,13 @@ impl ManifestError {
 }
 
 impl ManifestParseError {
-    /// Build a [`ManifestParseError`] from a `toml::de::Error`
+    /// Build a [`ManifestParseError`] from a [`TomlError`]
     /// plus the path and full text Cabin already has at parse
     /// time.  Falls back to a zero-width span at byte 0 when the
-    /// underlying error has no `.span()`.
-    pub fn from_toml(path: PathBuf, mut source_text: String, source: toml::de::Error) -> Self {
-        let span = if let Some(range) = source.span() {
+    /// underlying error has no span.
+    pub fn from_toml(path: PathBuf, source_text: &str, source: TomlError) -> Self {
+        let mut source_text = hide_credentials(source_text);
+        let span = if let Some(range) = source.span.clone() {
             // miette only draws labels inside a line, including its terminator.
             if range.start == source_text.len() {
                 source_text.push('\n');
@@ -530,7 +561,7 @@ impl ManifestParseError {
             (0, 0).into()
         };
         let display_path = path.display().to_string();
-        let label_message = source.message().to_owned();
+        let label_message = source.message.clone();
         Self {
             path,
             source_text: miette::NamedSource::new(display_path, source_text),

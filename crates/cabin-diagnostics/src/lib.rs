@@ -22,9 +22,10 @@
 //!   `render_to_string` always emits the no-color theme (used
 //!   by tests so output stays byte-stable across terminals);
 //!   [`render`] picks the colored or no-color theme from the
-//!   writer's own [`WriteColor::supports_color`] report and
-//!   escapes terminal control characters quoted from untrusted
-//!   text (manifests, config files, registry responses).
+//!   writer's own [`WriteColor::supports_color`] report, hides
+//!   credentials, and escapes terminal control characters quoted
+//!   from untrusted text (manifests, config files, registry
+//!   responses).
 
 use std::io;
 
@@ -179,6 +180,16 @@ pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
     out
 }
 
+/// A diagnostic without the credentials that its message repeats.  They are
+/// hidden before miette wraps the message, which can split them.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error("{message}")]
+#[diagnostic(forward(inner))]
+struct WithoutCredentials<'a> {
+    message: String,
+    inner: &'a dyn miette::Diagnostic,
+}
+
 /// Render a [`miette::Diagnostic`] onto `writer`, emitting ANSI
 /// color when the writer reports it supports color.
 ///
@@ -191,13 +202,18 @@ pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
 /// config key, a registry message), so control characters in the
 /// report are escaped. miette's own color is control sequences
 /// too, so a report that needed escaping is written without
-/// color.
+/// color. The message can also repeat a URL with a password or a
+/// token, and those are hidden.
 ///
 /// # Errors
 /// Returns an [`io::Error`] if `GraphicalReportHandler::render_report`
 /// fails (wrapped via `io::Error::other`), or if writing the
 /// rendered bytes to `writer` or flushing it fails.
 pub fn render(diagnostic: &dyn miette::Diagnostic, writer: &mut dyn WriteColor) -> io::Result<()> {
+    let diagnostic = &WithoutCredentials {
+        message: cabin_core::hide_credentials_in_message(&diagnostic.to_string()),
+        inner: diagnostic,
+    };
     let plain = render_with(GraphicalTheme::unicode_nocolor(), diagnostic)?;
     let escaped = cabin_core::escape_control_chars_keeping_lines(&plain);
     // The two themes differ only in styles, so the colored report is

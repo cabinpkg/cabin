@@ -130,11 +130,11 @@ pub(crate) fn rows_display_width(rows: &[SubcommandRow]) -> usize {
 
 /// Exit with a clap error. Clap quotes argv verbatim into some errors
 /// (an unrecognized subcommand, a rejected value), so when any argument
-/// carries a control or bidi character the error prints through clap's
-/// `Display`, which drops all styling (the argument's own escape
-/// sequences included), with the remaining controls escaped. Help and
-/// version output are Cabin's own text and keep their styling, as do
-/// errors from clean argv.
+/// carries a control or bidi character, or the error shows a credential, it
+/// prints through clap's `Display`, which drops all styling (the argument's
+/// own escape sequences included), with the credential hidden and the
+/// remaining controls escaped. Help and version output are Cabin's own text
+/// and keep their styling, as do all other errors.
 pub(crate) fn exit_clap_error(err: &clap::Error, arguments: &[std::ffi::OsString]) -> ! {
     use clap::error::ErrorKind;
     use std::io::Write as _;
@@ -148,8 +148,10 @@ pub(crate) fn exit_clap_error(err: &clap::Error, arguments: &[std::ffi::OsString
             | ErrorKind::DisplayVersion
             | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     );
-    if hostile && !help {
-        let escaped = cabin_core::escape_control_chars_keeping_lines(&err.to_string());
+    let text = err.to_string();
+    let hidden = cabin_core::hide_credentials_in_message(&text);
+    if (hostile || hidden != text) && !help {
+        let escaped = cabin_core::escape_control_chars_keeping_lines(&hidden);
         let _ = std::io::stderr().write_all(escaped.as_bytes());
         std::process::exit(err.exit_code());
     }

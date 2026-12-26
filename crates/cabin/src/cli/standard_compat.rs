@@ -419,7 +419,10 @@ fn consumer_snippet(site: &DeclSite) -> (miette::NamedSource<String>, Option<mie
     let span = cabin_manifest::standard_field_span(&text, field_scope(&site.scope), site.field)
         .map(|range| miette::SourceSpan::new(range.start.into(), range.len()));
     (
-        miette::NamedSource::new(site.manifest_path.display().to_string(), text),
+        miette::NamedSource::new(
+            site.manifest_path.display().to_string(),
+            cabin_core::hide_credentials(&text),
+        ),
         span,
     )
 }

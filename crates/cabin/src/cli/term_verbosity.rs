@@ -469,7 +469,7 @@ impl Reporter {
         // Written in one piece, as the block it is.
         let mut block = Vec::new();
         let _ = writeln!(block);
-        let body = cabin_core::escape_control_chars_keeping_lines(body);
+        let body = escaped(format_args!("{body}"));
         let mut lines = body.lines();
         if let Some(first) = lines.next() {
             if self.stderr_styled {
@@ -545,9 +545,11 @@ fn write_warning(handle: &mut impl Write, args: fmt::Arguments<'_>) {
 
 /// Reporter payloads quote untrusted text (manifest and config values,
 /// paths), so only the styling the reporter adds itself may reach the
-/// terminal as control sequences.
+/// terminal as control sequences, and no credentials.
 fn escaped(args: fmt::Arguments<'_>) -> String {
-    cabin_core::escape_control_chars_keeping_lines(&args.to_string())
+    cabin_core::escape_control_chars_keeping_lines(&cabin_core::hide_credentials_in_message(
+        &args.to_string(),
+    ))
 }
 
 #[cfg(test)]

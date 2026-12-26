@@ -13,7 +13,8 @@ use camino::Utf8PathBuf;
 
 use cabin_core::{
     ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName, PatchSource,
-    SourceLocator, ToolSpec, Verbosity, redact_userinfo, url_contains_credentials,
+    SourceLocator, ToolSpec, Verbosity, hide_credentials, redact_userinfo,
+    url_contains_credentials,
 };
 
 use crate::error::ConfigParseError;
@@ -172,8 +173,8 @@ impl ParsedConfig {
 /// result with a path + [`crate::ConfigSource`] to build a
 /// [`crate::LoadedConfigFile`].
 pub fn parse_config_str(input: &str) -> Result<ParsedConfig, ConfigParseError> {
-    let raw: RawConfig =
-        toml::from_str(input).map_err(|err| ConfigParseError::Toml(err.to_string()))?;
+    let raw: RawConfig = toml::from_str(input)
+        .map_err(|err| ConfigParseError::Toml(hide_credentials(&err.to_string())))?;
     parsed_from_raw(raw)
 }
 

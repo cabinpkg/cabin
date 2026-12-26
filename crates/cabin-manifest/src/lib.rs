@@ -14,7 +14,7 @@ mod error;
 mod parse;
 mod raw;
 
-pub use error::{ManifestError, ManifestParseError};
+pub use error::{ManifestError, ManifestParseError, TomlError};
 pub use parse::{
     MAX_MANIFEST_BYTES, ParsedManifest, RootSettings, WorkspaceTable, check_manifest_size,
     load_manifest, parse_manifest_str,
