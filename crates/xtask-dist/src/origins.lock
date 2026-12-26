@@ -36,13 +36,6 @@ cbc: Copyright (c) 2018-2022 RustCrypto Developers
 chacha20: Adapted from the Crypto++ `chacha_simd` implementation by Jack Lloyd and
 chacha20: To avoid this, use an [AEAD] mode based on ChaCha20, e.g. [`chacha20poly1305`].
 chacha20: https://github.com/floodyberry/chacha-opt/blob/0ab65cb99f5016633b652edebaf3691ceb4ff753/chacha_blocks_ssse3-64.S#L639-L643
-chrono: Apache 2.0 License [2]. Copyright (c) 2014--2026, Kang Seonghoon and
-chrono: Copyright (c) 2014, Kang Seonghoon.
-chrono: Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
-chrono: Ported from: https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-appcompat-release/android-34/com/android/i18n/timezone/ZoneInfoDb.java
-chrono: Portions copyright (c) 2015, John Nagle.
-chrono: [reference](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-appcompat-release/android-34/com/android/i18n/timezone/ZoneInfoDb.java#271)
-chrono: from the system timezone database directly. The code for this was forked from the [tz-rs crate]
 clap: Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
 clap_builder: Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
 clap_builder: Fork of `textwrap` crate
@@ -215,6 +208,37 @@ is_ci: It is based on `@npmcli/ci-detect` which is released to the community und
 is_ci: This crate is based on the [`@npmcli/ci-detect`](https://npm.im/@npmcli/ci-detect) package.
 itoa: [libcore]: https://github.com/rust-lang/rust/blob/1.92.0/library/core/src/fmt/num.rs#L190-L253 [`core::fmt::Formatter`]: https://doc.rust-lang.org/std/fmt/struct.Formatter.html
 itoa: [libcore]: https://github.com/rust-lang/rust/blob/1.92.0/library/core/src/fmt/num.rs#L190-L253 [`zmij`]: https://github.com/dtolnay/zmij
+jiff-core: Ref: <https://github.com/cassioneri/eaf/blob/684d3cc32d14eee371d0abe4f683d6d6a49ed5c1/algorithms/neri_schneider.hpp#L40C3-L40C34>
+jiff-core: Ref: https://github.com/cassioneri/eaf/blob/684d3cc32d14eee371d0abe4f683d6d6a49ed5c1/algorithms/neri_schneider.hpp#L83
+jiff-core: Taken from: https://github.com/rust-lang/rust/blob/eff958c59e8c07ba0515e164b825c9001b242294/library/core/src/num/int_macros.rs
+jiff-core: file COPYING
+jiff-core: https://github.com/rust-lang/rust/blob/eff958c59e8c07ba0515e164b825c9001b242294/library/core/src/num/int_macros.rs
+jiff: A `DateTime` can be rounded based on a [`DateTimeRound`] configuration of
+jiff: A `Time` can be rounded based on a [`TimeRound`] configuration of smallest
+jiff: A `Timestamp` can be rounded based on a [`TimestampRound`] configuration of
+jiff: A `ZonedDateTime` can be rounded based on a [`ZonedDateTimeRound`]
+jiff: OK because `month` is derived from `% 12`, so must fit into an `i8`. And
+jiff: SAFETY: It is presumably safe to call functions derived from `dlsym`
+jiff: Source: https://github.com/tc39/test262/blob/44cb9212bee64bec2775f53af2c988662818eb66/test/intl402/Temporal/ZonedDateTime/prototype/round/dst-skipped-cross-midnight.js
+jiff: Source: https://github.com/tc39/test262/blob/44cb9212bee64bec2775f53af2c988662818eb66/test/intl402/Temporal/ZonedDateTime/prototype/round/same-date-starts-twice.js
+jiff: Source: https://github.com/tc39/test262/blob/44cb9212bee64bec2775f53af2c988662818eb66/test/intl402/Temporal/ZonedDateTime/prototype/until/dst-month-day-boundary.js
+jiff: The above were copied from the corresponding `Span` test, which has
+jiff: These were vendored from the [`libm`] crate. For no-std specifically, I
+jiff: This trick was borrowed from `anyhow`.
+jiff: This was copied from `regex-automata` with a few light edits.
+jiff: [1]: https://android.googlesource.com/platform/bionic/+/master/libc/include/sys/system_properties.h#44
+jiff: [Android Platform]: https://android.googlesource.com/platform/libcore/+/jb-mr2-release/luni/src/main/java/libcore/util/ZoneInfoDB.java
+jiff: [Concatenated Time Zone Database]: https://android.googlesource.com/platform/libcore/+/jb-mr2-release/luni/src/main/java/libcore/util/ZoneInfoDB.java [issue-new]: https://github.com/BurntSushi/jiff/issues/new
+jiff: because `years` is derived from `([1-12] - 1 + SpanMonths) / 12` where
+jiff: derived from `/etc/localtime` on Unix systems that \
+jiff: derived from a system `/etc/localtime` for which no IANA time zone
+jiff: file COPYING
+jiff: https://android.googlesource.com/platform/bionic/+/master/libc/include/sys/system_properties.h
+jiff: identifier is borrowed from `tz`. This avoids
+jiff: purpose is to encapsulate the conditional compilation based on the `std`
+jiff: set based on the minimum and maximum values of a `Date`. Therefore,
+jiff: system time zone derived from `/etc/localtime` on \
+jiff: turn permits lookups based on `Unit`, which makes writing generic code for
 keyring: [this reference](https://opensource.apple.com/source/libsecurity_keychain/libsecurity_keychain-78/lib/SecBase.h.auto.html)
 keyring: `target` (optional & taken from entry creation call, defaults to `default`)
 keyring: `username` (required & taken from entry creation call's `user` parameter)
@@ -436,6 +460,7 @@ regex-syntax: character class based on the value of `Dot`. There is no explicit 
 regex-syntax: file src/unicode_tables/LICENSE-UNICODE
 regex-syntax: of it depends on how the `Seq` was extracted from the `Hir`.)
 regex-syntax: routine for building HIR values derived from the `.` regex.
+rfc3339-jiff: Copyright (c) The nextest Contributors
 ring: Adapted from BoringSSL's crypto/poly1305/poly1305_test.cc.
 ring: Adapted from the BoringSSL crypto/chacha/chacha.c.
 ring: Adapted from the original x86_64 version and <appro@openssl.org>'s ARMv8
