@@ -275,6 +275,9 @@ fn load_workspace_inner(
 
     reject_duplicate_package_names(&loader.packages)?;
     let packages = link_workspace_packages(&loader, &registry_lookup);
+    // Only the path index is needed once the graph owns its packages.
+    // Release the original manifests before allocating the topological order.
+    drop(loader.packages);
     let (sorted, new_position) = apply_topo_order(packages)?;
 
     let primary_packages: Vec<usize> = primary_manifest_paths
@@ -290,7 +293,7 @@ fn load_workspace_inner(
     let default_members = resolve_default_members(
         &workspace_default_members,
         &root_dir,
-        &loader,
+        &loader.manifest_index,
         &new_position,
         &primary_packages,
     )?;
@@ -826,7 +829,7 @@ fn apply_topo_order(
 fn resolve_default_members(
     entries: &[String],
     root_dir: &Path,
-    loader: &Loader,
+    manifest_index: &HashMap<PathBuf, usize>,
     new_position: &[usize],
     primary_packages: &[usize],
 ) -> Result<Vec<usize>, WorkspaceError> {
@@ -836,7 +839,7 @@ fn resolve_default_members(
             .into_iter()
             // The manifest itself can be a link, and `members` follows it too.
             .filter_map(|dir| canonicalize(&dir.join("cabin.toml")).ok())
-            .filter_map(|manifest| Some(new_position[*loader.manifest_index.get(&manifest)?]))
+            .filter_map(|manifest| Some(new_position[*manifest_index.get(&manifest)?]))
             .filter(|package| primary_packages.contains(package))
             .collect();
         if members.is_empty() {
