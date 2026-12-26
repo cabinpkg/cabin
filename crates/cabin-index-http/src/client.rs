@@ -138,28 +138,18 @@ impl HttpClient {
         self
     }
 
-    /// This client for the `api` origin of the registry at `index`, which
-    /// its credential belongs to: the one other place a token may go
+    /// The API this client's credential was minted for, when known.
+    pub(crate) fn minted_for(&self) -> Option<&str> {
+        self.auth.as_ref()?.api_url.as_deref()
+    }
+
+    /// This client for `api`, which [`crate::HttpIndex::api_for`] gave for
+    /// its credential: the one other place a token may go
     /// (`docs/remote-registry.md`, "When the token is sent").
-    pub(crate) fn for_api(&self, index: &str, api: &str) -> Result<Self, IndexHttpError> {
+    pub(crate) fn for_api(&self, api: &str) -> Result<Self, IndexHttpError> {
         let mut client = self.clone();
         if let Some(auth) = client.auth.take() {
-            let scoped = RegistryAuth::for_index_url(api, auth.token)?;
-            // Outside Verus: whether two URLs have one origin is `url`'s
-            // answer, of which Verus has no model;
-            // `search_sends_a_session_only_to_the_api_it_was_made_for`
-            // covers it.
-            if let Some(minted_for) = auth.api_url
-                && !cabin_credentials::normalize_origin(&minted_for)
-                    .is_ok_and(|origin| origin == scoped.origin)
-            {
-                return Err(IndexHttpError::ApiChanged {
-                    origin: index.to_owned(),
-                    api: scoped.origin,
-                    minted_for: origin_for_error(&minted_for),
-                });
-            }
-            client.auth = Some(scoped);
+            client.auth = Some(RegistryAuth::for_index_url(api, auth.token)?);
         }
         Ok(client)
     }
@@ -434,7 +424,7 @@ fn envelope_code(response: ureq::Response) -> Option<String> {
 /// (unreachable through the index paths, which reject credential
 /// URLs) case where normalization refuses the URL - a raw fallback
 /// could echo a `user:pw@` credential into the diagnostic.
-fn origin_for_error(url: &str) -> String {
+pub(crate) fn origin_for_error(url: &str) -> String {
     cabin_credentials::normalize_origin(url).unwrap_or_else(|_| cabin_core::redact_userinfo(url))
 }
 

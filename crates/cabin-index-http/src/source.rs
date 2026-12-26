@@ -5,10 +5,11 @@ use cabin_core::registry::{
     REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, api_url_error, relative_subdir_is_safe,
 };
 use cabin_core::{PackageName, redact_userinfo};
+use cabin_credentials::normalize_origin;
 use cabin_index::{IndexEntry, IndexError, PackageIndex, SourceContext};
 use serde::Deserialize;
 
-use crate::client::HttpClient;
+use crate::client::{HttpClient, origin_for_error};
 use crate::error::IndexHttpError;
 use crate::saved::{NOT_FOUND, SavedIndex};
 
@@ -304,6 +305,33 @@ impl HttpIndex {
             }
             api => Ok(api),
         }
+    }
+
+    /// [`HttpIndex::api`] for a token minted for the API `minted_for`,
+    /// which may go to no other.  `None` for a token that records no
+    /// API, or for no token.
+    ///
+    /// # Errors
+    /// The errors of [`HttpIndex::api`], and [`IndexHttpError::ApiChanged`]
+    /// when the registry names an API on another origin.
+    pub fn api_for(&self, minted_for: Option<&str>) -> Result<Option<&str>, IndexHttpError> {
+        let api = self.api()?;
+        // Outside Verus: whether both are URLs of one origin is `url`'s
+        // answer, of which Verus has no model;
+        // `search_sends_a_session_only_to_the_api_it_was_made_for` and
+        // `publish_and_yank_send_a_session_only_to_the_api_it_was_made_for`
+        // cover it.
+        if let (Some(api), Some(minted_for)) = (api, minted_for)
+            && !normalize_origin(minted_for)
+                .is_ok_and(|origin| normalize_origin(api).is_ok_and(|api| api == origin))
+        {
+            return Err(IndexHttpError::ApiChanged {
+                origin: self.base_url().to_owned(),
+                api: origin_for_error(api),
+                minted_for: origin_for_error(minted_for),
+            });
+        }
+        Ok(api)
     }
 
     /// `GET <base>/<config.packages>/<name>.json` and parse the

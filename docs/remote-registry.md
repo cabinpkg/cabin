@@ -235,9 +235,9 @@ api-url = "https://cabinpkg.com"
 
 Keys are normalized index origins - scheme + host + port, no path, no trailing slash.  All
 three fields are required and unknown fields are rejected; `api-url` is the
-[`api`](#registry-configuration) origin the session was minted for, so `cabin logout` can
-revoke without re-reading `config.json`, and `cabin search` can refuse to send the token to another
-one.  A file this client cannot read - the pre-session
+[`api`](#registry-configuration) URL the session was minted for: `cabin logout` revokes there
+without re-reading `config.json`, and the token goes to
+[no API on another origin](#when-the-token-is-sent).  A file this client cannot read - the pre-session
 `token`-only shape included, whose long-lived keys no registry accepts any more - holds no
 usable session: reads treat it as absent (with a warning naming the state) and the next
 `cabin login` replaces it wholesale.  On Unix the file is created with mode `0600`, and
@@ -334,11 +334,12 @@ under, on package metadata and artifact requests, and only when that registry de
 `auth-required`, and (b) the [`api`](#registry-configuration) origin declared by that index's
 `config.json`, where the mutation routes and [search](#search) live - and nowhere else: a public
 registry's index serves its reads without it, and so does a `dl` host on another origin.  This mirrors
-Cargo, whose tokens go to the api host named in `config.json`.  `cabin search` sends a stored session
-only to the `api` origin the session was minted for, and fails if `config.json` names another; a
-registry that moved its API needs a new `cabin login`.  The client follows no redirects: a `3xx` response fails the request.  Neither destination ever sees the token
-over plain `http` except loopback hosts (`127.0.0.0/8`, `::1`, `localhost`), which keeps local testing
-possible.
+Cargo, whose tokens go to the api host named in `config.json`.  A stored session goes to no
+other `api` origin than the one it was minted for: `cabin search`, `cabin publish` and `cabin yank`
+fail if `config.json` names another, and a registry that moved its API to another origin needs a new
+`cabin login`.  The client follows no redirects: a `3xx` response fails the request.  Neither
+destination ever sees the token over plain `http` except loopback hosts (`127.0.0.0/8`, `::1`,
+`localhost`), which keeps local testing possible.
 On the [trusted-publishing](#publishing-from-github-actions) leg the client has no token yet: it
 discovers `api` from the same `config.json` read and presents the run's OIDC token to that
 origin's exchange route to obtain one.

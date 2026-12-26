@@ -33,8 +33,11 @@ const AUDIENCE: &str = "cabinpkg.com";
 /// How the publish credential resolves before API discovery.
 pub(crate) enum PublishCredential {
     /// Resolved without the network: the environment override or a
-    /// stored credential.
-    Token(Token),
+    /// stored credential, whose `api_url` is the API it was minted for.
+    Token {
+        token: Token,
+        api_url: Option<String>,
+    },
     /// GitHub Actions ambient OIDC credentials are present and the
     /// origin is eligible: call [`exchange`] once the registry's
     /// `api` origin is discovered.
@@ -77,7 +80,10 @@ pub(crate) fn publish_credential(
 ) -> Result<PublishCredential> {
     let env_eligible = super::login::env_token_eligible(origin, index_user_chosen)?;
     if let Some(token) = cabin_credentials::env_token(env_eligible)? {
-        return Ok(PublishCredential::Token(token));
+        return Ok(PublishCredential::Token {
+            token,
+            api_url: None,
+        });
     }
     match exchange_decision(
         exchange_origin_eligible(origin, index_from_cli)?,
@@ -105,7 +111,10 @@ pub(crate) fn publish_credential(
             expired_at: lookup.expired_at,
         });
     };
-    Ok(PublishCredential::Token(token))
+    Ok(PublishCredential::Token {
+        token,
+        api_url: lookup.api_url,
+    })
 }
 
 /// What the GitHub Actions environment says about the OIDC exchange.

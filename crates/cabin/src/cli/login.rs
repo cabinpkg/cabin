@@ -16,7 +16,7 @@ use std::io::{IsTerminal as _, Write as _};
 use anyhow::{Result, bail};
 use clap::Args;
 
-use cabin_credentials::{Session, SessionStorage, StoredIn, Token};
+use cabin_credentials::{Session, SessionStorage, StoredIn};
 
 use crate::cli::config::resolve_index_source;
 use crate::cli::term_verbosity::Reporter;
@@ -262,7 +262,7 @@ fn revoke(session: &Session) {
 /// When an authenticated command (publish, yank) resolved no usable
 /// stored credential, say why and - on an interactive terminal -
 /// offer to run the login flow inline, returning the fresh session
-/// token so the command proceeds without a restart.  Declining, or a
+/// so the command proceeds without a restart.  Declining, or a
 /// non-interactive run, keeps the "say so and instruct" contract: an
 /// *expired* session fails here with the actionable message (the
 /// registry's uniform 401 could not name the cause), while no stored
@@ -282,7 +282,7 @@ pub(crate) fn offer_interactive_login(
     expired_at: Option<&str>,
     user_chosen: bool,
     reporter: Reporter,
-) -> Result<Option<Token>> {
+) -> Result<Option<Session>> {
     // The advice quotes the full `index_url`, not the normalized
     // origin: for a registry hosted below a path, the origin alone
     // would point `cabin login` at the wrong `config.json`.
@@ -317,8 +317,7 @@ pub(crate) fn offer_interactive_login(
         }
         return Ok(None);
     }
-    let session = run_login_flow(index_url, origin, reporter)?;
-    Ok(Some(session.token))
+    run_login_flow(index_url, origin, reporter).map(Some)
 }
 
 /// Whether this invocation can converse with the user: both stdin
