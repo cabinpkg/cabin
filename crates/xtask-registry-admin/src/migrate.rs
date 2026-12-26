@@ -16,9 +16,8 @@
 //! would wrongly certify: an already-applied file edited in place (D1
 //! never replays it), and a recorded applied migration whose file was
 //! renamed or removed (its effects live on in the schema while the
-//! files pretend otherwise).  Both route through [`crate::wipe`]
-//! pre-launch (empty, apply from zero); post-launch, schema
-//! changes are only ever NEW files.
+//! files pretend otherwise).  For both, restore the file: a schema
+//! change is only ever a NEW one.
 //!
 //! Properties:
 //!

@@ -465,8 +465,8 @@ jobs:
       # api/migrations-applied is the operator's stamp of what the
       # live database runs; until it matches the migrations' content
       # again this step fails the job with the recovery as an error
-      # annotation. Content, not filenames: the pre-launch wipe policy
-      # edits migrations in place.
+      # annotation. Content, not filenames, so that an edited applied
+      # file blocks the deploy too.
       - name: Block the deploy until changed D1 migrations are applied by hand
         if: steps.freshness.outputs.superseded != 'true'
         run: cargo workflow-migrations-pending
