@@ -6998,10 +6998,12 @@ fn a_language_does_not_reach_past_a_library_it_does_not_see() {
         let package = Package::new(pkg_name("p"), version(), targets, Vec::new()).unwrap();
         let graph = single_package_graph(package, "/abs/p");
         let bg = plan(&plan_request(&graph, &tc, "/abs/p/build")).unwrap();
-        let objects = bg.standard_violations.iter().map(|v| v.object.as_str());
-        let of_app: Vec<_> = objects.filter(|object| object.contains("/app/")).collect();
+        let objects = bg.standard_violations.iter().map(|v| &v.object);
+        let of_app: Vec<_> = objects
+            .filter(|object| object.iter().any(|part| part == "app"))
+            .collect();
         assert_eq!(of_app.len(), 1, "{of_app:?}");
-        assert!(of_app[0].contains(seen), "{of_app:?}");
+        assert!(of_app[0].as_str().contains(seen), "{of_app:?}");
     }
 }
 
