@@ -3,11 +3,11 @@ use crate::graph::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
 use crate::reorder::reorder;
 use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
-use camino::Utf8Path;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod members;
+mod own_workspace;
 #[cfg(test)]
 mod tests;
 mod topo;
@@ -17,6 +17,7 @@ use self::members::{
     expand_pattern, resolve_workspace_dependencies, resolve_workspace_package,
     resolve_workspace_standards,
 };
+use self::own_workspace::Workspaces;
 use self::topo::topo_sort;
 
 /// One registry package source that has already been fetched and
@@ -183,10 +184,8 @@ fn load_workspace_inner(
         primary_manifest_paths,
         excluded_member_paths,
         default_members: workspace_default_members,
-        workspace_deps,
-        workspace_standards,
-        workspace_package,
     } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path)?;
+    let mut workspaces = Workspaces::new(&manifest_path, root_manifest.workspace.as_ref());
 
     let registry_lookup = build_registry_lookup(registry, patches)?;
 
@@ -225,10 +224,23 @@ fn load_workspace_inner(
         // rejected defensively first.
         reject_external_workspace_markers(&package, &manifest_path, &registry_lookup)?;
 
-        let package = resolve_workspace_dependencies(package, &workspace_deps)?;
-
-        let package = resolve_workspace_standards(package, workspace_standards, &manifest_path)?;
-        let package = resolve_workspace_package(package, &workspace_package, &manifest_path)?;
+        let (package, inherits_from) = if package.workspace_marker().is_some() {
+            // Which manifests are a member's rests on the file system, of
+            // which Verus has no model.
+            // `a_member_behind_a_link_inherits_from_the_workspace_that_loads_it`
+            // covers both answers.
+            let shared = if primary_manifest_paths.contains(&manifest_path) {
+                workspaces.loaded(&package, &manifest_path)?
+            } else {
+                workspaces.nearest(&package, &manifest_path, parsed.workspace.as_ref())?
+            };
+            let package = resolve_workspace_dependencies(package, shared)?;
+            let package = resolve_workspace_standards(package, shared, &manifest_path)?;
+            let package = resolve_workspace_package(package, shared, &manifest_path)?;
+            (package, Some(shared.manifest_path.clone()))
+        } else {
+            (package, None)
+        };
 
         // With every declaration resolved, reject a target whose
         // implementation standard lies outside its interface range
@@ -253,6 +265,7 @@ fn load_workspace_inner(
             package,
             manifest_path,
             manifest_dir,
+            inherits_from,
             dep_paths,
         });
         for dep in &loader.packages[index].dep_paths {
@@ -297,21 +310,16 @@ fn load_workspace_inner(
 
 /// Workspace-root facts collected before the load loop runs: the
 /// primary manifest set (root package plus expanded members), the
-/// excluded member paths, the raw `default-members` entries, the
-/// parsed shared `[workspace.dependencies]` table, and the
-/// `[workspace]`-level language-standard defaults.
+/// excluded member paths, and the raw `default-members` entries.
 struct WorkspaceRootScan {
     primary_manifest_paths: Vec<PathBuf>,
     excluded_member_paths: Vec<PathBuf>,
     default_members: Vec<String>,
-    workspace_deps: cabin_core::WorkspaceDependencies,
-    workspace_standards: cabin_core::WorkspaceStandardDefaults,
-    workspace_package: cabin_core::WorkspacePackage,
 }
 
 /// Seed the primary-package set from the root manifest and, when a
 /// `[workspace]` table is present, expand member globs (rejecting
-/// nested workspaces) and parse the shared dependency table.
+/// nested workspaces).
 fn scan_workspace_root(
     root_manifest: &ParsedManifest,
     root_dir: &Path,
@@ -324,14 +332,6 @@ fn scan_workspace_root(
     }
 
     let mut default_members: Vec<String> = Vec::new();
-    let mut workspace_deps = cabin_core::WorkspaceDependencies::new();
-    // `[workspace]`-level standard defaults that members opt into
-    // per field with `<field> = { workspace = true }`.  Literal
-    // values only; absent fields stay `None` so an opt-in without a
-    // matching declaration fails at resolution time.
-    let mut workspace_standards = cabin_core::WorkspaceStandardDefaults::default();
-    let mut workspace_package = cabin_core::WorkspacePackage::default();
-
     let mut excluded_member_paths: Vec<PathBuf> = Vec::new();
     if let Some(workspace) = &root_manifest.workspace {
         let WorkspaceMembers { included, excluded } =
@@ -345,29 +345,11 @@ fn scan_workspace_root(
         }
         excluded_member_paths = excluded;
         default_members.clone_from(&workspace.default_members);
-        workspace_standards = workspace.standards;
-        workspace_package.clone_from(&workspace.package);
-        workspace_deps.clone_from(&workspace.dependencies);
-        for dep in workspace_deps.values_mut() {
-            // An absolute path replaces the base it is joined to, so
-            // the directory of the member that uses it, which
-            // `resolve_dep_manifest_path` joins, does not apply.
-            if let DependencySource::Path(path) = &mut dep.source {
-                let root = Utf8Path::from_path(root_dir).ok_or_else(|| WorkspaceError::Io {
-                    path: root_dir.to_path_buf(),
-                    source: std::io::Error::other("workspace root path is not valid UTF-8"),
-                })?;
-                *path = root.join(&*path);
-            }
-        }
     }
     Ok(WorkspaceRootScan {
         primary_manifest_paths,
         excluded_member_paths,
         default_members,
-        workspace_deps,
-        workspace_standards,
-        workspace_package,
     })
 }
 
@@ -714,14 +696,7 @@ fn resolve_dep_manifest_path(
             }
         }
         DependencySource::Workspace { .. } => {
-            // Unreachable from the load loop:
-            // `resolve_workspace_dependencies` has already replaced
-            // every `Workspace` source or failed with this same error.
-            return Err(WorkspaceError::UnresolvedWorkspaceDependency {
-                dep_name: dep.name.as_str().to_owned(),
-                parent: parent_name.to_owned(),
-                table: dep.kind.manifest_table(dep.condition.as_ref()),
-            });
+            unreachable!("the load loop has replaced or refused every `Workspace` source")
         }
     };
     Ok(Some(canonical))
@@ -812,6 +787,7 @@ fn link_workspace_packages(
             package: pkg.package.clone(),
             manifest_path: pkg.manifest_path.clone(),
             manifest_dir: pkg.manifest_dir.clone(),
+            inherits_from: pkg.inherits_from.clone(),
             deps,
             kind,
         });
@@ -888,6 +864,7 @@ struct LoadedPackage {
     package: cabin_core::Package,
     manifest_path: PathBuf,
     manifest_dir: PathBuf,
+    inherits_from: Option<PathBuf>,
     /// One entry per resolved dep edge: kinds resolved by default,
     /// plus `Dev` for packages in `include_dev_for`.
     dep_paths: Vec<DepPath>,

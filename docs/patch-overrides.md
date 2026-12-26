@@ -69,7 +69,8 @@ Choose a fork that meets these requirements.
 - The patched package's `[package].name` must equal the patch table key.  Mismatches surface `patch
   for package <name> points to package <actual>; patch package name must match <name>`.
 - The patched package must declare its own `version`.  One that it inherits surfaces `patch package
-  <name> sets version = { workspace = true }; a patch must declare its own version`.
+  <name> sets version = { workspace = true }; a patch must declare its own version`.  Other values
+  it inherits come from [its own workspace](workspaces.md#the-workspace-a-package-inherits-from).
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
   patched package's `[package].version` must satisfy that constraint.  Mismatches surface `patch
   package <name> has version <ver>, which does not satisfy dependency requirement <req>`.

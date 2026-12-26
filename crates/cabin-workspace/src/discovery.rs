@@ -221,7 +221,7 @@ fn root_claims_package(
 /// of `anchor` (the nearest package manifest, or the start directory).
 /// Something that cannot be inspected may not: an error here would let
 /// whoever planted it stop every command below it.
-fn root_trusted(root_manifest: &Path, anchor: &Path) -> bool {
+pub(crate) fn root_trusted(root_manifest: &Path, anchor: &Path) -> bool {
     private_to_owner(root_manifest, anchor).unwrap_or(false)
 }
 

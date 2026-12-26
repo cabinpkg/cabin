@@ -100,19 +100,23 @@ pub enum WorkspaceError {
     WorkspaceMemberMissing { pattern: String, root: PathBuf },
 
     #[error(
-        "{field} entry {pattern:?} is not supported; each component is a directory name or a glob of '*', '?' and '[...]' (for example: 'packages/*')"
+        "{field} entry {pattern:?} in {root} is not supported; each component is a directory name or a glob of '*', '?' and '[...]' (for example: 'packages/*')",
+        root = root.display()
     )]
     UnsupportedWorkspacePattern {
         field: &'static str,
         pattern: String,
+        root: PathBuf,
     },
 
     #[error(
-        "{field} entry {pattern:?} must be relative to the workspace root; absolute paths and `..` components are rejected"
+        "{field} entry {pattern:?} must be relative to the workspace root {root}; absolute paths and `..` components are rejected",
+        root = root.display()
     )]
     WorkspacePatternEscapesRoot {
         field: &'static str,
         pattern: String,
+        root: PathBuf,
     },
 
     #[error(
@@ -133,32 +137,53 @@ pub enum WorkspaceError {
     },
 
     #[error(
-        "dependency `{dep_name}` uses workspace = true under {table} in package `{parent}`, but [workspace.dependencies] does not define `{dep_name}`"
+        "dependency `{dep_name}` uses workspace = true under {table} in package `{parent}`, but [workspace.dependencies] of {root} does not define `{dep_name}`",
+        root = root.display()
     )]
     UnresolvedWorkspaceDependency {
         dep_name: String,
         parent: String,
         table: String,
+        root: PathBuf,
     },
 
     #[error(
-        "package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but the workspace root does not declare `{field}` under `[workspace]`",
-        path = path.display()
+        "package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but the workspace root {root} does not declare `{field}` under `[workspace]`",
+        path = path.display(),
+        root = root.display()
     )]
     UnresolvedWorkspaceStandard {
         package: String,
         field: &'static str,
         path: PathBuf,
+        root: PathBuf,
     },
 
     #[error(
-        "package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but the workspace root does not declare `{field}` under `[workspace.package]`",
-        path = path.display()
+        "package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but the workspace root {root} does not declare `{field}` under `[workspace.package]`",
+        path = path.display(),
+        root = root.display()
     )]
     UnresolvedWorkspacePackageField {
         package: String,
         field: &'static str,
         path: PathBuf,
+        root: PathBuf,
+    },
+
+    #[error(
+        "package `{package}` at {path} takes {marker} from its workspace, but {reason}",
+        path = path.display()
+    )]
+    #[diagnostic(help(
+        "a package takes `workspace = true` values from its own workspace, never from that of a package that depends on it; write the values in the package's `cabin.toml`, or make it part of a workspace that declares them"
+    ))]
+    NoWorkspaceToInheritFrom {
+        package: String,
+        path: PathBuf,
+        /// The first field or dependency that the package inherits.
+        marker: String,
+        reason: NoWorkspace,
     },
 
     /// A target's implementation standard lies outside its declared
@@ -326,4 +351,20 @@ pub enum WorkspaceError {
 
 fn format_cycle(cycle: &[String]) -> String {
     cycle.join(" -> ")
+}
+
+/// Why a package that inherits has no workspace.
+#[derive(Debug, Error)]
+pub enum NoWorkspace {
+    #[error("the command loads it without a workspace")]
+    LoadedAlone,
+    #[error("no directory above it has a `cabin.toml` with a `[workspace]` table")]
+    Absent,
+    #[error("the `[workspace]` of {} excludes it", .0.display())]
+    Excluded(PathBuf),
+    #[error(
+        "{} is owned by a different user, hard-linked, world-writable, a symlink, or cannot be inspected (the manifest, its `.cabin/config.toml`, or their directories)",
+        .0.display()
+    )]
+    Untrusted(PathBuf),
 }

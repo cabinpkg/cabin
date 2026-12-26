@@ -957,6 +957,7 @@ mod tests {
                 package,
                 manifest_path: dir.join("cabin.toml"),
                 manifest_dir: dir,
+                inherits_from: None,
                 deps: Vec::new(),
                 kind: PackageKind::Local,
             }
@@ -1051,6 +1052,7 @@ mod tests {
                 package,
                 manifest_path: dir.join("cabin.toml"),
                 manifest_dir: dir,
+                inherits_from: None,
                 deps: Vec::new(),
                 kind: PackageKind::Local,
             }],

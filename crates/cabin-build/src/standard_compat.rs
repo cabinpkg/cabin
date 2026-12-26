@@ -62,9 +62,9 @@ pub enum DeclScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify(external_derive(Clone))]
 pub struct DeclSite {
-    /// Manifest that carries the declaration.  The workspace root
-    /// manifest for [`DeclScope::Workspace`], the declaring
-    /// package's manifest otherwise.
+    /// Manifest that carries the declaration.  The root manifest
+    /// of the package's workspace for [`DeclScope::Workspace`], the
+    /// declaring package's manifest otherwise.
     pub manifest_path: PathBuf,
     pub scope: DeclScope,
     /// Manifest field name (`c-standard`, `interface-cxx-standard`, ...).
@@ -451,7 +451,6 @@ fn dependency_attributes(
                 ),
                 target_name,
                 pkg,
-                req,
             )
         }),
         decl_cxx: attributes.decl_cxx.is_some().then(|| {
@@ -464,7 +463,6 @@ fn dependency_attributes(
                 ),
                 target_name,
                 pkg,
-                req,
             )
         }),
         // Header-only inference (D9 row 3) cites the target-level
@@ -488,14 +486,14 @@ fn dependency_attributes(
 
 /// The [`DeclSite`] of a populated interface declaration: the
 /// target-level field when present, otherwise the package-level
-/// field (which points at the workspace root when inherited).
+/// field (which points at the root of the package's workspace when
+/// inherited).
 fn interface_decl_site(
     field: &'static str,
     target_declares: bool,
     pkg_inherited: bool,
     target_name: &str,
     pkg: &cabin_workspace::WorkspacePackage,
-    req: &PlanRequest<'_>,
 ) -> DeclSite {
     if target_declares {
         DeclSite {
@@ -504,11 +502,7 @@ fn interface_decl_site(
             field,
         }
     } else if pkg_inherited {
-        DeclSite {
-            manifest_path: req.graph.root_manifest_path.clone(),
-            scope: DeclScope::Workspace,
-            field,
-        }
+        workspace_site(field, pkg)
     } else {
         DeclSite {
             manifest_path: pkg.manifest_path.clone(),
@@ -542,7 +536,7 @@ fn consumer_site(
     field: &'static str,
     consumer_index: usize,
     nodes: &[TargetNode],
-    req: &PlanRequest<'_>,
+    pkg: &cabin_workspace::WorkspacePackage,
 ) -> DeclSite {
     let manifest_path = nodes[consumer_index].manifest_path.clone();
     match source {
@@ -556,11 +550,19 @@ fn consumer_site(
             scope: DeclScope::Package,
             field,
         },
-        LanguageStandardSource::Workspace => DeclSite {
-            manifest_path: req.graph.root_manifest_path.clone(),
-            scope: DeclScope::Workspace,
-            field,
-        },
+        LanguageStandardSource::Workspace => workspace_site(field, pkg),
+    }
+}
+
+/// The [`DeclSite`] of a value that `pkg` inherits.
+fn workspace_site(field: &'static str, pkg: &cabin_workspace::WorkspacePackage) -> DeclSite {
+    DeclSite {
+        manifest_path: pkg
+            .inherits_from
+            .clone()
+            .expect("the loader records where an inherited value comes from"),
+        scope: DeclScope::Workspace,
+        field,
     }
 }
 
@@ -689,7 +691,7 @@ fn classified_violation<S: StandardLevel>(
             context.consumer_field,
             context.consumer_index,
             context.nodes,
-            context.req,
+            &context.req.graph.packages[context.consumer_tid.0],
         ),
         dependency: context.nodes[*primary
             .path

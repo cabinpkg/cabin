@@ -54,9 +54,9 @@ fmt = { workspace = true }
   `cabin remove`, `cabin fmt` (without `--check`), and `cabin tidy --fix` refuse to modify it from
   the workspace, `--package` included; run them in the directory that holds the package's own
   `cabin.toml`.  `cabin fmt` and `cabin tidy` cannot load a package there that inherits from the
-  workspace.  A root `cabin.toml` that is a symlink to elsewhere is refused in the same way.  Run
-  without `--package` in a directory whose `cabin.toml` is a symlink, `cabin add` and `cabin remove`
-  replace the symlink and leave its target alone.
+  workspace, unless another workspace there lists it.  A root `cabin.toml` that is a symlink to
+  elsewhere is refused in the same way.  Run without `--package` in a directory whose `cabin.toml` is
+  a symlink, `cabin add` and `cabin remove` replace the symlink and leave its target alone.
 - Duplicate member paths are deduplicated deterministically; the resulting member order is sorted.
 - Two workspace members may not share a `[package].name`.
 - Nested workspaces are rejected.  The loader rejects the case where a member directory's
@@ -74,6 +74,31 @@ fmt = { workspace = true }
   the archived `cabin.toml` to the workspace table's literal requirement strings, so a consumer
   never re-resolves them against its own workspace.  An entry that is a local path is refused, as a
   path the member writes itself is.  See [`package-format.md`](package-format.md).
+
+### The workspace a package inherits from
+
+A package takes its `workspace = true` values from its own workspace, never from the workspace of a
+package that depends on it:
+
+- A member of the workspace that the command loads, the root's own package included, takes them from
+  that root.
+- Any other local package that it uses, such as a path dependency or a
+  [patched package](patch-overrides.md), takes them from its own `cabin.toml` when that has a
+  `[workspace]` table, and otherwise from the nearest directory above its own whose `cabin.toml` has
+  one.  Symlinks are followed first, so what counts is where the package's own `cabin.toml` lies.  A
+  workspace root that the command loads under another file name counts as the `cabin.toml` of its
+  directory.
+- A package that the command [loads alone](#workspace-root-discovery) has no workspace, so
+  `workspace = true` in it is an error.
+
+The workspace need not list the package.  Cabin passes over one that excludes it, which is when
+`exclude` names the package's directory or one above it and the package is not a member.  It also
+passes over a root that [another user could have written](#workspace-root-discovery), unless the
+command loads it.  If it finds no workspace, or the one it finds does not declare the value, it
+reports an error that names the package and the value.
+
+Only these values come from the package's own workspace.  Its root's other settings, such as
+`[profile.*]`, `[toolchain]` and `[patch]`, apply when a command loads that workspace itself.
 
 ### Workspace standard defaults
 

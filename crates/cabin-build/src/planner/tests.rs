@@ -307,6 +307,7 @@ fn make_pkg(
         package,
         manifest_path,
         manifest_dir,
+        inherits_from: None,
         deps: deps
             .into_iter()
             .map(|index| cabin_workspace::DependencyEdge {
@@ -6904,7 +6905,10 @@ fn standard_compat_sites_follow_declaration_tiers() {
     lib.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
         CxxStandard::Cxx20,
     )));
-    let graph = app_dep_graph(app, lib, "lib");
+    let mut graph = app_dep_graph(app, lib, "lib");
+    // Not the loaded root, which `graph_with` takes from the first
+    // package.
+    graph.packages[0].inherits_from = Some(PathBuf::from("/abs/cabin.toml"));
     let tc = toolchain();
     let standards = standards_for(&graph);
     let mut req = plan_request(&graph, &tc, "/abs/app/build");
@@ -6915,10 +6919,9 @@ fn standard_compat_sites_follow_declaration_tiers() {
     let w = &violations[0];
     assert_eq!(w.consumer_standard, "c++17");
     assert_eq!(w.consumer_site.scope, DeclScope::Workspace);
-    // `graph_with` roots the graph at the first package's manifest.
     assert_eq!(
         w.consumer_site.manifest_path,
-        PathBuf::from("/abs/app/cabin.toml")
+        PathBuf::from("/abs/cabin.toml")
     );
     let RequirementOrigin::Declared { site } = &w.origin else {
         panic!("expected a declared origin, got {:?}", w.origin);

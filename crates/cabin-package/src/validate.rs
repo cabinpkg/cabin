@@ -87,12 +87,10 @@ pub fn load_and_validate_with_project(
             });
         }
     }
-    let manifest_has_workspace_markers = parsed.package.as_ref().is_some_and(|p| {
-        p.workspace_marker_field().is_some()
-            || p.dependencies
-                .iter()
-                .any(|dep| matches!(dep.source, cabin_core::DependencySource::Workspace { .. }))
-    });
+    let manifest_has_workspace_markers = parsed
+        .package
+        .as_ref()
+        .is_some_and(|package| package.workspace_marker().is_some());
     let package = match project_override {
         Some(p) => p,
         None => parsed
