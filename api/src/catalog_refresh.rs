@@ -47,6 +47,11 @@ struct Provenance {
 /// Whether the deployed site's `catalog-provenance.json` records `target`.
 /// A missing or malformed record, or one from a fixture build, never does.
 pub fn is_current(provenance: &str, target: &Target) -> bool {
+    // Serde also accepts positional arrays for structs. Only the website's
+    // JSON object can establish that a deployment has caught up.
+    if !provenance.trim_ascii_start().starts_with('{') {
+        return false;
+    }
     let Ok(record) = serde_json::from_str::<Provenance>(provenance) else {
         return false;
     };
@@ -91,6 +96,15 @@ mod tests {
         let target = Target::Available(SHA.to_owned());
         assert!(is_current(unavailable, &Target::Unavailable));
         assert!(is_current(&available, &target));
+        assert!(is_current(&format!(" \n\t{available}"), &target));
+        assert!(!is_current(
+            r#"["registry","unavailable",null]"#,
+            &Target::Unavailable
+        ));
+        assert!(!is_current(
+            &format!(r#"["registry","available","{SHA}"]"#),
+            &target
+        ));
         assert!(!is_current(unavailable, &target));
         assert!(!is_current(&available, &Target::Unavailable));
         assert!(!is_current(&available, &Target::Available("0".repeat(64))));
