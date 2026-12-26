@@ -59,11 +59,9 @@ pub enum Relation {
 #[derive(Debug, Clone, Copy)]
 pub struct Bound {
     pub relation: Relation,
-    /// By major, minor and patch.
+    /// By major, minor and patch. If the comparator names this version, its
+    /// pre-release tag belongs to the bound.
     pub version: (u64, u64, u64),
-    /// The version is the one the comparator names, its pre-release tag
-    /// included.
-    pub named: bool,
 }
 
 /// A release version: major, minor and patch.
@@ -99,10 +97,10 @@ pub(crate) open spec fn holds(span: Span, tagged: bool, release: Release) -> boo
     }
 }
 
-/// `bound` admits `release`. `tagged`: the comparator names a pre-release,
-/// which its release is above.
-pub(crate) open spec fn admits(bound: Bound, tagged: bool, release: Release) -> bool {
-    let above = before(bound.version, release) || bound.named && tagged && release == bound.version;
+/// `bound` admits `release`. `tagged`: the release of which the comparator
+/// names a pre-release, which it is above.
+pub(crate) open spec fn admits(bound: Bound, tagged: Option<Release>, release: Release) -> bool {
+    let above = before(bound.version, release) || tagged == Some(release) && release == bound.version;
     match bound.relation {
         Relation::Equal => release == bound.version && !above,
         Relation::Above => above,
@@ -164,6 +162,7 @@ fn next_minor_series(major: u64, minor: u64) -> (edge: Option<Edge>)
         forall|release: Release| #[trigger] past(edge, release)
             <==> above(major, Some(minor), None, release),
         edge matches Some(edge) ==> edge is Release,
+        edge is None ==> major == u64::MAX,
 {
     match minor.checked_add(1) {
         Some(minor) => Some(Edge::Release(major, minor, 0)),
@@ -176,6 +175,7 @@ fn next_major_series(major: u64) -> (edge: Option<Edge>)
         forall|release: Release| #[trigger] past(edge, release)
             <==> above(major, None, None, release),
         edge matches Some(edge) ==> edge is Release,
+        edge is None ==> major == u64::MAX,
 {
     let major = major.checked_add(1)?;
     Some(Edge::Release(major, 0, 0))
@@ -195,7 +195,14 @@ fn between(low: Edge, high: Option<Edge>) -> (span: Span)
 /// `tagged`: it names a pre-release, which only a full version can.
 pub(crate) fn span(op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool) -> (span: Span)
     requires tagged ==> minor is Some && patch is Some,
-    ensures forall|release: Release| #[trigger] holds(span, tagged, release) == means(op, major, minor, patch, tagged, release),
+    ensures
+        forall|release: Release| #[trigger] holds(span, tagged, release) == means(op, major, minor, patch, tagged, release),
+        span is Nothing ==> op is Greater && major == u64::MAX,
+        match span {
+            Span::From(edge) | Span::Below(edge) => past_named(edge, major, minor, patch),
+            Span::Between(low, high) => past_named(low, major, minor, patch) && past_named(high, major, minor, patch),
+            _ => true,
+        },
 {
     let (series, after) = match (minor, patch) {
         (Some(minor), Some(patch)) => (Edge::Named(major, minor, patch), Some(Edge::Past(major, minor, patch))),
@@ -253,45 +260,56 @@ pub(crate) fn span(op: Operator, major: u64, minor: Option<u64>, patch: Option<u
     span
 }
 
+/// `Past` is only for the version the comparator names.
+pub(crate) open spec fn past_named(edge: Edge, major: u64, minor: Option<u64>, patch: Option<u64>) -> bool {
+    edge matches Edge::Past(a, b, c) ==> (a, Some(b), Some(c)) == (major, minor, patch)
+}
+
 fn lower(edge: Edge) -> (bound: Bound)
-    ensures forall|tagged: bool, release: Release| #[trigger] admits(bound, tagged, release) == reaches(edge, tagged, release),
+    ensures
+        forall|tagged: Option<Release>, release: Release|
+            (edge matches Edge::Past(a, b, c) ==> tagged is None || tagged == Some((a, b, c)))
+            ==> #[trigger] admits(bound, tagged, release) == reaches(edge, tagged is Some, release),
 {
-    let (relation, version, named) = match edge {
-        Edge::Release(major, minor, patch) => (Relation::AtLeast, (major, minor, patch), false),
-        Edge::Named(major, minor, patch) => (Relation::AtLeast, (major, minor, patch), true),
-        Edge::Past(major, minor, patch) => (Relation::Above, (major, minor, patch), true),
+    let (relation, version) = match edge {
+        Edge::Release(major, minor, patch) | Edge::Named(major, minor, patch) => (Relation::AtLeast, (major, minor, patch)),
+        Edge::Past(major, minor, patch) => (Relation::Above, (major, minor, patch)),
     };
-    Bound { relation, version, named }
+    Bound { relation, version }
 }
 
 fn upper(edge: Edge) -> (bound: Bound)
-    ensures forall|tagged: bool, release: Release| #[trigger] admits(bound, tagged, release) == !reaches(edge, tagged, release),
+    ensures
+        forall|tagged: Option<Release>, release: Release|
+            (edge matches Edge::Past(a, b, c) ==> tagged is None || tagged == Some((a, b, c)))
+            ==> #[trigger] admits(bound, tagged, release) == !reaches(edge, tagged is Some, release),
 {
-    let (relation, version, named) = match edge {
-        Edge::Release(major, minor, patch) => (Relation::Below, (major, minor, patch), false),
-        Edge::Named(major, minor, patch) => (Relation::Below, (major, minor, patch), true),
-        Edge::Past(major, minor, patch) => (Relation::AtMost, (major, minor, patch), true),
+    let (relation, version) = match edge {
+        Edge::Release(major, minor, patch) | Edge::Named(major, minor, patch) => (Relation::Below, (major, minor, patch)),
+        Edge::Past(major, minor, patch) => (Relation::AtMost, (major, minor, patch)),
     };
-    Bound { relation, version, named }
+    Bound { relation, version }
 }
 
 /// [`span`] as the bounds that a version has to pass, a lower and an upper
-/// one. `None` when no release is in it.
+/// one. `None` when it would have to be above the last major.
 pub(crate) fn bounds(op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool)
     -> (bounds: Option<(Option<Bound>, Option<Bound>)>)
     requires tagged ==> minor is Some && patch is Some,
     ensures
         forall|release: Release| #[trigger] means(op, major, minor, patch, tagged, release) <==> {
+            let tagged = if tagged { Some((major, minor->Some_0, patch->Some_0)) } else { None };
             &&& bounds matches Some((low, high))
             &&& low matches Some(low) ==> admits(low, tagged, release)
             &&& high matches Some(high) ==> admits(high, tagged, release)
         },
+        bounds is None ==> op is Greater && major == u64::MAX,
 {
     // Not `>=` and `<=`: a program that compares text can have others between
     // two spellings of a version, as pkg-config has `1.2rc1` between `1.2`
     // and `1.2.0`.
     if let (Operator::Exact, Some(minor), Some(patch)) = (op, minor, patch) {
-        return Some((Some(Bound { relation: Relation::Equal, version: (major, minor, patch), named: true }), None));
+        return Some((Some(Bound { relation: Relation::Equal, version: (major, minor, patch) }), None));
     }
     // Not `<= 0.0.0`: text such as `0.0.0-dev` is behind that one and still in
     // the series.

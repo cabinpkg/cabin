@@ -579,10 +579,11 @@ fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// What [`bounds`] gives for `comp`, in pkg-config's operators and text.
-/// The bounds are proven for releases by number.  That pkg-config, which
-/// compares text segment by segment, agrees is for
-/// `pkg_config_accepts_the_releases_that_a_requirement_does`.  It has no
-/// `SemVer` pre-release ordering, so a pre-release is kept as written.
+/// The bounds are proven for releases by number.  pkg-config compares text,
+/// segment by segment.  That it agrees where the requirement names no
+/// pre-release is for `pkg_config_accepts_the_releases_that_a_requirement_does`.
+/// It has no `SemVer` pre-release ordering, so a pre-release is kept as
+/// written.
 fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(&'static str, String)> {
     let Some((low, high)) = bounds(comp) else {
         // Above the last major.  The bound is only text, so the one after
@@ -591,13 +592,13 @@ fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(&'static str, Str
     };
     let constraint = |bound: Bound| {
         let (major, minor, patch) = bound.version;
-        let dash = if comp.pre.is_empty() { "" } else { "-" };
-        let written = format!("{major}.{minor}.{patch}{dash}{}", comp.pre);
-        let shortest = if bound.named && !comp.pre.is_empty() {
-            written.clone()
-        } else {
-            series_start(major, minor, patch)
-        };
+        let named = (major, Some(minor), Some(patch)) == (comp.major, comp.minor, comp.patch);
+        let mut written = format!("{major}.{minor}.{patch}");
+        let mut shortest = series_start(major, minor, patch);
+        if named && !comp.pre.is_empty() {
+            written = format!("{written}-{}", comp.pre);
+            shortest.clone_from(&written);
+        }
         match bound.relation {
             Relation::Equal => ("=", written),
             Relation::Above => (">", written),
@@ -899,12 +900,16 @@ mod tests {
         assert_eq!(pairs("^0.0.0"), [">= 0", "< 0.0.1"]);
         assert_eq!(pairs("~1.0.0"), [">= 1", "< 1.1"]);
         assert_eq!(pairs(">=1.2.0-rc1"), [">= 1.2.0-rc1"]);
+        assert_eq!(pairs("<1.2.0-rc1"), ["< 1.2.0-rc1"]);
+        assert_eq!(pairs("^1.2.0-rc1"), [">= 1.2.0-rc1", "< 2"]);
     }
 
     #[cfg(unix)]
     #[test]
     fn pkg_config_accepts_the_releases_that_a_requirement_does() {
         let dir = assert_fs::TempDir::new().unwrap();
+        // Without an exact version that ends in zero: `=1.2.0` refuses an
+        // installed `1.2`, as docs/system-dependencies.md says.
         for requirement in [
             "=1.2", "=1.2.3", ">1.2", ">1.2.0", ">1.2.3", ">=1.2.0", "<1.2.0", "<=1.2", "<=1.2.0",
             "<=1.2.3", "~1", "~1.2.3", "^0", "^0.0", "^0.0.0", "^0.1.0", "^1.2.0", ">1, <10", "*",
@@ -931,7 +936,7 @@ mod tests {
                 let answer = std::process::Command::new("pkg-config")
                     .arg("--exists")
                     .args(&argv)
-                    .env("PKG_CONFIG_LIBDIR", dir.path())
+                    .env("PKG_CONFIG_PATH", dir.path())
                     .status();
                 let Ok(answer) = answer else {
                     eprintln!("skipping: pkg-config is not on PATH");
