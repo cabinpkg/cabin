@@ -1659,7 +1659,12 @@ fn parses_workspace_with_root_project() {
 
 #[test]
 fn a_dependency_cannot_say_workspace_false() {
-    for source in ["", "version = \"1\", ", "path = \"../lib\", "] {
+    for source in [
+        "",
+        r#"version = "1", "#,
+        r#"path = "../lib", "#,
+        r#"version = "1", path = "../lib", "#,
+    ] {
         let err = parse_manifest_str(&format!(
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = {{ {source}workspace = false }}\n"
         ))
@@ -1670,6 +1675,33 @@ fn a_dependency_cannot_say_workspace_false() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn a_workspace_dependency_cannot_also_name_a_path_or_version() {
+    let parse = |source: &str| {
+        parse_manifest_str(&format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+lib = {{ workspace = true, {source} }}
+"#
+        ))
+        .unwrap_err()
+    };
+    for source in [r#"path = "../lib""#, r#"version = "1""#] {
+        assert_matches!(
+            parse(source),
+            ManifestError::WorkspaceDependencyHasOtherSource { name } if name == "lib",
+            "{source}"
+        );
+    }
+    assert_matches!(
+        parse(r#"path = "../lib", version = "1""#),
+        ManifestError::DependencyHasPathAndVersion { name } if name == "lib"
+    );
 }
 
 #[test]
