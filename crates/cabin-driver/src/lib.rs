@@ -30,14 +30,18 @@
 //!
 //! [`BuildAction::products_for`] lists the files a command produces.
 //! [`output_conflict`] checks the paths reserved by the plan.
-//! Verus proves both, and that [`lower()`] puts only an action's own
-//! products on its Ninja edge (`cargo verify`).
+//! [`garbled_by_clang_cl`] finds a link that must not run.
+//! Verus proves the first two, the decision of the third, and that
+//! [`lower()`] puts only an action's own products on its Ninja edge
+//! (`cargo verify`).
 
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod action;
 #[cfg(verus_only)]
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod argv_model;
+#[cfg_attr(verus_only, verus::untrusted)]
+pub mod clang_cl_link;
 #[vstd::prelude::verus_verify]
 pub mod conflict;
 #[cfg_attr(verus_only, verus::untrusted)]
@@ -61,6 +65,7 @@ pub use action::{
     CompileArguments, CompileMode, HeaderMap, LinkAction, LinkOutput, ModuleCompile, ModuleFormat,
     ModuleSupport, PchFormat, PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
+pub use clang_cl_link::garbled_by_clang_cl;
 pub use conflict::{OutputConflict, output_conflict};
 pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
 pub use flag_files::flag_files;

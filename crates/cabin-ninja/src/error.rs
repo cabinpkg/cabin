@@ -63,17 +63,13 @@ pub enum NinjaError {
     #[error("command argument cannot be shell-quoted: {0:?}")]
     UnquotableArgument(String),
 
-    /// `clang-cl` hands a long link to the linker in a file, in which this
-    /// character changes what follows it.
+    /// `clang-cl` hands a long link to the linker in a file in which a
+    /// character of this argument changes what follows it
+    /// ([`cabin_driver::garbled_by_clang_cl`]).
     #[error(
-        "cannot link {output}: the command is too long for clang-cl to give the linker {argument:?} with the character U+{:04X}; compile and link with cl, or rename the file or directory",
-        u32::from(*.character)
+        "a link is too long for clang-cl to give the linker {0:?}, which has a character with the byte 0A in UTF-16, such as U+4E0A or U+200A; compile and link with cl, or rename the file or directory"
     )]
-    UnlinkableByClangCl {
-        output: String,
-        argument: String,
-        character: char,
-    },
+    UnlinkableByClangCl(String),
 
     /// A compile the graph's dialect has no command line for;
     /// [`cabin_driver::Unlowerable`] says why.

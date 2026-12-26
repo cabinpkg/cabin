@@ -6,6 +6,7 @@ use cabin_build::BuildGraph;
 use cabin_build::layout::EMPTY_HEADER;
 use cabin_driver::{
     BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse,
+    garbled_by_clang_cl,
 };
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
@@ -57,7 +58,8 @@ pub const DEPFILE_DEPS_PREFIX: &str = "cabin-depfile:";
 /// Inline limit for archives, links and, on Windows, direct `cl.exe`
 /// compiles. Windows' `CreateProcess` takes at most 32,767 characters.
 /// On Linux Ninja's `/bin/sh -c <command>` cannot exec a single argument
-/// over 128 KiB. Both limits keep room for the `cabin recreate` wrapper. Other
+/// over 128 KiB. Both limits keep room for the `cabin recreate` wrapper, and
+/// the one for Windows also for what [`garbled_by_clang_cl`] names. Other
 /// hosts cap only the total argument size, and the `ar` of macOS and
 /// the BSDs reads no response files, so commands there stay inline.
 const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
@@ -232,72 +234,17 @@ pub fn render_build_ninja(
     render_with_inline_limit(graph, check_stamp_runner, MAX_INLINE_COMMAND)
 }
 
-verus! {
-
-/// Whether a byte of a UTF-16 code unit is 0A.
-spec fn has_line_feed(unit: u16) -> bool {
-    unit % 0x100 == 0x0A || unit / 0x100 == 0x0A
-}
-
-/// Whether the linker could read a command wrongly, which is `units` in
-/// UTF-16, if `clang-cl` drives the link.
-///
-/// `clang-cl` runs the linker with a UTF-16 file when that command has 32,000
-/// units, and writes the file in text mode.  Windows then puts a byte 0D in
-/// front of each byte 0A, so all that follows is read one byte off.  Below
-/// the inline limit there is room for the quotes and options that `clang-cl`
-/// adds.  What it takes from a response file or an environment variable of
-/// the user's is not counted.
-fn garbled_by_clang_cl(clang_cl: bool, units: &[u16], inline_limit: usize) -> (garbled: bool)
-    ensures
-        garbled == (clang_cl && units@.len() > inline_limit
-            && exists|i: int| 0 <= i < units@.len() && has_line_feed(#[trigger] units@[i])),
-{
-    clang_cl && units.len() > inline_limit
-        && units.iter().any(|unit: &u16| -> (found: bool)
-            ensures found == has_line_feed(*unit),
-        { *unit % 0x100 == 0x0A || *unit / 0x100 == 0x0A })
-}
-
-} // verus!
-
-/// Refuse a link that `clang-cl` cannot hand on to the linker
-/// ([`garbled_by_clang_cl`]).
-///
-/// Outside Verus: `encode_utf16` has no specification.  Assumed is that it
-/// gives the code units of the text.
-/// `a_long_clang_cl_link_has_no_byte_that_windows_adds_to` covers it.
-fn check_clang_cl_links(graph: &BuildGraph, inline_limit: usize) -> Result<(), NinjaError> {
-    for action in &graph.actions {
-        let BuildAction::Link(link) = action else {
-            continue;
-        };
-        let command = cabin_driver::lower(graph.dialect, action)?.command;
-        let units: Vec<u16> = windows_join(&command)?.encode_utf16().collect();
-        if !garbled_by_clang_cl(link.clang_cl, &units, inline_limit) {
-            continue;
-        }
-        let garbled = |c: &char| garbled_by_clang_cl(true, c.encode_utf16(&mut [0; 2]), 0);
-        for argument in command {
-            if let Some(character) = argument.chars().find(garbled) {
-                return Err(NinjaError::UnlinkableByClangCl {
-                    output: link.output.to_string(),
-                    argument,
-                    character,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 fn render_with_inline_limit(
     graph: &BuildGraph,
     check_stamp_runner: &Path,
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
-    if cfg!(windows) {
-        check_clang_cl_links(graph, inline_limit)?;
+    for action in &graph.actions {
+        if let Some(argument) =
+            garbled_by_clang_cl(graph.dialect, action, cfg!(windows), inline_limit)?
+        {
+            return Err(NinjaError::UnlinkableByClangCl(argument));
+        }
     }
     let quoted = command_line(&[check_stamp_runner.to_string_lossy().into_owned()])?;
     write_file(
@@ -3579,43 +3526,16 @@ build lib: cxx_archive
     }
 
     #[test]
-    fn a_long_clang_cl_link_has_no_byte_that_windows_adds_to() {
-        let graph = |text: &str, clang_cl| {
-            let BuildAction::Link(mut link) = link_action() else {
-                unreachable!("link_action builds a link");
-            };
-            link.clang_cl = clang_cl;
-            link.arguments = vec![format!("/LIBPATH:C:/{text}")];
-            msvc_graph_with(vec![BuildAction::Link(link)])
+    fn a_link_that_clang_cl_would_garble_is_refused_on_windows() {
+        let BuildAction::Link(mut link) = link_action() else {
+            unreachable!("link_action builds a link");
         };
-        // The byte 0A is the low or the high one of the only code unit, or
-        // the low one of a surrogate.
-        for character in ['\u{200a}', '\u{4e0a}', '\u{0a05}', '\u{1f60a}', '\u{12800}'] {
-            let text = format!("\u{3042}{character}b");
-            let long = graph(&text, true);
-            let command = cabin_driver::lower(Dialect::Msvc, &long.actions[0])
-                .unwrap()
-                .command;
-            let units = windows_join(&command).unwrap().encode_utf16().count();
-            check_clang_cl_links(&long, units).unwrap();
-            let Err(NinjaError::UnlinkableByClangCl {
-                output,
-                argument,
-                character: found,
-            }) = check_clang_cl_links(&long, units - 1)
-            else {
-                panic!("{text:?}");
-            };
-            assert_eq!(output, "/abs/build/hello");
-            assert_eq!(argument, format!("/LIBPATH:C:/{text}"));
-            assert_eq!(found, character);
-
-            check_clang_cl_links(&graph(&text, false), 0).unwrap();
-            let rendered = render_with_inline_limit(&long, Path::new("cabin"), 0);
-            assert_eq!(rendered.is_err(), cfg!(windows));
-        }
-        let text = "J \u{e9}\u{3000}\u{3042}\u{4e00}\u{1f600}";
-        check_clang_cl_links(&graph(text, true), 0).unwrap();
+        link.clang_cl = true;
+        link.inputs = vec!["C:/b/\u{4e0a}.obj".into()];
+        let graph = msvc_graph_with(vec![BuildAction::Link(link)]);
+        let render = |limit| render_with_inline_limit(&graph, Path::new("cabin"), limit);
+        assert_eq!(render(0).is_err(), cfg!(windows));
+        render(1000).unwrap();
     }
 
     #[test]
