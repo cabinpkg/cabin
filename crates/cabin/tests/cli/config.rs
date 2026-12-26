@@ -1449,13 +1449,25 @@ fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
 /// The same for a value on the command line.
 #[test]
 fn a_mistake_on_the_command_line_is_shown_without_credentials() {
-    let url = "https://me@example.com:SECRET SECRET@example.com/a/b";
+    let url = "https://user:SECRET@example.com/a/b";
     let token = "cabin_ses_SECRET-SECRET-SECRET-SECRET-SECRET";
     for (args, shown) in [
-        (&["add", url][..], "invalidpackagename"),
-        (&["info", url], "invalidpackagename"),
-        (&["install", url], "invalidpackagename"),
-        (&["-Z", "remote-registry", "yank", url], "<name>@<version>"),
+        (&["add", url][..], "name`https://***********`"),
+        (&["info", url], "name`https://***********`"),
+        (&["install", url], "name`https://***********`"),
+        (
+            &["-Z", "remote-registry", "yank", url],
+            "spec`https://***********@example.com/a/b`",
+        ),
+        // The first `@` can be in the password, and another URL before it.
+        (
+            &["info", "https://me@example.com:SECRET@example.com"],
+            "name`https://*********************`",
+        ),
+        (
+            &["info", "https://example.com/https://user:SECRET@h"],
+            "name`https://example.com/https://***********`",
+        ),
         // Neither has a password.
         (&["info", "fmtlib::fmt@10"], "name`fmtlib::fmt`"),
         (
@@ -1463,10 +1475,7 @@ fn a_mistake_on_the_command_line_is_shown_without_credentials() {
             "name`https://github.com/fmtlib/fmt`",
         ),
         // These errors are clap's.
-        (
-            &["build", "--target", "https://user:SECRET@example.com/a/b"],
-            "https://***********@example",
-        ),
+        (&["build", "--target", url], "https://***********@example"),
         (&["login", token], "unexpectedargument'cabin_"),
         (&["--color", "always", "login", token], "unexpectedargument"),
     ] {

@@ -148,8 +148,8 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         bail!("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`");
     }
     for spec in &args.deps {
-        let (name, req) = split_dep_spec(spec);
-        let name = parse_name(name)?;
+        let (_, req) = split_dep_spec(spec);
+        let name = dep_spec_name(spec)?;
         // The last of the two would win, whatever is reported for the first.
         // Verus has no model of the name's type;
         // `add_takes_several_dependencies_or_adds_none` covers it.
@@ -446,31 +446,23 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
     Ok(path)
 }
 
-/// Split `<name>@<version>` at its `@`.
+/// The package in a `<name>@<req>` spec.
 ///
-/// Not a URL with a password, given by mistake: errors can only hide that while
-/// the URL is whole.  No name has a colon (`PackageName::new`).
-///
-/// Outside Verus: `str::split_once` and `str::contains` have no specification.
-/// `a_mistake_on_the_command_line_is_shown_without_credentials` covers them.
-pub(super) fn split_spec(spec: &str) -> Option<(&str, &str)> {
-    spec.split_once('@')
-        .filter(|(name, _)| !(name.contains(":/") && cabin_core::url_contains_credentials(spec)))
-}
-
-/// The package that `name` names.  The error hides the password of a URL given
-/// by mistake.
-pub(super) fn parse_name(name: &str) -> Result<PackageName> {
-    PackageName::new(name).map_err(|err| {
-        let [name, err] = [name, &err.to_string()].map(cabin_core::hide_credentials);
-        anyhow::anyhow!("invalid package name `{name}`: {err}")
-    })
+/// The error is about the spec without the credentials of a URL given by
+/// mistake, since they cannot be found in a part of it.
+pub(super) fn dep_spec_name(spec: &str) -> Result<PackageName> {
+    let parse = |spec: &str| {
+        let (name, _) = split_dep_spec(spec);
+        PackageName::new(name)
+            .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))
+    };
+    parse(spec).or_else(|_| parse(&cabin_core::hide_credentials_in_message(spec)))
 }
 
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no
 /// requirement.
 pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
-    match split_spec(spec) {
+    match spec.split_once('@') {
         Some((name, req)) => (name.trim(), Some(req.trim())),
         None => (spec, None),
     }

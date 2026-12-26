@@ -45,7 +45,9 @@ pub(crate) fn yank(
             "cabin yank"
         ));
     }
-    let (name, version) = parse_spec(&args.spec)?;
+    // The error repeats parts of the spec; see `add::dep_spec_name`.
+    let (name, version) = parse_spec(&args.spec)
+        .or_else(|_| parse_spec(&cabin_core::hide_credentials_in_message(&args.spec)))?;
     // Registry packages are always `<scope>/<name>`: fail a bare name
     // here, before credentials, config.json reads, or the API call.
     if !name.is_scoped() {
@@ -133,11 +135,10 @@ pub(crate) fn yank(
 /// an exact `SemVer` version.  Ranges, requirements, and a missing
 /// version are rejected.
 fn parse_spec(spec: &str) -> Result<(PackageName, semver::Version)> {
-    let Some((name, version)) = super::add::split_spec(spec) else {
+    let Some((name, version)) = spec.split_once('@') else {
         bail!(
-            "invalid package spec `{}`: expected `<name>@<version>` with an exact SemVer \
-             version, e.g. `fmtlib/fmt@10.2.1`",
-            cabin_core::hide_credentials(spec)
+            "invalid package spec `{spec}`: expected `<name>@<version>` with an exact SemVer \
+             version, e.g. `fmtlib/fmt@10.2.1`"
         );
     };
     let name = PackageName::new(name)
