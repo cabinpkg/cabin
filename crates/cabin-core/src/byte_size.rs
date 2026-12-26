@@ -4,6 +4,7 @@
 //! both read the same spelling.
 
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Parse a byte count: a non-negative integer with an optional unit,
 /// `B`, decimal `KB` / `MB` / `GB` / `TB`, or binary `KiB` / `MiB` /
@@ -22,20 +23,57 @@ pub fn parse_byte_size(value: &str) -> Result<u64, ByteSizeParseError> {
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(trimmed.len());
     let number: u64 = trimmed[..digits].parse().map_err(|_| invalid())?;
-    let multiplier: u64 = match trimmed[digits..].trim_start() {
-        "" | "B" => 1,
-        "KB" => 1_000,
-        "MB" => 1_000_000,
-        "GB" => 1_000_000_000,
-        "TB" => 1_000_000_000_000,
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        "TiB" => 1 << 40,
-        _ => return Err(invalid()),
-    };
-    number.checked_mul(multiplier).ok_or_else(invalid)
+    scaled_bytes(number, trimmed[digits..].trim_start()).ok_or_else(invalid)
 }
+
+verus! {
+
+// Zero denotes an unknown unit. Unit spelling is case-sensitive.
+spec fn scale(unit: Seq<char>) -> nat {
+    if unit.len() == 0 || unit == "B"@ { 1 }
+    else if unit == "KB"@ { 1000 }
+    else if unit == "MB"@ { 1000 * 1000 }
+    else if unit == "GB"@ { 1000 * 1000 * 1000 }
+    else if unit == "TB"@ { 1000 * 1000 * 1000 * 1000 }
+    else if unit == "KiB"@ { 1024 }
+    else if unit == "MiB"@ { 1024 * 1024 }
+    else if unit == "GiB"@ { 1024 * 1024 * 1024 }
+    else if unit == "TiB"@ { 1024 * 1024 * 1024 * 1024 }
+    else { 0 }
+}
+
+/// The parser supplies the leading integer and the trimmed suffix.
+fn scaled_bytes(number: u64, unit: &str) -> (bytes: Option<u64>)
+    ensures
+        bytes.is_some() <==> scale(unit@) > 0 && number * scale(unit@) <= u64::MAX,
+        bytes matches Some(n) ==> n == number * scale(unit@),
+{
+    let multiplier: u64 = if unit.is_empty() || unit == "B" {
+        1
+    } else if unit == "KB" {
+        1_000
+    } else if unit == "MB" {
+        1_000_000
+    } else if unit == "GB" {
+        1_000_000_000
+    } else if unit == "TB" {
+        1_000_000_000_000
+    } else if unit == "KiB" {
+        1024
+    } else if unit == "MiB" {
+        1024 * 1024
+    } else if unit == "GiB" {
+        1024 * 1024 * 1024
+    } else if unit == "TiB" {
+        1024 * 1024 * 1024 * 1024
+    } else {
+        return None;
+    };
+    assert(multiplier == scale(unit@) && multiplier > 0);
+    number.checked_mul(multiplier)
+}
+
+} // verus!
 
 /// A value [`parse_byte_size`] rejected.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -59,6 +97,28 @@ mod tests {
         assert_eq!(parse_byte_size("10MiB"), Ok(10 << 20));
         assert_eq!(parse_byte_size(" 2 GiB "), Ok(2 << 30));
         assert_eq!(parse_byte_size("1TB"), Ok(1_000_000_000_000));
+    }
+
+    #[test]
+    fn accepts_the_largest_fitting_budget_in_each_unit() {
+        assert_eq!(parse_byte_size("18446744073709551615B"), Ok(u64::MAX));
+        assert!(parse_byte_size("18446744073709551616B").is_err());
+        for (unit, multiplier) in [
+            ("KB", 1_000_u64),
+            ("KiB", 1 << 10),
+            ("MB", 1_000_000),
+            ("MiB", 1 << 20),
+            ("GB", 1_000_000_000),
+            ("GiB", 1 << 30),
+            ("TB", 1_000_000_000_000),
+            ("TiB", 1 << 40),
+        ] {
+            let last = u64::MAX / multiplier;
+            let fits = format!("{last} {unit}");
+            assert_eq!(parse_byte_size(&fits), Ok(last * multiplier), "{fits}");
+            let value = format!("  {} {unit} ", last + 1);
+            assert_eq!(parse_byte_size(&value), Err(ByteSizeParseError { value }));
+        }
     }
 
     #[test]
