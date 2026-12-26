@@ -408,7 +408,7 @@ fmt = ">=10.0.0 <11.0.0"
 spdlog = { version = "^1.13.0" }
 
 # Foundation port - an ordinary scoped registry package
-"cabin-ports/zlib" = "=1.3.1"
+"cabin-ports/zlib" = "=1.4.0"
 ```
 
 Each entry declares a package-level dependency.  The dependency value is either:
@@ -421,7 +421,7 @@ Each entry declares a package-level dependency.  The dependency value is either:
   the manifest parser.
 
 [Foundation ports](foundation-ports.md) have no dependency form of their own: they are published
-registry packages, named like any other (`"cabin-ports/zlib" = "=1.3.1"`).
+registry packages, named like any other (`"cabin-ports/zlib" = "=1.4.0"`).
 
 The dependency *key* (`greet`, `fmt`, `spdlog` above) must equal the depended-on package's
 `[package].name` (path deps) or the registry package name (version deps), and follows the

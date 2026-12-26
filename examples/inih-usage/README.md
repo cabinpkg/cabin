@@ -9,8 +9,10 @@ values its handler captured.
 
 Upstream tags releases as `r62`; the port spells that as the
 SemVer `62.0.0`, which is the version the package is published
-under.  The package builds the C core (`ini.c`) only - the optional
-C++ `INIReader` under `cpp/` is not part of it.
+under.  The dependency's bare name stands for the C core (`ini.c`),
+which is all this program links.  The package also has upstream's C++
+interface as the library `cabin-ports/inih:INIReader`, which its
+default feature `inireader` turns on.
 
 This is **not** itself a port and does not vendor or copy inih
 sources.  It demonstrates depending on a curated C library through

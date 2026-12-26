@@ -31,7 +31,7 @@ sqlite query result: 42
 
 ## Threading mode is a feature
 
-The package builds threadsafe (serialized) SQLite by default.  On Unix that needs
+The package builds threadsafe (serialized) SQLite by default.  On Linux that needs
 `-lpthread -ldl -lm`, which the package declares as propagating `link-libs` so this consumer links
 them automatically.
 
