@@ -203,7 +203,10 @@ pub(crate) fn run_ninja(
     let mut announced: HashSet<String> = HashSet::new();
     // Non-UTF-8 build roots fall back to the unanchored search;
     // the planner rejects non-UTF-8 paths long before Ninja runs.
-    let profile_root_str = profile_build_root.to_str();
+    // The search wants `/`, and the planner uses native separators.
+    let profile_root = profile_build_root
+        .to_str()
+        .map(|root| root.replace(std::path::MAIN_SEPARATOR, "/"));
 
     // Ninja's own rule for keeping colors when its output is a pipe.
     let color = std::env::var_os("CLICOLOR_FORCE").is_some_and(|force| force != "0");
@@ -236,8 +239,9 @@ pub(crate) fn run_ninja(
             captured_stdout.push_str(&line);
             captured_stdout.push('\n');
             if let Some(path) = ninja_progress_path(&line) {
+                let path = path.replace(std::path::MAIN_SEPARATOR, "/");
                 if let Some((pkg_name, pkg)) =
-                    planned_package_of(path, profile_root_str, plan_graph)
+                    planned_package_of(&path, profile_root.as_deref(), plan_graph)
                         .and_then(|name| pkg_by_name.get(name).map(|pkg| (name, *pkg)))
                     && announced.insert(pkg_name.to_owned())
                 {
