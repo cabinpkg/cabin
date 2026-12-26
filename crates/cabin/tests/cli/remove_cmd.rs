@@ -56,12 +56,23 @@ fn remove_deletes_entry_and_reports_status() {
 
 #[test]
 fn remove_last_dependency_drops_empty_table() {
-    let body = r#"[package]
-name = "demo"
-version = "0.1.0"
+    let body = r#"# License
 
+# Libraries
 [dependencies]
 "cabin-ports/zlib" = "=1.3.1"
+
+[[target.demo.deps]]
+name = "cabin-ports/zlib"
+
+[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.demo]
+type = "executable"
+sources = ["main.c"]
 "#;
     let (_dir, manifest) = manifest_with(body);
     cabin()
@@ -71,9 +82,19 @@ version = "0.1.0"
         .success();
 
     let after = std::fs::read_to_string(&manifest).unwrap();
-    assert!(
-        !after.contains("[dependencies]"),
-        "empty table should be removed:\n{after}"
+    assert_eq!(
+        after,
+        r#"# License
+
+[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.demo]
+type = "executable"
+sources = ["main.c"]
+"#
     );
 }
 
