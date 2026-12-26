@@ -325,10 +325,7 @@ fn parsed_registry_from_raw(raw: RawRegistry) -> Result<Option<ParsedRegistry>, 
         if trimmed.is_empty() {
             return Err(ConfigParseError::EmptyIndexPath);
         }
-        return Ok(Some(ParsedRegistry::Path(index_directory(
-            trimmed,
-            "registry.index-path",
-        )?)));
+        return Ok(Some(ParsedRegistry::Path(Utf8PathBuf::from(trimmed))));
     }
     if let Some(url) = raw.index_url {
         let trimmed = url.trim();
@@ -531,10 +528,7 @@ fn parsed_source_replacements_from_raw(
                 });
             }
             (Some(path), None) if !path.trim().is_empty() => SourceLocator::IndexPath {
-                path: index_directory(
-                    path.trim(),
-                    &format!("source-replacement.\"{raw_original}\".index-path"),
-                )?,
+                path: Utf8PathBuf::from(path.trim()),
             },
             (None, Some(url)) if !url.trim().is_empty() => {
                 let trimmed = url.trim();
@@ -556,18 +550,6 @@ fn parsed_source_replacements_from_raw(
         out.insert(original, replacement);
     }
     Ok(out)
-}
-
-/// The value of `key`, an `index-path`, unless it is a URL.
-fn index_directory(raw: &str, key: &str) -> Result<Utf8PathBuf, ConfigParseError> {
-    // One letter before the colon is a Windows drive, as in `C://path`.
-    let drive = raw.find(':') == Some(1);
-    match locator_from_string(raw) {
-        SourceLocator::IndexUrl { .. } if !drive => Err(ConfigParseError::IndexPathIsUrl {
-            key: key.to_owned(),
-        }),
-        _ => Ok(Utf8PathBuf::from(raw)),
-    }
 }
 
 /// Distinguish a URL-shaped key from a path-shaped key.
@@ -753,20 +735,6 @@ mod tests {
             }
             other => panic!("expected IndexUrlContainsCredentials, got {other:?}"),
         }
-    }
-
-    /// The error does not repeat the URL, which can hold a password.
-    #[test]
-    fn a_url_as_index_path_is_rejected() {
-        for text in [
-            "registry.index-path = 'https://user:pw@example.com/i'",
-            "registry.index-path = 'https:/example.com/i'",
-            "source-replacement.'../a'.index-path = 'https://user:pw@example.com/i'",
-        ] {
-            let err = parse_config_str(text).unwrap_err();
-            assert_matches!(err, ConfigParseError::IndexPathIsUrl { .. });
-        }
-        parse_config_str("registry.index-path = 'C://vendor'").unwrap();
     }
 
     #[test]

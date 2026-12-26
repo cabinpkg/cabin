@@ -1411,6 +1411,12 @@ fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
             "invalidversionrequirement",
         ),
         (
+            "home/config.toml",
+            r#"registry.index-path = "https://user:SECRET@example.com/index""#,
+            &["info", "a/b"],
+            "isnotadirectory",
+        ),
+        (
             "cabin.lock",
             "url = https://user:SECRET@example.com/",
             &["tree"],
