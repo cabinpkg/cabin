@@ -409,8 +409,10 @@ fn package_edge<'a>(
 }
 
 /// The language of `consumer` whose compiles must not see
-/// `dependency` ([`cabin_core::standard_compatibility::left_out`]).  An
-/// edge that opts out of the check leaves none out.
+/// `dependency`.  [`cabin_core::standard_compatibility::left_out`]
+/// decides it and is proven; this looks up what it asks for.  Verus has no
+/// model of the package graph, so the planner tests check that the facts
+/// are those of this edge.
 pub(crate) fn left_out(
     consumer: &TargetId,
     dependency: &TargetId,
@@ -419,11 +421,6 @@ pub(crate) fn left_out(
     let target = lookup_target(consumer, req.graph)?;
     let dep_target = lookup_target(dependency, req.graph)?;
     let selected = package_edge(consumer, dependency, target.kind.is_dev_only(), req);
-    if !dep_target.kind.is_library_like()
-        || selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard)
-    {
-        return Ok(None);
-    }
     let standards = req.language_standards.get(&dependency.0).copied();
     let attributes = cabin_core::standard_compatibility::dependency_attributes(
         dep_target,
@@ -431,6 +428,8 @@ pub(crate) fn left_out(
         &req.graph.packages[dependency.0].package.language,
     );
     Ok(cabin_core::standard_compatibility::left_out(
+        dep_target.kind,
+        selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard),
         has_sources_of(target, SourceLanguage::C),
         has_sources_of(target, SourceLanguage::Cxx),
         offered(&attributes),

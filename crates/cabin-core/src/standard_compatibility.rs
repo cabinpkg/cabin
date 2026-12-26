@@ -41,7 +41,7 @@ use crate::language_standard::{
 };
 #[cfg(verus_only)]
 use crate::language_standard::{lemma_c_levels_are_a_chain, lemma_cxx_levels_are_a_chain};
-use crate::{SourceLanguage, Target, classify_source};
+use crate::{SourceLanguage, Target, TargetKind, classify_source};
 #[cfg(verus_only)]
 use vstd::laws_cmp::{
     obeys_cmp, obeys_cmp_ord, obeys_cmp_partial_ord, obeys_partial_cmp_spec_properties,
@@ -1011,20 +1011,30 @@ pub fn offered(dependency: &DependencyAttributes) -> Offered {
 /// compiles both languages can use a dependency offered to one of them:
 /// D13 checks the edge for that one, and the compiles of the other must
 /// not see the dependency.  An edge never loses the only language it
-/// could be checked for.
+/// could be checked for, nor any if it has nothing to check: `dependency`
+/// is no library, or the edge is `ignored` by the check.
 #[must_use]
 #[verus_spec(language =>
     ensures
-        match language {
-            Some(SourceLanguage::C) => compiles_c && compiles_cxx && !offered.c && offered.cxx,
-            Some(SourceLanguage::Cxx) => compiles_c && compiles_cxx && offered.c && !offered.cxx,
-            None => !(compiles_c && compiles_cxx) || offered.c == offered.cxx,
-        },
+        language is Some <==> (dependency is Library || dependency is SharedLibrary
+            || dependency is HeaderOnly) && !ignored && compiles_c && compiles_cxx
+            && offered.c != offered.cxx,
+        language == Some(SourceLanguage::C) ==> !offered.c,
+        language == Some(SourceLanguage::Cxx) ==> !offered.cxx,
 )]
-pub fn left_out(compiles_c: bool, compiles_cxx: bool, offered: Offered) -> Option<SourceLanguage> {
+pub fn left_out(
+    dependency: TargetKind,
+    ignored: bool,
+    compiles_c: bool,
+    compiles_cxx: bool,
+    offered: Offered,
+) -> Option<SourceLanguage> {
+    if !dependency.is_library_like() || ignored || !compiles_c || !compiles_cxx {
+        return None;
+    }
     match (offered.c, offered.cxx) {
-        (false, true) if compiles_c && compiles_cxx => Some(SourceLanguage::C),
-        (true, false) if compiles_c && compiles_cxx => Some(SourceLanguage::Cxx),
+        (false, true) => Some(SourceLanguage::C),
+        (true, false) => Some(SourceLanguage::Cxx),
         _ => None,
     }
 }
