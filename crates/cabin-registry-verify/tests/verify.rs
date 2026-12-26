@@ -1431,7 +1431,34 @@ mod binary {
     }
 
     fn verifier() -> Command {
-        Command::cargo_bin("cabin-registry-verify").unwrap()
+        let mut cmd = Command::cargo_bin("cabin-registry-verify").unwrap();
+        cmd.env_remove("VERIFY_RATIO_CAP")
+            .env_remove("VERIFY_ABS_CAP_BYTES")
+            .env_remove("VERIFY_MAX_ENTRIES")
+            .env_remove("VERIFY_MAX_PATH_LEN");
+        cmd
+    }
+
+    #[test]
+    fn entry_limit_includes_the_boundary_and_rejects_one_over() {
+        let dir = TempDir::new().unwrap();
+        let (archive, pending) = benign(&dir);
+        let entry = write_entry(&dir, &pending);
+        // The staged archive contains cabin.toml and src/lib.cc.
+        verifier()
+            .env("VERIFY_MAX_ENTRIES", "2")
+            .arg(&archive)
+            .arg(&entry)
+            .assert()
+            .success()
+            .stdout("{\"verdict\":\"verified\"}\n");
+        verifier()
+            .env("VERIFY_MAX_ENTRIES", "1")
+            .arg(&archive)
+            .arg(&entry)
+            .assert()
+            .success()
+            .stdout("{\"verdict\":\"rejected\",\"reasons\":[\"too_many_entries\"]}\n");
     }
 
     #[test]
