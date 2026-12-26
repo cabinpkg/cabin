@@ -356,11 +356,11 @@ missing scope.  The
 [read route](#read-routes), or on a `403` from the API, instead reports the hosted registry's
 private-alpha status, since no login can clear it.  On an
 interactive terminal, `cabin publish` and `cabin yank` with no usable stored credential offer
-to run the login flow inline before their API request - only for a registry that
-`cabin login` serves and the user chose (`--index-url` or user-level config), never one steered
-by a checked-out project's config, the same user-level-only rule `cabin login` itself enforces;
-non-interactive runs with an *expired* session fail with the expiry as the cause, since the
-registry's uniform `401` cannot name it.  The token never appears in logs, error messages,
+to run the login flow inline before their API request - only for a registry the user
+chose (`--index-url` or user-level config), never one steered by a checked-out project's
+config, the same user-level-only rule `cabin login` itself enforces; non-interactive runs with
+an *expired* session fail with the expiry as the cause, since the registry's uniform `401`
+cannot name it.  The token never appears in logs, error messages,
 or debug output, and neither does the OIDC token of the GitHub Actions flow.
 
 ## Client identification

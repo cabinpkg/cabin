@@ -273,8 +273,7 @@ fn revoke(session: &Session) {
 /// project's config must not be able to steer where the login flow
 /// sends a live GitHub access token - the same rule `cabin login`
 /// itself enforces by resolving user-level config only, which this
-/// inline entry point would otherwise bypass.  Nor is it made for a
-/// registry that login would then refuse to serve.
+/// inline entry point would otherwise bypass.
 pub(crate) fn offer_interactive_login(
     index_url: &str,
     origin: &str,
@@ -282,10 +281,7 @@ pub(crate) fn offer_interactive_login(
     user_chosen: bool,
     reporter: Reporter,
 ) -> Result<Option<Session>> {
-    // Outside Verus: the operands are the answers of the config's source,
-    // `url` and the terminals, and a contract could only repeat the `&&`.
-    // No test covers the offer itself, which needs a terminal.
-    if !(user_chosen && cabin_credentials::login_serves(index_url) && interactive()) {
+    if !user_chosen || !interactive() {
         if let Some(at) = expired_at {
             bail!(session_expired(index_url, origin, at));
         }
