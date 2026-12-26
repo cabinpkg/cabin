@@ -8,6 +8,7 @@ use std::rc::Rc;
 use cabin_core::PackageName;
 use cabin_fs::path::is_safe_relative_path;
 use cabin_package::archive::{MAX_ENTRIES, MAX_PATH_BYTES};
+use vstd::prelude::*;
 
 use crate::error::ArtifactError;
 
@@ -73,6 +74,7 @@ const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 /// keeping the metadata budget - and so the peak allocation - small.
 /// `the_worst_legitimate_framing_still_fits_the_metadata_budget`
 /// pins this.
+#[verus_verify]
 const FRAMING_BYTES_PER_ENTRY: u64 = 4096;
 
 /// The extraction caps.  `Default` is the production values above,
@@ -80,6 +82,7 @@ const FRAMING_BYTES_PER_ENTRY: u64 = 4096;
 /// ([`cabin_package::archive`]); tests inject smaller ones to exercise
 /// each cap cheaply.
 #[derive(Debug, Clone, Copy)]
+#[verus_verify]
 struct ExtractLimits {
     max_entry_bytes: u64,
     max_total_bytes: u64,
@@ -104,6 +107,7 @@ impl Default for ExtractLimits {
     }
 }
 
+#[verus_verify]
 impl ExtractLimits {
     /// Decompressed bytes of tar framing and metadata records the
     /// whole archive may spend: [`FRAMING_BYTES_PER_ENTRY`] for each
@@ -116,6 +120,10 @@ impl ExtractLimits {
     /// hostile record could grow a `Vec` all the way to the
     /// whole-stream cap.  Charging framing separately keeps the peak
     /// allocation at this budget instead.
+    #[verus_spec(cap => ensures cap as int == vstd::math::min(
+        self.max_entries * FRAMING_BYTES_PER_ENTRY,
+        u64::MAX as int,
+    ))]
     fn metadata_cap(&self) -> u64 {
         (self.max_entries as u64).saturating_mul(FRAMING_BYTES_PER_ENTRY)
     }
@@ -127,6 +135,13 @@ impl ExtractLimits {
     /// archive whose *contents* run over still gets the per-entry or
     /// aggregate error naming the entry, and the stream cap fires
     /// only for ratio violations.
+    #[verus_spec(cap => ensures cap as int == vstd::math::min(
+        vstd::math::max(self.ratio * compressed_size, self.ratio_floor_bytes as int),
+        vstd::math::min(
+            self.max_total_bytes + self.max_entries * FRAMING_BYTES_PER_ENTRY,
+            u64::MAX as int,
+        ),
+    ))]
     fn stream_cap(&self, compressed_size: u64) -> u64 {
         self.ratio
             .saturating_mul(compressed_size)
@@ -1446,6 +1461,35 @@ mod tests {
             max_entries,
             ..ExtractLimits::default()
         }
+    }
+
+    #[test]
+    fn stream_limit_applies_the_floor_then_the_framing_ceiling() {
+        let limits = ExtractLimits {
+            ratio: 10,
+            ratio_floor_bytes: 1000,
+            ..small_limits(100, 100, 2)
+        };
+        assert_eq!(limits.metadata_cap(), 8192);
+        assert_eq!(limits.stream_cap(99), 1000);
+        assert_eq!(limits.stream_cap(100), 1000);
+        assert_eq!(limits.stream_cap(101), 1010);
+        assert_eq!(limits.stream_cap(829), 8290);
+        assert_eq!(limits.stream_cap(830), 8292);
+    }
+
+    #[test]
+    fn stream_limit_saturates_both_product_and_sum() {
+        let limits = ExtractLimits {
+            ratio: 2,
+            ratio_floor_bytes: 0,
+            ..small_limits(1, u64::MAX, 1)
+        };
+        assert_eq!(limits.stream_cap(u64::MAX / 2), u64::MAX - 1);
+        assert_eq!(limits.stream_cap(u64::MAX / 2 + 1), u64::MAX);
+
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(small_limits(1, 1, usize::MAX).metadata_cap(), u64::MAX);
     }
 
     fn ver(s: &str) -> semver::Version {
@@ -3102,6 +3146,30 @@ version = "10.2.1"
     }
 
     #[test]
+    fn tar_stream_cap_includes_the_header_and_cleans_up_a_partial_file() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("pkg.tar.gz");
+        let body = "x".repeat(1024);
+        make_archive(archive.path(), &[("a.c", &body)]);
+        let limits = ExtractLimits {
+            ratio: 1,
+            ratio_floor_bytes: 1024,
+            ..small_limits(1024, 1024, 1)
+        };
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let err = safe_extract_tar_gz_with_limits(
+            archive.path(),
+            dest.path(),
+            limits,
+            SafeExtractOptions::default(),
+        )
+        .unwrap_err();
+        assert_matches!(err, ArtifactError::ArchiveStreamTooLarge { cap: 1024 });
+        dest.child("a.c").assert(predicate::path::missing());
+    }
+
+    #[test]
     fn zip_aggregate_cap_scales_down_with_the_compressed_size() {
         // The zip side has no whole-stream cap, so the aggregate cap
         // is scaled to the same compressed-size-derived value the tar
@@ -3125,7 +3193,8 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert_matches!(err, ArtifactError::ArchiveTooLarge { .. });
+        let compressed = fs::metadata(archive.path()).unwrap().len();
+        assert_matches!(err, ArtifactError::ArchiveTooLarge { limit } if limit == compressed);
         dest.child("bomb.bin").assert(predicate::path::missing());
     }
 
