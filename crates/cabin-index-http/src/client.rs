@@ -362,10 +362,20 @@ impl HttpClient {
                 name: package.to_owned(),
                 status,
             }),
-            Err(ureq::Error::Transport(transport)) => Err(IndexHttpError::Transport {
-                name: package.to_owned(),
-                message: transport.to_string(),
-            }),
+            Err(ureq::Error::Transport(transport)) => {
+                // `ureq` starts its message with the URL, and the query of
+                // a search holds what the user typed.  Outside Verus, which
+                // has no model of `ureq`'s error;
+                // `get_bytes_surfaces_transport_errors` covers it.
+                let mut message = transport.to_string();
+                if let Some(query) = transport.url().and_then(url::Url::query) {
+                    message = message.replacen(&format!("?{query}"), "", 1);
+                }
+                Err(IndexHttpError::Transport {
+                    name: package.to_owned(),
+                    message,
+                })
+            }
         }
     }
 }
@@ -1307,10 +1317,15 @@ mod tests {
         };
         let client = HttpClient::new();
 
-        let result = client.get_bytes(&format!("http://{addr}/pkg.json"), "pkg");
+        let url = format!("http://{addr}/pkg.json");
+        let result = client.get_bytes(&format!("{url}?q=a+needle&limit=10"), "pkg");
 
         match result {
-            Err(IndexHttpError::Transport { name, .. }) => assert_eq!(name, "pkg"),
+            Err(IndexHttpError::Transport { name, message }) => {
+                assert_eq!(name, "pkg");
+                assert!(message.starts_with(&format!("{url}: ")), "{message}");
+                assert!(!message.contains("needle"), "{message}");
+            }
             other => panic!("expected Transport error, got {other:?}"),
         }
     }
