@@ -749,6 +749,33 @@ mod tests {
         assert!(src.contains("return a + b;"));
     }
 
+    #[test]
+    fn scaffold_library_does_not_adopt_an_existing_program() {
+        for (c, program, source) in [
+            (false, "main.c", "src/hello.cc"),
+            (false, "main.cc", "src/hello.cc"),
+            (true, "main.c", "src/hello.c"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let main = dir.child(program);
+            main.write_str("int main(void) { return 0; }").unwrap();
+            let request = ScaffoldRequest::new(dir.path())
+                .with_name(Some("hello"))
+                .with_kind(ScaffoldKind::Library)
+                .with_c(c);
+            scaffold(request).unwrap();
+            let parsed = cabin_manifest::load_manifest(dir.path().join(MANIFEST_FILENAME)).unwrap();
+            let package = parsed.package.unwrap();
+            assert_eq!(package.targets.len(), 1);
+            assert_eq!(package.targets[0].kind, cabin_core::TargetKind::Library);
+            assert_eq!(package.targets[0].sources, [source]);
+            assert_eq!(package.language.c_standard.is_some(), c);
+            assert_eq!(package.language.cxx_standard.is_some(), !c);
+            dir.child(source).assert(predicate::path::is_file());
+            main.assert("int main(void) { return 0; }");
+        }
+    }
+
     /// With modules the package's code is one module source: a
     /// library has no header, and a program imports the module.
     #[test]
