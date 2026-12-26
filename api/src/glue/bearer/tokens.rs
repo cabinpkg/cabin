@@ -399,11 +399,11 @@ pub(super) async fn session_mint_response(
     };
     let github_id = proof.checked.user_id;
     if !github_id_allowed(env, github_id)? {
-        console_log!("session mint refused: github id {github_id} is not allowlisted");
+        console_log!("session mint refused: the account is not allowlisted");
         return Ok((private_alpha_response(403)?, None));
     }
     let Some(user) = web_glue::user_record(db, github_id).await? else {
-        return refused(format!("github id {github_id} has never signed in"));
+        return refused("the account has never signed in".to_owned());
     };
     // Past admission, so only an admitted account learns the mode.
     if let Some(blocked) = write_gate(env, db).await? {
