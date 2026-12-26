@@ -2,13 +2,31 @@
 // sees must count, and what never renders (scripts, templates, hidden
 // subtrees) must not.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
     markedText,
+    packageIndexMatches,
     shipsHidden,
     visibleContent,
 } from "./verify-static-content.mjs";
+
+test("an empty catalog still needs a generated search index", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "cabin-search-"));
+    t.after(() => rm(dir, { recursive: true }));
+    await assert.rejects(packageIndexMatches(dir, []), { code: "ENOENT" });
+    await assert.rejects(packageIndexMatches(dir, null), { code: "ENOENT" });
+
+    const file = join(dir, "packages.json");
+    await writeFile(file, "[]");
+    assert.equal(await packageIndexMatches(dir, []), true);
+    assert.equal(await packageIndexMatches(dir, null), true);
+    await writeFile(file, '[{"name":"demo/stale"}]');
+    assert.equal(await packageIndexMatches(dir, []), false);
+    assert.equal(await packageIndexMatches(dir, null), false);
+});
 
 test("fragment targets must be present in visible page content", () => {
     const { mainIds } = visibleContent(
