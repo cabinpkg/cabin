@@ -1,7 +1,9 @@
 //! Reusable C/C++ source / header discovery for Cabin
 //! developer tools.
 //!
-//! The current consumers are `cabin fmt` and `cabin tidy`.
+//! The current consumers are `cabin fmt` and `cabin tidy`; `cabin
+//! package` and `cabin publish` use only [`ignored_by_git`], which is no
+//! part of the discovery that the following describes.
 //! The interface stays narrow so each command can share the
 //! same walker, exclusion policy, and deterministic ordering
 //! without re-implementing any of it.
@@ -213,6 +215,29 @@ pub fn discover_sources(
         .into_iter()
         .map(|absolute_path| DiscoveredSourceFile { absolute_path })
         .collect())
+}
+
+/// Those of `files`, which are relative to `root`, that the ignore rules
+/// of the surrounding git repository match.  None outside a repository.
+/// When git ignores `root` as a whole, only rules that match a file on its
+/// own count.
+///
+/// Only the repository's own rules count, not the user's global ones,
+/// and a tracked file that a rule matches is listed too.
+///
+/// Outside Verus: the matcher of the `ignore` crate applies the rules.
+pub fn ignored_by_git<'a>(root: &Path, files: &'a [String]) -> Vec<&'a str> {
+    let mut matchers = WalkBuilder::new(root)
+        .standard_filters(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .parents(true)
+        .build_matchers();
+    files
+        .iter()
+        .map(String::as_str)
+        .filter(|file| matchers[0].matched(file, false).is_ignore())
+        .collect()
 }
 
 fn walk_root(

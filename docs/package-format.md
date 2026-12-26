@@ -138,9 +138,9 @@ sorted by path, and the timestamps, permission bits, and other bytes the archive
 open are fixed, so the archive embeds nothing about when or where it was built.  The profile's
 [Determinism](archive-format.md#determinism) section lists every pinned field.
 
-`cabin package` re-running with identical input succeeds silently because the on-disk artifact
-already matches what the current run would produce.  If the on-disk archive or metadata file has
-different bytes the run fails with `output file already exists with different bytes`; remove the
+`cabin package` re-running with identical input leaves the files as they are, because the on-disk
+artifact already matches what the current run would produce.  If the on-disk archive or metadata file
+has different bytes the run fails with `output file already exists with different bytes`; remove the
 file and re-run.
 
 ## Include / exclude policy
@@ -175,6 +175,13 @@ listed paths can refuse the package, while the exclusions above still apply insi
 a declared source or patch, fail staging.  For a [recipe](artifacts.md#recipes) the list cuts the
 tree rebuilt from it instead: staging refuses only a list that leaves out a declared patch, and an
 entry that matches no file or a declared source the tree lacks is refused where the tree is rebuilt.
+
+`.gitignore` does not narrow the archive.  Unless the package is a recipe or its `include` list
+names files, `cabin package` and `cabin publish` warn when the archive holds files that the
+repository's ignore rules match, such as a `.env` file or a private key, and name the first five.
+When git ignores the package directory as a whole, only rules that match its files on their own
+count.  Look into the archive of `cabin package` before you publish: a published version cannot be
+taken back.
 
 A `.cabinignore` file format is **not** part of the current local archive format.
 

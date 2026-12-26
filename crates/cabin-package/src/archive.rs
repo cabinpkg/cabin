@@ -74,7 +74,7 @@ pub struct PackageFile {
 /// `exclude_dir`, when set, names one additional directory whose
 /// contents must be omitted from the archive.  The walker compares
 /// the absolute path of each descended directory against this
-/// value and skips on equality.  Callers (notably `package_with_project`)
+/// value and skips on equality.  Callers (notably `cabin package`)
 /// pass the resolved `--output-dir` so a previous run's archive
 /// living inside the package source tree does not leak into the
 /// next archive.

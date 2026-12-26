@@ -34,22 +34,12 @@ use std::path::{Path, PathBuf};
 
 use cabin_core::PackageName;
 use cabin_fs::write_atomic;
+use vstd::prelude::*;
 
 pub use error::PackageError;
 pub use metadata::{PackageMetadata, SourceMetadata};
 
-/// Inputs to [`package_with_project`].
-#[derive(Debug, Clone, Copy)]
-pub struct PackageRequest<'a> {
-    /// Path to the package's `cabin.toml`.  Must point at a single
-    /// package; pure-workspace roots are rejected.
-    pub manifest_path: &'a Path,
-    /// Directory where the archive (`<name>-<version>.zip`) and the
-    /// metadata document (`<name>-<version>.json`) are written.
-    pub output_dir: &'a Path,
-}
-
-/// What [`package_with_project`] produced.
+/// What [`write_staged`] wrote.
 #[derive(Debug, Clone)]
 pub struct PackagedArtifact {
     pub name: PackageName,
@@ -62,7 +52,7 @@ pub struct PackagedArtifact {
 
 /// In-memory representation of a packaged source tree.
 /// [`stage_with_project`] produces this;
-/// [`package_with_project`] writes it to disk and
+/// [`write_staged`] writes it to disk and
 /// `cabin-publish` hands it to `cabin-registry-file` on the
 /// registry-publish path.
 ///
@@ -86,6 +76,10 @@ pub struct StagedPackage {
     /// read the resolved D6 manifest attributes without re-loading the
     /// manifest.
     pub package: cabin_core::Package,
+    /// The archive's files, relative to the package root, when they are
+    /// whatever the package directory holds.  Empty when the manifest
+    /// chooses them, by `include` or as a recipe.
+    pub unlisted_files: Vec<String>,
 }
 
 /// Validate the package, walk the source tree under the fixed
@@ -93,10 +87,8 @@ pub struct StagedPackage {
 /// deterministic `.zip`, hash it, and generate canonical per-version
 /// metadata - all in memory.  No files are written.
 ///
-/// `cabin-publish` calls this when handing a package to a downstream
-/// writer (e.g. `cabin-registry-file`); [`package_with_project`] is
-/// the `cabin-package`-level convenience that combines this with a
-/// disk write into `output_dir`.
+/// The caller can warn and lint before [`write_staged`] or a registry
+/// writer (e.g. `cabin-registry-file`) commits any bytes to disk.
 ///
 /// A package that declares `[package.upstream]` is staged as a recipe
 /// ([`archive::collect_recipe_files`]): its sources are in the
@@ -202,6 +194,14 @@ pub fn stage_with_project(
 
     let build_script = archive::build_script(files.iter().map(|file| file.rel_path.as_str()))?;
     let metadata = metadata::canonical_metadata(&validated.package, &checksum, build_script);
+    let unlisted_files = if directory_chooses_files(
+        &validated.package.include,
+        validated.package.upstream.as_ref(),
+    ) {
+        files.into_iter().map(|file| file.rel_path).collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(StagedPackage {
         name: validated.package.name.clone(),
@@ -210,8 +210,23 @@ pub fn stage_with_project(
         checksum,
         metadata,
         package: validated.package,
+        unlisted_files,
     })
 }
+
+verus! {
+
+/// Whether an archive has whatever the package directory holds: no
+/// `include` entry narrows it, and it is not a recipe, whose manifest
+/// names the patches.
+fn directory_chooses_files<I, U>(include: &[I], upstream: Option<&U>) -> (chooses: bool)
+    ensures
+        chooses <==> include@.len() == 0 && upstream is None,
+{
+    include.is_empty() && upstream.is_none()
+}
+
+} // verus!
 
 /// The files of `package`'s source tree, collected from the package
 /// tree at `root` and held to what every source tree must contain: the
@@ -353,7 +368,7 @@ fn resolve_manifest_substitute(
 /// The walker descends from a canonicalized `package_root` and
 /// produces entries via `Path::join`, so a comparable path needs
 /// the same canonical form. `output_dir` may not exist yet (it is
-/// created by `package_with_project` after staging completes), so
+/// created by [`write_staged`] after staging completes), so
 /// `Path::canonicalize` would fail outright.  Walk up to the
 /// closest existing ancestor, canonicalize that, then reattach the
 /// unresolved tail - the walker can never enter that tail anyway,
@@ -403,60 +418,11 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Validate the package, build a deterministic source archive, hash
-/// it, and write the archive plus its canonical metadata into
-/// `request.output_dir`.
-///
-/// The archive is byte-deterministic for the same logical input; the
-/// zip normalization is described on [`archive::build_zip`].
-///
-/// Rules around overwriting existing files in `output_dir`:
-/// - if the archive at the target path is byte-identical, the run
-///   succeeds without rewriting it;
-/// - the same goes for the metadata file;
-/// - if either file already exists with different bytes,
-///   [`PackageError::OutputAlreadyExists`] is returned.
-///
-/// `project_override` lets the CLI hand in a pre-resolved `Package`
-/// when packaging a workspace member so any `{ workspace = true }`
-/// deps the member declared are resolved against
-/// `[workspace.dependencies]` before metadata is written.
-/// `workspace_dependencies` carries the workspace root's shared
-/// entries for the archived-manifest rewrite - see
-/// [`stage_with_project`].  Standalone callers pass the empty
-/// default.
-///
-/// # Errors
-/// Propagates every [`PackageError`] from [`stage_with_project`]
-/// (including [`PackageError::ManifestNormalization`] when a
-/// dependency marker has no matching entry in
-/// `workspace_dependencies`) and metadata rendering
-/// ([`metadata::render_canonical_json`], which yields
-/// [`PackageError::Metadata`]).  Returns [`PackageError::Io`]
-/// when `output_dir` cannot be created or written, and
-/// [`PackageError::OutputAlreadyExists`] when the target archive or
-/// metadata file already exists with different bytes.
-pub fn package_with_project(
-    request: PackageRequest<'_>,
-    project_override: Option<cabin_core::Package>,
-    workspace_dependencies: &cabin_core::WorkspaceDependencies,
-) -> Result<PackagedArtifact, PackageError> {
-    let staged = stage_with_project(
-        request.manifest_path,
-        project_override,
-        Some(request.output_dir),
-        workspace_dependencies,
-    )?;
-    write_staged(&staged, request.output_dir)
-}
-
 /// Write an already-staged package's archive and canonical metadata
 /// document into `output_dir`, returning the resulting artifact paths.
 ///
-/// Split out of [`package_with_project`] so `cabin-publish` can run its
-/// publish-time lints against the staged package *before* committing
-/// any bytes to disk, then reuse the identical write.  The write is
-/// idempotent: an existing file with the same bytes is left untouched.
+/// The write is idempotent: an existing file with the same bytes is left
+/// untouched.
 ///
 /// # Errors
 /// Returns [`PackageError::Metadata`] when the canonical metadata
