@@ -925,7 +925,12 @@ mod tests {
             .map(|path| timings(path))
             .collect();
         assert_eq!(summaries[0]["command"], "first");
+        assert_eq!(
+            summaries[0].get("ninja_actions"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(summaries[0]["outcome"], "success");
+        assert_eq!(summaries[0]["cabin_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(summaries[1]["command"], "second");
         assert_eq!(summaries[1]["outcome"], "failure");
         let phase = summaries[0]["phases"]
@@ -986,7 +991,7 @@ mod tests {
                 ExitCode::SUCCESS
             });
             let summary = timings(&files(dir.path(), ".timings.json")[0]);
-            assert_eq!(summary["ninja_actions"], expected, "{runs:?}");
+            assert_eq!(summary.get("ninja_actions"), Some(&expected), "{runs:?}");
         }
     }
 
