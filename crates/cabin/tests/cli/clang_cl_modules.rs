@@ -5,31 +5,39 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn mismatched_scanner_is_diagnosed_before_the_first_scan() {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
-    write_packages(root);
-    let driver = fake_tool_with_output(
-        root,
-        "clang-cl",
-        "clang version 20.1.8\nTarget: x86_64-pc-windows-msvc\n",
-        "",
-        0,
-    );
-    let lib = fake_tool_with_output(root, "llvm-lib", "", "", 0);
-    fake_tool_with_output(root, "clang-scan-deps", "LLVM version 20.1.7\n", "", 0);
-    for command in ["build", "check"] {
-        cabin()
-            .current_dir(root.join("base"))
-            .env("CC", &driver)
-            .env("CXX", &driver)
-            .env("AR", &lib)
-            .args([command, "--target", "x86_64-pc-windows-msvc"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(
-                "clang-cl 20.1.8 needs a matching clang-scan-deps",
-            ))
-            .stderr(predicate::str::contains("reported 20.1.7"));
+    for (compiler, scanner) in [("20.1.8", "20.1.7"), ("20.1.8-rc1", "20.1.8-rc2")] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write_packages(root);
+        let driver = fake_tool_with_output(
+            root,
+            "clang-cl",
+            &format!("clang version {compiler}\nTarget: x86_64-pc-windows-msvc\n"),
+            "",
+            0,
+        );
+        let lib = fake_tool_with_output(root, "llvm-lib", "", "", 0);
+        fake_tool_with_output(
+            root,
+            "clang-scan-deps",
+            &format!("LLVM version {scanner}\n"),
+            "",
+            0,
+        );
+        for command in ["build", "check"] {
+            cabin()
+                .current_dir(root.join("base"))
+                .env("CC", &driver)
+                .env("CXX", &driver)
+                .env("AR", &lib)
+                .args([command, "--target", "x86_64-pc-windows-msvc"])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "clang-cl {compiler} needs a matching clang-scan-deps"
+                )))
+                .stderr(predicate::str::contains(format!("reported {scanner}")));
+        }
     }
 }
 
