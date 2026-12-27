@@ -57,3 +57,52 @@ pub fn walk_dependencies<E>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SourceContext, parse_package_entry};
+    use std::path::Path;
+
+    #[test]
+    fn the_walk_batches_build_and_normal_edges_and_asks_once_even_on_cycles() {
+        let name = |s: &str| PackageName::new(s).unwrap();
+        let parse = |text| {
+            parse_package_entry(text, None, &SourceContext::LocalDir(Path::new(".")), None).unwrap()
+        };
+        let app = parse(
+            r#"{
+            "schema": 1, "name": "app", "versions": {
+                "1.0.0": { "license": "MIT", "build-dependencies": { "tool": "^1" } },
+                "2.0.0": { "license": "MIT", "dependencies": { "lib": "^1" } }
+            }
+        }"#,
+        );
+        let tool = parse(
+            r#"{
+            "schema": 1, "name": "tool", "versions": {
+                "1.0.0": { "license": "MIT", "dependencies": { "app": "^1", "lib": "^1" } }
+            }
+        }"#,
+        );
+        let roots = [name("other"), name("app"), name("app")];
+        let mut waves = [
+            (["app", "other"], vec![Some(app.clone()), None]),
+            (["lib", "tool"], vec![None, Some(tool.clone())]),
+        ]
+        .into_iter();
+        let loaded = walk_dependencies(&roots, &BTreeSet::new(), |names| {
+            let (expected, entries) = waves.next().expect("no repeated lookups");
+            assert_eq!(names, expected.map(name));
+            Ok::<_, ()>(entries)
+        })
+        .unwrap();
+        assert_eq!(loaded[&name("app")], app);
+        assert_eq!(loaded[&name("tool")], tool);
+        for absent in ["lib", "other"] {
+            let entry = &loaded[&name(absent)];
+            assert_eq!(entry.name.as_str(), absent);
+            assert!(entry.versions.is_empty());
+        }
+    }
+}
