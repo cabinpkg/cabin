@@ -17,6 +17,20 @@
 
 use std::fmt;
 
+use vstd::prelude::*;
+
+verus! {
+
+/// Check the global flags after the parser has combined all command levels.
+pub fn conflicting_flags(verbose_count: u8, quiet: bool) -> (conflict: bool)
+    ensures
+        conflict == (quiet && verbose_count > 0),
+{
+    quiet && verbose_count != 0
+}
+
+} // verus!
+
 /// User-selected verbosity for Cabin-owned status output.
 ///
 /// The default is [`Verbosity::Normal`].  Variants are ordered from

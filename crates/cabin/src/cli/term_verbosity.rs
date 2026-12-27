@@ -86,9 +86,8 @@ impl CliVerbosity {
 /// The function is pure: callers pass an env lookup closure so
 /// tests can drive every branch without touching the process
 /// environment.  An invalid env value bubbles up as a
-/// [`VerbosityEnvError`].  Clap already rejects the `--quiet
-/// --verbose` combination at parse time, so a CLI-level conflict
-/// is never observed here.
+/// [`VerbosityEnvError`]. The caller must reject conflicting
+/// `--quiet` and `--verbose` flags before resolving verbosity.
 pub(crate) fn resolve_verbosity<F>(
     cli: CliVerbosity,
     env: F,

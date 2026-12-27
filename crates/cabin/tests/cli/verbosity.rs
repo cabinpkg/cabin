@@ -48,12 +48,23 @@ fn quiet_does_not_suppress_errors() {
 
 #[test]
 fn quiet_and_verbose_are_rejected_together() {
-    let dir = TempDir::new().unwrap();
-    cabin()
-        .current_dir(dir.path())
-        .args(["init", "--name", "hello", "--quiet", "--verbose"])
-        .assert()
-        .failure();
+    for args in [
+        ["init", "--quiet", "--verbose"],
+        ["-q", "init", "-v"],
+        ["-vv", "init", "--quiet"],
+    ] {
+        let dir = TempDir::new().unwrap();
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .args(["--name", "hello"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("--quiet"))
+            .stderr(predicate::str::contains("--verbose"));
+        assert!(!dir.path().join("cabin.toml").exists());
+    }
 }
 
 /// A caller may capture what the program prints, so nothing of the
