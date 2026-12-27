@@ -194,58 +194,73 @@ pub fn fetch_mirrored(
     deadline: Instant,
     warn: &mut dyn FnMut(fmt::Arguments<'_>),
 ) -> Result<(), UpstreamFetchError> {
-    if from_mirrors(mirrors, sha256, dest, deadline, true, STALL_TIMEOUT, warn)? {
-        return Ok(());
-    }
-    fetch(url, dest, deadline, warn)
+    fetch_from_sources(
+        mirrors,
+        sha256,
+        deadline,
+        warn,
+        Instant::now,
+        mirror_request(dest, true),
+        |until, warn| fetch(url, dest, until, warn),
+    )
 }
 
-/// The mirror half of [`fetch_mirrored`], with the scheme rule and the
-/// stall timeout switchable for tests: whether a mirror served the
-/// archive.
-fn from_mirrors(
+/// A mirror gets one attempt, bounded by its own cutoff. Keep the
+/// upstream deadline out of this adapter and hash the file it wrote.
+fn mirror_request(
+    dest: &Path,
+    https_only: bool,
+) -> impl Fn(&str, Instant) -> Result<String, UpstreamFetchError> {
+    move |mirror, cutoff| {
+        request(mirror, dest, cutoff, https_only, STALL_TIMEOUT).map_err(|(error, _)| error)?;
+        File::open(dest)
+            .and_then(cabin_core::hash::hash_reader)
+            .map_err(|source| UpstreamFetchError::Io {
+                path: dest.to_path_buf(),
+                source,
+            })
+    }
+}
+
+/// Share the caller's deadline across mirrors and upstream. The clock
+/// and the transfers are effects. Tests can spend a mirror's whole
+/// allowance without depending on when a socket thread runs.
+fn fetch_from_sources(
     mirrors: &[String],
     sha256: &str,
-    dest: &Path,
     deadline: Instant,
-    https_only: bool,
-    stall: Duration,
     warn: &mut dyn FnMut(fmt::Arguments<'_>),
-) -> Result<bool, UpstreamFetchError> {
-    let now = Instant::now();
+    mut clock: impl FnMut() -> Instant,
+    mut download: impl FnMut(&str, Instant) -> Result<String, UpstreamFetchError>,
+    upstream: impl FnOnce(Instant, &mut dyn FnMut(fmt::Arguments<'_>)) -> Result<(), UpstreamFetchError>,
+) -> Result<(), UpstreamFetchError> {
+    let now = clock();
     let share = now + deadline.saturating_duration_since(now) / 2;
     for (asked, template) in (0_u32..).zip(mirrors) {
         let mirror = template.replace("{sha256}", sha256);
-        let now = Instant::now();
+        let now = clock();
         let unasked = u32::try_from(mirrors.len()).unwrap_or(u32::MAX) - asked;
         let cutoff = now + share.saturating_duration_since(now) / unasked;
         // Each reason leaves out the URL that failed: a redirect's may be
         // a signed one.
-        let why = match request(&mirror, dest, cutoff, https_only, stall) {
-            Ok(()) => {
-                let actual = File::open(dest)
-                    .and_then(cabin_core::hash::hash_reader)
-                    .map_err(|source| UpstreamFetchError::Io {
-                        path: dest.to_path_buf(),
-                        source,
-                    })?;
+        let why = match download(&mirror, cutoff) {
+            Ok(actual) => {
                 if actual == sha256 {
-                    return Ok(true);
+                    return Ok(());
                 }
                 format!("served bytes that do not hash to the pin but to sha256:{actual}")
             }
-            Err((UpstreamFetchError::NotFound { .. }, _)) => continue,
-            Err((error @ UpstreamFetchError::Io { .. }, _)) => return Err(error),
-            Err((
+            Err(UpstreamFetchError::NotFound { .. }) => continue,
+            Err(error @ UpstreamFetchError::Io { .. }) => return Err(error),
+            Err(
                 UpstreamFetchError::Unavailable { status, .. }
                 | UpstreamFetchError::Status { status, .. },
-                _,
-            )) => format!("answered HTTP {status}"),
-            Err((UpstreamFetchError::TimedOut { .. }, _)) => "did not answer in time".to_owned(),
-            Err((UpstreamFetchError::TooLarge { .. }, _)) => {
+            ) => format!("answered HTTP {status}"),
+            Err(UpstreamFetchError::TimedOut { .. }) => "did not answer in time".to_owned(),
+            Err(UpstreamFetchError::TooLarge { .. }) => {
                 format!("served more than {MAX_BYTES} bytes")
             }
-            Err((UpstreamFetchError::Transport { .. }, _)) => "could not be reached".to_owned(),
+            Err(UpstreamFetchError::Transport { .. }) => "could not be reached".to_owned(),
             Err(_) => "failed".to_owned(),
         };
         warn(format_args!(
@@ -253,7 +268,7 @@ fn from_mirrors(
             escape_control_chars(&mirror)
         ));
     }
-    Ok(false)
+    upstream(deadline, warn)
 }
 
 /// [`fetch`] with the scheme rule, the backoff and the stall timeout
@@ -607,8 +622,9 @@ mod tests {
         (result, notices)
     }
 
-    /// [`fetch_mirrored`] over loopback `http`, with a stall timeout of a
-    /// second, without pausing between attempts, with each warning.
+    /// [`fetch_mirrored`] over loopback `http`, without pausing between
+    /// attempts, with each warning. Keep the production stall timeout so
+    /// only the mirror's share of the deadline cuts short a slow reply.
     fn fetch_mirrored_noting(
         mirrors: &[String],
         sha256: &str,
@@ -618,14 +634,15 @@ mod tests {
     ) -> (Result<(), UpstreamFetchError>, Vec<String>) {
         let mut notices = Vec::new();
         let mut warn = |notice: fmt::Arguments<'_>| notices.push(notice.to_string());
-        let stall = Duration::from_secs(1);
-        let result = from_mirrors(mirrors, sha256, dest, deadline, false, stall, &mut warn)
-            .and_then(|served| {
-                if served {
-                    return Ok(());
-                }
-                fetch_with(url, dest, deadline, false, Duration::ZERO, stall, &mut warn)
-            });
+        let result = fetch_from_sources(
+            mirrors,
+            sha256,
+            deadline,
+            &mut warn,
+            Instant::now,
+            mirror_request(dest, false),
+            |until, warn| fetch_with(url, dest, until, false, Duration::ZERO, STALL_TIMEOUT, warn),
+        );
         (result, notices)
     }
 
@@ -654,12 +671,22 @@ mod tests {
         });
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let dest = dir.path().join("archive");
+        std::fs::write(&dest, b"a longer partial download").expect("a previous attempt");
         let mirrors = [
             format!("{base}/one/{{sha256}}"),
             format!("{base}/two/{{sha256}}"),
         ];
+        let upstream = format!("{base}/archive");
+
+        // The second mirror has the right bytes. An expired cutoff must
+        // reach the HTTP request and hand off to the expired upstream.
         let (result, notices) =
-            fetch_mirrored_noting(&mirrors, &sha256, &format!("{base}/archive"), &dest, soon());
+            fetch_mirrored_noting(&mirrors[1..], &sha256, &upstream, &dest, Instant::now());
+        assert_matches!(result, Err(UpstreamFetchError::TimedOut { url }) if url == upstream);
+        assert_matches!(notices.as_slice(), [only] if only.contains("/two/") && only.contains("did not answer in time"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"a longer partial download");
+
+        let (result, notices) = fetch_mirrored_noting(&mirrors, &sha256, &upstream, &dest, soon());
         result.expect("the archive");
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(
@@ -729,57 +756,109 @@ mod tests {
         server.unblock();
     }
 
-    /// A mirror that never finishes answering is given up on once its
-    /// part of the mirrors' half of the time is spent, which leaves a
-    /// later mirror its part and upstream the other half.
+    /// The mirror's half has elapsed but the origin still has time.
+    /// Both would serve the pinned bytes if asked.
+    #[test]
+    fn an_expired_mirror_share_leaves_the_origin_reachable() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (server, base) = serve({
+            let log = Arc::clone(&log);
+            move |_, path, _| {
+                log.lock().unwrap().push(path.to_owned());
+                (200, None, "the archive")
+            }
+        });
+        let dir = assert_fs::TempDir::new().unwrap();
+        let dest = dir.path().join("archive");
+        let mut notices = Vec::new();
+        let now = Instant::now();
+        let start = now.checked_sub(Duration::from_secs(30)).unwrap();
+        let deadline = now + Duration::from_secs(20);
+        fetch_from_sources(
+            &[format!("{base}/mirror")],
+            &pin(b"the archive"),
+            deadline,
+            &mut |notice| notices.push(notice.to_string()),
+            || start,
+            mirror_request(&dest, false),
+            |until, warn| {
+                fetch_with(
+                    &format!("{base}/origin"),
+                    &dest,
+                    until,
+                    false,
+                    Duration::ZERO,
+                    STALL_TIMEOUT,
+                    warn,
+                )
+            },
+        )
+        .unwrap();
+        assert_matches!(notices.as_slice(), [only] if only.contains("/mirror did not answer in time"));
+        assert_eq!(*log.lock().unwrap(), ["/origin"]);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"the archive");
+        server.unblock();
+    }
+
+    /// A quick miss leaves more time for later mirrors. A timeout must
+    /// still leave upstream its half of the original budget.
     #[test]
     fn a_hanging_mirror_leaves_the_later_sources_their_time() {
-        let hanging = serve_raw(|stream| {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nX-Drip: ");
-            for _ in 0..100 {
-                std::thread::sleep(Duration::from_millis(100));
-                let _ = stream.write_all(b"a");
-            }
-        });
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mirrors = ["early".to_owned(), "slow".to_owned(), "last".to_owned()];
         let sha256 = pin(b"the archive");
-        let (server, base) = serve({
-            let held = format!("/{sha256}");
-            move |origin, path, count| {
-                if path == held {
-                    (200, None, "the archive")
-                } else {
-                    routes(origin, path, count)
-                }
-            }
-        });
-        let dir = assert_fs::TempDir::new().expect("a scratch directory");
-        let dest = dir.path().join("archive");
-        for (mirrors, upstream) in [
-            (vec![format!("{hanging}/{{sha256}}")], "archive"),
-            (
-                vec![
-                    format!("{hanging}/{{sha256}}"),
-                    format!("{base}/{{sha256}}"),
-                ],
-                "missing",
-            ),
-        ] {
-            let (result, notices) = fetch_mirrored_noting(
+        for hit in [false, true] {
+            let clock = std::cell::Cell::new(start);
+            let mut requests = Vec::new();
+            let mut origin = None;
+            let mut notices = Vec::new();
+            let result = fetch_from_sources(
                 &mirrors,
                 &sha256,
-                &format!("{base}/{upstream}"),
-                &dest,
-                Instant::now() + Duration::from_secs(4),
+                at(24),
+                &mut |notice| notices.push(notice.to_string()),
+                || clock.get(),
+                |url, cutoff| {
+                    requests.push((url.to_owned(), cutoff));
+                    if url == "slow" {
+                        clock.set(cutoff);
+                        return Err(UpstreamFetchError::TimedOut { url: url.into() });
+                    }
+                    if url == "last" && hit {
+                        return Ok(sha256.clone());
+                    }
+                    clock.set(clock.get() + Duration::from_secs(2));
+                    Err(UpstreamFetchError::NotFound {
+                        url: url.into(),
+                        status: 404,
+                    })
+                },
+                |until, _| {
+                    origin = Some(until);
+                    Err(UpstreamFetchError::NotFound {
+                        url: "upstream".into(),
+                        status: 410,
+                    })
+                },
             );
-            result.expect("the archive");
             assert_eq!(
-                std::fs::read(&dest).expect("the stored file"),
-                b"the archive"
+                requests,
+                [
+                    ("early".to_owned(), at(4)),
+                    ("slow".to_owned(), at(7)),
+                    ("last".to_owned(), at(12)),
+                ]
             );
-            assert_eq!(notices.len(), 1, "{notices:?}");
-            assert!(notices[0].contains("did not answer in time"), "{notices:?}");
+            assert_matches!(notices.as_slice(), [only] if only.contains("slow did not answer in time"));
+            if hit {
+                result.unwrap();
+                assert_eq!(origin, None);
+            } else {
+                assert_eq!(origin, Some(at(24)));
+                assert_matches!(result, Err(UpstreamFetchError::NotFound { url, status: 410 }) if url == "upstream");
+            }
         }
-        server.unblock();
     }
 
     /// An error names a URL a redirect led to without its credentials or
