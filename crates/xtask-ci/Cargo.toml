@@ -11,10 +11,14 @@ description = "Repository tool: the local mirror of the CI gate"
 # checkout, so a published copy would have nothing to check.
 publish = false
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
 tempfile = { workspace = true }
+vstd = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

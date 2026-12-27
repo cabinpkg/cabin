@@ -157,7 +157,7 @@ fn run(out: Box<dyn std::io::Write + Send>, capture: bool) -> Result<()> {
     let mut commits = 0;
     let surfaces = match &base {
         Some(base) => {
-            let changed = changed_paths(&root, base)?;
+            let changed = changed_paths(base, |args| git_output(&root, args))?;
             commits = commits_since(&root, base)?;
             if changed.is_empty() && commits == 0 {
                 let mut out = out;
@@ -364,37 +364,45 @@ fn merge_base(root: &std::path::Path) -> Option<String> {
 /// Tracked changes since the base, plus untracked files, which CI sees
 /// once they are committed.  A rename lists both paths, so moving files
 /// out of a surface selects it.
-fn changed_paths(root: &std::path::Path, base: &str) -> Result<Vec<String>> {
-    let mut paths = git(root, &["diff", "--no-renames", "--name-only", base, "--"])?;
-    paths.extend(git(root, &["ls-files", "--others", "--exclude-standard"])?);
-    Ok(paths)
+fn changed_paths(base: &str, git: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String>> {
+    // Git's quoted display paths hide the prefix used for scope selection.
+    let diff = git(&["diff", "--no-renames", "--name-only", "-z", base, "--"])?;
+    let others = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(scope::git_paths(&diff, &others))
 }
 
 fn commits_since(root: &std::path::Path, base: &str) -> Result<usize> {
-    Ok(git(root, &["rev-list", &format!("{base}..HEAD")])?.len())
+    Ok(git_lines(root, &["rev-list", &format!("{base}..HEAD")])?.len())
 }
 
 fn short(root: &std::path::Path, base: &str) -> String {
-    git(root, &["rev-parse", "--short", base])
+    git_lines(root, &["rev-parse", "--short", base])
         .ok()
         .and_then(|lines| lines.into_iter().next())
         .unwrap_or_else(|| base.to_owned())
 }
 
-fn git(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>> {
-    let out = Command::new("git")
+fn git_lines(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>> {
+    Ok(git_output(root, args)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn git_output(root: &std::path::Path, args: &[&str]) -> Result<String> {
+    run_git(Command::new("git").current_dir(root), args)
+}
+
+fn run_git(command: &mut Command, args: &[&str]) -> Result<String> {
+    let out = command
         .args(args)
-        .current_dir(root)
         .output()
         .with_context(|| format!("run git {}", args.join(" ")))?;
     if !out.status.success() {
         bail!("git {} failed", args.join(" "));
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Whether any regular file named `program` is on PATH (directories
@@ -470,44 +478,66 @@ mod tests {
     }
 
     #[test]
-    fn a_committed_rename_lists_its_source_path() {
+    fn a_rename_and_an_untracked_file_select_both_surfaces_with_quoted_paths() {
         let scratch = assert_fs::TempDir::new().unwrap();
         let repo = scratch.path();
-        // The machine's own git configuration (signing, identity) must
-        // not reach the fixture's commits, and a hook's exported
-        // `GIT_DIR` must not redirect them into the caller's repository.
+        // Isolate both writes and reads. Hooks can export repository
+        // paths and command-level configuration overrides local settings.
         let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(repo)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .env_remove("GIT_CONFIG_COUNT")
-                .env_remove("GIT_TEMPLATE_DIR")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_AUTHOR_NAME", "cabin test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "cabin test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            run_git(
+                Command::new("git")
+                    .current_dir(repo)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_INDEX_FILE")
+                    .env_remove("GIT_COMMON_DIR")
+                    .env_remove("GIT_OBJECT_DIRECTORY")
+                    .env_remove("GIT_CONFIG")
+                    .env_remove("GIT_CONFIG_PARAMETERS")
+                    .env_remove("GIT_CONFIG_COUNT")
+                    .env_remove("GIT_TEMPLATE_DIR")
+                    // Git also reads git/ignore under the XDG directory by default.
+                    .env("XDG_CONFIG_HOME", repo)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .env("GIT_AUTHOR_NAME", "cabin test")
+                    .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                    .env("GIT_COMMITTER_NAME", "cabin test")
+                    .env("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+                args,
+            )
         };
-        git(&["init", "-q", "."]);
+        git(&["init", "-q", "."]).unwrap();
+        git(&["config", "core.quotePath", "true"]).unwrap();
         std::fs::create_dir(repo.join("docs")).unwrap();
-        std::fs::write(repo.join("docs/page.md"), "page\n").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "base"]);
-        let base = git(&["rev-parse", "HEAD"]);
-        git(&["mv", "docs", "elsewhere"]);
-        git(&["commit", "-q", "-m", "move"]);
+        std::fs::write(repo.join("docs/頁.md"), "page\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.rs\n").unwrap();
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-q", "-m", "base"]).unwrap();
+        let base = git(&["rev-parse", "HEAD"]).unwrap();
+        git(&["mv", "docs", "elsewhere"]).unwrap();
+        git(&["commit", "-q", "-m", "move"]).unwrap();
 
+        std::fs::create_dir(repo.join("crates")).unwrap();
+        std::fs::write(repo.join("crates/新.rs"), "").unwrap();
+        std::fs::write(repo.join("crates/ignored.rs"), "").unwrap();
+
+        let mut paths = changed_paths(base.trim(), git).unwrap();
+        assert_eq!(paths, ["docs/頁.md", "elsewhere/頁.md", "crates/新.rs"]);
+        assert_eq!(scope::surfaces(&paths), scope::Surfaces::all());
+        paths.reverse();
+        assert_eq!(scope::surfaces(&paths), scope::Surfaces::all());
+
+        git(&["add", "crates"]).unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.rs\n*.log\n").unwrap();
         assert_eq!(
-            changed_paths(repo, &base).unwrap(),
-            ["docs/page.md", "elsewhere/page.md"]
+            changed_paths(base.trim(), git).unwrap(),
+            [
+                ".gitignore",
+                "crates/新.rs",
+                "docs/頁.md",
+                "elsewhere/頁.md"
+            ]
         );
     }
 }
