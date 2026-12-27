@@ -52,10 +52,10 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 |---|---|---|
 | `-p`, `--package <name>` | Workspace package selection | same flag, by name only |
 | `--workspace` / `--exclude <name>` | Workspace-wide selection | same flags, with [exceptions](workspaces.md#package-selection-flags): `cabin package` and `cabin publish` take neither, and `cabin fmt` and `cabin tidy` exclude paths. Cabin refuses an `--exclude` that names no package, where `cargo build` warns, and `--workspace` with `-p`, which `cargo build` accepts |
-| `-m`, `--manifest-path <path>` | Manifest discovery | identical |
+| `-m`, `--manifest-path <path>` | Select a manifest, e.g. `cabin build -m cabin.toml` | Use `Cargo.toml` with Cargo. `cabin fmt` and `cabin info` accept both spellings. `cargo fmt` takes only the long form and `cargo info` takes neither. |
 | `-F`, `--features <names>` | Enable named features | same flag; to select features of workspace packages, put commas between the names, where Cargo also takes spaces and `<package>/<feature>`. Every selected package must [declare the feature](features.md), unless it is `default`; Cargo's current resolvers ask for one package that does |
-| `--all-features` / `--no-default-features` | Feature selection | identical |
-| `-r`, `--release` | Compatibility alias for `--profile release` | identical |
+| `--all-features` / `--no-default-features` | Enable all features or skip the defaults. On `add`, `--no-default-features` applies to the dependency. | `cabin vendor` accepts both flags. `cargo vendor` accepts neither. Only Cargo accepts them on `package` and `publish`. For [`cabin install`](installing-programs.md), `--all-features` requires `--path`. |
+| `-r`, `--release` | Select `--profile release` | same shorthand on `build`, `check`, `clean`, `run` and `test` |
 | `--profile <name>` | Build profile | same flag; Cabin has `dev` and `release` built in, and not Cargo's `test`, `bench` and `debug` |
 | `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | same flag; Cabin has it on these commands only, and `cabin clean --dry-run` always lists the paths on stdout, where Cargo does with `-v` |
 | `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
@@ -69,10 +69,10 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 | `--lib <name>` | Build or check only the named `library` / `shared-library` / `plugin` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable), or install a `library` / `shared-library` / `header-only` target with its headers (`cabin install`) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
 | `--bins` / `--tests` / `--examples` | Build or check every `executable`, `test`, or `example` target of the selected packages (`cabin build` / `cabin check`) | each selects by target kind alone, and fails when no target is left, where Cargo warns |
 | `--all-targets` | Build or check every target of the selected packages, tests and examples included (`cabin build` / `cabin check`) | matches Cargo's `--all-targets`, but fails when `required-features` leave no target, where Cargo warns |
-| `--color <when>` | Terminal-color choice (`auto` / `always` / `never`) | identical wording; Cabin's env-var spelling is `CABIN_TERM_COLOR` |
-| `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
-| `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
-| `--list` | Print every subcommand (including distribution helpers hidden from `--help`) and exit | identical wording; `cabin --help` is curated for day-to-day use, `cabin --list` is the full directory |
+| `--color <when>` | Choose `auto`, `always` or `never`, overriding `CABIN_TERM_COLOR` | Same choices where supported. `cabin fmt` accepts `--color` and `cargo fmt` rejects it. |
+| `-v`, `--verbose` | Show more detail. Use `-vv` for very verbose output. | `cabin fmt` accepts `-vv`. `cargo fmt` accepts `-v` only once. |
+| `-q`, `--quiet` | Suppress Cabin's status messages | As with `cargo run -q`, `cabin run -q` still shows [program output and errors](#output-streams). |
+| `--list` | `cabin --list` and `cabin ...` list all top-level commands, including those hidden from `cabin --help`. `cabin install --list` lists installed packages and their files, except headers. | `cargo --list` also lists external commands. `cargo package --list` lists files. `cabin package` rejects `--list`. |
 
 ### Output streams
 
