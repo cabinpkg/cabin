@@ -5,9 +5,13 @@
 //! The catalog lists the packages with a served, non-yanked version and
 //! nothing else, so every package here is one a reader may see.
 
-use serde::Deserialize;
+use std::fmt;
+use std::marker::PhantomData;
 
-use crate::user_api;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
+
+use crate::{documents, routes, user_api};
 
 /// How many packages an answer names when the request does not say.
 pub const DEFAULT_LIMIT: usize = 10;
@@ -63,22 +67,54 @@ pub struct Package {
     description: Option<String>,
 }
 
+// Serde also decodes structs from positional arrays. Require JSON objects
+// at each level without buffering the fields search does not use.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a catalog object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 struct Catalog {
-    packages: Vec<CatalogPackage>,
+    schema: u32,
+    packages: Vec<Object<CatalogPackage>>,
 }
 
 #[derive(Deserialize)]
 struct CatalogPackage {
     name: String,
     latest: String,
-    versions: Vec<CatalogVersion>,
+    versions: Vec<Object<CatalogVersion>>,
 }
 
 #[derive(Deserialize)]
 struct CatalogVersion {
-    version: String,
+    version: semver::Version,
+    revision: String,
+    #[serde(default, deserialize_with = "description")]
     description: Option<String>,
+}
+
+// Omission is valid. The website rejects an explicit null.
+fn description<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 /// The packages of a stored catalog, in its order: by name. Each has
@@ -86,22 +122,53 @@ struct CatalogVersion {
 ///
 /// # Errors
 ///
-/// When `catalog` is not a document `documents::catalog_json` writes.
+/// When the schema, identities, order or latest selection are invalid.
+/// The caller keeps its last good catalog on error.
 pub fn packages(catalog: &[u8]) -> Result<Vec<Package>, String> {
-    let catalog: Catalog = serde_json::from_slice(catalog).map_err(|err| err.to_string())?;
-    Ok(catalog
-        .packages
-        .into_iter()
-        .map(|package| Package {
-            description: package
-                .versions
-                .into_iter()
-                .find(|version| version.version == package.latest)
-                .and_then(|version| version.description),
+    // Serde can skip a string in an ignored field without checking its UTF-8.
+    let text = str::from_utf8(catalog).map_err(|err| err.to_string())?;
+    let Object(catalog): Object<Catalog> =
+        serde_json::from_str(text).map_err(|err| err.to_string())?;
+    if catalog.schema != 1 {
+        return Err("unsupported catalog schema".to_owned());
+    }
+    if !catalog.packages.is_sorted_by(|a, b| a.0.name < b.0.name) {
+        return Err("catalog packages are not in strict name order".to_owned());
+    }
+    let mut packages = Vec::with_capacity(catalog.packages.len());
+    for Object(package) in catalog.packages {
+        if !package.name.split_once('/').is_some_and(|(scope, name)| {
+            routes::is_valid_scope(scope)
+                && routes::is_valid_name(name)
+                && !crate::names::is_device_stem(scope)
+                && !crate::names::is_device_stem(name)
+        }) {
+            return Err("invalid catalog package name".to_owned());
+        }
+        let versions = package.versions;
+        if versions.is_empty()
+            || !versions.is_sorted_by(|a, b| a.0.version > b.0.version)
+            || versions.iter().any(|Object(v)| {
+                !v.version.build.is_empty() || !routes::is_valid_revision(&v.revision)
+            })
+        {
+            return Err("invalid or unordered catalog versions".to_owned());
+        }
+        let index = documents::latest_index(versions.iter().map(|Object(v)| &v.version));
+        let Object(latest) = versions
+            .into_iter()
+            .nth(index)
+            .ok_or("no catalog version")?;
+        if latest.version.to_string() != package.latest {
+            return Err("incorrect latest catalog version".to_owned());
+        }
+        packages.push(Package {
             name: package.name,
             version: package.latest,
-        })
-        .collect())
+            description: latest.description,
+        });
+    }
+    Ok(packages)
 }
 
 /// Where a package belongs in the answer to `text`: its name is the
@@ -250,11 +317,83 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_without_packages_is_good_and_anything_else_is_an_error() {
+    fn an_empty_catalog_is_distinct_from_an_invalid_one() {
         assert!(stored(&[]).is_empty());
-        for bad in ["", "{}", "[]", r#"{"schema":1,"packages":[{"name":"acme/a"#] {
+        assert!(
+            packages(br#"  {"schema":1,"packages":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+        for bad in [
+            "",
+            "{}",
+            "[]",
+            "[1,[]]",
+            r#"{"packages":[]}"#,
+            r#"{"schema":2,"packages":[]}"#,
+            r#"{"schema":1,"packages":[{"name":"acme/a"#,
+        ] {
             assert!(packages(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn invalid_utf8_in_an_unprojected_field_is_not_a_catalog() {
+        let bytes = b"{\"schema\":1,\"packages\":[],\"extra\":\"\xff\"}";
+        assert!(packages(bytes).is_err());
+    }
+
+    #[test]
+    fn a_bad_entry_invalidates_the_whole_catalog() {
+        use serde_json::json;
+
+        let version = json!({"version":"1.0.0", "revision":"0123456789abcdef"});
+        let preview = json!({
+            "version":"2.0.0-rc.1", "revision":"fedcba9876543210", "description":"Preview"
+        });
+        let entry = json!({"name":"acme/lib", "latest":"1.0.0", "versions":[preview, version]});
+        let catalog = |entries| json!({"schema":1, "packages":entries}).to_string();
+        assert!(packages(catalog(json!([entry])).as_bytes()).is_ok());
+        for (path, value) in [
+            ("/name", json!("")),
+            ("/name", json!("Bad/lib")),
+            ("/name", json!("acme/-lib")),
+            ("/name", json!("acme/con")),
+            ("/name", json!("nul/lib")),
+            ("/versions", json!([])),
+            ("/versions", json!([version, preview])),
+            ("/versions", json!([version, version])),
+            (
+                "/versions/0",
+                json!(["2.0.0-rc.1", "fedcba9876543210", "Preview"]),
+            ),
+            ("/versions/0", json!({"version":"2.0.0-rc.1"})),
+            ("/versions/0/version", json!("invalid")),
+            ("/versions/0/version", json!("2.0.0-rc.1+build")),
+            ("/versions/0/revision", json!("abc")),
+            ("/versions/0/description", json!(null)),
+            ("/latest", json!("2.0.0-rc.1")),
+            ("/latest", json!("1.1.0")),
+        ] {
+            let mut bad = entry.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            let text = catalog(json!([bad]));
+            assert!(packages(text.as_bytes()).is_err(), "{text}");
+        }
+        for entries in [
+            json!([["acme/lib", "1.0.0", [version]]]),
+            json!([entry, entry]),
+            json!([entry, {"name":"acme/a", "latest":"1.0.0", "versions":[version]}]),
+            json!([entry, {"name":"other/lib", "latest":"bad", "versions":[version]}]),
+        ] {
+            let text = catalog(entries);
+            assert!(packages(text.as_bytes()).is_err(), "{text}");
+        }
+        let previews = stored(&[
+            ("acme", "lib", "1.0.0-alpha", None),
+            ("acme", "lib", "1.0.0-beta", None),
+        ]);
+        assert_eq!(previews[0].version, "1.0.0-beta");
     }
 
     #[test]

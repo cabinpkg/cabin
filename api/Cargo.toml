@@ -23,7 +23,7 @@ icu_normalizer = "2"
 # audit tool ever flags the advisory, scope the exception with exactly
 # that reasoning.
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"

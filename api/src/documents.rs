@@ -315,10 +315,7 @@ pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
     document.push('[');
     for (name, mut versions) in packages {
         versions.sort_by(|a, b| b.0.cmp(&a.0));
-        let (_, latest) = versions
-            .iter()
-            .find(|(precedence, _)| precedence.pre.is_empty())
-            .unwrap_or(&versions[0]);
+        let latest = versions[latest_index(versions.iter().map(|(v, _)| v))].1;
         separate(&mut document);
         document.push('{');
         push_key(&mut document, "name");
@@ -336,6 +333,14 @@ pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
     }
     document.push_str("]}");
     Ok(document)
+}
+
+/// In a nonempty group in descending precedence order, choose the first
+/// stable release, falling back to the highest pre-release.
+pub(crate) fn latest_index<'a>(mut versions: impl Iterator<Item = &'a semver::Version>) -> usize {
+    versions
+        .position(|version| version.pre.is_empty())
+        .unwrap_or(0)
 }
 
 /// The catalog's view of one stored entry.
