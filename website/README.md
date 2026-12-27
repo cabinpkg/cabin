@@ -12,11 +12,14 @@ registry's catalog, `https://registry.cabinpkg.com/catalog.json`
 `npm run build` and `npm run dev` first fetch it anonymously into `.catalog/`
 (`npm run fetch:catalog`). A `200` renders every package it lists; the
 registry's private-alpha `401` renders the unavailable state, with no package
-pages and an empty `/packages.json`; any other response fails the build. After
-building, `npm run build` fetches the catalog again and fails if it changed in
-the meantime, so a stale build never deploys. Package detail pages are
-pre-rendered, `/packages.json` is generated for client-side search, and
-`/catalog-provenance.json` records which catalog the build rendered.
+pages and an empty `/packages.json`. Any other final response fails the build.
+The site pre-renders package pages, generates `/packages.json` for client-side
+search and records the rendered catalog in `/catalog-provenance.json`.
+
+At the end of `npm run build`, a second anonymous fetch must match the first
+in availability and, when available, the SHA-256 of the catalog bytes. A
+mismatch fails the build. The catalog can change after this check, and
+deployments can finish out of order.
 
 `npm run build:fixtures`, the CI build, needs no network: it builds the site
 once per catalog state from `fixtures/catalog.json` into `dist-fixtures/` and

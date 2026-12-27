@@ -5,10 +5,8 @@
 // unavailable state, and any other non-200 response fails the build
 // rather than rendering a stale or empty catalog.
 //
-// `--check` runs after the build: it fetches again and fails when the
-// registry no longer serves what the build rendered, so a build whose
-// catalog went stale while it ran fails instead of deploying over the
-// output of a newer one.
+// `--check` compares the two anonymous fetches. It cannot detect a
+// change after the second fetch or order concurrent deployments.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -130,19 +128,23 @@ async function fetchIntoCatalogDir() {
     console.log(`catalog: ${provenance.state} (${CATALOG_URL})`);
 }
 
-async function checkStillCurrent() {
-    const built = await readFile(`${CATALOG_DIR}/provenance.json`, "utf8");
-    const current = `${JSON.stringify(provenanceOf(await fetchCatalog()))}\n`;
+export function checkCatalogMatch(built, fetched) {
+    const current = `${JSON.stringify(provenanceOf(fetched))}\n`;
     if (built !== current) {
         throw new Error(
-            `The registry's catalog changed during this build (built ${built.trim()}, now ${current.trim()}); refusing to deploy a stale catalog.`,
+            `The final catalog fetch differs from the build input (built ${built.trim()}, fetched ${current.trim()}).`,
         );
     }
-    console.log("catalog: still current");
+}
+
+async function checkFinalFetch() {
+    const built = await readFile(`${CATALOG_DIR}/provenance.json`, "utf8");
+    checkCatalogMatch(built, await fetchCatalog());
+    console.log("catalog: final fetch matches the build input");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await (process.argv[2] === "--check"
-        ? checkStillCurrent()
+        ? checkFinalFetch()
         : fetchIntoCatalogDir());
 }
