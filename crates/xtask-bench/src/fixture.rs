@@ -558,13 +558,23 @@ pub fn cached(dir: &Path, generate: impl FnOnce(&Path) -> Result<()>) -> Result<
     }
     fs::create_dir_all(&staging)?;
     generate(&staging).with_context(|| format!("generating {}", dir.display()))?;
-    if let Err(error) = fs::rename(&staging, dir) {
+    if let Err(error) = install(&staging, dir) {
         let installed = probe(dir, false);
         let cleanup = fs::remove_dir_all(&staging).map_err(anyhow::Error::from);
         let failure = anyhow::Error::new(error).context(format!("installing {}", dir.display()));
         finish_install(&installed, failure, cleanup)?;
     }
     Ok(dir.to_path_buf())
+}
+
+// On Windows, renaming a directory can replace a regular file. Check
+// again after generation. Concurrent generators only publish directories,
+// so a race after this check still goes through the normal rename path.
+fn install(staging: &Path, dir: &Path) -> std::io::Result<()> {
+    match probe(dir, true)? {
+        CacheAction::Generate => fs::rename(staging, dir),
+        CacheAction::Reuse | CacheAction::Reject => Err(std::io::ErrorKind::AlreadyExists.into()),
+    }
 }
 
 // File type and error kind come from one metadata lookup. A directory
@@ -587,8 +597,8 @@ enum CacheAction {
     Reject,
 }
 
-/// Only the initial probe can start generation. After a failed rename,
-/// the cache must already be a directory to stand in for our copy.
+/// A missing destination permits generation or installation. After a
+/// failed install, only an existing directory can stand in for our copy.
 fn cache_action<E>(
     directory: Result<bool, (E, bool)>, can_generate: bool,
 ) -> (action: Result<CacheAction, E>)
@@ -734,7 +744,10 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert!(error.is::<std::io::Error>());
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         assert_eq!(error.to_string(), format!("installing {}", dir.display()));
         assert_eq!(fs::read_to_string(&dir).unwrap(), "a file");
         assert!(!staged.unwrap().try_exists().unwrap());
