@@ -2,6 +2,7 @@
 //! `[source-replacement]`.  A patched fork is a sibling directory
 //! holding a real `cabin.toml`.  No test performs network access.
 
+use super::standard_compat::flat_contains;
 use super::*;
 use std::path::PathBuf;
 
@@ -577,12 +578,10 @@ fmt = { path = "../fmt" }
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        // miette's `GraphicalReportHandler` may hard-wrap the
-        // long message at the terminal width, so the literal
-        // "workspace root manifest" can be split across lines
-        // with a `│` continuation prefix.  Pin the load-bearing
-        // phrase up to the wrap point instead.
-        stderr.contains("only appear in the workspace root"),
+        flat_contains(
+            &stderr,
+            "patch declarations may only appear in the workspace root manifest"
+        ),
         "expected member-rejection, got: {stderr}"
     );
 }
