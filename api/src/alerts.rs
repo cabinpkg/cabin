@@ -218,19 +218,28 @@ mod tests {
 
     #[test]
     fn the_mail_leads_with_the_most_severe_row_and_says_what_each_row_is() {
-        let mail = digest(&[
+        let mut rows = [
             row(Kind::Verification, 0, 1, "3 revision(s) pending"),
             row(Kind::ServiceMode, 3, 3, "reads_blocked: class b"),
             row(Kind::Publication, 2, 0, "a change has been open"),
-        ]);
+            row(Kind::DownloadLogs, 2, 0, "logs pending"),
+        ];
+        let mail = digest(&rows);
+        rows.swap(2, 3);
+        let swapped = digest(&rows);
+        assert_eq!(swapped.subject, mail.subject);
+        assert_eq!(swapped.text, mail.text);
         assert_eq!(
             mail.subject,
-            "[Cabin][CRITICAL] service_mode, publication, verification"
+            "[Cabin][CRITICAL] service_mode, download_logs, publication, verification"
         );
         assert_eq!(
             mail.text,
             r#"CRITICAL service_mode, still firing since 2026-11-13T01:00:00.000Z
   reads_blocked: class b
+
+CRITICAL download_logs, firing since 2026-11-13T01:00:00.000Z
+  logs pending
 
 CRITICAL publication, firing since 2026-11-13T01:00:00.000Z
   a change has been open
