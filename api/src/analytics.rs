@@ -141,9 +141,9 @@ pub fn d1_rows_read_query(account: &str, date: &str) -> Option<String> {
 /// empty group list is genuine zero usage.
 pub fn parse_sum(body: &str, dataset: &str, metric: &str) -> Option<u64> {
     let value: Value = serde_json::from_str(body).ok()?;
-    if value
-        .get("errors")
-        .is_some_and(|errors| errors.as_array().is_some_and(|list| !list.is_empty()))
+    if let Some(errors) = value.get("errors")
+        && !errors.is_null()
+        && !errors.as_array()?.is_empty()
     {
         return None;
     }
@@ -328,6 +328,20 @@ mod tests {
     fn parse_sum_treats_an_empty_group_list_as_zero_usage() {
         let body = response(D1_DATASET, "");
         assert_eq!(parse_sum(&body, D1_DATASET, "rowsRead"), Some(0));
+    }
+
+    #[test]
+    fn a_malformed_errors_field_makes_the_metric_unavailable() {
+        let mut body: Value =
+            serde_json::from_str(&response(D1_DATASET, r#"{"sum":{"rowsRead":7}}"#)).unwrap();
+        body["errors"] = Value::Null;
+        assert_eq!(
+            parse_sum(&body.to_string(), D1_DATASET, "rowsRead"),
+            Some(7)
+        );
+
+        body["errors"] = serde_json::json!({"message": "incomplete"});
+        assert_eq!(parse_sum(&body.to_string(), D1_DATASET, "rowsRead"), None);
     }
 
     #[test]
