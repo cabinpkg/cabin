@@ -1,6 +1,7 @@
 //! Dev edges start at selected primary packages, never at their closure.
 
 use super::ResolvedSelection;
+use cabin_core::{Dependency, DependencyKind};
 use vstd::prelude::*;
 
 verus! {
@@ -28,6 +29,25 @@ pub fn dev_primaries(selection: &ResolvedSelection, include_dev: bool) -> (roots
     } else {
         None
     }
+}
+
+/// Count conditional dev dependencies too. The loader resolves their
+/// paths even when the platform condition does not hold.
+pub(super) fn declares_dev(dependencies: &[Dependency]) -> (declared: bool)
+    ensures
+        declared == exists|i: int| 0 <= i < dependencies@.len()
+            && (#[trigger] dependencies@[i]).kind is Dev,
+{
+    for dep in iter: dependencies
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> !((#[trigger] dependencies@[i]).kind is Dev),
+    {
+        if matches!(dep.kind, DependencyKind::Dev) {
+            assert(dependencies@[iter.index() as int].kind is Dev);
+            return true;
+        }
+    }
+    false
 }
 
 } // verus!
