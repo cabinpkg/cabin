@@ -925,8 +925,39 @@ sources = ["main.c"]
         }
         cmd.assert()
             .failure()
-            .stderr(predicate::str::contains("1 MiB"));
+            .stderr(predicate::str::contains("cabin::manifest::too_large"));
         assert!(fs::read(manifest.path()).unwrap() == over.as_bytes());
+    }
+}
+
+#[test]
+fn add_checks_the_repeated_condition_limit_before_writing() {
+    use std::fmt::Write as _;
+
+    let dir = package_dir();
+    let manifest = dir.child("cabin.toml");
+    // Sixteen copies of the first condition leave less than 1 KiB of
+    // the 1 MiB allowance, though the file itself is only about 65 KiB.
+    let large = format!(r#"cfg(os = "{}")"#, "a".repeat(65_500));
+    let small = format!(r#"cfg(os = "{}")"#, "b".repeat(1024));
+    let mut input = format!("{PACKAGE_MANIFEST}\n[target.'{large}'.dependencies]\n");
+    for index in 0..16 {
+        writeln!(input, r#""example/dep{index}" = "^1""#).unwrap();
+    }
+    cabin_manifest::parse_manifest_str(&input).unwrap();
+    manifest.write_str(&input).unwrap();
+
+    for dry_run in [true, false] {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path())
+            .args(["add", "example/final@^1", "--platform", &small]);
+        if dry_run {
+            cmd.arg("--dry-run");
+        }
+        cmd.assert().failure().stderr(predicate::str::contains(
+            "cabin::manifest::conditions_too_large",
+        ));
+        assert!(fs::read(manifest.path()).unwrap() == input.as_bytes());
     }
 }
 

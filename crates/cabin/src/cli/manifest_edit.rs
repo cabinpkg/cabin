@@ -82,8 +82,9 @@ pub(crate) fn finish_edit(
     if crlf {
         text = text.replace('\n', "\r\n");
     }
-    // Count the bytes the next manifest load will see, even for a dry run.
-    cabin_manifest::check_manifest_size(text.len())?;
+    // Check what the next load will parse, even for a dry run. A short
+    // file can still exceed the limit on repeated condition text.
+    cabin_manifest::parse_manifest_str(&text)?;
     if !dry_run {
         write_document(manifest_path, &text)?;
     }
