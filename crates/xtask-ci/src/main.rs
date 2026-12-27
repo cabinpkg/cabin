@@ -157,7 +157,7 @@ fn run(out: Box<dyn std::io::Write + Send>, capture: bool) -> Result<()> {
     let mut commits = 0;
     let surfaces = match &base {
         Some(base) => {
-            let changed = changed_paths(&root, base)?;
+            let changed = changed_paths(base, |args| git_output(&root, args))?;
             commits = commits_since(&root, base)?;
             if changed.is_empty() && commits == 0 {
                 let mut out = out;
@@ -364,13 +364,10 @@ fn merge_base(root: &std::path::Path) -> Option<String> {
 /// Tracked changes since the base, plus untracked files, which CI sees
 /// once they are committed.  A rename lists both paths, so moving files
 /// out of a surface selects it.
-fn changed_paths(root: &std::path::Path, base: &str) -> Result<Vec<String>> {
+fn changed_paths(base: &str, git: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String>> {
     // Git's quoted display paths hide the prefix used for scope selection.
-    let diff = git_output(
-        root,
-        &["diff", "--no-renames", "--name-only", "-z", base, "--"],
-    )?;
-    let others = git_output(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let diff = git(&["diff", "--no-renames", "--name-only", "-z", base, "--"])?;
+    let others = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     Ok(scope::git_paths(&diff, &others))
 }
 
@@ -481,9 +478,8 @@ mod tests {
     fn a_rename_and_an_untracked_file_select_both_surfaces_with_quoted_paths() {
         let scratch = assert_fs::TempDir::new().unwrap();
         let repo = scratch.path();
-        // The machine's own git configuration (signing, identity) must
-        // not reach the fixture's commits, and a hook's exported
-        // `GIT_DIR` must not redirect them into the caller's repository.
+        // Isolate both writes and reads. Hooks can export repository
+        // paths and command-level configuration overrides local settings.
         let git = |args: &[&str]| {
             let out = Command::new("git")
                 .args(args)
@@ -506,13 +502,10 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            String::from_utf8_lossy(&out.stdout).into_owned()
         };
         git(&["init", "-q", "."]);
         git(&["config", "core.quotePath", "true"]);
-        std::fs::write(repo.join(".git/empty"), "").unwrap();
-        git(&["config", "core.excludesFile", ".git/empty"]);
-        git(&["config", "diff.orderFile", ".git/empty"]);
         std::fs::create_dir(repo.join("docs")).unwrap();
         std::fs::write(repo.join("docs/頁.md"), "page\n").unwrap();
         std::fs::write(repo.join(".gitignore"), "ignored.rs\n").unwrap();
@@ -526,7 +519,7 @@ mod tests {
         std::fs::write(repo.join("crates/新.rs"), "").unwrap();
         std::fs::write(repo.join("crates/ignored.rs"), "").unwrap();
 
-        let mut paths = changed_paths(repo, &base).unwrap();
+        let mut paths = changed_paths(base.trim(), |args| Ok(git(args))).unwrap();
         assert_eq!(paths, ["docs/頁.md", "elsewhere/頁.md", "crates/新.rs"]);
         assert_eq!(scope::surfaces(&paths), scope::Surfaces::all());
         paths.reverse();
