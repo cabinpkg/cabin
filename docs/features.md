@@ -72,11 +72,12 @@ full = ["ssl", "openssl/legacy"]
 
 - `optional = true` declares an optional Cabin package dependency (supported in `[dependencies]`
   and `[build-dependencies]`; rejected in `[dev-dependencies]`).
-- `features = ["..."]` requests features on the dependency package; entries must be feature names
-  declared by that dependency.
-- `default-features = false` drops *this edge's* request for the dependency's `default` feature.  It
-  does **not** globally disable the dependency's defaults - if any other edge requests defaults for
-  the same dependency, the unified result still includes them.
+- `features = ["..."]` requests features on the dependency.  You can always request `default`.
+  This group is empty if the dependency omits `[features].default`.  The dependency must
+  declare every other name you request.
+- `default-features = false` drops this edge's automatic request for `default`.  An explicit
+  `features = ["default"]` on the same edge still enables the dependency's defaults.  So does a
+  request for `default` from another active edge in the same build context.
 
 Feature resolution starts from the selected packages and the CLI feature flags and computes the
 *additive* closure of:
@@ -85,9 +86,9 @@ Feature resolution starts from the selected packages and the CLI feature flags a
 - enabled optional dependencies per package;
 - per-edge feature requests applied to the depended-on package.
 
-Resolution is deterministic (sorted iteration, fixed-point worklist) and never touches the network.
-Errors are explicit and testable: unknown root features, `dep:` on non-optional dependencies, and
-requests for features the depended-on package does not declare all surface with stable wording.
+Local feature resolution is deterministic and needs no network access.  When resolving active
+requests, Cabin reports unknown features and `dep:` on non-optional dependencies with stable
+error messages.
 
 Effects on commands:
 
