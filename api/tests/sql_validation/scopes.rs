@@ -482,25 +482,73 @@ fn an_acceptance_needs_a_standing_invitation_and_session() {
 fn the_listings_hold_the_invitations_that_still_stand() {
     let conn = claimed_scope();
     join(&conn, OCTOCAT, "owner", MONA);
-    assert_eq!(invite(&conn, "fmtlib", HUBOT, "member", MONA, NOW)[0], 1);
-    let rows = |statement: &str, subject: &dyn rusqlite::ToSql, now: &str| {
+    assert_eq!(invite(&conn, "fmtlib", HUBOT, "member", OCTOCAT, NOW)[0], 1);
+    let listed = |statement: &str, subject: &dyn rusqlite::ToSql, now: &str, columns: &[&str]| {
         conn.prepare(statement)
             .expect("prepare")
-            .query_map(rusqlite::params![subject, "github", now], |_| Ok(()))
+            .query_map(rusqlite::params![subject, "github", now], |row| {
+                columns
+                    .iter()
+                    .map(|&name| row.get::<_, String>(name))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
             .expect("list")
-            .count()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("invitation fields")
     };
-    let sent = |now| rows(sql::LIST_SCOPE_INVITATIONS, &"fmtlib", now);
-    let received = |now| rows(sql::LIST_USER_INVITATIONS, &HUBOT, now);
+    let sent = |scope: &str, now| {
+        listed(
+            sql::LIST_SCOPE_INVITATIONS,
+            &scope,
+            now,
+            &[
+                "provider_account_id",
+                "login_snapshot",
+                "role",
+                "invited_by",
+                "created_at",
+                "expires_at",
+            ],
+        )
+    };
+    let received = |user: i64, now| {
+        listed(
+            sql::LIST_USER_INVITATIONS,
+            &user,
+            now,
+            &[
+                "scope_name",
+                "role",
+                "invited_by",
+                "created_at",
+                "expires_at",
+            ],
+        )
+    };
     let end = "2026-07-23T00:00:00.000Z";
-    assert_eq!((sent(NOW), received(NOW)), (1, 1));
-    assert_eq!((sent(end), received(end)), (0, 0));
+    let invitation = [["480938", "hubot", "member", "octocat", NOW, end]];
+    assert!(sent("elsewhere", NOW).is_empty());
+    assert!(received(MONA, NOW).is_empty());
+    let last = "2026-07-22T23:59:59.999Z";
+    for at in [NOW, last] {
+        assert_eq!(sent("fmtlib", at), invitation);
+        assert_eq!(
+            received(HUBOT, at),
+            [["fmtlib", "member", "octocat", NOW, end]]
+        );
+    }
+    assert!(sent("fmtlib", end).is_empty());
+    assert!(received(HUBOT, end).is_empty());
+
+    // Ownership of another scope cannot keep this invitation valid.
+    assert!(claim(&conn, "elsewhere", "583231", OCTOCAT, NOW, 3).expect("claim"));
     conn.execute(
-        "UPDATE scope_members SET role = 'member' WHERE user_id = ?1",
-        [MONA],
+        "UPDATE scope_members SET role = 'member' WHERE user_id = ?1 AND scope_name = 'fmtlib'",
+        [OCTOCAT],
     )
     .expect("demote");
-    assert_eq!((sent(NOW), received(NOW)), (1, 0));
+    assert_eq!(sent("fmtlib", NOW), invitation);
+    assert!(received(HUBOT, NOW).is_empty());
 }
 
 /// A declined or revoked invitation is gone; a decline or revocation
