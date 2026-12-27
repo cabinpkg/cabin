@@ -506,6 +506,9 @@ mod tests {
         };
         git(&["init", "-q", "."]);
         git(&["config", "core.quotePath", "true"]);
+        std::fs::write(repo.join(".git/empty"), "").unwrap();
+        git(&["config", "core.excludesFile", ".git/empty"]);
+        git(&["config", "diff.orderFile", ".git/empty"]);
         std::fs::create_dir(repo.join("docs")).unwrap();
         std::fs::write(repo.join("docs/頁.md"), "page\n").unwrap();
         std::fs::write(repo.join(".gitignore"), "ignored.rs\n").unwrap();
