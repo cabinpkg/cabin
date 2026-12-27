@@ -81,7 +81,10 @@ emitted without color regardless of the selected mode, so piping into `jq` stays
 
 ### Terminal verbosity (`CABIN_TERM_VERBOSE`, `CABIN_TERM_QUIET`, `-v`, and `-q`)
 
-`-q` / `--quiet` and `-v` / `--verbose` override `CABIN_TERM_QUIET` and `CABIN_TERM_VERBOSE`, which,
+Choose either `-q` / `--quiet` or `-v` / `--verbose`.  They conflict even on opposite sides of
+a command name, as in `cabin -q build -v`.
+
+These flags override `CABIN_TERM_QUIET` and `CABIN_TERM_VERBOSE`, which,
 when truthy, override the user config's [`[term] quiet` and `verbose`](config.md#term); the default
 is normal status output.  The two environment variables use the truthy / falsy spellings listed
 above.  If both are truthy in

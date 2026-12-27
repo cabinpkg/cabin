@@ -188,9 +188,6 @@ where
             exit_clap_error(&err.with_cmd(&cmd.color(color)), &arguments);
         }
     };
-    // The matches own their values. Release the command tree before dispatch.
-    drop(cmd);
-
     // `cabin ...` is a help-row affordance that doubles as a
     // shortcut for `cabin --list`.  The unmapped subcommand
     // produces `command: None` after `from_arg_matches`; promote
@@ -202,6 +199,19 @@ where
         Ok(cli) => cli,
         Err(err) => exit_clap_error(&err, &arguments),
     };
+    // clap checks conflicts at each level before propagating global flags.
+    // Both flags can survive when they straddle a subcommand.
+    if cabin_core::term_verbosity::conflicting_flags(parsed.verbose, parsed.quiet) {
+        let color = term_setup::clap_output_color(&arguments);
+        let err = cmd.color(color).error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "the argument '--quiet' cannot be used with '--verbose'",
+        );
+        exit_clap_error(&err, &arguments);
+    }
+    // The matches own their values. Release the command tree before dispatch.
+    drop(cmd);
+
     if dots_shortcut {
         parsed.list = true;
     }
