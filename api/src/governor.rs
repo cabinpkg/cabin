@@ -919,11 +919,22 @@ mod tests {
 
     #[test]
     fn malformed_limit_vars_fail_closed_to_zero() {
+        const SEED_USAGE: &str =
+            "INSERT INTO op_windows (pool, window, used) VALUES ('b_infra', '2026-07', ?1)";
+        let ceiling = u64::try_from(i64::MAX / 4).unwrap();
+        assert_eq!(
+            Limits::from_lookup(|_| None, |name| panic!("unexpected malformed limit {name}")),
+            Limits::default()
+        );
         let mut seen = Vec::new();
         let limits = Limits::from_lookup(
             |name| match name {
                 "GOVERNOR_R2_CLASS_B_SOURCE_MONTH" => Some("not-a-number".to_owned()),
-                "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH" => Some("123".to_owned()),
+                "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH" => Some(" 123 ".to_owned()),
+                "GOVERNOR_R2_CLASS_B_VERIFIER_MONTH" => Some((ceiling - 1).to_string()),
+                "GOVERNOR_R2_CLASS_B_INFRA_MONTH" => Some(u64::MAX.to_string()),
+                "GOVERNOR_R2_CLASS_A_INFRA_MONTH" => Some(ceiling.to_string()),
+                "GOVERNOR_R2_CLASS_B_PUBLISH_MONTH" => Some((ceiling + 1).to_string()),
                 _ => None,
             },
             |name| seen.push(name.to_owned()),
@@ -931,13 +942,110 @@ mod tests {
         // Set-but-garbage is a hard-cap typo: block the pool loudly.
         assert_eq!(limits.b_source_month, 0);
         assert_eq!(seen, vec!["GOVERNOR_R2_CLASS_B_SOURCE_MONTH".to_owned()]);
-        // Set-and-valid overrides; unset keeps the default.
+        // Oversized valid numbers saturate without reporting a parse error.
+        assert_eq!(limits.b_verifier_month, ceiling - 1);
+        assert_eq!(limits.b_infra_month, ceiling);
+        assert_eq!(limits.a_infra_month, ceiling);
+        assert_eq!(limits.b_publish_month, ceiling);
         assert_eq!(limits.b_ordinary_month, 123);
         assert_eq!(limits.a_publish_month, Limits::default().a_publish_month);
 
         // A zero limit refuses everything on that pool.
         let mut store = Sqlite::new();
-        refused(&mut store, &limits, &consume(OpPool::BSource, 1));
+        assert_eq!(
+            refused(&mut store, &limits, &consume(OpPool::BSource, 1)),
+            Refusal::PoolExhausted {
+                pool: "b_source".to_owned()
+            }
+        );
+        // Exercise the signed SQLite binding on both sides of the ceiling.
+        store
+            .exec(SEED_USAGE, &[(i64::MAX / 4 - 1).into()])
+            .unwrap();
+        let exhausted = Refusal::PoolExhausted {
+            pool: "b_infra".to_owned(),
+        };
+        assert_eq!(
+            refused(&mut store, &limits, &consume(OpPool::BInfra, 2)),
+            exhausted
+        );
+        assert_eq!(pool_used(&mut store, OpPool::BInfra), ceiling - 1);
+        let charge = consume(OpPool::BInfra, 1);
+        allowed(&mut store, &limits, &charge);
+        assert_eq!(refused(&mut store, &limits, &charge), exhausted);
+        assert_eq!(pool_used(&mut store, OpPool::BInfra), ceiling);
+
+        for invalid in ["-1", "18446744073709551616"] {
+            seen.clear();
+            let limits = Limits::from_lookup(
+                |name| (name == "GOVERNOR_R2_CLASS_B_INFRA_MONTH").then(|| invalid.to_owned()),
+                |name| seen.push(name.to_owned()),
+            );
+            assert_eq!(limits.b_infra_month, 0);
+            assert_eq!(seen, ["GOVERNOR_R2_CLASS_B_INFRA_MONTH"]);
+        }
+    }
+
+    #[test]
+    fn distinct_configured_limits_reach_their_own_pools() {
+        let cases = [
+            (
+                "GOVERNOR_R2_CLASS_A_PUBLISH_MONTH",
+                OpPool::APublish,
+                1,
+                "a_publish",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_A_INFRA_MONTH",
+                OpPool::AInfra,
+                2,
+                "a_infra",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH",
+                OpPool::BOrdinary,
+                3,
+                "b_ordinary",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_B_SOURCE_MONTH",
+                OpPool::BSource,
+                4,
+                "b_source",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_B_VERIFIER_MONTH",
+                OpPool::BVerifier,
+                5,
+                "b_verifier",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_B_PUBLISH_MONTH",
+                OpPool::BPublish,
+                6,
+                "b_publish",
+            ),
+            (
+                "GOVERNOR_R2_CLASS_B_INFRA_MONTH",
+                OpPool::BInfra,
+                7,
+                "b_infra",
+            ),
+        ];
+        let limits = Limits::from_lookup(
+            |name| cases.iter().find(|c| c.0 == name).map(|c| c.2.to_string()),
+            |name| panic!("unexpected malformed limit {name}"),
+        );
+        let mut store = Sqlite::new();
+        for (_, pool, n, label) in cases {
+            allowed(&mut store, &limits, &consume(pool, n));
+            assert_eq!(
+                refused(&mut store, &limits, &consume(pool, 1)),
+                Refusal::PoolExhausted {
+                    pool: label.to_owned()
+                }
+            );
+        }
     }
 
     #[test]
