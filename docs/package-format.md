@@ -190,9 +190,9 @@ A `.cabinignore` file format is **not** part of the current local archive format
 Before archive bytes are written, the packager validates:
 
 - the manifest parses;
-- the manifest contains a `[package]` table - workspace-only roots are rejected with `cannot package
-  workspace root without a [package] section; pass --manifest-path for a package`;
-- `--manifest-path` resolves to a file named `cabin.toml`, the manifest the archive carries;
+- the selected package's manifest resolves to a file named `cabin.toml` and contains a `[package]`
+  table.  At a workspace root without that table, [select a member](workspaces.md#per-command-notes)
+  with `cabin package --package <name>`.
 - the package name follows the [package name grammar](manifest.md#package): a bare `name` or a
   scoped `<scope>/<name>` with exactly one `/`.  Bare names stage locally but cannot be published -
   `cabin publish` (including `--dry-run`) rejects them with a diagnostic showing the `name = "..."`
