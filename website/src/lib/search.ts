@@ -110,7 +110,7 @@ export function getSearchCountLabel(
     if (pagination.total === 0) {
         return query
             ? `No packages match "${query}".`
-            : "No packages are published yet.";
+            : "No packages are currently listed.";
     }
 
     if (pagination.first === 1 && pagination.last === pagination.total) {
