@@ -249,7 +249,9 @@ mod proofs {
                 assert!(read.offset == start);
                 assert!(read.offset + read.length - 1 == end.min(size - 1));
             }
-            None => assert!(start >= size),
+            None => {
+                assert!(start >= size);
+            }
         }
         kani::cover!(start < size && end >= size);
         kani::cover!(start < size && end < size);
@@ -270,7 +272,9 @@ mod proofs {
                 assert!(read.offset + read.length == size);
                 assert!(read.length == len.min(size));
             }
-            None => assert!(size == 0),
+            None => {
+                assert!(size == 0);
+            }
         }
         kani::cover!(0 < size && size < len);
         kani::cover!(len <= size);
