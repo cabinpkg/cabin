@@ -538,7 +538,9 @@ async fn put_document(env: &Env, key: &str, body: String, generation: i64) -> wo
         Some(held) => {
             let held_at = held.custom_metadata()?;
             let held_at = held_at.get(publication::GENERATION).map(String::as_str);
-            if publication::holds_document(held_at, generation) {
+            if publication::holds_document(key, held.size(), held_at, generation)
+                .map_err(worker::Error::RustError)?
+            {
                 return Ok(true);
             }
             Conditional {

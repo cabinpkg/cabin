@@ -156,14 +156,25 @@ pub fn stall_alert(
 /// generation its document was rendered at.
 pub const GENERATION: &str = "generation";
 
-/// Whether an INDEX object recording `held` is the document rendered
-/// at `generation` or a later rendering of it. An object without a
-/// generation was not written here and is replaced like an earlier
-/// rendering.
-#[must_use]
-pub fn holds_document(held: Option<&str>, generation: i64) -> bool {
-    held.and_then(|held| held.parse::<i64>().ok())
-        .is_some_and(|held| held >= generation)
+/// An INDEX object without a generation is replaced like an older one.
+///
+/// # Errors
+///
+/// An equal or newer catalog outside the reader's size limit must
+/// neither be overwritten nor count as a successful publication.
+pub fn holds_document(
+    key: &str,
+    size: u64,
+    held: Option<&str>,
+    generation: i64,
+) -> Result<bool, String> {
+    let current = held
+        .and_then(|held| held.parse::<i64>().ok())
+        .is_some_and(|held| held >= generation);
+    if current && key == CATALOG_KEY {
+        crate::documents::check_catalog_bytes(size)?;
+    }
+    Ok(current)
 }
 
 #[cfg(test)]
@@ -222,11 +233,28 @@ mod tests {
 
     #[test]
     fn an_object_holds_the_document_only_at_its_generation_or_a_later_one() {
-        assert!(holds_document(Some("7"), 7));
-        assert!(holds_document(Some("10"), 7), "compared as numbers");
-        assert!(!holds_document(Some("6"), 7));
-        assert!(!holds_document(None, 0));
-        assert!(!holds_document(Some("seven"), 0));
+        let held = |tag| holds_document(CATALOG_KEY, 2, tag, 7).unwrap();
+        assert!(held(Some("7")));
+        assert!(held(Some("10")), "compared as numbers");
+        assert!(!held(Some("6")));
+        assert_eq!(holds_document(CATALOG_KEY, 2, None, 0), Ok(false));
+        assert_eq!(holds_document(CATALOG_KEY, 2, Some("seven"), 0), Ok(false));
+    }
+
+    #[test]
+    fn an_unreadable_current_catalog_stops_publication() {
+        let limit = crate::documents::MAX_CATALOG_BYTES;
+        for size in [0, limit + 1] {
+            for tag in ["7", "8"] {
+                assert!(holds_document(CATALOG_KEY, size, Some(tag), 7).is_err());
+            }
+            // An older object can still be repaired by the pending write.
+            assert_eq!(holds_document(CATALOG_KEY, size, Some("6"), 7), Ok(false));
+        }
+        assert_eq!(holds_document(CATALOG_KEY, limit, Some("7"), 7), Ok(true));
+        // The catalog's bound does not constrain package documents.
+        let key = document_key("demo", "lib");
+        assert_eq!(holds_document(&key, limit + 1, Some("7"), 7), Ok(true));
     }
 
     #[test]

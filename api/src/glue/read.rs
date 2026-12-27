@@ -277,9 +277,9 @@ pub(super) async fn catalog_response(
 
 /// Both callers charge one ordinary read before this GET. Check the
 /// same object's size before buffering it, never a separate HEAD that
-/// might have seen a different generation. Parse once so a broken copy
-/// cannot enter the edge cache or become a website refresh target. Keep
-/// the exact bytes for the website's provenance hash.
+/// might have seen a different generation. Require a readable search
+/// projection before caching or requesting a website build. The site
+/// validates its own fields against the same bytes it hashes.
 pub(super) async fn stored_catalog(env: &Env) -> worker::Result<(Vec<u8>, Vec<search::Package>)> {
     let catalog = env
         .bucket("INDEX")?

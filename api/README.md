@@ -678,7 +678,9 @@ These are accepted risks.
   UPLOADS object by hand: a row may still name it.
 - The catalog: `/catalog.json` and search answer `503` while INDEX has no
   catalog, except where the edge or search still holds a copy. The log
-  names a missing object. The publish pass regenerates it only
-  when it processes a package change within the size limits ("The
-  catalog's size"). Preserve the existing yank state. An un-yank can
-  be rate limited.
+  names a missing object. The publish pass regenerates it only when
+  processing a package change within the size limits ("The catalog's
+  size"). An empty or oversized object at the same or a later generation
+  leaves that work open. Compare its generation with D1 before recovery.
+  Do not overwrite a newer catalog with an older rendering. Preserve the
+  existing yank state. An un-yank can be rate limited.
