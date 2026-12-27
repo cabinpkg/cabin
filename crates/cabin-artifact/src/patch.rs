@@ -2004,11 +2004,72 @@ int b;
             ),
             (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,1 @@\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,1 @@\n+q\n@@ -1,1 +1,1 @@\n-q\n+r\n",
-                "multi-hunk creation",
+                "inconsistent new-side start in the second file",
             ),
         ] {
             let err = apply(&dir, patch).unwrap_err();
             assert_matches!(err, PatchError::Malformed { .. }, "{why}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn creation_and_deletion_require_a_single_hunk_against_an_empty_side() {
+        // The starts account for the first hunk's line delta. Both split
+        // entries would otherwise produce the intended bytes.
+        for (entry, reason) in [
+            (
+                r"--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++one
+@@ -0,0 +2 @@
++two
+",
+                "a file creation must be a single hunk",
+            ),
+            (
+                r"--- a/old.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-one
+@@ -2 +0,0 @@
+-two
+",
+                "a file deletion must be a single hunk",
+            ),
+            (
+                r"--- /dev/null
++++ b/new.txt
+@@ -1 +1 @@
+-one
++two
+",
+                "against an empty file",
+            ),
+            (
+                r"--- a/old.txt
++++ /dev/null
+@@ -1,2 +1 @@
+-one
+ two
+",
+                "removing every line",
+            ),
+        ] {
+            let dir = tree(&[("keep.txt", "x\n"), ("old.txt", "one\ntwo\n")]);
+            let patch = format!(
+                r"--- a/keep.txt
++++ b/keep.txt
+@@ -1 +1 @@
+-x
++y
+{entry}"
+            );
+            let err = apply(&dir, &patch).unwrap_err();
+            assert_matches!(err, PatchError::Malformed { detail, .. } if detail.contains(reason));
+            assert_eq!(read(&dir, "keep.txt"), b"x\n");
+            assert_eq!(read(&dir, "old.txt"), b"one\ntwo\n");
+            assert!(!dir.child("new.txt").path().exists());
         }
     }
 
