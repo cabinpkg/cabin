@@ -1400,7 +1400,7 @@ new file mode 100644 /*
 
     #[test]
     fn later_hunks_and_files_see_earlier_edits_within_one_patch() {
-        let dir = tree(&[("a.txt", "one\ntwo\nthree\nfour\n")]);
+        let dir = tree(&[("a.txt", "one\ntwo\nthree\nfour\nfive\r\nsix")]);
         apply(
             &dir,
             r"--- a/a.txt
@@ -1415,7 +1415,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap();
-        assert_eq!(read(&dir, "a.txt"), b"ONE\ntwo\nthree\nFOUR\n");
+        assert_eq!(read(&dir, "a.txt"), b"ONE\ntwo\nthree\nFOUR\nfive\r\nsix");
     }
 
     #[test]
