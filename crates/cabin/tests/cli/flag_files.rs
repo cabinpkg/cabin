@@ -111,3 +111,59 @@ int main(void) {
         assert_eq!(ran, "C 4, C++ 3\n");
     }
 }
+
+/// The first word in the response names an output. The second one
+/// affects the program, even though the command line stays the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_response_after_an_output_option_is_an_input() {
+    require_c_and_cxx_build_tools();
+    for (cc, cxx, option) in [("gcc", "g++", "-aux-info"), ("clang", "clang++", "-MJ")] {
+        if !command_exists(cc) || !command_exists(cxx) {
+            eprintln!("skipping: needs {cc} and {cxx}");
+            continue;
+        }
+        let project = || {
+            let tmp = TempDir::new().unwrap();
+            write(
+                tmp.path(),
+                "cabin.toml",
+                r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.demo]
+type = "executable"
+sources = ["src/main.c"]
+"#,
+            );
+            write(
+                tmp.path(),
+                "src/main.c",
+                r#"#include <stdio.h>
+int main(void) { printf("value=%d\n", VALUE); }
+"#,
+            );
+            tmp
+        };
+        let run = |dir: &Path, value| {
+            write(dir, "args.rsp", &format!("side.txt -DVALUE={value}\n"));
+            cabin()
+                .current_dir(dir)
+                .env("CABIN_CACHE_HOME", dir.join("cache"))
+                .env("CABIN_CONFIG_HOME", dir.join("config"))
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .env("CFLAGS", format!("{option} @../../args.rsp"))
+                .arg("run")
+                .assert()
+                .success()
+                .stdout(format!("value={value}\n"));
+        };
+        let tmp = project();
+        run(tmp.path(), 7);
+        run(tmp.path(), 9);
+        run(project().path(), 9);
+    }
+}

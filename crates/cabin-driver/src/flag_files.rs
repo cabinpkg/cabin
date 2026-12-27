@@ -169,9 +169,9 @@ pub open spec fn unmarked(text: Seq<char>) -> Seq<char> {
     }
 }
 
-/// What each of `words` may name, but for the operand of an option of
-/// `written`: the next word, unless that is an option itself. An MSVC
-/// option takes none.
+/// Exclude the next word after an option in `written` unless it is
+/// an option or a response file. Tools expand a response file before
+/// taking an output name from it. MSVC has no separate operand here.
 pub open spec fn named(
     dialect: Dialect, words: Seq<Seq<char>>, read: Seq<&str>, written: Seq<&str>,
 ) -> Seq<Seq<char>>
@@ -184,8 +184,10 @@ pub open spec fn named(
         let follows = dialect is GnuLike && !is_option(dialect, words.last()) && words.len() > 1
             && is_option(dialect, words[words.len() - 2])
             && lists(written, bare(words[words.len() - 2]));
-        let text = unmarked(operand(dialect, words.last(), read));
-        if follows || text.len() == 0 {
+        let name = operand(dialect, words.last(), read);
+        let response = name.len() > 0 && name[0] == '@';
+        let text = unmarked(name);
+        if (follows && !response) || text.len() == 0 {
             before
         } else {
             before.push(text)
@@ -382,13 +384,14 @@ fn name_all(
             assert(seen.last() == word@);
         }
         let mut text = operand_of(dialect, word.as_str(), read);
-        if text.unicode_len() > 0 && text.get_char(0) == '@' {
+        let response = text.unicode_len() > 0 && text.get_char(0) == '@';
+        if response {
             let ghost marked = text@;
             text = text.substring_char(1, text.unicode_len());
             assert(text@ =~= marked.skip(1));
         }
         let option = starts_option(dialect, word.as_str());
-        if (option || !follows) && text.unicode_len() > 0 {
+        if (option || response || !follows) && text.unicode_len() > 0 {
             push(&mut names, text);
         }
         follows = matches!(dialect, Dialect::GnuLike) && option && is_listed(written, word.as_str());
@@ -440,6 +443,9 @@ mod tests {
             (&["-Wl,--whole-archive", "/lib/liba.a"], &["/lib/liba.a"]),
             (&["-Wl,-Map", "-Wl,-T,a.ld"], &["a.ld"]),
             (&["-O", "@flags.rsp"], &["flags.rsp"]),
+            (&["-aux-info", "@args.rsp"], &["args.rsp"]),
+            (&["-MF", "@args.rsp"], &["args.rsp"]),
+            (&["-Wl,-Map,@args.rsp"], &["args.rsp"]),
         ] {
             assert_eq!(files(Dialect::GnuLike, flags), named, "{flags:?}");
         }
