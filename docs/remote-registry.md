@@ -1356,7 +1356,7 @@ before.  The defined codes:
 | `code` | Status | Meaning |
 | --- | --- | --- |
 | `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
-| `read_rate_limited` | `429` | The caller has spent the daily storage read allowance shared by downloads, [catalog](#the-catalog) reads and [searches](#search). `Retry-After` reaches the next UTC day. Cached answers are unaffected. |
+| `read_rate_limited` | `429` | The caller has spent a daily storage read allowance. Ordinary archive downloads through the registry share one with [catalog](#the-catalog) reads and [searches](#search). Verifier downloads of pending uploads and signed-in source reads each have a separate allowance. `Retry-After` reaches the next UTC day. Cached answers are unaffected. |
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |

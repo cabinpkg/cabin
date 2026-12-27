@@ -293,28 +293,35 @@ Cloudflare has already billed. Beyond what it prints:
 
 ### Launch checklist
 
-1. A final wipe, so the registry starts without pre-launch data.
-2. Flip the flag, once, by hand. From then on wipes refuse:
+1. Preserve existing data when opening reads. A final wipe is only
+   for starting over with disposable test data.
+2. Set the marker once, before accepting permanent data. Skip this
+   step if already set. It prevents wipes without granting access.
 
    ```sh
    node_modules/.bin/wrangler d1 execute DB --remote --command \
      "UPDATE meta SET value = 'true' WHERE key = 'launched'"
    ```
 
-3. Remove the private-alpha labels from `website/`.
-4. Decide the access policy: a wider `ALLOWED_GITHUB_IDS`, or open
-   sign-up. Reopening anonymous reads is a code change (`Route::is_public`
-   in `src/routes.rs`, `auth-required` in `src/documents.rs`), not a data
-   flip. First check that INDEX holds the published catalog and an
-   admitted `GET /catalog.json` returns the same bytes after the old
-   edge copy expires (60 seconds). The website build needs that catalog.
-   Opening beyond the allowlist in `src/glue/mod.rs` needs Workers Paid.
-   The free plan's CPU limit fails large publishes and downloads,
-   and its Durable Object quotas
-   fail the governed paths first. Either policy first needs a limit on
-   each account's share of the catalog ("The catalog's size").
-5. Re-enable the `registry-verify` workflow if the wipe disabled it, and
-   dispatch it once.
+3. Keep reads private. If a wipe disabled `registry-verify`, re-enable
+   it and dispatch it once. An empty registry gets its first catalog
+   only after verification, archive placement and a publish pass.
+4. Wait for verification, placement and publication to finish. Compare
+   the catalog generation and contents in INDEX with settled D1. Check
+   the verified, placed, non-yanked versions, their current revisions
+   and each package's latest version. After the old edge copy expires
+   (60 seconds), check that an admitted `GET /catalog.json` returns
+   those bytes. INDEX and the route can agree on a stale catalog.
+5. Enabling anonymous reads requires changing `Route::is_public` in
+   `src/routes.rs` and `auth-required` in `src/documents.rs`. Remove the
+   private-alpha labels from `website/` only after confirming that
+   anonymous reads work and the website can fetch the catalog.
+
+Keep account admission separate. Expanding `ALLOWED_GITHUB_IDS` or
+opening sign-up needs Workers Paid. The free plan's CPU limit fails
+large publishes and downloads, and its Durable Object quotas fail the
+governed paths first. Either change first needs a limit on each
+account's share of the catalog ("The catalog's size").
 
 There is no standing staging environment: rehearse a risky change
 (migrations, storage formats, the breaker) on a temporary deployment
