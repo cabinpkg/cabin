@@ -20,33 +20,39 @@
 //! also keeps the registry's configuration in INDEX; that changes only
 //! with a deployment and has no generation.
 //!
+//! For a package the check below is a HEAD. For the catalog it is a
+//! GET, which supplies both the object metadata and its bytes. A pass
+//! that finds an equal or later catalog generation also requires this
+//! exact rendering. If another pass published different bytes in the
+//! meantime, a fresh pass reads the newer generation from D1.
+//!
 //! Why INDEX holds a completed change from then on. Generations come
 //! from one counter that only grows, a change takes the next one in the
 //! batch that makes it, and a document is rendered from rows read in
 //! one batch with its generation, so a rendering at a later generation
 //! says everything an earlier one does. A writer puts its rendering
-//! only where its head found nothing (the put creates) or found an
+//! only where its read found nothing (the put creates) or found an
 //! earlier generation (the put replaces an object with the entity tag
-//! the head saw).
+//! the read saw).
 //!
 //! That tag names the object's bytes, not the write that stored them.
 //! When a document returns to earlier bytes (a yank, then the un-yank),
-//! a writer that rendered between the two and whose head saw those
+//! a writer that rendered between the two and whose read saw those
 //! bytes may still replace the object, so INDEX can go back to an
 //! earlier document. Hence the settle time
 //! (`publication::SETTLE_MS`), which rests on one premise: every
 //! writer whose rendering lacks a change has made its put before the
 //! settle time has passed since the change was recorded
 //! (`created_at`). Between a writer's read of D1 and its put are the
-//! rendering, the governor's decision and a head, which take seconds.
+//! rendering, the governor's decision and the INDEX read.
 //! Nothing enforces the premise: it fails when they, or the change's
 //! own batch, stall for the settle time.
 //!
 //! The cron's pass completes a change only when the pass started a
-//! settle time or more after it, and only after its own head or put
+//! settle time or more after it, and only after its own read or put
 //! showed the package's document at the change's generation or later,
 //! and then the catalog at a generation read after that. Under the
-//! premise no put older than the change follows that head, and every
+//! premise no put older than the change follows that read, and every
 //! later put carries the change, so INDEX keeps it. Until then INDEX
 //! may go back, and the next pass that reaches the package puts the
 //! current document again.
@@ -56,7 +62,7 @@
 //! and the passes purge what they change. A publish pass that found
 //! changed packages' documents and then the catalog in INDEX purges
 //! them all, and completes nothing unless that purge succeeded: the
-//! pass that completes a change has purged after its own head. The
+//! pass that completes a change has purged after its own read. The
 //! other purges only shorten the wait - a placement's, of the
 //! archive's URL (the edge may hold the 404 it answered before) and
 //! the package's document, and the configuration's - and a copy one
@@ -397,7 +403,7 @@ async fn publish_config(env: &Env) -> worker::Result<()> {
 }
 
 async fn try_publish(env: &Env, db: &D1Database) -> worker::Result<()> {
-    // Read before the pass's first head: see the module comment.
+    // Take the cutoff before checking INDEX, as the settle argument requires.
     let settled = iso8601_from_ms(
         Date::now()
             .as_millis()
@@ -525,7 +531,7 @@ async fn publish_package(
 /// Makes sure INDEX holds, under `key`, `body` - rendered at
 /// `generation` - or a later rendering: `false` when it could not tell,
 /// which leaves the work to the next pass. An object is replaced only
-/// while its bytes are the ones the head saw, and created only while
+/// while its bytes are the ones the read saw, and created only while
 /// nothing is there. A later rendering with those same bytes can still
 /// be replaced: the module comment argues what holds all the same.
 async fn put_document(env: &Env, key: &str, body: String, generation: i64) -> worker::Result<bool> {
@@ -534,14 +540,29 @@ async fn put_document(env: &Env, key: &str, body: String, generation: i64) -> wo
         console_error!("document publication: the governor refused the write of {key}");
         return Ok(false);
     }
-    let only_if = match index.head(key).await? {
+    let catalog = key == publication::CATALOG_KEY;
+    let held = if catalog {
+        index.get(key).execute().await?
+    } else {
+        index.head(key).await?
+    };
+    let only_if = match held {
         Some(held) => {
             let held_at = held.custom_metadata()?;
             let held_at = held_at.get(publication::GENERATION).map(String::as_str);
-            if publication::holds_document(key, held.size(), held_at, generation)
-                .map_err(worker::Error::RustError)?
-            {
-                return Ok(true);
+            if publication::holds_document(held_at, generation) {
+                if !catalog {
+                    return Ok(true);
+                }
+                // A generation alone cannot attest to the stored bytes. Check
+                // against the bounded rendering before buffering this object.
+                if held.size() != body.len() as u64 {
+                    return Ok(false);
+                }
+                let Some(stored) = held.body() else {
+                    return Ok(false);
+                };
+                return Ok(stored.bytes().await? == body.as_bytes());
             }
             Conditional {
                 etag_matches: Some(held.etag()),

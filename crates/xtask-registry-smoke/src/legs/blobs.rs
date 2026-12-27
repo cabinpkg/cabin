@@ -25,6 +25,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
+use vstd::prelude::*;
 
 use crate::bytes::{frame, retarget_hash, revision_of, sha256_hex, tamper_zip};
 use crate::context::Smoke;
@@ -429,8 +430,52 @@ fn cron_records_placed_archives(smoke: &mut Smoke) -> Result<()> {
     Ok(())
 }
 
-/// INDEX is where the documents will be read from, so it must hold
-/// what the read plane composes.  A yank records a job and puts
+verus! {
+
+/// Compare the same open jobs and INDEX key across one isolated pass.
+/// No other writer creates jobs or changes the catalog during the check.
+fn kept_catalog_pending(open: usize, remaining: usize, before: &[u8], after: &[u8]) -> (ok: bool)
+    ensures
+        ok <==> (open > 0 && remaining == open && before@.len() > 0 && before@ =~= after@),
+{
+    open > 0 && remaining == open && !before.is_empty() && before == after
+}
+
+} // verus!
+
+fn open_jobs() -> Result<usize> {
+    Ok(d1_rows("SELECT 1 FROM publication_jobs WHERE completed_at IS NULL")?.len())
+}
+
+fn check_catalog_disagreement(
+    smoke: &mut Smoke,
+    inputs: &BlobInputs<'_>,
+    open: usize,
+) -> Result<()> {
+    // A failed purge would keep the jobs open even with a matching catalog.
+    smoke.purges("ok")?;
+    // Simulate a restore that kept the generation but left INDEX and
+    // D1 disagreeing. The cron must neither overwrite nor settle it.
+    let set_yanked = |flag: u8| {
+        d1_quiet(&format!(
+            "UPDATE versions SET yanked = {flag} \
+             WHERE scope = '{}' AND name = '{}' AND version = '{}';",
+            inputs.scope, inputs.name, inputs.version
+        ))
+    };
+    let original = stored_document("catalog.json", inputs.work)?.context("missing catalog")?;
+    set_yanked(1)?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    set_yanked(0)?;
+    let after = stored_document("catalog.json", inputs.work)?.context("lost the catalog")?;
+    if !kept_catalog_pending(open, open_jobs()?, &original, &after) {
+        bail!("the cron settled or overwrote a different catalog at the same generation");
+    }
+    Ok(())
+}
+
+/// INDEX must hold the catalog and package documents the read plane
+/// serves after a publication pass. A yank records a job and puts
 /// nothing itself - it has no quota, and a put would draw on the
 /// infrastructure pools; its package's document and the catalog follow
 /// in the next cron pass, with the configuration.  The passes purge
@@ -444,7 +489,6 @@ fn cron_records_placed_archives(smoke: &mut Smoke) -> Result<()> {
 /// catalog in INDEX, so a yank shows there with the pass and not before.
 fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<()> {
     step("INDEX holds the documents the read plane serves");
-    let open_jobs = || d1_rows("SELECT 1 FROM publication_jobs WHERE completed_at IS NULL");
     let mails_wait = |why: &str| {
         expect_publications(
             inputs.scope,
@@ -471,10 +515,10 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         Ok(())
     };
     for (flag, mail) in [(YANKED, "version_yanked"), (UNYANKED, "version_unyanked")] {
-        let recorded = open_jobs()?.len();
+        let recorded = open_jobs()?;
         smoke.wrequest("PATCH", &yank_path, flag, &[200])?;
         smoke.expect_body(r#""changed":true"#)?;
-        if open_jobs()?.len() != recorded + 1 {
+        if open_jobs()? != recorded + 1 {
             bail!("a yank did not record one publication job");
         }
         smoke.check(inputs.package_path, &[200])?;
@@ -494,7 +538,7 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         search_finds(smoke, flag == YANKED, "without the stored catalog")?;
         let purged = smoke.purged_urls()?.len();
         smoke.check(BREAKER_CRON, &[200])?;
-        if open_jobs()?.is_empty() {
+        if open_jobs()? == 0 {
             bail!("the cron completed a publication job that had not settled");
         }
         // The change's own mail does not wait for its job.
@@ -528,16 +572,17 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         "UPDATE publication_jobs SET created_at = '2000-01-01T00:00:00.000Z' \
          WHERE completed_at IS NULL;",
     )?;
-    let open = open_jobs()?.len();
+    let open = open_jobs()?;
     smoke.purges("fail")?;
     smoke.check(BREAKER_CRON, &[200])?;
-    if open_jobs()?.len() != open {
+    if open_jobs()? != open {
         bail!("the cron completed a publication job in a pass whose purge failed");
     }
     mails_wait("none tried by a pass whose purge failed")?;
-    smoke.purges("ok")?;
+    check_catalog_disagreement(smoke, inputs, open)?;
+    mails_wait("none tried while the catalog disagreed with D1")?;
     smoke.check(BREAKER_CRON, &[200])?;
-    if !open_jobs()?.is_empty() {
+    if open_jobs()? != 0 {
         bail!("the cron left a settled publication job open");
     }
     // A pass sends ten mails at most (`notifications::PER_PASS`).

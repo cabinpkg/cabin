@@ -3820,6 +3820,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "ureq",
+ "vstd",
  "xtask-ci",
  "xtask-registry-admin",
 ]

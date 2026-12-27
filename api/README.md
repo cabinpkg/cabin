@@ -680,7 +680,9 @@ These are accepted risks.
   catalog, except where the edge or search still holds a copy. The log
   names a missing object. The publish pass regenerates it only when
   processing a package change within the size limits ("The catalog's
-  size"). An empty or oversized object at the same or a later generation
-  leaves that work open. Compare its generation with D1 before recovery.
+  size"). At the same or a later generation the stored catalog must
+  match the pass's rendering byte for byte. A mismatch leaves the work
+  open for another pass. If it persists, compare the stored generation
+  and bytes with D1 before recovery.
   Do not overwrite a newer catalog with an older rendering. Preserve the
   existing yank state. An un-yank can be rate limited.

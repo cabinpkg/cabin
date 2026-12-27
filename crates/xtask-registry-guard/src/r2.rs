@@ -39,8 +39,9 @@ const PIN_SITE: &str = "crates/xtask-registry-guard/src/r2.rs";
 /// head before making it, and the download-log pass admits each list
 /// and each read before making it.  The archive placement's caller admits the
 /// head, the read, and the put of one placement before making it, and
-/// the publish pass admits the head and the put of each attempt at a
-/// document, and the read and the put of the configuration.
+/// the publish pass admits a read and a put for each document and
+/// the configuration. The read is a HEAD for a package, a GET for
+/// the catalog or configuration.
 /// `web_glue`'s source viewer admits before every billable call.
 const SANCTIONED: [(&str, &[(&str, usize)]); 6] = [
     (
