@@ -92,11 +92,19 @@ as its index finds the upstream archive there and rebuilds the package without t
 
 ## Selection
 
-`cabin vendor` accepts the same selection bundle as `cabin build` / `cabin fetch`:
+To prepare an offline build of one workspace member, name it with `-p`.  Even in that member's
+directory or with `--manifest-path` pointing to its manifest, `cabin vendor` and `cabin fetch` use
+the [workspace defaults](workspaces.md#default-behavior-with-no-flags) unless you select packages
+explicitly.  The default vendor directory is at the workspace root.  From a member one level
+below it, use `--index-path ../vendor` for the offline build.
+
+To include the optional dependencies your build needs, give `cabin vendor` the same
+[feature flags](features.md#cli-selection) as `cabin build`.  `cabin fetch` uses the selected
+packages' default features and takes no feature flags.
 
 ```sh
 cabin vendor --workspace
-cabin vendor -p app
+cabin vendor -p app --features ssl
 cabin vendor --workspace --exclude lldb
 cabin vendor --features simd,ssl
 cabin vendor --no-default-features
@@ -104,10 +112,11 @@ cabin vendor --no-patches
 ```
 
 By default, `cabin vendor` follows the normal and build dependencies of the selected packages,
-as `cabin build` does.  `--include-dev` also follows those packages' `[dev-dependencies]`, as
-[`cabin test`](testing.md) does.  For example, if a local test helper depends on a registry
-library, Cabin vendors the library.  Keep the helper on disk.  Cabin skips the helper's own
-dev dependencies and unrelated workspace members unless you select those packages too.
+as a plain `cabin build` does.  Add `--include-dev` to include their `[dev-dependencies]` for
+[`cabin test`](testing.md), `cabin build --all-targets`, or a build that selects tests or examples.
+For example, if a local test helper depends on a registry library, Cabin vendors the library.
+Keep the helper on disk.  Cabin skips the helper's own dev dependencies and unrelated workspace
+members unless you select those packages too.
 
 ## Several projects in one directory
 
