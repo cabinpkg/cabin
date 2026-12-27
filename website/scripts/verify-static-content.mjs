@@ -176,6 +176,24 @@ export function markedText(html, marker, { preserveWhitespace = false } = {}) {
     return found;
 }
 
+// An available catalog can legitimately list no packages. Both states
+// still need a readable index for search and the header typeahead.
+export async function packageIndexMatches(directory, expected) {
+    const file = path.join(directory, "packages.json");
+    const listed = await readFile(file, "utf8");
+    if (expected === null) {
+        // An unavailable catalog requires the exact empty response.
+        return listed === "[]";
+    }
+    const items = JSON.parse(listed).map((item) => [
+        item.name,
+        item.version,
+        item.description,
+        item.keywords,
+    ]);
+    return JSON.stringify(items) === JSON.stringify(expected);
+}
+
 // The <main> content floor: enough visible prose to be worth
 // rendering. Deliberately far below what the pages actually carry -
 // the check catches a page collapsing to an empty client-rendered
@@ -359,27 +377,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             );
             // The search index lists each package's latest version, in
             // the catalog's order.
-            const listed = await readFile(
-                path.join(distDirectory, "packages.json"),
-                "utf8",
-            ).catch(() => "[]");
-            if (
-                JSON.stringify(
-                    JSON.parse(listed).map((item) => [
-                        item.name,
-                        item.version,
-                        item.description,
-                        item.keywords,
-                    ]),
-                ) !==
-                JSON.stringify(
-                    packages.map(({ name, latest }, i) => {
-                        const { description = null, keywords = [] } =
-                            latestRecords[i];
-                        return [name, latest, description, keywords];
-                    }),
-                )
-            ) {
+            const expectedIndex = packages.map(({ name, latest }, i) => {
+                const { description = null, keywords = [] } = latestRecords[i];
+                return [name, latest, description, keywords];
+            });
+            if (!(await packageIndexMatches(distDirectory, expectedIndex))) {
                 failures.push(
                     "packages.json: does not list the catalog's packages with their latest versions' details",
                 );
@@ -554,11 +556,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     packageLinks.length === 0,
                 "says the catalog is unavailable and links no package",
             );
-            const listed = await readFile(
-                path.join(distDirectory, "packages.json"),
-                "utf8",
-            );
-            if (listed !== "[]") {
+            if (!(await packageIndexMatches(distDirectory, null))) {
                 failures.push("packages.json: lists packages");
             }
             if (
