@@ -850,7 +850,8 @@ mod tests {
 
     #[test]
     fn search_json_truncates_to_the_limit() {
-        let rows: Vec<SearchVersionRow> = (0..30)
+        let mut rows: Vec<SearchVersionRow> = (0..30)
+            .rev()
             .map(|i| {
                 search_row(
                     "scope",
@@ -858,13 +859,42 @@ mod tests {
                     "1.0.0",
                     false,
                     "2026-07-01T00:00:00.000Z",
-                    0,
+                    1,
                 )
             })
             .collect();
-        let body = search_json(&rows, "pkg");
-        assert_eq!(body.matches(r#""scope":"scope""#).count(), SEARCH_LIMIT);
-        assert!(body.contains("pkg-19") && !body.contains("pkg-20"));
+        // The oldest, yanked version breaks the tie on total downloads.
+        rows.push(search_row(
+            "scope",
+            "pkg-29",
+            "0.9.0",
+            true,
+            "2026-06-01T00:00:00.000Z",
+            1,
+        ));
+        // This prefix match comes last and has fewer downloads than every substring match.
+        rows.push(search_row(
+            "pkg",
+            "other",
+            "1.0.0",
+            false,
+            "2026-07-01T00:00:00.000Z",
+            0,
+        ));
+        let body: serde_json::Value = serde_json::from_str(&search_json(&rows, "pkg")).unwrap();
+        let hits = body["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits[0]["scope"], "pkg");
+        assert_eq!(hits[0]["name"], "other");
+        assert_eq!(hits[1]["scope"], "scope");
+        assert_eq!(hits[1]["name"], "pkg-29");
+        assert_eq!(hits[1]["downloads"], 2);
+        assert_eq!(hits[1]["version"], "1.0.0");
+        assert_eq!(hits[1]["yanked"], false);
+        for (i, hit) in hits[2..].iter().enumerate() {
+            assert_eq!(hit["scope"], "scope");
+            assert_eq!(hit["name"], format!("pkg-{i:02}"));
+        }
     }
 
     #[test]
