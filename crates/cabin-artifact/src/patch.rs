@@ -1968,6 +1968,29 @@ int b;
     }
 
     #[test]
+    fn an_insertion_inside_a_consumed_hunk_is_rejected() {
+        let dir = tree(&[("a.txt", "x\ny\n")]);
+        // The first hunk grows by one and consumes both original lines.
+        // Inserting after x has the right new-side start but falls inside it.
+        let err = apply(
+            &dir,
+            r"--- a/a.txt
++++ b/a.txt
+@@ -1,2 +1,3 @@
+-x
++a
++b
+ y
+@@ -1,0 +3,1 @@
++z
+",
+        )
+        .unwrap_err();
+        assert_matches!(err, PatchError::Malformed { detail, .. } if detail.contains("overlap"));
+        assert_eq!(read(&dir, "a.txt"), b"x\ny\n");
+    }
+
+    #[test]
     fn malformed_diffs_are_rejected() {
         let dir = tree(&[("a.txt", "x\n")]);
         for (patch, why) in [
