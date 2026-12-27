@@ -1321,7 +1321,6 @@ pub open spec fn selected_directories<'a, P: 'a, N, D>(
 ///
 /// Supply the package name and target-context directory projections.
 /// Membership assumes lawful string ordering and the tree invariant.
-#[verifier::loop_isolation(false)]
 pub fn check_selected<'a, P, N, D>(
     graph: BuildGraph, packages: &'a [P], selection: &[usize], name: N, directory: D,
 ) -> (result: Option<BuildGraph>)
@@ -1345,6 +1344,9 @@ pub fn check_selected<'a, P, N, D>(
     let mut dirs = Vec::new();
     for index in indices: selection
         invariant
+            planned == graph.planned_packages.deep_view(),
+            forall|p: &P| #[trigger] name.requires((p,)),
+            forall|n: &PackageName| #[trigger] directory.requires((n,)),
             forall|i: int| 0 <= i < indices.index() ==> #[trigger] selection@[i] < packages.len(),
             obeys_cmp::<String>() && btree_set_inv(&graph.planned_packages) ==>
                 selected_directories(packages@, selection@.take(indices.index()), name, directory,

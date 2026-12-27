@@ -25,7 +25,7 @@ mod link;
 mod lowering;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod plan;
-#[cfg_attr(verus_only, verus::untrusted)]
+#[vstd::prelude::verus_verify]
 mod scopes;
 #[vstd::prelude::verus_verify]
 mod settings;

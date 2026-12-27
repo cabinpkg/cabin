@@ -15,7 +15,7 @@
     clippy::default_trait_access
 )]
 
-#[cfg_attr(verus_only, verus::untrusted)]
+#[vstd::prelude::verus_verify]
 pub mod check;
 pub mod clean;
 #[cfg_attr(verus_only, verus::untrusted)]
