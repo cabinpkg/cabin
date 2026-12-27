@@ -322,6 +322,51 @@ mod tests {
             r#"{"sum":{"requests":120}},{"sum":{"requests":3}}"#,
         );
         assert_eq!(parse_sum(&body, WORKERS_DATASET, "requests"), Some(123));
+
+        let mut partial: Value = serde_json::from_str(&body).unwrap();
+        partial["errors"] = serde_json::json!([]);
+        let total =
+            |response: &Value| parse_sum(&response.to_string(), WORKERS_DATASET, "requests");
+        assert_eq!(total(&partial), Some(123));
+        partial["errors"] = serde_json::json!([{"message": "partial data"}]);
+        assert_eq!(total(&partial), None);
+    }
+
+    #[test]
+    fn parse_sum_accepts_the_largest_total_but_rejects_overflow() {
+        let total = |last: u64| {
+            let groups = format!(
+                r#"{{"sum":{{"requests":{}}}}},{{"sum":{{"requests":{last}}}}}"#,
+                u64::MAX - 1
+            );
+            parse_sum(
+                &response(WORKERS_DATASET, &groups),
+                WORKERS_DATASET,
+                "requests",
+            )
+        };
+        assert_eq!(total(1), Some(u64::MAX));
+        assert_eq!(total(2), None);
+    }
+
+    #[test]
+    fn an_invalid_later_count_cannot_return_a_partial_total() {
+        let total = |groups: &str| parse_sum(&response(R2_DATASET, groups), R2_DATASET, "requests");
+        let first = r#"{"sum":{"requests":17}}"#;
+        assert_eq!(
+            total(&format!(r#"{first},{{"sum":{{"requests":4}}}}"#)),
+            Some(21)
+        );
+        for group in [
+            "{}",
+            r#"{"sum":{}}"#,
+            r#"{"sum":{"requests":null}}"#,
+            r#"{"sum":{"requests":-1}}"#,
+            r#"{"sum":{"requests":1.5}}"#,
+        ] {
+            assert_eq!(total(&format!("{first},{group}")), None, "{group}");
+        }
+        assert_eq!(total(r#"{"sum":{"requests":18446744073709551616}}"#), None);
     }
 
     #[test]
