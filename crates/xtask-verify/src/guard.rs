@@ -351,8 +351,13 @@ mod tests {
         let check =
             || required(&root, &metadata(&root), Some(&base)).map_err(|error| error.to_string());
 
-        guard("'a/x/leaf', 'a/y/leaf', 'a/x/leaf'");
-        assert!(check().unwrap_err().contains("twice: `a/x/leaf`"));
+        for names in [
+            "'a/x/leaf', 'a/y/leaf', 'a/x/leaf'",
+            "'a/y/leaf', 'a/x/leaf', 'a/z/leaf', 'a/x/leaf', 'a/z/other'",
+        ] {
+            guard(names);
+            assert!(check().unwrap_err().contains("twice: `a/x/leaf`"));
+        }
         // A copy, a removal, a move, a move that loses a function, two modules
         // in one place, and two that move at once.
         guard("'a/y/leaf', 'a/z/leaf'");

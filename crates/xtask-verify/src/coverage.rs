@@ -80,6 +80,8 @@ pub fn repeated(names: &[String]) -> (twice: Option<&String>)
         twice.is_none() <==> forall|i: int, j: int| #![auto] 0 <= i < j < names.len() ==>
             names[i]@ != names[j]@,
         twice matches Some(name) ==> names@.contains(*name),
+        twice matches Some(name) ==> exists|i: int, j: int| #![auto]
+            0 <= i < j < names.len() && names[i]@ == name@ && names[j]@ == name@,
 {
     for at in 0..names.len()
         invariant
