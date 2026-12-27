@@ -1177,10 +1177,10 @@ pub struct Target {
     /// An explicit opt-in, never derived from the target name:
     /// target names are artifact stems, while a `links` value names
     /// the native library the target embodies (a target `ssl` may
-    /// link `"openssl"`).  Post-resolution validation refuses a
-    /// graph in which two distinct packages claim the same identity,
-    /// because duplicate native symbols fail at the final link
-    /// regardless of dependency visibility.  Only `library` and
+    /// link `"openssl"`).  Cabin checks the program
+    /// and its build tools separately.  Within each context, two
+    /// distinct packages cannot claim the same identity, even
+    /// through private dependencies.  Only `library` and
     /// `shared-library` targets may claim one; `Package` validation
     /// enforces the grammar, the kind gate, and per-package claim
     /// uniqueness.
@@ -2383,8 +2383,9 @@ impl Package {
     /// invalid path or importer in `header-units`;
     /// [`ValidationError::InvalidLinksValue`],
     /// [`ValidationError::LinksOnNonLibraryTarget`], or
-    /// [`ValidationError::DuplicateTargetLinks`] for an invalid,
-    /// non-`library`, or duplicate `links` claim;
+    /// [`ValidationError::DuplicateTargetLinks`] for an invalid
+    /// `links` value, a claim on a non-linkable target, or a
+    /// duplicate claim;
     /// [`ValidationError::DuplicateDependency`] for a duplicate
     /// dependency within a kind;
     /// any error from validating the

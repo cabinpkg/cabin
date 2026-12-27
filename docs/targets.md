@@ -553,7 +553,8 @@ Common fields:
   used; see [Feature-gated targets](features.md#feature-gated-targets).  Entries must name features
   declared in this package's `[features]` table.
 - `links`: the native-library identity a `library` or `shared-library` target claims
-  (`links = "z"`), enforced unique across a resolution graph; see [`links`](manifest.md#links).
+  (`links = "z"`).  Cabin checks [uniqueness](manifest.md#links) separately for the program and
+  its build tools.
 - `instruction-sets`: x86 instruction sets one of the target's C or C++ sources may use beyond the
   platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
 - `fp-contract`: `"off"` keeps the target's own C and C++ compiles from fusing floating-point

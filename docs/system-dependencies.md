@@ -72,10 +72,10 @@ deps = ["zlib-sys"]
   [Supplying a library](build-scripts.md#supplying-a-library) lists everything a script may report.
 - A library with no listed source declares the [interface standards](language-standards.md) its
   headers need, so that Cabin can check them against the C and C++ dependents.
-- [`links`](manifest.md#links) claims the native library, so a build that reaches two packages for
-  the same one stops.
-- One package serves every package that needs the library: a workspace member, a `path`
-  dependency, or a published package.
+- [`links`](manifest.md#links) claims the native library.  Only one package can claim `"z"` for the
+  program.  Its build tools can use a different package claiming `"z"`.
+- The package that supplies the library can be a workspace member, a `path` dependency, or a
+  published package.
 - pkg-config's flags are a GNU toolchain's, so a `pkg-config` line is refused in a build with an
   MSVC toolchain.  A script that supports one reports `include-dir` and `link-file` lines for a
   directory it is given through a `CABIN_SDK_*` variable, as the `build-script-sdk` example does.
