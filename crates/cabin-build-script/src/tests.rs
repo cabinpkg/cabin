@@ -1074,6 +1074,22 @@ fn a_result_file_is_refused_at_its_first_bad_line() {
         fixture.refused(b"define demo A\ndefine demo \xff\n"),
         (2, Invalid::NotUtf8)
     );
+    assert_eq!(
+        fixture.refused(b"link-library demo z\r\ndefine demo \xff\n"),
+        (1, Invalid::UnknownDirective("link-library".into()))
+    );
+    assert_eq!(
+        fixture.refused(b"# comment\r\n\r\ndefine demo \xff\nlink-library demo z"),
+        (3, Invalid::NotUtf8)
+    );
+    assert_eq!(
+        fixture.refused(b"# \xff\nlink-library demo z"),
+        (1, Invalid::NotUtf8)
+    );
+    assert_eq!(
+        fixture.refused(b"define demo A\n# truncated \xe2\x82"),
+        (2, Invalid::NotUtf8)
+    );
     // A path is judged by where it leads.
     #[cfg(unix)]
     {
