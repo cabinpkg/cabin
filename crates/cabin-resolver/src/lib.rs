@@ -1568,6 +1568,57 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    fn a_release_boundary_keeps_an_explicit_opt_in_to_the_next_prerelease() {
+        for (req, candidate) in [
+            (">1.2.3, >=1.2.4-0", "1.2.4-alpha"),
+            (">=1.2.4-0, >1.2.3", "1.2.4-0.0"),
+            (">1.2.3, >=1.2.4-0", "1.2.4-0"),
+            (">1.2.3, >=1.2.4-0", "1.2.4-0+build"),
+            (">1.2.3, <1.2.4-beta", "1.2.4-0"),
+            (">1.2.3", "1.2.4-alpha"),
+            (">1.2.3, >=1.2.3-0", "1.2.4-alpha"),
+            ("<=1.2.3, >=1.2.4-0", "1.2.4-0"),
+        ] {
+            let index = build_index(vec![entry("fmt", vec![(candidate, vec![], false)])]);
+            let out = resolve(&make_input(vec![("fmt", req)]), &index);
+            let expected = version(candidate);
+            if semver::VersionReq::parse(req).unwrap().matches(&expected) {
+                let out = out.unwrap_or_else(|err| panic!("{req} should admit {candidate}: {err}"));
+                let fmt = out
+                    .packages
+                    .iter()
+                    .find(|p| p.name.as_str() == "fmt")
+                    .unwrap();
+                assert_eq!(fmt.version, expected, "{req}");
+            } else {
+                assert!(out.is_err(), "{req} should reject {candidate}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_successor_prerelease_remains_a_valid_pin() {
+        for (mode, pin) in [
+            (ResolveMode::PreferLocked, "1.2.4-alpha"),
+            (ResolveMode::Locked, "1.2.4-0"),
+        ] {
+            let input =
+                input_with_locked(vec![("fmt", ">1.2.3, >=1.2.4-0")], vec![("fmt", pin)], mode);
+            let index = build_index(vec![entry(
+                "fmt",
+                vec![("1.2.4", vec![], false), (pin, vec![], false)],
+            )]);
+            let out = resolve(&input, &index).unwrap();
+            let fmt = out
+                .packages
+                .iter()
+                .find(|p| p.name.as_str() == "fmt")
+                .unwrap();
+            assert_eq!(fmt.version, version(pin));
+        }
+    }
+
+    #[test]
     fn prerelease_version_excluded_under_wide_range() {
         let index = build_index(vec![entry(
             "fmt",
@@ -1804,6 +1855,32 @@ mod tests {
                 version("1.2.0-beta.3"),
                 "{direct} / {nested}"
             );
+        }
+    }
+
+    #[test]
+    fn every_edge_must_allow_a_prerelease_at_a_release_successor() {
+        let tagged = ">1.2.3, >=1.2.4-0";
+        for other in [">1.2.3", ">=1.2.4-alpha", ">=1.2.4-0, >1.2.3"] {
+            for (direct, nested) in [(tagged, other), (other, tagged)] {
+                let index = split_edges_index(direct, nested, &["1.2.4-alpha"]);
+                let out = resolve(&make_input(vec![("aaa", "*"), ("bbb", "*")]), &index);
+                if other == ">1.2.3" {
+                    assert_matches!(
+                        out,
+                        Err(ResolveError::Conflict { .. }),
+                        "{direct} / {nested}"
+                    );
+                } else {
+                    let out = out.unwrap();
+                    let fmt = out
+                        .packages
+                        .iter()
+                        .find(|p| p.name.as_str() == "fmt")
+                        .unwrap();
+                    assert_eq!(fmt.version, version("1.2.4-alpha"), "{direct} / {nested}");
+                }
+            }
         }
     }
 

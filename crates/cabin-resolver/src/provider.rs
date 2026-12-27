@@ -832,11 +832,9 @@ impl Provider<'_> {
     /// emitting the more specific `Locked*` variants when the
     /// locked entry conflicts with the index.  Preflight matches
     /// root requirements and [`Self::check_locked_edge`] matches every
-    /// transitive one against the locked version, so a `range` that
-    /// excludes it was narrowed by a conflict (such as an unusable
-    /// dependency or feature of the pinned version) or by the
-    /// `range` module's documented `-0` approximation; `None` lets
-    /// `PubGrub` explain it.
+    /// transitive one against the locked version. If the solver's
+    /// range excludes it, return `None` so `PubGrub` can explain the
+    /// conflict, for example an unusable dependency of the pin.
     fn choose_locked_candidate(
         &self,
         package: &PackageName,
@@ -902,10 +900,8 @@ pub(crate) fn candidate_admits_prerelease(range: &Ranges<Version>, candidate: &V
 /// This mirrors semver's `pre_is_compatible` rule: a pre-release
 /// version is admissible against a requirement only when one of
 /// its comparators names the same triple with a non-empty `pre`
-/// field.  A range [`req_to_range`] builds from one requirement has
-/// that requirement's comparators as its bounds, so the check agrees
-/// with semver there up to the approximation the `range` module
-/// documents.  On an intersection of several requirements it would
+/// field. [`req_to_range`] preserves that opt-in even at a release's
+/// synthetic successor. On an intersection of requirements this could
 /// admit a pre-release any one of them opts into (`^1.2.0-beta.1`
 /// and `^1.0` together admit `1.2.0-beta.3`), so each requirement's
 /// range first drops the published pre-releases it rejects
