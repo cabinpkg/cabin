@@ -186,7 +186,7 @@ fn load_workspace_inner(
         })?
         .to_path_buf();
 
-    let root_manifest = parse_manifest(&manifest_path)?;
+    let mut root_manifest = parse_manifest(&manifest_path)?;
     if root_manifest.package.is_none() && root_manifest.workspace.is_none() {
         return Err(WorkspaceError::EmptyManifest {
             path: manifest_path,
@@ -194,6 +194,7 @@ fn load_workspace_inner(
     }
 
     let is_workspace_root = root_manifest.workspace.is_some();
+    let has_root_package = root_manifest.package.is_some();
 
     let mut loader = Loader::default();
 
@@ -217,16 +218,26 @@ fn load_workspace_inner(
         if loader.manifest_index.contains_key(&manifest_path) {
             continue;
         }
-        let parsed = parse_manifest(&manifest_path)?;
+        // The root was already parsed for this load. The manifest index
+        // admits each canonical path once. Verus has no model of canonical
+        // paths or file I/O. See root_package_may_opt_into_its_own_workspace_standards.
+        let parsed;
+        let (package, workspace) = if manifest_path == root_manifest_path {
+            (
+                root_manifest.package.take(),
+                root_manifest.workspace.as_ref(),
+            )
+        } else {
+            parsed = parse_manifest(&manifest_path)?;
+            (parsed.package, parsed.workspace.as_ref())
+        };
         // Members and path dependencies are checked for a [package]
         // before they are queued, so only a registry or patch
         // manifest can lack one here (`verify_dep_path_names` reports
         // the same error when another source reaches it first).
-        let package = parsed
-            .package
-            .ok_or_else(|| WorkspaceError::PackageSourceIsWorkspace {
-                path: manifest_path.clone(),
-            })?;
+        let package = package.ok_or_else(|| WorkspaceError::PackageSourceIsWorkspace {
+            path: manifest_path.clone(),
+        })?;
 
         reject_member_manifest_overrides(&package, &manifest_path, &root_manifest_path)?;
         validate_registry_pin(&package, &manifest_path, &registry_lookup)?;
@@ -249,7 +260,7 @@ fn load_workspace_inner(
             let shared = if primary_manifest_paths.contains(&manifest_path) {
                 workspaces.loaded(&package, &manifest_path)?
             } else {
-                workspaces.nearest(&package, &manifest_path, parsed.workspace.as_ref())?
+                workspaces.nearest(&package, &manifest_path, workspace)?
             };
             let package = resolve_workspace_dependencies(package, shared)?;
             let package = resolve_workspace_standards(package, shared, &manifest_path)?;
@@ -302,10 +313,8 @@ fn load_workspace_inner(
         .map(|p| new_position[loader.manifest_index[p]])
         .collect();
 
-    let root_package = root_manifest
-        .package
-        .is_some()
-        .then(|| new_position[loader.manifest_index[&manifest_path]]);
+    let root_package =
+        has_root_package.then(|| new_position[loader.manifest_index[&manifest_path]]);
 
     let default_members = resolve_default_members(
         &workspace_default_members,
