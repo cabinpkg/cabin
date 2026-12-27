@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use worker::wasm_bindgen::JsValue;
 use worker::{
     D1Database, D1PreparedStatement, EmailAddress, Env, Fetch, Method, Request, RequestInit,
     SendEmailBuilder, console_error, console_log,
@@ -175,6 +176,9 @@ pub(super) async fn refresh_website(env: &Env, db: &D1Database) {
 }
 
 async fn try_refresh_website(env: &Env, db: &D1Database, hook: &str) -> worker::Result<()> {
+    // Read the counter before either asynchronous observation. A slow
+    // catalog read must not clear a newer target's claim.
+    let stored = read_meta(db, catalog_refresh::META_KEY).await?;
     // What the website's anonymous deploy fetch gets, by the read
     // plane's own admission rule.
     let target = if Route::Catalog.is_public() {
@@ -200,28 +204,32 @@ async fn try_refresh_website(env: &Env, db: &D1Database, hook: &str) -> worker::
             return Err(worker::Error::RustError(format!("{url} answered {status}")));
         }
     };
-    let stored = read_meta(db, catalog_refresh::META_KEY).await?;
+    let replace = |value: &str| {
+        db.prepare(sql::SWAP_META).bind(&[
+            catalog_refresh::META_KEY.into(),
+            value.into(),
+            stored.as_deref().map_or(JsValue::NULL, JsValue::from_str),
+        ])
+    };
     if catalog_refresh::is_current(&provenance, &target) {
         if stored.as_deref().is_some_and(|value| !value.is_empty()) {
-            upsert_meta(db, catalog_refresh::META_KEY, "")?
-                .run()
-                .await?;
+            replace("")?.run().await?;
         }
         return Ok(());
     }
     let Some(next) = catalog_refresh::next_trigger(stored.as_deref(), &target) else {
         console_error!(
-            "website refresh: the site still lacks the current catalog after {} rebuilds; \
+            "website refresh: the site still lacks the current catalog after {} trigger attempts; \
              waiting for the catalog to change or the site to catch up",
             catalog_refresh::MAX_TRIGGERS
         );
         return Ok(());
     };
-    // Counted before the POST, so a failing meta write cannot leave
-    // triggers uncounted.
-    upsert_meta(db, catalog_refresh::META_KEY, &next)?
-        .run()
-        .await?;
+    // Only the pass that advanced the counter may spend a build.
+    let claim = replace(&next)?.run().await?;
+    if changed_rows(claim.meta()?) == 0 {
+        return Ok(());
+    }
     let mut init = RequestInit::new();
     init.with_method(Method::Post);
     // The hook URL carries its token and request errors can quote the URL,
