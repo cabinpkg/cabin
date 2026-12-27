@@ -255,12 +255,12 @@ fn turns(binaries: usize, scenario: usize, round: usize) -> Vec<usize> {
 }
 
 // Each tracked product can hold an absolute path. Keep those paths equally
-// long even when the report labels differ. Decimal padding to the width
-// of the count covers every zero-based index.
+// long even when the report labels differ. A half-open range yields
+// each slot once. Zero padding preserves the distinct decimal values.
 fn work_dirs(out: &Path, count: usize) -> Vec<PathBuf> {
     let root = out.join("work");
-    let width = count.to_string().len();
-    (0..count)
+    let (slots, width) = xtask_bench::work_slots(count);
+    slots
         .map(|index| root.join(format!("run{index:0width$}")))
         .collect()
 }
@@ -907,10 +907,13 @@ mod tests {
 
     #[test]
     fn work_paths_are_distinct_and_equal_in_length() {
-        let dirs = work_dirs(Path::new("out"), 12);
-        assert_eq!(dirs.iter().collect::<BTreeSet<_>>().len(), 12);
-        let len = dirs[0].as_os_str().len();
-        assert!(dirs.iter().all(|dir| dir.as_os_str().len() == len));
+        for count in [2, 12, 101] {
+            let dirs = work_dirs(Path::new("out"), count);
+            assert_eq!(dirs.len(), count);
+            assert_eq!(dirs.iter().collect::<BTreeSet<_>>().len(), count);
+            let len = dirs[0].as_os_str().len();
+            assert!(dirs.iter().all(|dir| dir.as_os_str().len() == len));
+        }
     }
 
     #[test]
