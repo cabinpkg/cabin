@@ -48,6 +48,7 @@ guarded-modules = [
   "cabin-registry-verify/scan/layout",
   "cabin-workspace/reorder",
   "cabin-workspace/selection/dev",
+  "cabin-workspace/selection/lock",
   "cabin-workspace/topo",
   "xtask-verify/coverage",
 ]
