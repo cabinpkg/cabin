@@ -9986,6 +9986,41 @@ fn msvc_links_the_object_its_precompiled_header_compiles_to() {
     }
 }
 
+#[test]
+fn gcc_still_precompiles_c_headers_alongside_cxx_modules() {
+    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
+
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let greet = &mut graph.packages[0].package.targets[0];
+    greet.sources.push("src/helper.c".into());
+    greet.language.c_standard = language_for_sources(&["src/helper.c"]).c_standard;
+    greet.pch.c = Some("src/c_pch.h".into());
+    greet.pch.cxx = Some("src/pch.h".into());
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.modules = Ok(ModuleSupport {
+        format: ModuleFormat::Gcc,
+        scanner: None,
+        scan_compiler: None,
+    });
+    req.pch = Some(pch_formats(PchFormat::Gcc));
+    let bg = plan(&req).unwrap();
+
+    let helper = compile_for(&bg, "helper.c.o");
+    assert!(helper.modules.is_none());
+    assert_matches!(&helper.pch, Some(PchUse::Binary(pch))
+        if pch.header == "/abs/proj/src/c_pch.h");
+    for source in ["impl.cc.o", "greet.cppm.o"] {
+        let compile = compile_for(&bg, source);
+        assert!(compile.modules.is_some(), "{source}");
+        assert_eq!(compile.pch, None, "{source}");
+    }
+    let producers = precompiles(&bg);
+    assert_matches!(producers.as_slice(), [producer]
+        if producer.standard.language() == SourceLanguage::C
+            && Some(producer.object.as_path()) == pch_artifact(helper));
+}
+
 /// A precompiled header the compiler cannot read in a compile is
 /// reported per source, and once for the target when none reads it.
 #[test]
