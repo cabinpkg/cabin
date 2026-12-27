@@ -77,11 +77,11 @@ pub struct VersionMetadata {
     /// resolver-only fixtures that carry no `revisions` map (such a
     /// version cannot be materialized).
     pub revision: Option<String>,
-    /// Every fetchable packaging revision of this version, keyed by
+    /// Current and superseded packaging revisions, keyed by
     /// revision id (the leading
     /// [`cabin_core::registry::PACKAGING_REVISION_HEX_LEN`] hex chars
-    /// of the archive's SHA-256).  Superseded revisions stay listed so
-    /// lockfiles that pin them keep building.
+    /// of the archive's SHA-256).  A lockfile can still resolve a
+    /// listed revision even when the registry blocks its download.
     pub revisions: BTreeMap<String, RevisionMetadata>,
     /// Digest of the *current* revision's archive - derived by the
     /// loader from [`Self::revisions`] for the many consumers that

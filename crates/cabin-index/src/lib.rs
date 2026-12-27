@@ -5,9 +5,8 @@
 //! `<scope>/<name>.json` for a scoped name), each enumerating the
 //! package's published versions, their dependencies on other
 //! registry packages, and a `yanked` flag.
-//! Each version's `revisions` map points at its downloadable
-//! packaging revisions; the `revision` field names the one currently
-//! served.
+//! Each version's `revisions` map lists its packaging revisions.
+//! The `revision` field names the current one.
 //!
 //! This crate owns that format.  It loads the JSON files,
 //! validates them, and exposes a typed [`PackageIndex`], read one

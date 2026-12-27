@@ -79,9 +79,8 @@ fn locked_metadata<'a>(
         })
 }
 
-/// The lockfile checksum pins a packaging revision; a superseded
-/// revision is still valid (published revisions stay fetchable), so
-/// the pin must match *some* revision, not the current one.  Entries
+/// The lockfile checksum pins a packaging revision.  A superseded
+/// revision still satisfies the pin while the index lists it.  Entries
 /// for an index version without revisions (resolver-only fixtures)
 /// skip the check - such a version cannot be fetched at all, so there
 /// is no revision to pin.

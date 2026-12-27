@@ -764,7 +764,7 @@ struct RawVersion {
     /// fixtures.
     #[serde(default)]
     revision: Option<String>,
-    /// Every fetchable packaging revision, keyed by revision id.
+    /// Current and superseded packaging revisions, keyed by revision id.
     #[serde(default)]
     revisions: BTreeMap<String, RawRevision>,
     /// Declared `[features]`.  Optional; older registry
