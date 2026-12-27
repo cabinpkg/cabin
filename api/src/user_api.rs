@@ -1034,6 +1034,66 @@ mod tests {
     }
 
     #[test]
+    fn open_invitations_keep_the_offered_role_inviter_and_lifetime() {
+        let sent = [
+            InvitationRow {
+                github_id: 72,
+                login: "zoe".into(),
+                role: "member".into(),
+                invited_by: "kai".into(),
+                created_at: "2026-07-10T00:00:00.000Z".into(),
+                expires_at: "2026-07-17T00:00:00.000Z".into(),
+            },
+            InvitationRow {
+                github_id: 23,
+                login: "ada".into(),
+                role: "owner".into(),
+                invited_by: "leo".into(),
+                created_at: "2026-07-11T00:00:00.000Z".into(),
+                expires_at: "2026-07-18T00:00:00.000Z".into(),
+            },
+        ];
+        let received = [
+            ReceivedInvitationRow {
+                scope_name: "acme".into(),
+                role: "owner".into(),
+                invited_by: "leo".into(),
+                created_at: "2026-07-11T00:00:00.000Z".into(),
+                expires_at: "2026-07-18T00:00:00.000Z".into(),
+            },
+            ReceivedInvitationRow {
+                scope_name: "tools".into(),
+                role: "member".into(),
+                invited_by: "kai".into(),
+                created_at: "2026-07-10T00:00:00.000Z".into(),
+                expires_at: "2026-07-17T00:00:00.000Z".into(),
+            },
+        ];
+        let parse = |body: String| serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        assert_eq!(
+            parse(scope_invitations_json(&sent)),
+            serde_json::json!({"invitations": [
+                {"github_id": 72, "login": "zoe", "role": "member", "invited_by": "kai",
+                 "created_at": "2026-07-10T00:00:00.000Z", "expires_at": "2026-07-17T00:00:00.000Z"},
+                {"github_id": 23, "login": "ada", "role": "owner", "invited_by": "leo",
+                 "created_at": "2026-07-11T00:00:00.000Z", "expires_at": "2026-07-18T00:00:00.000Z"}
+            ]})
+        );
+        assert_eq!(
+            parse(invitations_json(&received)),
+            serde_json::json!({"invitations": [
+                {"scope": "acme", "role": "owner", "invited_by": "leo",
+                 "created_at": "2026-07-11T00:00:00.000Z", "expires_at": "2026-07-18T00:00:00.000Z"},
+                {"scope": "tools", "role": "member", "invited_by": "kai",
+                 "created_at": "2026-07-10T00:00:00.000Z", "expires_at": "2026-07-17T00:00:00.000Z"}
+            ]})
+        );
+        let empty = serde_json::json!({"invitations": []});
+        assert_eq!(parse(scope_invitations_json(&[])), empty);
+        assert_eq!(parse(invitations_json(&[])), empty);
+    }
+
+    #[test]
     fn invitation_bodies_parse_and_validate_strictly() {
         assert_eq!(
             parse_invite(br#"{"github_id":583231,"role":"member"}"#),
