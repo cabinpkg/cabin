@@ -447,6 +447,17 @@ fn open_jobs() -> Result<usize> {
     Ok(d1_rows("SELECT 1 FROM publication_jobs WHERE completed_at IS NULL")?.len())
 }
 
+fn expect_mail_held(scope: &str, why: &str) -> Result<()> {
+    expect_publications(
+        scope,
+        "SUM(attempts > 0 AND EXISTS ( \
+           SELECT 1 FROM publication_jobs j \
+           WHERE j.generation = notifications.detail ->> '$.generation' \
+           AND j.completed_at IS NULL)) = 0",
+        why,
+    )
+}
+
 fn check_catalog_disagreement(
     smoke: &mut Smoke,
     inputs: &BlobInputs<'_>,
@@ -454,19 +465,21 @@ fn check_catalog_disagreement(
 ) -> Result<()> {
     // A failed purge would keep the jobs open even with a matching catalog.
     smoke.purges("ok")?;
-    // Simulate a restore that kept the generation but left INDEX and
-    // D1 disagreeing. The cron must neither overwrite nor settle it.
-    let set_yanked = |flag: u8| {
+    // Change a served revision without advancing the generation. Both
+    // renderings have the same length, so only a byte comparison can
+    // detect the disagreement with INDEX.
+    let set_revision = |from: &str, to: &str| {
         d1_quiet(&format!(
-            "UPDATE versions SET yanked = {flag} \
-             WHERE scope = '{}' AND name = '{}' AND version = '{}';",
+            "UPDATE revisions SET revision = '{to}' \
+             WHERE scope = '{}' AND name = '{}' AND version = '{}' AND revision = '{from}';",
             inputs.scope, inputs.name, inputs.version
         ))
     };
+    let other = "0000000000000000";
     let original = stored_document("catalog.json", inputs.work)?.context("missing catalog")?;
-    set_yanked(1)?;
+    set_revision(inputs.rev, other)?;
     smoke.check(BREAKER_CRON, &[200])?;
-    set_yanked(0)?;
+    set_revision(other, inputs.rev)?;
     let after = stored_document("catalog.json", inputs.work)?.context("lost the catalog")?;
     if !kept_catalog_pending(open, open_jobs()?, &original, &after) {
         bail!("the cron settled or overwrote a different catalog at the same generation");
@@ -489,17 +502,7 @@ fn check_catalog_disagreement(
 /// catalog in INDEX, so a yank shows there with the pass and not before.
 fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<()> {
     step("INDEX holds the documents the read plane serves");
-    let mails_wait = |why: &str| {
-        expect_publications(
-            inputs.scope,
-            "SUM(attempts > 0 AND EXISTS ( \
-               SELECT 1 FROM publication_jobs j \
-               WHERE j.generation = notifications.detail ->> '$.generation' \
-               AND j.completed_at IS NULL)) = 0",
-            why,
-        )
-    };
-    mails_wait("none tried while its change is open")?;
+    expect_mail_held(inputs.scope, "none tried while its change is open")?;
     let document = inputs.package_path.trim_start_matches('/');
     let yank_path = format!(
         "/api/v1/packages/{}/{}/{}/yank",
@@ -536,6 +539,11 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         smoke.check("/catalog.json", &[503])?;
         smoke.expect_body("catalog is unavailable")?;
         search_finds(smoke, flag == YANKED, "without the stored catalog")?;
+        // One pass must create the missing object, the other replace
+        // a corrupt object without a generation.
+        if flag == UNYANKED {
+            put_object("registry-index/catalog.json", inputs.work, b"{")?;
+        }
         let purged = smoke.purged_urls()?.len();
         smoke.check(BREAKER_CRON, &[200])?;
         if open_jobs()? == 0 {
@@ -578,9 +586,12 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
     if open_jobs()? != open {
         bail!("the cron completed a publication job in a pass whose purge failed");
     }
-    mails_wait("none tried by a pass whose purge failed")?;
+    expect_mail_held(inputs.scope, "none tried by a pass whose purge failed")?;
     check_catalog_disagreement(smoke, inputs, open)?;
-    mails_wait("none tried while the catalog disagreed with D1")?;
+    expect_mail_held(
+        inputs.scope,
+        "none tried while the catalog disagreed with D1",
+    )?;
     smoke.check(BREAKER_CRON, &[200])?;
     if open_jobs()? != 0 {
         bail!("the cron left a settled publication job open");

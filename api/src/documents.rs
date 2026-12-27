@@ -270,8 +270,9 @@ const DISPLAY_FIELDS: [&str; 7] = [
 /// requests of an instance share its 128 MB.
 pub const MAX_CATALOG_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Bound the rendered object as well as its inputs. Each cold search
-/// buffers and parses the whole object. Parsing 9 MiB took 12 MiB of
+/// Bound the rendered object as well as its inputs. Each cold catalog
+/// read or search buffers and parses the whole object. The original
+/// search projection parsed 9 MiB with 12 MiB of
 /// `WebAssembly` memory and 35 ms under V8.
 pub const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
 
