@@ -392,42 +392,80 @@ fn plans_single_executable() {
     assert!(cc.arguments.iter().any(|a| a == "-std=c++17"));
 }
 
-/// `[target.'cfg(...)'.sources]` lists compile only on a host their
-/// condition matches; the unconditional list always compiles.
+/// An inactive C++ source must not select the C++ linker. An inactive C
+/// source must not require a C compiler on a C++-only plan.
 #[test]
-fn conditional_sources_compile_only_on_a_matching_host() {
-    let mut hello = target("hello", TargetKind::Executable, &["src/main.cc"], &[]);
-    for (condition, source) in [
-        (r#"cfg(family = "unix")"#, "src/posix.cc"),
-        (r#"cfg(family = "windows")"#, "src/win32.cc"),
+fn conditional_sources_compile_only_on_a_matching_platform() {
+    let both = toolchain_with_cc();
+    let c_only = c_only_toolchain();
+    let cpp_only = toolchain();
+    let cc = &both.cc.as_ref().unwrap().path;
+    let cxx = &both.cxx.as_ref().unwrap().path;
+    let linux = "x86_64-unknown-linux-gnu";
+    let windows = "x86_64-pc-windows-gnu";
+    let posix_c = "src/posix.c";
+    let posix_cpp = "src/posix.cc";
+    let win = "src/win32.cc";
+    for (tc, platform, main, unix, compiled, linker) in [
+        (&both, linux, "src/main.c", posix_c, posix_c, cc),
+        (&c_only, linux, "src/main.c", posix_c, posix_c, cc),
+        (&both, windows, "src/main.c", posix_c, win, cxx),
+        (&both, linux, "src/main.cc", posix_c, posix_c, cxx),
+        (&cpp_only, windows, "src/main.cc", posix_c, win, cxx),
+        (&cpp_only, linux, "src/main.cc", posix_cpp, posix_cpp, cxx),
+        (&cpp_only, windows, "src/main.cc", posix_cpp, win, cxx),
     ] {
-        hello
-            .conditional_sources
-            .push(cabin_core::ConditionalSources {
-                condition: cabin_core::Condition::parse_cfg(condition).unwrap(),
-                sources: vec![Utf8PathBuf::from(source)],
-            });
-    }
-    let package = Package::new(pkg_name("hello"), version(), vec![hello], Vec::new()).unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
-    let tc = toolchain();
-    for (family, compiled) in [("unix", "src/posix.cc"), ("windows", "src/win32.cc")] {
-        let mut request = plan_request(&graph, &tc, "/abs/proj/build");
-        request.platform.family = family.to_owned();
+        let mut hello = target("hello", TargetKind::Executable, &[main], &[]);
+        hello.language = language_for_sources(&[main, unix, win]);
+        for (condition, source) in [
+            (r#"cfg(family = "unix")"#, unix),
+            (r#"cfg(family = "windows")"#, win),
+        ] {
+            hello
+                .conditional_sources
+                .push(cabin_core::ConditionalSources {
+                    condition: cabin_core::Condition::parse_cfg(condition).unwrap(),
+                    sources: vec![Utf8PathBuf::from(source)],
+                });
+        }
+        let package = Package::new(pkg_name("hello"), version(), vec![hello], Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/proj");
+        let mut request = plan_request(&graph, tc, "/abs/proj/build");
+        request.platform = cabin_core::TargetPlatform::from_triple(platform).unwrap();
         let bg = plan(&request).unwrap();
-        let files: Vec<&Utf8Path> = bg
-            .compile_commands
-            .iter()
-            .map(|c| c.file.as_path())
-            .collect();
-        assert_eq!(
-            files,
-            [
-                Utf8Path::new("/abs/proj/src/main.cc"),
-                Utf8Path::new("/abs/proj").join(compiled).as_path()
-            ],
-            "{family}"
-        );
+        crate::validate_planned_standards(&bg).unwrap();
+        assert_eq!(bg.actions.len(), 3);
+        let actions = compile_actions(&bg);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(bg.compile_commands.len(), 2);
+        let mut inputs = Vec::new();
+        for (i, file) in [main, compiled].into_iter().enumerate() {
+            let (compiler, flag) = if Utf8Path::new(file).extension() == Some("c") {
+                (cc, "-std=c11")
+            } else {
+                (cxx, "-std=c++17")
+            };
+            let source = Utf8Path::new("/abs/proj").join(file);
+            let action = actions[i];
+            assert_eq!(action.source, source);
+            assert_eq!(&action.compiler, compiler);
+            let command = &bg.compile_commands[i];
+            assert_eq!(command.file, source);
+            assert_eq!(command.output, action.object);
+            assert_eq!(command.arguments[0], compiler.as_str());
+            let standards: Vec<_> = command
+                .arguments
+                .iter()
+                .filter(|arg| arg.starts_with("-std="))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(standards, [flag]);
+            inputs.push(action.object.clone());
+        }
+        assert_ne!(inputs[0], inputs[1]);
+        let link = link_action(&bg);
+        assert_eq!(&link.linker, linker);
+        assert_eq!(link.inputs, inputs);
     }
 }
 
