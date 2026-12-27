@@ -2023,10 +2023,6 @@ int b;
                 "truncated",
             ),
             (
-                "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n",
-                "inconsistent new-side start",
-            ),
-            (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n+z\n",
                 "stray content after a completed hunk",
             ),
@@ -2083,6 +2079,10 @@ int b;
             ("@@ -1,1 +0,1 @@\n-x\n+y\n", "invalid hunk header"),
             ("@@ -0,0 +0,0 @@\n", "invalid hunk header"),
             ("@@ -1,2 +1,1 @@\n-x\n+y\n", "truncated hunk"),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n",
+                "hunk new-side start disagrees with the cumulative line delta",
+            ),
             (
                 "@@ -1,1 +1,1 @@\n-x\n\n",
                 "hunk line must start with ' ', '+', '-', or '\\'",
