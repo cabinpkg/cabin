@@ -3694,6 +3694,7 @@ name = "xtask-bench"
 version = "0.18.0"
 dependencies = [
  "anyhow",
+ "assert_fs",
  "cabinpkg-artifact",
  "cabinpkg-build",
  "cabinpkg-core",
