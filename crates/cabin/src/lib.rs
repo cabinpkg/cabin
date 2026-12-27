@@ -175,7 +175,7 @@ where
         return code;
     }
 
-    let mut cmd = help_rendering::prepare_top_level_command();
+    let mut cmd = help_rendering::prepare_top_level_command(&arguments);
     let matches = match cmd.try_get_matches_from_mut(&arguments) {
         Ok(m) => m,
         Err(err) => {
@@ -188,6 +188,9 @@ where
             exit_clap_error(&err.with_cmd(&cmd.color(color)), &arguments);
         }
     };
+    // The matches own their values. Release the command tree before dispatch.
+    drop(cmd);
+
     // `cabin ...` is a help-row affordance that doubles as a
     // shortcut for `cabin --list`.  The unmapped subcommand
     // produces `command: None` after `from_arg_matches`; promote
