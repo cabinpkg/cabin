@@ -5,6 +5,7 @@ use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use vstd::prelude::*;
 
 mod members;
 mod own_workspace;
@@ -94,6 +95,22 @@ pub struct WorkspaceLoadOptions<'a> {
     /// names of the test-running packages.
     pub include_dev_for: &'a BTreeSet<String>,
 }
+
+verus! {
+
+/// The caller must use the same selected dev edges for both loads.
+/// Without resolution or patches there are no sources to add, so a
+/// stricter registry policy has no effect. Verus cannot check filesystem
+/// reads in `load_workspace_inner`. We assume stable manifests. See
+/// `registry_strictness_does_not_change_a_dev_graph_without_sources`.
+pub fn needs_registry_reload(resolved: bool, patch_count: usize) -> (reload: bool)
+    ensures
+        !reload <==> !resolved && patch_count == 0,
+{
+    resolved || patch_count != 0
+}
+
+} // verus!
 
 /// How the loader treats a versioned dependency edge whose name is
 /// in neither `registry` nor `patches`.  The policy applies

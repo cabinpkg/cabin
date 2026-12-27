@@ -1618,6 +1618,49 @@ unused = {{ path = "never/loaded" }}
 }
 
 #[test]
+fn registry_strictness_does_not_change_a_dev_graph_without_sources() {
+    let dir = TempDir::new().unwrap();
+    dir.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dev-dependencies]
+helper = { path = "../helper" }
+fmt = "^10"
+"#,
+        )
+        .unwrap();
+    dir.child("helper/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "helper"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+
+    let dev_for = BTreeSet::from(["app".to_owned()]);
+    let load = |strict: &BTreeSet<String>| {
+        load_workspace_with_options(
+            dir.path().join("app/cabin.toml"),
+            &WorkspaceLoadOptions {
+                registry: &[],
+                patches: &[],
+                registry_policy: RegistryPolicy::StrictFor(strict),
+                include_dev_for: &dev_for,
+            },
+        )
+        .unwrap()
+    };
+    let probe = load(&BTreeSet::new());
+    assert!(probe.index_of("helper").is_some());
+    assert!(probe.index_of("fmt").is_none());
+    assert_eq!(load(&dev_for), probe);
+}
+
+#[test]
 fn dev_path_dependency_is_not_loaded_into_graph() {
     // Dev path-deps are declaration-only: they appear on
     // `package.dependencies` but never become a graph node, so
