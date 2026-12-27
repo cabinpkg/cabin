@@ -504,11 +504,9 @@ pub(crate) enum Command {
     Mangen(MangenArgs),
     /// Show version information.
     ///
-    /// Without flags, prints the concise release name (same
-    /// wording as `cabin --version`).  With `-v` /
-    /// `--verbose`, prints a stable key/value block describing
-    /// the release and runtime OS; the OS row is omitted when
-    /// unavailable.
+    /// Prints the same version as `cabin --version`, one line
+    /// by default. Verbose output (`-v`, `--verbose`) adds
+    /// stable `release` and `os` fields.
     Version(crate::cli::version::VersionArgs),
 }
 
