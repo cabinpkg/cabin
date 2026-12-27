@@ -714,8 +714,21 @@ mod tests {
     fn an_unreadable_fixture_is_not_a_cache_miss() {
         let root = assert_fs::TempDir::new().unwrap();
         let dir = root.join("cache");
-        std::os::unix::fs::symlink("cache", &dir).unwrap();
+        let mut staged = None;
+        let failure = cached(&dir, |staging| {
+            staged = Some(staging.to_owned());
+            std::os::unix::fs::symlink("cache", &dir)?;
+            Ok(())
+        })
+        .unwrap_err();
         let kind = fs::metadata(&dir).unwrap_err().kind();
+        assert_eq!(
+            failure.downcast_ref::<std::io::Error>().unwrap().kind(),
+            kind
+        );
+        assert_eq!(failure.to_string(), format!("installing {}", dir.display()));
+        assert!(!staged.unwrap().try_exists().unwrap());
+
         let error = cached(&dir, |_| panic!("generated after a failed lookup")).unwrap_err();
         assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
     }
