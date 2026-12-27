@@ -281,13 +281,13 @@ overlay:
 | `CABIN_BUILD_DIRS_IN_USE` | The build directories that this and any enclosing `cabin run` or `cabin test` keep in use until the program exits, one per line.  A `cabin clean` of one fails instead of waiting for them forever |
 
 A program whose target names [`plugin` targets](targets.md#plugins) in `deps` is also given the path
-of each in `CABIN_PLUGIN_<NAME>`.  This is the entire injected contract: the rest of the overlay is
-the same for `cabin run` and `cabin test` and
-does not depend on the target's name or kind.  The user's `PATH`, `LANG`, etc. are inherited
-unchanged, with one subtraction: `CABIN_REGISTRY_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are
-removed from the child environment -
-each is a credential Cabin reads, and spawned code must not be able to read either.  The same
-scrub applies to the other tools Cabin spawns (Ninja and the compile / wrapper commands it runs,
+of each in `CABIN_PLUGIN_<NAME>`.  On Windows, both commands prepend the program's
+[shared library directories](targets.md#finding-a-shared-library-at-run-time) to its inherited
+`PATH` so Windows can find the DLLs.
+
+Cabin removes `CABIN_REGISTRY_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the child
+environment to keep these credentials out of the programs it runs.  Cabin also removes them
+when it starts other tools (Ninja and the compile / wrapper commands it runs,
 the compiler / archiver / wrapper detection probes, `clang-format`, `run-clang-tidy`,
 `pkg-config`).  `cabin run`'s working directory is the user's invoking cwd (matching `cargo run`);
 `cabin test` runs each executable in its owning package's manifest directory so tests can reach

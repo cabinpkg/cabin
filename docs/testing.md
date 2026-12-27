@@ -184,11 +184,9 @@ Each test executable runs with its working directory set to the **owning package
 directory**.  Tests that read fixture data from paths relative to the package root therefore see the
 same files in CI and on a developer's machine.
 
-The environment the test inherits is the same as `cabin test`'s own, without the registry
-credentials (`CABIN_REGISTRY_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) and plus the deterministic
-`CABIN_*` package-execution overlay (manifest dir / path, package name / version, profile, build
-dir) documented in [`environment-variables.md`](environment-variables.md).  Cabin does not set
-test-framework-specific variables; if you need a particular variable, set it in the parent process.
+See [the test environment](environment-variables.md#variables-cabin-sets-for-cabin-run-and-cabin-test)
+for the package variables Cabin sets, the registry credentials it removes and the directories it
+adds to `PATH` on Windows.  Set any variables your test framework needs in the parent process.
 Standard input is empty: tests that run at the same time cannot share a terminal.
 
 ## Determinism
