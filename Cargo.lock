@@ -3722,6 +3722,7 @@ dependencies = [
  "clap",
  "libc",
  "tempfile",
+ "vstd",
 ]
 
 [[package]]

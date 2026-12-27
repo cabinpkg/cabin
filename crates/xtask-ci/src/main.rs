@@ -366,15 +366,12 @@ fn merge_base(root: &std::path::Path) -> Option<String> {
 /// out of a surface selects it.
 fn changed_paths(root: &std::path::Path, base: &str) -> Result<Vec<String>> {
     // Git's quoted display paths hide the prefix used for scope selection.
-    let mut paths = git_output(
+    let diff = git_output(
         root,
         &["diff", "--no-renames", "--name-only", "-z", base, "--"],
     )?;
-    paths.push_str(&git_output(
-        root,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )?);
-    Ok(paths.split_terminator('\0').map(str::to_owned).collect())
+    let others = git_output(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(scope::git_paths(&diff, &others))
 }
 
 fn commits_since(root: &std::path::Path, base: &str) -> Result<usize> {
