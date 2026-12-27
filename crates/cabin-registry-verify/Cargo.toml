@@ -30,6 +30,7 @@ vstd = { workspace = true }
 [dev-dependencies]
 assert_cmd = "2"
 assert_fs = { workspace = true }
+predicates = { workspace = true }
 tar = { workspace = true }
 
 [package.metadata.verus]
