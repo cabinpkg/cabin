@@ -117,7 +117,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         args.package.as_deref(),
         "add",
     )?;
-    let mut doc = super::manifest_edit::read_document(&manifest_path)?;
+    let (mut doc, crlf) = super::manifest_edit::read_document(&manifest_path)?;
     if doc.get("package").is_none() {
         bail!(
             "{} is not a package manifest; `cabin add` needs a manifest with a [package] table",
@@ -198,14 +198,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             removed.extend(places.into_iter().map(|place| (dep.name.clone(), place)));
         }
     }
-    edit::check_condition_order(&doc)?;
-    // All the flag decides here is whether the file is written, an effect
-    // Verus has no model of.  That nothing else writes the manifest is
-    // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
-    // covers both.
-    if !args.dry_run {
-        super::manifest_edit::write_document(&manifest_path, &doc)?;
-    }
+    super::manifest_edit::finish_edit(&manifest_path, &doc, crlf, args.dry_run)?;
 
     for dep in &deps {
         let name = &dep.name;
@@ -278,7 +271,7 @@ fn find_source(
     reporter: Reporter,
 ) -> Result<NewDependency> {
     let root_manifest = super::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let root = super::manifest_edit::read_document(&root_manifest)?;
+    let (root, _) = super::manifest_edit::read_document(&root_manifest)?;
     let shared = root.get("workspace").and_then(|w| w.get("dependencies"));
     if shared.is_some_and(|shared| shared.get(name.as_str()).is_some()) {
         return Ok(NewDependency {

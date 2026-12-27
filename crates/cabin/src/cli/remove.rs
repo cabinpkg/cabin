@@ -57,7 +57,7 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
         args.package.as_deref(),
         "remove",
     )?;
-    let mut doc = super::manifest_edit::read_document(&manifest_path)?;
+    let (mut doc, crlf) = super::manifest_edit::read_document(&manifest_path)?;
 
     let place = super::manifest_edit::place(&doc, args.dev, args.build, args.platform.as_deref())?;
 
@@ -78,14 +78,7 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
     }
     edit::keep_separate_comments(before, &mut doc);
 
-    edit::check_condition_order(&doc)?;
-    // All the flag decides here is whether the file is written, an effect
-    // Verus has no model of.  That nothing else writes the manifest is
-    // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
-    // covers both.
-    if !args.dry_run {
-        super::manifest_edit::write_document(&manifest_path, &doc)?;
-    }
+    super::manifest_edit::finish_edit(&manifest_path, &doc, crlf, args.dry_run)?;
 
     for (dep, place) in removed {
         reporter.status("Removing", format_args!("{dep} from {place}"));

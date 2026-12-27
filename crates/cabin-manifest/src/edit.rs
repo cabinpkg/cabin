@@ -212,6 +212,38 @@ enum Use {
 
 verus! {
 
+/// Whether to restore CRLF after rendering an edited manifest. Mixed
+/// endings and a file with no line breaks keep the renderer's LF.
+#[must_use]
+pub fn uses_crlf(text: &[u8]) -> (crlf: bool)
+    ensures
+        crlf <==> {
+            &&& exists|i: int| 0 <= i < text@.len() && #[trigger] text@[i] == b'\n'
+            &&& forall|i: int| 0 <= i < text@.len() && #[trigger] text@[i] == b'\n'
+                ==> i > 0 && text@[i - 1] == b'\r'
+        },
+{
+    let mut seen = false;
+    let mut i = 0;
+    while i < text.len()
+        invariant
+            i <= text.len(),
+            seen <==> exists|j: int| 0 <= j < i && #[trigger] text@[j] == b'\n',
+            forall|j: int| 0 <= j < i && #[trigger] text@[j] == b'\n'
+                ==> j > 0 && text@[j - 1] == b'\r',
+        decreases text.len() - i,
+    {
+        if text[i] == b'\n' {
+            if i == 0 || text[i - 1] != b'\r' {
+                return false;
+            }
+            seen = true;
+        }
+        i += 1;
+    }
+    seen
+}
+
 impl DepTable {
     /// The table the `--dev` and `--build` flags name.  A caller passes
     /// one of them at most.

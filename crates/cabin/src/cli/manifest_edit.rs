@@ -57,17 +57,40 @@ pub(crate) fn place(
     })
 }
 
-/// Read and parse `manifest_path` into a format-preserving TOML
-/// document ready for editing.
-pub(crate) fn read_document(manifest_path: &Path) -> Result<DocumentMut> {
+/// Read the document and its CRLF preference from the same bytes.
+pub(crate) fn read_document(manifest_path: &Path) -> Result<(DocumentMut, bool)> {
     let text = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("failed to read manifest at {}", manifest_path.display()))?;
-    edit::parse_document(&text)
-        .with_context(|| format!("failed to parse manifest at {}", manifest_path.display()))
+    let doc = edit::parse_document(&text)
+        .with_context(|| format!("failed to parse manifest at {}", manifest_path.display()))?;
+    Ok((doc, edit::uses_crlf(text.as_bytes())))
 }
 
-/// Atomically write the edited document back to `manifest_path`.
-pub(crate) fn write_document(manifest_path: &Path, doc: &DocumentMut) -> Result<()> {
-    cabin_fs::write_atomic(manifest_path, doc.to_string())
+/// Pass the CRLF preference from `read_document`. Verus does not model
+/// `toml_edit`'s LF output, the replacement or the atomic write.
+/// `add_and_remove_preserve_manifest_line_endings` checks the resulting
+/// bytes. `a_dry_run_of_add_or_remove_leaves_the_manifest_alone` checks
+/// that neither command writes the manifest elsewhere.
+pub(crate) fn finish_edit(
+    manifest_path: &Path,
+    doc: &DocumentMut,
+    crlf: bool,
+    dry_run: bool,
+) -> Result<()> {
+    edit::check_condition_order(doc)?;
+    let mut text = doc.to_string();
+    if crlf {
+        text = text.replace('\n', "\r\n");
+    }
+    // Count the bytes the next manifest load will see, even for a dry run.
+    cabin_manifest::check_manifest_size(text.len())?;
+    if !dry_run {
+        write_document(manifest_path, &text)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_document(manifest_path: &Path, text: &str) -> Result<()> {
+    cabin_fs::write_atomic(manifest_path, text)
         .with_context(|| format!("failed to write manifest at {}", manifest_path.display()))
 }
