@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { fetchCatalog } from "./fetch-catalog.mjs";
+import {
+    checkCatalogMatch,
+    fetchCatalog,
+    provenanceOf,
+} from "./fetch-catalog.mjs";
 
 const PRIVATE_ALPHA =
     '{"errors":[{"detail":"the hosted Cabin registry is in private alpha and restricted to its maintainer","code":"registry_private_alpha"}]}';
@@ -40,6 +44,27 @@ test("a 200 is the available catalog, hashed as served", async () => {
 test("the private-alpha 401 is the unavailable state", async () => {
     const registry = respond({ status: 401, body: PRIVATE_ALPHA });
     assert.deepEqual(await registry.fetch(), { state: "unavailable" });
+});
+
+test("the final fetch must match availability and the exact catalog bytes", async () => {
+    const body = '{"schema":1,"packages":[]}';
+    const registry = respond(
+        { status: 200, body },
+        { status: 200, body: `${body}\n` },
+        { status: 401, body: PRIVATE_ALPHA },
+    );
+    const original = await registry.fetch();
+    const changed = await registry.fetch();
+    const privateAlpha = await registry.fetch();
+
+    const built = `${JSON.stringify(provenanceOf(original))}\n`;
+    const unavailable = `${JSON.stringify(provenanceOf(privateAlpha))}\n`;
+    const mismatch = /final catalog fetch differs/;
+    checkCatalogMatch(built, original);
+    checkCatalogMatch(unavailable, privateAlpha);
+    assert.throws(() => checkCatalogMatch(built, changed), mismatch);
+    assert.throws(() => checkCatalogMatch(built, privateAlpha), mismatch);
+    assert.throws(() => checkCatalogMatch(unavailable, original), mismatch);
 });
 
 test("any other refusal fails the build without a retry", async () => {
