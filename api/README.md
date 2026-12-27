@@ -229,9 +229,26 @@ every browser out (CLI login tokens stay valid). `ANALYTICS_API_TOKEN`
 has only Account Analytics Read on the one account, and
 `CACHE_PURGE_TOKEN` only the zone's Cache Purge. Rotate a token by
 creating the new one, putting it, and only then deleting the old one.
-While `WEBSITE_DEPLOY_HOOK` is set, the cron rebuilds a website whose
-catalog is behind (three times per catalog, then it only logs), a
-rollback included: delete the secret to keep a website rollback.
+While `WEBSITE_DEPLOY_HOOK` is set, the cron requests a rebuild when
+the site's catalog falls behind, including after a rollback. A pass
+that reads three recorded attempts for the same target only logs.
+Attempts are recorded before the request, so disabling the receiving
+hook alone can exhaust the retries. The count starts over for a
+different target or after the cron sees the site catch up.
+
+A [merge can also trigger a build](../website/README.md#deployment).
+Before restoring an earlier site, hold promotions. Confirm that
+merge-triggered website builds are paused and new `api` invocations
+have no `WEBSITE_DEPLOY_HOOK` binding. Keep the registry cron running.
+Wait for every invocation with the old binding to finish, including
+those running earlier jobs. The count then remains unchanged while
+the binding is absent.
+
+Drain queued and running builds. Confirm no promotion is pending or
+in progress. Restore only the intended deployment. After propagation,
+verify the serving website version, its catalog and provenance, and
+check again for competing promotions. Keep the hold until all checks
+pass.
 
 `VERIFIER_APP_PRIVATE_KEY` belongs to the GitHub App below.
 
