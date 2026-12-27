@@ -573,6 +573,95 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
 }
 
 #[test]
+fn a_changed_backdated_header_rebuilds_its_consumer() {
+    require_c_and_cxx_build_tools();
+    let project = || {
+        let dir = TempDir::new().unwrap();
+        let app = dir.join("app");
+        write_app(
+            &app,
+            r##"#define _CRT_SECURE_NO_WARNINGS
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+int main() {
+    const std::string out = std::getenv("CABIN_OUT_DIR");
+    const auto path = out + "/generated.h";
+    std::ofstream(path, std::ios::binary) << "#define VALUE \"generated=" << std::getenv("CABIN_SDK_TEXT") << "\"\n";
+#ifdef _WIN32
+    // The compiler reads the later name, after Cabin visits the alias.
+    std::filesystem::create_hard_link(path, out + "/a.h");
+#endif
+    using std::filesystem::last_write_time;
+    last_write_time(path, last_write_time(path) - std::chrono::hours(24));
+    if (std::string(std::getenv("CABIN_SDK_TICK")) == "fail") return 3;
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "include-dir app " << out << "\n";
+}
+"##,
+        );
+        fs::rename(app.join("build.c"), app.join("build.cpp")).unwrap();
+        dir
+    };
+    let invoke = |dir: &Path, text: &str, tick: &str, command: &str| {
+        cabin_in(&dir.join("app"), &[command])
+            .env("CABIN_CACHE_HOME", dir.join("cache"))
+            .env("CABIN_CONFIG_HOME", dir.join("config"))
+            .env("CABIN_SDK_TEXT", text)
+            .env("CABIN_SDK_TICK", tick)
+            .assert()
+    };
+    let run = |dir: &Path, text: &str, tick: &str| {
+        let result = invoke(dir, text, tick, "run")
+            .success()
+            .stdout(predicate::str::contains(format!("generated={text}")));
+        printed(&result).1
+    };
+    let dir = project();
+    assert!(run(dir.path(), "one", "1").contains(RAN));
+    assert!(run(dir.path(), "two", "1").contains(RAN));
+    assert!(run(project().path(), "two", "1").contains(RAN));
+    let idle = run(dir.path(), "two", "1");
+    assert!(!idle.contains(RAN) && !idle.contains("Compiling"), "{idle}");
+    let same = run(dir.path(), "two", "2");
+    assert!(same.contains(RAN) && !same.contains("Compiling"), "{same}");
+    // A check updates the header but leaves the object that prints "two".
+    let checked = invoke(dir.path(), "three", "2", "check").success();
+    assert!(printed(&checked).1.contains(RAN));
+    let after_check = run(dir.path(), "three", "2");
+    assert!(!after_check.contains(RAN), "{after_check}");
+    // Deletion forces a new run. The object still prints "three".
+    let checked = invoke(dir.path(), "next", "2", "check").success();
+    assert!(printed(&checked).1.contains(RAN));
+    let header = dir.join("app/build/dev/packages/app/.build-script/out/generated.h");
+    fs::remove_file(&header).unwrap();
+    let repaired = run(dir.path(), "next", "2");
+    assert!(repaired.contains(RAN), "{repaired}");
+    let idle = run(dir.path(), "next", "2");
+    assert!(!idle.contains(RAN) && !idle.contains("Compiling"), "{idle}");
+
+    // The failed run wrote the same bytes that the retry will write.
+    invoke(dir.path(), "four", "fail", "run")
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("the build script failed"));
+    assert!(run(dir.path(), "four", "3").contains(RAN));
+    assert!(run(project().path(), "four", "3").contains(RAN));
+
+    // The copy now on disk matches what the script is about to write,
+    // but the object consumed the previous run's "four".
+    let old = fs::metadata(&header).unwrap().modified().unwrap();
+    fs::write(&header, "#define VALUE \"generated=five\"\n").unwrap();
+    fs::set_times_nofollow(&header, fs::FileTimes::new().set_modified(old)).unwrap();
+    assert!(run(dir.path(), "five", "3").contains(RAN));
+    assert!(run(project().path(), "five", "3").contains(RAN));
+    let idle = run(dir.path(), "five", "3");
+    assert!(!idle.contains(RAN) && !idle.contains("Compiling"), "{idle}");
+}
+
+#[test]
 fn a_changed_or_truncated_script_report_is_not_reused() {
     require_c_and_cxx_build_tools();
     let project = || {
@@ -620,6 +709,12 @@ int main(void) { printf("%s=%d\n", VALUE, LEVEL); }
         assert!(run(project().path()));
         assert!(!run(dir.path()));
     }
+    // Change only the output digest, preserving a valid hex digit.
+    let mut damaged = fs::read(&stamp).unwrap();
+    damaged[0] = if damaged[0] == b'0' { b'1' } else { b'0' };
+    fs::write(&stamp, damaged).unwrap();
+    assert!(run(dir.path()));
+    assert!(!run(dir.path()));
 }
 
 /// A script runs again when its source, its package's features, a file
