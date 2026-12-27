@@ -10,6 +10,9 @@ description = "Repository tool: Cabin's benchmark fixtures, scenarios, and repor
 # automation"): it benchmarks this checkout's own Cabin builds.
 publish = false
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 anyhow = { workspace = true }
 cabin-build = { workspace = true }
@@ -21,6 +24,7 @@ clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 cabin-artifact = { workspace = true }

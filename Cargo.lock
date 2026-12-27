@@ -3712,6 +3712,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny_http",
+ "vstd",
 ]
 
 [[package]]
