@@ -352,8 +352,9 @@ gives the advice for a registry that `cabin login` [does not serve](#minting-a-s
 `401` to a request that carried a credential reports the token as rejected (revoked or expired),
 and a `403` to such a request reports a possible missing scope.  The
 `registry_private_alpha` [code](#error-envelope) on a tokenless `401` or any `403` from a
-[read route](#read-routes), or on a `403` from the API, instead reports the hosted registry's
-private-alpha status, since no login can clear it.  On an
+[read route](#read-routes), or on a `403` from the API, explains the account restriction.
+If a registry supports anonymous search but refuses your account, retry without a
+stored or environment token.  Cabin never silently retries without your credential.  On an
 interactive terminal, `cabin publish` and `cabin yank` with no usable stored credential offer
 to run the login flow inline before their API request - only for a registry the user
 chose (`--index-url` or user-level config), never one steered by a checked-out project's
@@ -1214,9 +1215,9 @@ a repeated `DELETE` idempotent - the same contract as the
 
 ## Scopes
 
-On a registry with public reads you can [download packages](#read-routes) without claiming
-or joining a scope.  During the hosted registry's [private alpha](#authentication),
-anonymous downloads are unavailable and only the maintainer can sign in to claim a scope.
+You do not need to claim or join a scope to [download packages](#read-routes).
+During the hosted registry's [private alpha](#authentication), downloads from the default
+index require an admitted account.  Joining a scope cannot clear an admission refusal.
 
 On the hosted registry, publishing and yanking a `<scope>/<name>` package require the token's
 account to be a member of `<scope>`; every member may publish and yank every package in it.  The
@@ -1364,13 +1365,14 @@ before.  The defined codes:
 | `quota_packages_total` | `403` | The total package quota is exhausted. |
 | `quota_versions_daily` | `403` | The daily per-package version quota is exhausted. |
 | `quota_package_metadata` | `403` | The publish would exceed the package's total revision metadata limit. |
-| `registry_private_alpha` | `401`, `403` | The hosted registry is in private alpha and restricted to its maintainer: the `401` answers a request without a valid token, the `403` a valid credential whose account is not admitted.  No login, scope, or retry clears it. |
+| `registry_private_alpha` | `401`, `403` | On a recognized read route, `401` means a valid token is missing.  The hosted index also returns it for [unknown paths](#one-role-per-hostname) regardless of credentials.  A `403` with this code means the account is outside the private alpha.  Signing in cannot grant admission. |
 | `registry_over_budget` | `503` | The registry's budget protection refused the request: the service-wide breaker has the plane paused, or the per-request cost governor refused (or could not answer for) the specific resource the request needed; `Retry-After` covers the next re-evaluation. |
 
-Cabin maps these refusals to actionable messages.  `registry_private_alpha` on a read route's
-tokenless `401`, or on any `403`, reports the hosted registry as in private alpha and restricted to its maintainer,
-not a login problem; a `401` despite a token stays a rejected token, so an admitted caller with
-an expired session is still told to log in again.  For the breaker it keys on the
+Cabin reports the account restriction for a tokenless read refused with `401` or a request
+refused with `403` when the response carries `registry_private_alpha`.  A refusal of a
+credential does not tell you whether the registry allows [anonymous reads](#read-routes).
+A `401` despite a token stays a rejected token, so an admitted
+caller with an expired session is still told to log in again.  For the breaker it keys on the
 `registry_over_budget` code, not on the `503` alone - a `503` can also come from the hosting
 platform, and an outage must not be reported as a budget refusal; a `503` without the code stays
 a plain server error, which `cabin search` words as a registry that cannot search right now.  A

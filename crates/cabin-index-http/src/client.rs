@@ -292,10 +292,10 @@ impl HttpClient {
             // status mapping below.
             //
             // The `registry_private_alpha` code overrides the advice
-            // for a tokenless 401 and any 403: the registry is closed to
-            // this caller whatever credential it holds.  A 401 despite a
-            // token stays that token's own failure, so an admitted
-            // caller with an expired session is still told to log in.
+            // for a tokenless 401 and any 403. A public read can still
+            // fail if the caller presents an unadmitted credential.
+            // A 401 despite a token stays that token's own failure, so
+            // an admitted caller with an expired session is told to log in.
             Err(ureq::Error::Status(status @ (401 | 403), response)) => {
                 // Outside Verus, which has no model of `ureq`'s response.
                 // The URL only goes into the error;
