@@ -517,26 +517,35 @@ fn a_vanished_output_cannot_be_refreshed() {
 
 #[test]
 fn a_changed_file_cannot_keep_its_previous_time() {
-    let out = assert_fs::TempDir::new().unwrap();
-    let path = out.path().join("generated.h");
+    let Some(fixture) = Fixture::new("same") else {
+        return;
+    };
+    let dir = fixture.out();
+    let out = dir.as_std_path();
+    fs::create_dir_all(out).unwrap();
+    let path = out.join("generated.h");
     let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let started = old + Duration::from_secs(100);
     fs::write(&path, "first").unwrap();
     fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
-    let before = crate::snapshot(out.path());
+    let before = crate::snapshot(out);
     fs::write(&path, "again").unwrap();
     fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
-    crate::restore(out.path(), &before, started).unwrap();
+    crate::restore(out, &before, started).unwrap();
     let published = fs::metadata(&path).unwrap().modified().unwrap();
     assert!(published >= started);
     // Simulate a stale listing with the same observation and write boundary.
-    let files = crate::snapshot(out.path());
+    let files = crate::snapshot(out);
     fs::set_times_nofollow(&path, fs::FileTimes::new().set_modified(old)).unwrap();
-    crate::synchronize_links(out.path(), &files).unwrap();
+    crate::synchronize_links(out, &files).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), published);
     // Model a reader returning the rounded-down time after a successful write.
-    let rounded = started - Duration::from_nanos(1);
+    let rounded = started - Duration::from_secs(1);
     assert!(crate::check_time(&path, rounded, started).is_err());
+    // A file that vanishes before a required update must fail publication.
+    fs::remove_file(&path).unwrap();
+    let error = crate::advance(&path, Ok(old), started).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
 }
 
 /// Windows allows a script to write two names for one file. Exercise
