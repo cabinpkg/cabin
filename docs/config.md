@@ -482,15 +482,16 @@ by `CXX` / `AR` / `--cxx` / `--ar`.
 ```toml
 # <workspace-root>/.cabin/config.toml
 [paths]
-cache-dir = ".cabin/cache"
+cache-dir = "cache"
 
 [build]
 compiler-wrapper = "ccache"
 ```
 
-Every contributor's local `cabin build` writes artifacts to `<workspace-root>/.cabin/cache` and
-prefixes compile commands with `ccache`.  CI pipelines can override either by passing the matching
-CLI flag.
+Cabin resolves `cache` relative to the config file, so it caches downloaded artifacts and HTTP
+index documents in `<workspace-root>/.cabin/cache`.  With `ccache` on your `PATH`, `cabin build`
+uses it as the [compiler wrapper](compiler-cache.md).  Override these settings with
+`--cache-dir` and `--compiler-wrapper`.
 
 ### Workspace-level registry default
 
