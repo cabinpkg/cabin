@@ -265,6 +265,19 @@ fn refusal(
 
 verus! {
 
+/// Only a package outside both the root and the listed members looks
+/// for its own workspace. Verus cannot check canonical path comparisons.
+/// `expand_workspace_members` sorts the paths searched by `binary_search`;
+/// `a_root_package_and_its_members_inherit_from_the_loaded_workspace`
+/// covers nested members and an unlisted dependency. The separate root
+/// check is covered by `standalone_package_standard_marker_errors`.
+pub(super) fn is_primary(root: bool, member: Result<usize, usize>) -> (primary: bool)
+    ensures
+        !primary <==> !root && member is Err,
+{
+    root || member.is_ok()
+}
+
 /// Whether a workspace keeps a package out.  `named` says of the package's
 /// directory and of each one above whether `exclude` names it, and
 /// `listed` whether the package is a member.
@@ -609,6 +622,37 @@ cxx-standard = "c++23"
         assert_inherits(&graph, "core", &dir.path().join("lib"), C17);
         assert_inherits(&graph, "detail", &dir.path().join("lib"), C17);
         assert_inherits(&graph, "base", &dir.path().join("lib/base"), C11);
+    }
+
+    #[test]
+    fn a_root_package_and_its_members_inherit_from_the_loaded_workspace() {
+        let dir = TempDir::new().unwrap();
+        let root = format!(
+            r#"{}
+[workspace]
+members = ["z", "a/core", "a/core/app"]
+c-standard = "c23"
+cxx-standard = "c++23"
+"#,
+            package("root", &[])
+        );
+        write(
+            &dir,
+            &[
+                ("", &root),
+                ("a", ROOT_17),
+                ("a/core", &package("core", &[("other", "../other")])),
+                // Directory order puts core first. Manifest order puts app first.
+                ("a/core/app", &package("app", &[])),
+                ("a/other", &package("other", &[])),
+                ("z", &package("last", &[])),
+            ],
+        );
+        let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+        for name in ["root", "core", "app", "last"] {
+            assert_inherits(&graph, name, dir.path(), C23);
+        }
+        assert_inherits(&graph, "other", &dir.path().join("a"), C17);
     }
 
     #[test]
