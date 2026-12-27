@@ -82,8 +82,7 @@ Builds is unavailable, build first and deploy with a Cloudflare login that
 can edit the `website` Worker:
 
 ```bash
-npm run build
-npx wrangler deploy
+npm run build && npx wrangler deploy
 ```
 
 ### Demo GIF
