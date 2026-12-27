@@ -8,6 +8,9 @@ use cabin_core::{PackageName, redact_userinfo};
 use cabin_credentials::normalize_origin;
 use cabin_index::{IndexEntry, IndexError, PackageIndex, SourceContext};
 use serde::Deserialize;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::client::{HttpClient, origin_for_error};
 use crate::error::IndexHttpError;
@@ -581,6 +584,38 @@ fn redact_url_userinfo(parsed: &url::Url) -> String {
     redacted.to_string()
 }
 
+verus! {
+
+/// URL resolution removes dot segments. Both directory prefixes end in
+/// a slash. Trimming trailing slashes on an absolute archives URL can
+/// shorten the index prefix, so require both before replacing the index.
+fn archive_file(
+    path: &str,
+    index: &str,
+    archives: &str,
+    query: Option<&str>,
+    fragment: Option<&str>,
+) -> (yes: bool)
+    ensures yes == (
+        index.spec_bytes().is_prefix_of(path.spec_bytes())
+        && path.len() > index.len()
+        && archives.spec_bytes().is_prefix_of(path.spec_bytes())
+        && path.len() > archives.len()
+        && path.spec_bytes().last() != b'/'
+        && query is None && fragment is None
+    ),
+{
+    let bytes = path.as_bytes();
+    bytes.starts_with(index.as_bytes())
+        && bytes.len() > index.len()
+        && bytes.starts_with(archives.as_bytes())
+        && bytes.len() > archives.len()
+        && bytes[bytes.len() - 1] != b'/'
+        && query.is_none() && fragment.is_none()
+}
+
+} // verus!
+
 /// Resolve a `source.path` value against a package metadata URL.
 ///
 /// Relative paths are joined to `package_url` using RFC 3986 rules -
@@ -611,10 +646,13 @@ fn resolve_source_url(
     let Some(download) = download else {
         return Ok(resolved.into());
     };
-    if !resolved.path().starts_with(&download.archives_path)
-        || resolved.query().is_some()
-        || resolved.fragment().is_some()
-    {
+    if !archive_file(
+        resolved.path(),
+        &download.index_path,
+        &download.archives_path,
+        resolved.query(),
+        resolved.fragment(),
+    ) {
         return Err(IndexHttpError::InvalidMetadata {
             name: "<source>".to_owned(),
             message: format!(
@@ -623,8 +661,9 @@ fn resolve_source_url(
             ),
         });
     }
-    // The path is appended as text: `Url::join` would read a first
-    // segment holding `:` as a scheme.
+    // The exact index prefix ends on a UTF-8 boundary. Append the
+    // suffix as text since `Url::join` would read a first segment
+    // holding `:` as a scheme.
     let mut url = download.base.clone();
     url.set_path(&format!(
         "{}{}",
@@ -1165,6 +1204,26 @@ mod tests {
         Download::new(&base, &config.archives, config.dl.unwrap()).unwrap()
     }
 
+    #[test]
+    fn dl_only_replaces_the_exact_index_prefix() {
+        let base = package_url("https://index.example.com/repo//");
+        let mut raw = raw_config(r#", "dl": "https://static.example.com/root/""#);
+        raw.archives = base.to_string();
+        let config = HttpIndexConfig::from_raw(raw, &base).unwrap();
+        let dl = Download::new(&base, &config.archives, config.dl.unwrap()).unwrap();
+        let pkg = base.join("packages/fmt.json").unwrap();
+        assert_eq!(
+            resolve_source_url(&pkg, Some(&dl), "/repo//a").unwrap(),
+            "https://static.example.com/root/a"
+        );
+        for path in ["/repo/a", "/repo/ab"] {
+            assert_matches!(
+                resolve_source_url(&pkg, Some(&dl), path),
+                Err(IndexHttpError::InvalidMetadata { .. })
+            );
+        }
+    }
+
     /// `dl` names the root the `archives` directory hangs from: the
     /// directory is appended once, below any path `dl` carries, and a
     /// path prefix of the index URL is left behind.
@@ -1200,6 +1259,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dl_accepts_a_one_character_file_below_the_directory() {
+        let pkg = package_url("https://index.example.com/packages/fmt.json");
+        let dl = download("https://index.example.com", "https://static.example.com");
+        assert_eq!(
+            resolve_source_url(&pkg, Some(&dl), "../archives/a").unwrap(),
+            "https://static.example.com/archives/a"
+        );
+    }
+
     /// `"archives": "archives/"` names the same directory.
     #[test]
     fn dl_serves_an_archives_directory_written_with_a_trailing_slash() {
@@ -1217,16 +1286,17 @@ mod tests {
         );
     }
 
-    /// Only the `archives` directory moves to `dl`, so a source that
-    /// resolves anywhere else on the index is refused, not fetched
-    /// from a host that does not serve it.
+    /// Only a file under the archives directory moves to `dl`.
     #[test]
-    fn dl_refuses_a_source_outside_the_archives_directory() {
+    fn dl_requires_a_file_in_the_archives_directory() {
         let pkg = package_url("https://index.example.com/packages/fmtlib/fmt.json");
         let download = download("https://index.example.com", "https://static.example.com");
         for source in [
             "../../config.json",
             "../../archives",
+            "../../archives/",
+            "../../archives/fmtlib/fmt/",
+            "../../archives/fmtlib/fmt/..",
             "../../archives-other/a.zip",
             "../../archives/../packages/fmtlib/fmt.json",
             "../../archives/a.zip?x=1",
