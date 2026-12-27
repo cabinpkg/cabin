@@ -751,15 +751,22 @@ version = "10.2.1"
         },
     )
     .unwrap();
-    assert_eq!(graph.packages.len(), 3);
-    let names: Vec<&str> = graph
+    let packages: Vec<_> = graph
         .packages
         .iter()
-        .map(|p| p.package.name.as_str())
+        .map(|p| {
+            let deps: Vec<_> = p.deps.iter().map(|edge| (edge.index, edge.kind)).collect();
+            (p.package.name.as_str(), deps)
+        })
         .collect();
-    let pos = |n: &str| names.iter().position(|x| *x == n).unwrap();
-    assert!(pos("fmt") < pos("spdlog"));
-    assert!(pos("spdlog") < pos("app"));
+    assert_eq!(
+        packages,
+        [
+            ("fmt", vec![]),
+            ("spdlog", vec![(0, DependencyKind::Normal)]),
+            ("app", vec![(1, DependencyKind::Normal)]),
+        ]
+    );
 }
 
 #[test]
