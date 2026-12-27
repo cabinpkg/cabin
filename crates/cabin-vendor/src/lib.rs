@@ -1004,6 +1004,7 @@ mod tests {
             "dependencies": { "acme/dep": "^1" },
             "build-dependencies": { "acme/gen": "^1" },
             "build-script": "build.c",
+            "features": { "features": { "new": [] } },
             "yanked": false,
             "revision": "bbbbbbbbbbbbbbbb",
             "revisions": {
@@ -1030,6 +1031,7 @@ mod tests {
         assert_eq!(value["links"], serde_json::json!({ "fmt": "fmt" }));
         assert!(value.get("build-dependencies").is_none());
         assert!(value.get("build-script").is_none());
+        assert!(value.get("features").is_none());
         assert!(value.get("standards").is_none());
         assert!(value["revisions"][revision].get("resolution").is_none());
     }
@@ -1119,6 +1121,15 @@ mod tests {
         other.index_entry["dependencies"] = serde_json::json!({ "evil": "*" });
         let err = and(other).unwrap_err().to_string();
         assert!(err.contains("the `dependencies` of `fmt 10.2.1`"), "{err}");
+        let mut other = first.clone();
+        other.index_entry["features"] = serde_json::json!({ "features": { "simd": [] } });
+        assert_matches!(
+            and(other),
+            Err(VendorError::ConflictingMetadata {
+                field: "features",
+                ..
+            })
+        );
         let mut other = first.clone();
         other.index_entry["links"] = "fmt".into();
         let err = and(other).unwrap_err().to_string();
