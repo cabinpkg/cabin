@@ -10,6 +10,14 @@ pub open spec fn within(levels: Option<usize>, level: nat) -> bool {
     levels matches Some(levels) ==> level <= levels
 }
 
+/// Whether the limit allows the next level of the tree.
+pub(crate) fn shows_children(levels: Option<usize>) -> (show: bool)
+    ensures
+        show <==> within(levels, 1),
+{
+    !matches!(levels, Some(0))
+}
+
 /// Whether a package listed before with `listed` levels below it needs no
 /// second listing with `left`: the first one got to every level that this
 /// one would.

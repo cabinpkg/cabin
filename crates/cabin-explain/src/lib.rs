@@ -337,9 +337,13 @@ fn build_node(
         below.sort_by_key(|&(kind, (next, _))| {
             (kind, inputs.graph.packages[next].package.name.as_str())
         });
-        let mut recorded = Vec::new();
+        let show_children = depth::shows_children(levels);
+        if show_children {
+            children.reserve_exact(below.len());
+        }
+        let mut recorded = Vec::with_capacity(below.len());
         for (kind, next) in below {
-            if levels == Some(0) {
+            if !show_children {
                 recorded.push(levels);
                 continue;
             }
