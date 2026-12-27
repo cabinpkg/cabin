@@ -2596,7 +2596,16 @@ mod tests {
             rendered.contains("cabin::resolver::error"),
             "expected stable code in: {rendered}"
         );
-        for needle in ["\"z\"", "zlib v1.3.1", "miniz v3.1.2", "target `miniz`"] {
+        for needle in [
+            "\"z\"",
+            "zlib v1.3.1",
+            "miniz v3.1.2",
+            "target `miniz`",
+            "keep one claimant per context",
+            "program",
+            "build tools",
+            "optional",
+        ] {
             assert!(
                 rendered.contains(needle),
                 "expected {needle:?} in: {rendered}"
@@ -3710,32 +3719,36 @@ mod tests {
             }
             index
         };
-        let collides = |input: &ResolveInput, index: &PackageIndex| {
-            matches!(
-                resolve_packages(input, index),
-                Err(ResolveError::LinksCollision { links, .. }) if links == "z"
-            )
+        let collision = |input: &ResolveInput, index: &PackageIndex, expected: [&str; 2]| {
+            let err = resolve_packages(input, index).unwrap_err();
+            assert_matches!(
+                err,
+                ResolveError::LinksCollision { links, claimants }
+                    if links == "z" && claimants.iter().map(|c| c.package.as_str()).eq(expected)
+            );
         };
 
         let mut input = make_input(vec![("gen", "*"), ("zlib", "*")]);
-        assert!(!collides(&input, &index(&[], &["miniz"])));
-        assert!(collides(&input, &index(&[], &["miniz", "zng"])));
+        resolve_packages(&input, &index(&[], &["miniz"])).unwrap();
+        collision(&input, &index(&[], &["miniz", "zng"]), ["miniz", "zng"]);
         // The caller's build domain gains the registry package's.
         let domain = |roots: &[&str]| LinkDomain {
             roots: roots.iter().map(|name| pkg_name(name)).collect(),
             local_links: Vec::new(),
         };
         input.link_domains = Some([domain(&["gen"]), domain(&["zlib"])]);
-        assert!(collides(&input, &index(&[], &["miniz"])));
+        collision(&input, &index(&[], &["miniz"]), ["miniz", "zlib"]);
 
         let input = make_input(vec![("gen", "*")]);
         let normal = [("miniz", edge("*"))];
-        assert!(!collides(&input, &index(&normal, &["miniz"])));
-        assert!(collides(&input, &index(&normal, &["miniz", "zng"])));
-        // An optional normal edge no feature enables is not followed.
+        resolve_packages(&input, &index(&normal, &["miniz"])).unwrap();
+        collision(&input, &index(&normal, &["miniz", "zng"]), ["miniz", "zng"]);
+
         let input = make_input(vec![("gen", "*"), ("zlib", "*")]);
+        collision(&input, &index(&normal, &["miniz"]), ["miniz", "zlib"]);
+        // An optional normal edge no feature enables is not followed.
         let normal = [("miniz", optional("*"))];
-        assert!(!collides(&input, &index(&normal, &["miniz"])));
+        resolve_packages(&input, &index(&normal, &["miniz"])).unwrap();
     }
 
     /// Without the caller's domains every package the root requires is

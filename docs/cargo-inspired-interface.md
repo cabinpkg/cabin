@@ -205,10 +205,10 @@ leave out registry packages.
 Cargo's `links` is a package-level key coupled to build scripts: it feeds `DEP_<LINKS>_*` metadata
 between build scripts and gates who may wrap a native library.  Cabin's [`links`](manifest.md#links)
 is declared on the `library` or `shared-library` target that embodies the native library (a package
-may carry several libraries) and enforces exactly one thing: no two packages in a resolution graph
-may claim the same identity.  There is no metadata passing, and Cabin's
-[build scripts](build-scripts.md) take no part in it, so the key exists purely to turn a
-duplicate-symbol failure deep in the final link into a clear post-resolution diagnostic.
+may carry several libraries).  The program and its [build tools](dependency-kinds.md#build-dependencies)
+can use different providers of the same native library.  Within each context, only one package may
+claim a given identity, even through private dependencies.  The key passes no metadata between
+[build scripts](build-scripts.md).
 
 ## What Cabin intentionally does not have
 

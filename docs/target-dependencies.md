@@ -274,9 +274,10 @@ the same manifests lock the same packages whichever machine resolves them, and `
 `--offline`, `cabin fetch`, and `cabin vendor` have every platform's dependencies in hand.  One
 package name still resolves to one version for all platforms; declarations gated to different
 platforms that cannot agree on a version fail resolution, as two unconditional ones would.  The
-`links` check and the workspace loader's dependency-cycle check run over the same every-platform
-graph, so two packages that claim one native identity collide, and two path dependencies that point
-at each other form a cycle, even when gated to different platforms.
+[`links` check](manifest.md#links) and the workspace loader's dependency-cycle check both consider
+every platform.  Even when gated to different platforms, two packages that claim the same native
+identity in the same context collide, and two path dependencies that point at each other form a
+cycle.
 
 An older lockfile can lack the dependencies gated to other platforms; see
 [`lockfile.md`](lockfile.md#format).

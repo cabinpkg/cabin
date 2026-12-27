@@ -370,21 +370,24 @@ explicit opt-in and is never derived from the target name: target names are arti
 link `"openssl"`).  Identities are non-empty, case-sensitive strings of ASCII letters, digits, `.`,
 `_`, `+`, and `-`.
 
-After dependency resolution, Cabin refuses a graph in which two distinct packages of one context -
-the program's, or the build tools' of [build dependencies](dependency-kinds.md#build-dependencies) -
-claim the same identity, because duplicate native symbols fail at the final link regardless of
-dependency visibility - the check sees private edges too.  The diagnostic names the shared identity
-and every claimant (package, version, target); keep exactly one claimant per context, or move the
-extras behind features so they never resolve together.  Platform conditions do not separate claimants, because resolution
-covers every platform.  Claims are declared, not selection-aware: a target whose `required-features`
-are disabled still claims, but a package reachable only through a disabled optional dependency does
-not.  Resolution unifies feature requests across the two contexts, so an optional dependency that
-either context's features enable claims in every context that reaches the package declaring it.
+Cabin checks the program and its [build tools](dependency-kinds.md#build-dependencies) separately.
+Two distinct packages in the same context cannot claim the same identity.  Even private dependencies
+can cause duplicate symbols at link time.  The diagnostic names the shared identity and the
+claimants in that check (package, version, target).  Keep one claimant per context.  If the
+dependencies are optional, enable only one at a time.
 
-Resolution refuses collisions among the claims of everything it selects: local claims under the
-selected features and the claims of every selected registry package and `[patch]` fork, including
-a fork's optional dependencies that its dependents' feature requests enable.  The building commands
-re-check the final loaded graph.
+Platform conditions do not separate claimants within a context, because resolution covers every
+platform.  A target whose `required-features` are disabled still claims its identity.  A package
+reachable only through disabled optional dependencies makes no claims.
+
+Cabin checks locally loaded packages with each context's own feature selection.  For example, a
+feature requested directly on a local `[patch]` fork by a build tool can stay in the build context.
+
+The version resolver combines the feature requests it receives from both contexts.  A request
+through a registry package can therefore affect a fork and its path dependencies too.  When the
+resolver enables an optional normal dependency, its claims count in each context where the
+resolver reaches the parent package.  Build dependencies belong to the build context.  The
+building commands check the final loaded graph again.
 
 `links` is uniqueness enforcement only.  There is no metadata passing between packages and no
 build-hook integration, and only `library` and `shared-library` targets may claim (header-only targets emit no linkable
@@ -652,7 +655,7 @@ The parser and downstream tools reject manifests when:
 - the same target name appears twice
 - a `links` value is empty or contains a character outside ASCII letters, digits, `.`, `_`, `+`,
   and `-`
-- a `links` key appears on a non-`library` target
+- a `links` key appears on a target other than `library` or `shared-library`
 - two targets of one package claim the same `links` value
 - `[package].license` is not a valid SPDX license expression (see [`license`](#license))
 - the same dependency key appears twice in one dependency kind, counting that kind's
