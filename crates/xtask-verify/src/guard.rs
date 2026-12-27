@@ -515,18 +515,40 @@ guarded-modules = ['a/leaf']",
                     {"function":function, "mode:":"exec", "success":true}
                 ]}]}}
             })
-            .to_string()
         };
         let crates = ["guarded".to_owned(), "not_guarded".to_owned()];
         let required = ["guarded::decision".to_owned()];
         let mut output = Output {
             status: std::process::ExitStatus::default(),
-            stdout: report("guarded::decision").into_bytes(),
+            stdout: report("guarded::decision").to_string().into_bytes(),
             stderr: Vec::new(),
         };
         let error = check(&crates, &required, &output).unwrap_err();
         assert!(error.to_string().contains("`not_guarded`"), "{error}");
-        output.stdout.extend(report("not_guarded::helper").bytes());
+        output
+            .stdout
+            .extend(report("not_guarded::helper").to_string().bytes());
         check(&crates, &required, &output).unwrap();
+
+        // Even after all required bodies have been reported, the rest
+        // of the stream must be complete and successful.
+        let valid = output.stdout.len();
+        for field in ["success", "is-verifying-entire-crate"] {
+            let mut extra = report("extra::helper");
+            extra["verification-results"][field] = false.into();
+            output.stdout.extend(extra.to_string().bytes());
+            let error = check(&crates, &required, &output).unwrap_err();
+            assert!(
+                error.to_string().contains("whole crate"),
+                "{field}: {error}"
+            );
+            output.stdout.truncate(valid);
+        }
+        output.stdout.push(b'{');
+        let error = check(&crates, &required, &output).unwrap_err();
+        assert!(
+            error.to_string().contains("invalid Verus JSON report"),
+            "{error}"
+        );
     }
 }
