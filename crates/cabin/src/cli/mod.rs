@@ -146,6 +146,62 @@ const HELP_TEMPLATE: &str = concat!(
     "{after-help}",
 );
 
+/// clap value parser for `-Z`: exact-match against the typed
+/// feature list, surfacing the enum's own error wording (which
+/// names every recognized feature).
+fn parse_experimental_feature(
+    raw: &str,
+) -> Result<cabin_core::ExperimentalFeature, cabin_core::UnknownExperimentalFeature> {
+    raw.parse()
+}
+
+/// clap value parser for `-p` / `--exclude`: a workspace member is
+/// named by its exact package name, so a value outside the package
+/// grammar is refused up front with the grammar's own diagnostic.
+pub(crate) fn parse_package_name(raw: &str) -> Result<String, cabin_core::ValidationError> {
+    cabin_core::PackageName::new(raw).map(String::from)
+}
+
+// Use the same clap declarations for the public command tree and the
+// parser. Completions and man pages need all subcommand arguments. For
+// dispatch clap can add them when it builds the selected subcommand.
+macro_rules! cli {
+    ($cli:item enum Command { $($(#[$($attr:tt)*])* $name:ident($args:ty),)* }) => {
+        $cli
+
+        #[derive(Debug, Subcommand)]
+        pub(crate) enum Command {
+            $($(#[$($attr)*])* $name($args),)*
+        }
+
+        pub(crate) fn parsing_command() -> clap::Command {
+            $cli
+
+            #[derive(Debug, Subcommand)]
+            enum Command {
+                $(
+                    $(#[$($attr)*])*
+                    #[command(defer(add_arguments::<$args>))]
+                    $name,
+                )*
+            }
+
+            // The variant descriptions take precedence over the argument
+            // struct's own documentation in the public tree.
+            fn add_arguments<A: Args>(cmd: clap::Command) -> clap::Command {
+                use clap::builder::{Resettable, StyledStr};
+
+                let about = Resettable::<StyledStr>::from(cmd.get_about().cloned());
+                let long_about = Resettable::<StyledStr>::from(cmd.get_long_about().cloned());
+                A::augment_args(cmd).about(about).long_about(long_about)
+            }
+
+            <Cli as clap::CommandFactory>::command()
+        }
+    };
+}
+
+cli! {
 /// Top-level Cabin CLI parser.
 #[derive(Debug, Parser)]
 #[command(
@@ -260,22 +316,6 @@ pub struct Cli {
     pub(crate) command: Option<Command>,
 }
 
-/// clap value parser for `-Z`: exact-match against the typed
-/// feature list, surfacing the enum's own error wording (which
-/// names every recognized feature).
-fn parse_experimental_feature(
-    raw: &str,
-) -> Result<cabin_core::ExperimentalFeature, cabin_core::UnknownExperimentalFeature> {
-    raw.parse()
-}
-
-/// clap value parser for `-p` / `--exclude`: a workspace member is
-/// named by its exact package name, so a value outside the package
-/// grammar is refused up front with the grammar's own diagnostic.
-pub(crate) fn parse_package_name(raw: &str) -> Result<String, cabin_core::ValidationError> {
-    cabin_core::PackageName::new(raw).map(String::from)
-}
-
 // `cabin --help` is the curated, day-to-day surface and
 // closely mirrors `cargo --help`.  Subcommands tagged
 // `#[command(hide = true)]` below stay fully functional but
@@ -304,8 +344,7 @@ pub(crate) fn parse_package_name(raw: &str) -> Result<String, cabin_core::Valida
 // A subcommand's first doc paragraph is the summary `cabin
 // --help` and `cabin --list` show; `cabin <sub> --help` shows
 // the whole doc comment.
-#[derive(Debug, Subcommand)]
-pub(crate) enum Command {
+enum Command {
     /// Create a new cabin package in an existing directory.
     Init(InitArgs),
     /// Create a new cabin package.
@@ -508,6 +547,7 @@ pub(crate) enum Command {
     /// by default. Verbose output (`-v`, `--verbose`) adds
     /// stable `release` and `os` fields.
     Version(crate::cli::version::VersionArgs),
+}
 }
 
 #[derive(Debug, Args)]
@@ -1811,6 +1851,24 @@ mod tests {
             assert_eq!(package.name.as_str(), "hello");
             assert_eq!(package.targets.len(), 1);
             assert_eq!(package.targets[0].name.as_str(), "hello");
+        }
+    }
+
+    #[test]
+    fn subcommand_help_matches_the_full_tree() {
+        use clap::CommandFactory;
+
+        let full = Cli::command();
+        for sub in full.get_subcommands() {
+            let name = sub.get_name();
+            for flag in ["-h", "--help"] {
+                let help = |cmd: clap::Command| {
+                    let err = cmd.try_get_matches_from(["cabin", name, flag]).unwrap_err();
+                    assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+                    err.to_string()
+                };
+                assert_eq!(help(parsing_command()), help(full.clone()), "{name} {flag}");
+            }
         }
     }
 

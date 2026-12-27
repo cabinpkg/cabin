@@ -39,31 +39,33 @@ const DOTS_ABOUT: &str = "See all commands with --list";
 /// Build the clap command tree used for top-level help and
 /// argument parsing.
 ///
-/// The returned command is the canonical [`Cli::command`]
-/// tree with two changes:
-/// - the Commands block is assembled before clap adds `help`,
-///   or with that row hidden when we need the full tree;
-/// - a cargo-style `... See all commands with --list` row
-///   is appended as the last visible entry; the dispatcher
-///   treats `cabin ...` as a shortcut for `cabin --list`.
+/// For ordinary parsing, clap adds arguments as it builds each selected
+/// subcommand. Use [`Cli::command`] to inspect all subcommand arguments
+/// before parsing.
+///
+/// The Commands block is rendered before clap adds `help` or with that
+/// row hidden. It ends with `... See all commands with --list`. The
+/// dispatcher treats `cabin ...` as a shortcut for `cabin --list`.
 ///
 /// The styled Commands block and the `cabin help <command>`
 /// trailer are then attached via `after_help` so the
 /// `HELP_TEMPLATE` renders the same layout cargo emits.
 pub(crate) fn prepare_top_level_command(arguments: &[OsString]) -> clap::Command {
-    let mut cmd = Cli::command();
     // Building the tree expands nested `help` and propagates global
     // flags before we add `...`, which takes no flags of its own.
     // Both subcommands require an exact argument. A matching option
     // value just takes the eager path too. Verus has no model of
     // clap's command tree or OsString comparisons.
-    if arguments
+    let cmd = if arguments
         .iter()
         .any(|arg| arg == "help" || arg == DOTS_HINT)
     {
+        let mut cmd = Cli::command();
         cmd.build();
-        cmd = cmd.mut_subcommand("help", |sub| sub.hide(true));
-    }
+        cmd.mut_subcommand("help", |sub| sub.hide(true))
+    } else {
+        crate::cli::parsing_command()
+    };
     let cmd = cmd.subcommand(
         clap::Command::new(DOTS_HINT)
             .about(DOTS_ABOUT)
