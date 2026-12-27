@@ -196,6 +196,10 @@ Cabin reports an error naming the dependency, the package, and the section.
 | `cabin publish --dry-run`            | Validates the same metadata; never modifies a registry.                                                   |
 | `cabin publish --registry-dir`       | Publishes the per-kind metadata into the local file registry.                                             |
 
+`cabin add` and `cabin remove` keep a manifest's LF or CRLF line endings. If the file mixes
+the two, they write LF. Both commands check the [manifest size limit](manifest.md#validation)
+after applying the line endings, even during a dry run.
+
 Output ordering is deterministic in every command: dependency kinds iterate in canonical order
 (`normal`, `dev`, `build`), and names sort ascending within each kind.
 

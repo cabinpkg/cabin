@@ -852,6 +852,85 @@ version = "0.1.0"
 }
 
 #[test]
+fn add_and_remove_preserve_manifest_line_endings() {
+    let dir = package_dir();
+    let manifest = dir.child("cabin.toml");
+    for (input, newline) in [
+        (PACKAGE_MANIFEST.to_owned(), "\n"),
+        (PACKAGE_MANIFEST.replace('\n', "\r\n"), "\r\n"),
+        (PACKAGE_MANIFEST.replacen('\n', "\r\n", 1), "\n"),
+    ] {
+        manifest.write_str(&input).unwrap();
+        cabin()
+            .current_dir(dir.path())
+            .args(["add", "madler/zlib@^1"])
+            .assert()
+            .success();
+        let added = format!(
+            r#"{PACKAGE_MANIFEST}
+[dependencies]
+"madler/zlib" = "^1"
+"#
+        )
+        .replace('\n', newline);
+        assert_eq!(fs::read_to_string(manifest.path()).unwrap(), added);
+
+        cabin()
+            .current_dir(dir.path())
+            .args(["remove", "madler/zlib"])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(manifest.path()).unwrap(),
+            PACKAGE_MANIFEST.replace('\n', newline)
+        );
+    }
+}
+
+#[test]
+fn add_checks_the_size_after_restoring_crlf() {
+    let dir = TempDir::new().unwrap();
+    let manifest = dir.child("cabin.toml");
+    let package = r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c17"
+
+[target.demo]
+type = "executable"
+sources = ["main.c"]
+"#
+    .replace('\n', "\r\n");
+    let added = "\r\n[dependencies]\r\n\"madler/zlib\" = \"^1\"\r\n";
+    let padding = cabin_manifest::MAX_MANIFEST_BYTES - package.len() - added.len() - "#\r\n".len();
+    let input = format!("#{}\r\n{package}", "x".repeat(padding));
+    let add = || {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path()).args(["add", "madler/zlib@^1"]);
+        cmd
+    };
+    manifest.write_str(&input).unwrap();
+    add().assert().success();
+    assert_eq!(
+        fs::metadata(manifest.path()).unwrap().len(),
+        cabin_manifest::MAX_MANIFEST_BYTES as u64
+    );
+
+    let over = format!("#{input}");
+    for dry_run in [false, true] {
+        manifest.write_str(&over).unwrap();
+        let mut cmd = add();
+        if dry_run {
+            cmd.arg("--dry-run");
+        }
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("1 MiB"));
+        assert!(fs::read(manifest.path()).unwrap() == over.as_bytes());
+    }
+}
+
+#[test]
 fn add_preserves_existing_comments() {
     let dir = TempDir::new().expect("tempdir");
     let manifest = dir.path().join("cabin.toml");

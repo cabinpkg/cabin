@@ -472,7 +472,7 @@ version = "0.0.0"
             ..NewDependency::default()
         },
     )?;
-    crate::cli::manifest_edit::write_document(&dir.join("cabin.toml"), &doc)?;
+    crate::cli::manifest_edit::write_document(&dir.join("cabin.toml"), &doc.to_string())?;
     Ok(name.to_owned())
 }
 
