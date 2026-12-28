@@ -109,6 +109,10 @@ pub(crate) fn clap_color(choice: ColorChoice) -> clap::ColorChoice {
 /// argument clap rejects, so a `--color` after it is not seen and
 /// the environment decides the color of the error.
 pub(crate) fn clap_output_color(arguments: &[OsString]) -> clap::ColorChoice {
+    clap_color(early_color(arguments))
+}
+
+pub(crate) fn early_color(arguments: &[OsString]) -> ColorChoice {
     // `...` is the shortcut subcommand `prepare_top_level_command`
     // adds; without it the reparse would stop there.
     let flag = Cli::command()
@@ -126,13 +130,12 @@ pub(crate) fn clap_output_color(arguments: &[OsString]) -> clap::ColorChoice {
         .try_get_matches_from(arguments)
         .ok()
         .and_then(|matches| matches.get_one::<CliColorChoice>("color").copied());
-    let color = crate::cli::term_color::resolve_color_choice(
+    crate::cli::term_color::resolve_color_choice(
         flag.map(Into::into),
         |key| std::env::var(key).ok(),
         crate::cli::term_color::discover_early_config_color(),
     )
-    .map_or(ColorChoice::Auto, |(color, _)| color);
-    clap_color(color)
+    .map_or(ColorChoice::Auto, |(color, _)| color)
 }
 
 /// Resolve the color choice and reporter the dispatcher hands

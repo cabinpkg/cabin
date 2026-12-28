@@ -85,6 +85,10 @@ on the terminal.  What a build script prints
 `run-clang-tidy` prints on stdout there, its progress with the findings, and a command that prints
 JSON may list its warnings [in the document](language-standards.md#publish-checks) instead.
 
+When saving help to a file, check the exit status before using it. If Cabin cannot write the
+help text to stdout, it reports the error on stderr and exits with status 1. The file may be
+incomplete.
+
 ### Environment variables
 
 Read-side and write-side `CABIN_*` env vars mirror Cargo's `CARGO_*` shape (see
