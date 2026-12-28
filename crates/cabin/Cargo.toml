@@ -72,6 +72,7 @@ termcolor = { workspace = true }
 tracing = { workspace = true }
 tracing-chrome = { workspace = true }
 tracing-subscriber = { workspace = true }
+vstd = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -100,3 +101,6 @@ zip = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

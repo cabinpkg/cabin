@@ -20,6 +20,7 @@
 use std::process::ExitCode;
 
 use clap::FromArgMatches;
+use vstd::prelude::*;
 
 pub use crate::cli::Cli;
 use crate::term_setup::{EarlyTerminalState, resolve_early_terminal_state};
@@ -128,6 +129,23 @@ pub(crate) fn rows_display_width(rows: &[SubcommandRow]) -> usize {
         .unwrap_or(0)
 }
 
+verus! {
+
+/// Clap uses zero for requested output and a nonzero status for usage
+/// errors. A failed diagnostic must preserve the original usage status.
+fn clap_exit<E>(code: i32, printed: Result<(), E>) -> (outcome: (i32, Option<E>))
+    ensures
+        (code != 0 || printed is Ok) ==> outcome == (code, None),
+        (code == 0 && printed is Err) ==> outcome == (1, Some(printed->Err_0)),
+{
+    match printed {
+        Err(error) if code == 0 => (1, Some(error)),
+        _ => (code, None),
+    }
+}
+
+} // verus!
+
 /// Exit with a clap error. Clap quotes argv verbatim into some errors
 /// (an unrecognized subcommand, a rejected value), so when any argument
 /// carries a control or bidi character, or the error shows a credential, it
@@ -155,7 +173,17 @@ pub(crate) fn exit_clap_error(err: &clap::Error, arguments: &[std::ffi::OsString
         let _ = std::io::stderr().write_all(escaped.as_bytes());
         std::process::exit(err.exit_code());
     }
-    err.exit()
+    // Error::exit discards write errors. Verus cannot model clap or the
+    // streams. Pass the status and print result of the same error.
+    let (code, failure) = clap_exit(err.exit_code(), err.print());
+    if let Some(error) = failure {
+        let mut stderr = term_setup::stderr_stream(term_setup::early_color(arguments));
+        let _ = error_rendering::write_plain_error(
+            &mut stderr,
+            &format!("failed to write to stdout: {error}"),
+        );
+    }
+    std::process::exit(code)
 }
 
 /// Run the `cabin` CLI to completion using the given argv
@@ -179,7 +207,7 @@ where
     let matches = match cmd.try_get_matches_from_mut(&arguments) {
         Ok(m) => m,
         Err(err) => {
-            // `clap::Error::exit` prints `--help` to stdout and
+            // `clap::Error::print` writes `--help` to stdout and
             // real errors to stderr.  An explicit `always` / `never`
             // applies as Cabin resolves it; `auto` is clap's own
             // detection, which differs from Cabin's (see

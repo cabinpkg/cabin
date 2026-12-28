@@ -100,6 +100,8 @@ fn a_failed_write_to_stdout_is_an_error() {
         .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
         .unwrap();
     for args in [
+        vec!["--help"],
+        vec!["help", "build"],
         vec!["compgen", "bash"],
         vec!["tree"],
         vec!["metadata", "--format", "json"],
@@ -119,6 +121,39 @@ fn a_failed_write_to_stdout_is_an_error() {
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(stderr.contains("failed to write"), "{args:?}: {stderr}");
     }
+}
+
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+#[test]
+fn a_failed_help_write_reports_the_cause_on_stderr() {
+    let output = super::build_gc::std_command(&cabin())
+        .args(["--help", "--color", "always"])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("\x1b["), "{stderr:?}");
+    assert!(
+        stderr.trim_end().contains("failed to write to stdout: "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_failed_usage_diagnostic_keeps_the_usage_exit_code() {
+    let output = super::build_gc::std_command(&cabin())
+        .arg("--unknown-option")
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
