@@ -46,12 +46,12 @@ use cabin_driver::{
 };
 
 use crate::error::NinjaError;
+use crate::escape::append_escaped;
 #[cfg(verus_only)]
 use crate::escape::{
     bad, esc, esc_char, has_bad, has_pipe, lemma_eval_units, lemma_read_ends, lemma_reads_back,
     pipe_name, units,
 };
-use crate::escape::{escape_path, escape_value};
 #[cfg(verus_only)]
 use crate::lexer_model::*;
 #[cfg(verus_only)]
@@ -1140,6 +1140,25 @@ proof fn lemma_part_refused(before: Seq<Seq<char>>, part: Seq<Seq<char>>, after:
     }
 }
 
+/// Write the spelling of a path in a `build` statement.
+///
+/// # Errors
+/// When the path is empty, or holds a character with no spelling.
+fn append_path(out: &mut String, path: &Utf8PathBuf) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => spellable(path_text(*path))
+                && final(out)@ == old(out)@ + esc(path_text(*path), true),
+            Err(error) => path_refused(path_text(*path), error),
+        },
+{
+    let text = path_str(path);
+    if text.is_empty() {
+        return Err(NinjaError::EmptyPath);
+    }
+    append_escaped(out, text, true)
+}
+
 /// The spelling of a path in a `build` statement.
 ///
 /// # Errors
@@ -1151,11 +1170,9 @@ fn spell_path(path: &Utf8PathBuf) -> (r: Result<String, NinjaError>)
             Err(error) => path_refused(path_text(*path), error),
         },
 {
-    let text = path_str(path);
-    if text.is_empty() {
-        return Err(NinjaError::EmptyPath);
-    }
-    escape_path(text)
+    let mut out = String::new();
+    append_path(&mut out, path)?;
+    Ok(out)
 }
 
 /// Writes each path behind a space.
@@ -1176,17 +1193,13 @@ fn write_spaced(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), Ninja
             out@ == old(out)@ + spaced(texts(paths@).take(i as int)),
         decreases paths.len() - i,
     {
-        let spelling = match spell_path(&paths[i]) {
-            Ok(spelling) => spelling,
-            Err(error) => {
-                proof {
-                    assert(texts(paths@)[i as int] == path_text(paths@[i as int]));
-                }
-                return Err(error);
-            },
-        };
         out.push(' ');
-        out.push_str(spelling.as_str());
+        if let Err(error) = append_path(out, &paths[i]) {
+            proof {
+                assert(texts(paths@)[i as int] == path_text(paths@[i as int]));
+            }
+            return Err(error);
+        }
         proof {
             let done = texts(paths@).take(i + 1);
             assert(done.drop_last() =~= texts(paths@).take(i as int));
@@ -2181,11 +2194,10 @@ fn write_binding(out: &mut String, name: &str, value: &str) -> (r: Result<(), Ni
             Err(error) => error matches NinjaError::ValueHasNewline(bad) && bad@ == value@ && has_bad(value@),
         },
 {
-    let spelling = escape_value(value)?;
     out.push_str("  ");
     out.push_str(name);
     out.push_str(" = ");
-    out.push_str(spelling.as_str());
+    append_escaped(out, value, false)?;
     out.push('\n');
     proof {
         reveal_strlit("  ");
