@@ -15,8 +15,49 @@ use std::io::Write as _;
 use anyhow::{Context, Result};
 use cabin_core::Verbosity;
 use clap::Args;
+use vstd::prelude::*;
 
 use crate::version_info::{VersionInfo, VersionOutputMode};
+
+verus! {
+
+/// A matched subcommand includes the `...` shortcut for `--list`.
+fn conflicts_with_action(version: bool, list: bool, has_command: bool) -> (conflict: bool)
+    ensures
+        conflict == (version && (list || has_command)),
+{
+    version && (list || has_command)
+}
+
+} // verus!
+
+pub(crate) fn conflicting_flags(
+    result: &clap::error::Result<clap::ArgMatches>,
+    arguments: &[std::ffi::OsString],
+) -> bool {
+    let conflict = |matches: &clap::ArgMatches| {
+        conflicts_with_action(
+            matches.get_one::<bool>("version") == Some(&true),
+            matches.get_one::<bool>("list") == Some(&true),
+            matches.subcommand_name().is_some(),
+        )
+    };
+    match result {
+        Ok(matches) => conflict(matches),
+        // Clap returns help before validating the rest of the arguments.
+        // For this check only, recognize version flags on either side of
+        // a command and parse `help` itself as a command.
+        Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
+            crate::term_setup::clap_output_command()
+                .subcommand(clap::Command::new("help"))
+                .mut_arg("version", |arg| arg.global(true))
+                .try_get_matches_from(arguments)
+                .as_ref()
+                .is_ok_and(conflict)
+        }
+        Err(_) => false,
+    }
+}
 
 /// Arguments accepted by `cabin version`.  The subcommand has
 /// no positional or flag inputs of its own - verbose output is

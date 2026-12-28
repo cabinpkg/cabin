@@ -36,7 +36,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
 | `cabin fmt` | `cargo fmt` | Formats the selected packages' C/C++ sources with `clang-format` |
 | `cabin tidy` | `cargo clippy` | Lints the selected packages' C/C++ sources with `run-clang-tidy` via `compile_commands.json`.  See [`tidy.md`](tidy.md). |
-| `cabin version` | `cargo version` | `cabin version` and `cabin --version` both print one line by default. Use `-v` with either command to include the `release` and `os` fields. |
+| `cabin version` | `cargo version` | `cabin version`, `cabin --version` and `cabin -V` print one line. Add `-v` for the `release` and `os` fields. The version flags conflict with subcommands and `--list`. Use `cabin run -- --version` or `cabin test -- --version` to pass the flag to a program. |
 
 The built-in aliases are `b`, `r` and `t`. Cabin has no `[alias]` table for others, and does not
 run a `cabin-<name>` program as a subcommand.

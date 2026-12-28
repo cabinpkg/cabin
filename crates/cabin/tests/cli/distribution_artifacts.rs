@@ -151,6 +151,8 @@ fn mangen_writes_root_and_subcommand_pages_to_output_dir() {
     assert!(root.is_file(), "expected cabin.1 at {root:?}");
     let root_body = fs::read_to_string(&root).unwrap();
     assert!(!root_body.is_empty());
+    let version_option = r"\fB\-V\fR, \fB\-\-version\fR";
+    assert!(root_body.contains(version_option));
 
     // Subcommands hidden from `cabin --help` also get a page;
     // `all_subcommand_names` is read from clap and includes them.
@@ -163,6 +165,7 @@ fn mangen_writes_root_and_subcommand_pages_to_output_dir() {
                 && body.contains(&format!(".SH SYNOPSIS\n\\fBcabin\\-{sub}\\fR ")),
             "cabin-{sub}.1 must be titled and synopsized as cabin-{sub}"
         );
+        assert!(!body.contains(version_option), "cabin-{sub}.1");
         // The global options apply to every subcommand, so each page
         // lists them - once.
         for option in [
@@ -170,7 +173,6 @@ fn mangen_writes_root_and_subcommand_pages_to_output_dir() {
             r"\fB\-q\fR, \fB\-\-quiet\fR",
             r"\fB\-\-color\fR",
             r"\fB\-Z\fR",
-            r"\fB\-V\fR, \fB\-\-version\fR",
         ] {
             let entries = body.lines().filter(|l| l.starts_with(option)).count();
             assert_eq!(entries, 1, "cabin-{sub}.1 must list {option} once");

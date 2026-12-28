@@ -97,6 +97,22 @@ pub(crate) fn clap_color(choice: ColorChoice) -> clap::ColorChoice {
     }
 }
 
+/// Reparse for output before dispatch, treating help as an ordinary flag.
+pub(crate) fn clap_output_command() -> clap::Command {
+    Cli::command()
+        .subcommand(clap::Command::new(crate::help_rendering::DOTS_HINT))
+        .ignore_errors(true)
+        .disable_help_flag(true)
+        .disable_help_subcommand(true)
+        .arg(
+            clap::Arg::new("help")
+                .short('h')
+                .long("help")
+                .global(true)
+                .action(clap::ArgAction::SetTrue),
+        )
+}
+
 /// The color for output clap prints before Cabin dispatches: help
 /// and usage errors.  The precedence is
 /// [`resolve_early_terminal_state`]'s, except that an invalid
@@ -111,18 +127,7 @@ pub(crate) fn clap_color(choice: ColorChoice) -> clap::ColorChoice {
 pub(crate) fn clap_output_color(arguments: &[OsString]) -> clap::ColorChoice {
     // `...` is the shortcut subcommand `prepare_top_level_command`
     // adds; without it the reparse would stop there.
-    let flag = Cli::command()
-        .subcommand(clap::Command::new(crate::help_rendering::DOTS_HINT))
-        .ignore_errors(true)
-        .disable_help_flag(true)
-        .disable_help_subcommand(true)
-        .arg(
-            clap::Arg::new("help")
-                .short('h')
-                .long("help")
-                .global(true)
-                .action(clap::ArgAction::SetTrue),
-        )
+    let flag = clap_output_command()
         .try_get_matches_from(arguments)
         .ok()
         .and_then(|matches| matches.get_one::<CliColorChoice>("color").copied());

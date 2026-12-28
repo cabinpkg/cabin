@@ -176,7 +176,16 @@ where
     }
 
     let mut cmd = help_rendering::prepare_top_level_command(&arguments);
-    let matches = match cmd.try_get_matches_from_mut(&arguments) {
+    let result = cmd.try_get_matches_from_mut(&arguments);
+    if cli::version::conflicting_flags(&result, &arguments) {
+        let color = term_setup::clap_output_color(&arguments);
+        let err = cmd.color(color).error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "the argument '--version' cannot be used with a command or '--list'",
+        );
+        exit_clap_error(&err, &arguments);
+    }
+    let matches = match result {
         Ok(m) => m,
         Err(err) => {
             // `clap::Error::exit` prints `--help` to stdout and

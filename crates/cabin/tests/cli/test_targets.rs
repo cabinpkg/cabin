@@ -568,6 +568,8 @@ int main(int argc, char **argv) {
         .unwrap();
 
     let mut forwarded = vec![
+        "--version",
+        "-V",
         "",
         "two words",
         "--",
