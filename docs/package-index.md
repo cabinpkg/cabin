@@ -23,7 +23,9 @@ flags.  They are mutually exclusive - passing both fails with `use either --inde
 | `--index-path <path>` | local filesystem directory | [Directory layouts](#directory-layouts) |
 | `--index-url <url>` | sparse HTTP | [Sparse HTTP index](#sparse-http-index) |
 
-Local-only projects (no versioned dependencies) require neither flag.
+Local-only projects require neither flag. When the selection has no registry dependencies,
+`cabin fetch` and `cabin vendor` skip index access. They still reject conflicting flags before
+changing the lockfile, cache or vendor directory.
 
 ## Directory layouts
 

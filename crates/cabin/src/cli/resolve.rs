@@ -411,6 +411,11 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         active_patches: &active_patches,
         dev_for: &dev_for,
     })?;
+    let resolved_index_source = crate::cli::config::resolve_index_source(
+        args.index_path.as_deref(),
+        args.index_url.as_deref(),
+        &effective_config,
+    )?;
     if !seed.has_versioned_deps() {
         enforce_locked_patch_state(
             &manifest_path,
@@ -423,11 +428,6 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         return Ok(());
     }
 
-    let resolved_index_source = crate::cli::config::resolve_index_source(
-        args.index_path.as_deref(),
-        args.index_url.as_deref(),
-        &effective_config,
-    )?;
     let resolved_cache_dir =
         crate::cli::config::resolve_cache_dir(args.cache_dir.as_deref(), &effective_config);
     let inputs = crate::cli::config::resolve_pipeline_inputs(
