@@ -204,9 +204,10 @@ revision id is its digest's first 16 hex characters.
   use `cabin update --package <name>`.
 - A first resolution locks the version's current revision.
 - If the index no longer lists a pinned version or revision, resolution fails when it needs
-  that package unless you explicitly update it. With `--offline` or `--frozen`, the
-  [saved copy of the index](package-index.md#offline-and-frozen-runs) may be older than the
-  lockfile. Run once with the network first. Published revisions are never removed, so a
+  that package unless you explicitly update it. An [ordinary build](package-index.md#when-builds-contact-the-registry)
+  can validate pins against saved metadata. To check the live index, run `cabin fetch --locked`
+  with the [same selection](vendoring-offline.md#selection) while connected. This also refreshes
+  an older copy for `--offline` or `--frozen`. Published revisions are never removed, so a
   missing pin in an up-to-date index can mean the source changed or the index was tampered
   with. Verify the source before adopting any other bytes. See
   [updating omitted pins](#updating-omitted-pins) for dependencies outside an update.

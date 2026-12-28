@@ -105,7 +105,7 @@ comes from the lockfile's checksum pin, not from resolution.
 
 The client is read-only.  It does not publish packages or mutate
 registry state.  It saves the documents it read
-[for runs without the network](package-index.md#offline-and-frozen-runs).
+[for repeat builds and offline use](package-index.md#when-builds-contact-the-registry).
 Commands that need an index source use `--index-path`, `--index-url`, a local config default,
 or - when none of those apply - Cabin's default hosted index origin
 ([`remote-registry.md`](remote-registry.md#the-default-registry)).

@@ -823,7 +823,7 @@ index-path = '{0}'
     assert_eq!(server.requests(), online);
 }
 
-fn write_registry_test_app(root: &Path, aaa_edge: &str, app_features: &str) -> PathBuf {
+pub(crate) fn write_registry_test_app(root: &Path, aaa_edge: &str, app_features: &str) -> PathBuf {
     use crate::optional_dependencies_and_features::{publish_c_lib, write_registry_feature_chain};
 
     publish_c_lib(

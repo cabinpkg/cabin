@@ -1,7 +1,5 @@
-//! The documents of an HTTP index as the last online run read them,
-//! kept below the user's cache for a run that may not use the network.
-//!
-//! Only such a run reads them; an online run always asks the registry.
+//! The documents of an HTTP index as last read from the registry.
+//! Offline runs and ordinary builds can read them from the user's cache.
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};

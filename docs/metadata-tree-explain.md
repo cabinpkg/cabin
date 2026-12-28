@@ -133,7 +133,7 @@ default feature settings and the order of feature lists. A build can accept an o
 index that lacks some of this information. The resolved view refuses to print a partial tree.
 
 If an input is missing, prepare it using the same packages, features, index and cache.
-Use `cabin fetch` for default features or `cabin build` for a custom feature selection.
+Run [`cabin fetch` with the matching feature flags](vendoring-offline.md#selection).
 Add `--locked` to require the existing pins to satisfy that selection. `cabin resolve` alone
 does not cache archives. If the manifest disagrees with the index, retry preparation in an
 empty `--cache-dir` and inspect that cache. A persistent mismatch requires a corrected index

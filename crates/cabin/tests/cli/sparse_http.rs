@@ -471,6 +471,350 @@ fn build_via_index_url_builds_executable() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("hello from fmt"));
 }
 
+fn saved_package(cache: &Path, name: &str) -> PathBuf {
+    fs::read_dir(cache.join("index"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("packages")
+        .join(name)
+        .with_extension("json")
+}
+
+#[test]
+fn ordinary_builds_reuse_only_the_prepared_selection() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    crate::vendor_offline::write_registry_test_app(
+        dir.path(),
+        r#""acme/bbb" = { version = "^1", features = ["withc"] }"#,
+        "",
+    );
+    let server = TestServer::serve(dir.path().join("registry"));
+    let app = dir.path().join("app");
+    let cache = dir.path().join("cache");
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(&app)
+            .args(args)
+            .args(["--index-url", server.url()])
+            .env(cabin_env::CABIN_CACHE_DIR, &cache);
+        cmd
+    };
+    run(&["build"]).assert().success();
+    let cold = server.requests();
+    assert!(cold.iter().any(|url| url.ends_with("/acme/ccc.json")));
+    assert_eq!(
+        cold.iter()
+            .filter(|url| url.starts_with("/archives/"))
+            .count(),
+        3
+    );
+    let lock = app.join("cabin.lock");
+    let pinned = fs::read(&lock).unwrap();
+    run(&["check"]).assert().success();
+    run(&["run"]).assert().success();
+
+    dir.child("app/src/main.c")
+        .write_str(
+            r#"#include <stdio.h>
+#include "aaa.h"
+int main(void) { printf("edited %d\n", aaa_value()); return 0; }
+"#,
+        )
+        .unwrap();
+    run(&["build"]).assert().success();
+    Command::new(app.join("build/dev/packages/app").join(host_exe("app")))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("edited 7"));
+    assert_eq!(server.requests(), cold);
+    assert_eq!(fs::read(&lock).unwrap(), pinned);
+
+    // The lock can retain ccc even if the saved aaa record no longer
+    // requests the feature that activates it.
+    let saved = saved_package(&cache, "acme/aaa");
+    let document = fs::read(&saved).unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&document).unwrap();
+    let mut incomplete = original.clone();
+    let edge = &mut incomplete["versions"]["1.0.0"]["dependencies"]["acme/bbb"];
+    assert_eq!(edge["features"], serde_json::json!(["withc"]));
+    *edge = "^1".into();
+    // The loader cannot even bind a mandatory edge if bbb is absent.
+    let mut missing = original.clone();
+    missing["versions"]["1.0.0"]["dependencies"]["acme/bbb"] =
+        serde_json::json!({"version": "^1", "optional": true});
+    let mut extra = original;
+    extra["versions"]["1.0.0"]["features"] = serde_json::json!({"features": {"inactive": []}});
+    for stale in [&incomplete, &missing, &extra] {
+        let start = server.requests().len();
+        fs::write(&saved, stale.to_string()).unwrap();
+        run(&["build"]).assert().success();
+        assert_eq!(&server.requests()[start..], &cold[..4]);
+        assert_eq!(fs::read(&saved).unwrap(), document);
+        assert_eq!(fs::read(&lock).unwrap(), pinned);
+    }
+    let cold = server.requests();
+    run(&["run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("edited 7"));
+    assert_eq!(server.requests(), cold);
+
+    run(&["test"]).assert().success();
+    let with_dev = server.requests();
+    assert!(
+        with_dev[cold.len()..]
+            .iter()
+            .any(|url| url.ends_with("/acme/devonly.json"))
+    );
+    assert_ne!(fs::read(&lock).unwrap(), pinned);
+    run(&["test"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("test app:check ... ok"));
+    run(&["build"]).assert().success();
+    assert_eq!(server.requests(), with_dev);
+
+    for args in [
+        &["build", "--locked"][..],
+        &["fetch"],
+        &["resolve"],
+        &["update"],
+    ] {
+        let start = server.requests().len();
+        run(args).assert().success();
+        let requests = server.requests();
+        assert_eq!(requests[start], "/config.json", "{args:?}");
+        assert!(
+            requests[start..]
+                .iter()
+                .any(|url| url.ends_with("/acme/ccc.json"))
+        );
+    }
+
+    // An inconsistent live selection must still fail the feature check.
+    let start = server.requests().len();
+    let pinned = fs::read(&lock).unwrap();
+    for path in [saved, dir.path().join("registry/packages/acme/aaa.json")] {
+        fs::write(path, incomplete.to_string()).unwrap();
+    }
+    run(&["build"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("enables dependency `acme/ccc`"));
+    assert_eq!(&server.requests()[start..], &cold[..3]);
+    assert_eq!(fs::read(&lock).unwrap(), pinned);
+}
+
+#[test]
+fn warm_build_revalidates_the_saved_index_and_cached_sources() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let registry = publish_scoped_fmt_to_registry(dir.path());
+    let server = TestServer::serve(registry.clone());
+    write_app_using_scoped_fmt(dir.path(), Some("int main() {}\n"));
+    let cache = cabin_artifact::ArtifactCache::new(dir.path().join("cache"));
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path().join("app"))
+            .args(args)
+            .args(["--index-url", server.url()])
+            .env(cabin_env::CABIN_CACHE_DIR, cache.root());
+        cmd
+    };
+    run(&["fetch"]).assert().success();
+    let cold = server.requests();
+    let lock = dir.path().join("app/cabin.lock");
+    let pinned = fs::read(&lock).unwrap();
+    let parsed = cabin_lockfile::read_lockfile(&lock).unwrap();
+    let hex = parsed.packages[0].checksum.as_ref().unwrap().hex();
+    let archive = cache.archive_path(hex);
+    let bytes = fs::read(&archive).unwrap();
+    let manifest = cache.source_dir(hex).join("cabin.toml");
+    let saved = saved_package(cache.root(), "fmtlib/fmt");
+    let document = fs::read(&saved).unwrap();
+    let rebuild = |expected: &[String]| {
+        let start = server.requests().len();
+        run(&["build"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("without the network").not());
+        assert_eq!(&server.requests()[start..], expected);
+        assert_eq!(fs::read(&lock).unwrap(), pinned);
+    };
+    // Another version's dependencies have no bearing on this pin.
+    let mut other: serde_json::Value = serde_json::from_slice(&document).unwrap();
+    other["versions"]["9.0.0"] = serde_json::json!({
+        "license": "MIT", "dependencies": {"absent": "^1"}
+    });
+    fs::write(&saved, other.to_string()).unwrap();
+    rebuild(&[]);
+
+    fs::remove_file(&saved).unwrap();
+    rebuild(&cold[..2]);
+    fs::write(&saved, "{").unwrap();
+    rebuild(&cold[..2]);
+    let mut empty: serde_json::Value = serde_json::from_slice(&document).unwrap();
+    empty["versions"] = serde_json::json!({});
+    fs::write(&saved, empty.to_string()).unwrap();
+    run(&["build", "--offline"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("which may be older"));
+    rebuild(&cold[..2]);
+    other["versions"]["10.2.1"] = serde_json::json!({"license": "MIT"});
+    fs::write(&saved, other.to_string()).unwrap();
+    rebuild(&cold[..2]);
+    assert_eq!(fs::read(&saved).unwrap(), document);
+
+    fs::write(&manifest, "invalid").unwrap();
+    rebuild(&cold[..2]);
+    fs::remove_file(&archive).unwrap();
+    rebuild(&cold);
+    fs::write(&archive, "corrupt").unwrap();
+    rebuild(&cold);
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+
+    #[cfg(unix)]
+    {
+        let real = dir.path().join("real.zip");
+        fs::rename(&archive, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &archive).unwrap();
+        let requests = server.requests();
+        run(&["build"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("symlink"));
+        assert_eq!(server.requests(), requests);
+        fs::remove_file(&archive).unwrap();
+        fs::rename(real, &archive).unwrap();
+    }
+
+    // Only the pinned revision may declare a script. A stale declaration
+    // needs a live read. A live disagreement remains an error.
+    let live = registry.join("packages/fmtlib/fmt.json");
+    let mut declared: serde_json::Value = serde_json::from_slice(&document).unwrap();
+    declared["versions"]["10.2.1"]["build-script"] = "build.cpp".into();
+    fs::write(&saved, declared.to_string()).unwrap();
+    rebuild(&cold[..2]);
+    assert_eq!(fs::read(&saved).unwrap(), document);
+    rebuild(&[]);
+
+    // Discovery errors are independent of freshness. Without a script
+    // declaration, neither file is a build input.
+    let c = manifest.with_file_name("build.c");
+    let cpp = manifest.with_file_name("build.cpp");
+    for path in [&c, &cpp] {
+        fs::write(path, "#error undeclared script\n").unwrap();
+    }
+    rebuild(&[]);
+    fs::write(&saved, declared.to_string()).unwrap();
+    let requests = server.requests();
+    run(&["build"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("holds both"));
+    assert_eq!(server.requests(), requests);
+    fs::remove_file(c).unwrap();
+    fs::remove_file(cpp).unwrap();
+
+    fs::write(&live, declared.to_string()).unwrap();
+    for (args, expected) in [
+        (&["build", "--frozen"][..], &cold[..0]),
+        (&["build"][..], &cold[..2]),
+    ] {
+        let start = server.requests().len();
+        run(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("which its archive does not hold"));
+        assert_eq!(fs::read(&lock).unwrap(), pinned);
+        assert_eq!(&server.requests()[start..], expected);
+    }
+    fs::write(&live, &document).unwrap();
+    rebuild(&cold[..2]);
+
+    // A live check still observes a missing pin. A subsequent ordinary
+    // build must refresh the saved absence before accepting this archive.
+    fs::remove_file(&live).unwrap();
+    rebuild(&[]);
+    run(&["build", "--locked"]).assert().failure();
+    run(&["build"]).assert().failure();
+    assert_eq!(fs::read(&lock).unwrap(), pinned);
+    fs::write(live, document).unwrap();
+    rebuild(&cold[..2]);
+
+    fs::write(&archive, "corrupt").unwrap();
+    fs::write(
+        registry.join(cold[2].trim_start_matches('/')),
+        "also corrupt",
+    )
+    .unwrap();
+    run(&["build"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("checksum mismatch"));
+    assert_eq!(fs::read(lock).unwrap(), pinned);
+}
+
+#[test]
+fn warm_build_uses_the_effective_index_and_current_override_policy() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let registry = publish_scoped_fmt_to_registry(dir.path());
+    let original = TestServer::serve(registry.clone());
+    let mirror = TestServer::serve(registry);
+    write_app_using_scoped_fmt(dir.path(), Some("int main() {}\n"));
+    let app = dir.path().join("app");
+    let home = dir.path().join("home");
+    let run = |args: &[&str]| {
+        cabin_with_config()
+            .current_dir(&app)
+            .args(args)
+            .env(cabin_env::CABIN_CONFIG_HOME, &home)
+            .env(cabin_env::CABIN_CACHE_DIR, dir.path().join("cache"))
+            .assert()
+            .success();
+    };
+    let direct = format!("[registry]\nindex-url = '{}'\n", original.url());
+    let config = dir.child("home/config.toml");
+    config.write_str(&direct).unwrap();
+    run(&["build"]);
+    let online = original.requests();
+    let lock = app.join("cabin.lock");
+    let plain = fs::read(&lock).unwrap();
+    config
+        .write_str(&format!("[registry]\nindex-url = '{}'\n", mirror.url()))
+        .unwrap();
+    run(&["build"]);
+    assert_eq!(mirror.requests(), online[..2]);
+    assert_eq!(fs::read(&lock).unwrap(), plain);
+
+    // Both indexes are now warm. This mapping still changes the lock.
+    config
+        .write_str(&format!(
+            r"{direct}[source-replacement]
+'{}' = {{ index-url = '{}' }}
+",
+            original.url(),
+            mirror.url()
+        ))
+        .unwrap();
+    run(&["build"]);
+    let redirected = mirror.requests();
+    assert_eq!(&redirected[2..], &online[..2]);
+    assert_ne!(fs::read(&lock).unwrap(), plain);
+    run(&["build"]);
+    assert_eq!(mirror.requests(), redirected);
+    assert_eq!(original.requests(), online);
+    run(&["build", "--no-patches"]);
+    assert_eq!(&original.requests()[online.len()..], &online[..2]);
+    assert_eq!(fs::read(&lock).unwrap(), plain);
+}
+
 #[test]
 fn empty_fetch_and_vendor_reject_conflicting_indexes_before_writing() {
     let dir = TempDir::new().unwrap();

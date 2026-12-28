@@ -70,8 +70,9 @@ Registry dependencies resolve through the hosted registry by default, which duri
 serves packages only to the accounts it admits, signed in with `cabin login` (see
 [`docs/remote-registry.md`](../../docs/remote-registry.md)).  The first `cabin build` downloads the
 libpng and zlib packages, verifies their checksums, and builds.  Subsequent builds reuse the cached
-archives without re-fetching them.  Resolving still consults the registry index, or its saved copy
-with `--offline`.  To depend on neither, see
+archives without re-fetching them.
+On main, builds can [reuse the saved index](../../docs/package-index.md#when-builds-contact-the-registry).
+Use `--offline` to prevent requests. To vendor the dependencies, see
 [`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
 `--offline --index-path` workflow.
 
