@@ -690,6 +690,88 @@ mod tests {
     }
 
     #[test]
+    fn retry_stops_at_the_first_unrelated_error() {
+        // Only Windows retries access denied (5) and sharing violations (32).
+        for code in [5, 32] {
+            let errors = std::cell::RefCell::new([code, 2].into_iter());
+            let err = retry_in_use(|| {
+                let next = errors.borrow_mut().next().expect("retried file not found");
+                Err(io::Error::from_raw_os_error(next))
+            })
+            .unwrap_err();
+            let expected = if cfg!(windows) { 2 } else { code };
+            assert_eq!(err.raw_os_error(), Some(expected));
+        }
+    }
+
+    #[cfg(windows)]
+    fn deny_delete(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        std::fs::File::options()
+            .read(true)
+            .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_removes_a_file_after_a_sharing_violation() {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.child("main.obj");
+        file.touch().unwrap();
+        let held = std::cell::Cell::new(Some(deny_delete(file.path())));
+
+        retry_in_use(|| {
+            let result = std::fs::remove_file(file.path());
+            if held.take().is_some() {
+                assert_matches!(&result, Err(err) if err.raw_os_error() == Some(32));
+            }
+            result
+        })
+        .unwrap();
+        file.assert(predicate::path::missing());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn execute_reports_a_persistent_sharing_violation_after_the_retry_limit() {
+        let tmp = TempDir::new().unwrap();
+        let build = tmp.child("build");
+        populate_layout(&build);
+        let plan = plan_clean(&req(
+            build.path(),
+            tmp.path(),
+            CleanScope::Profile(profile("dev")),
+        ))
+        .unwrap();
+        let file = build.child("dev/build.ninja");
+        let held = deny_delete(file.path());
+
+        let (result, elapsed) = std::thread::scope(|scope| {
+            let (sender, done) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let start = Instant::now();
+                let result = execute_clean(&plan);
+                let _ = sender.send((result, start.elapsed()));
+            });
+            // Release the handle even if a regression makes clean retry forever.
+            let result = done.recv_timeout(Duration::from_secs(10));
+            drop(held);
+            result.expect("clean kept retrying")
+        });
+        assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+        assert_matches!(
+            result,
+            Err(CleanError::Io { path, source })
+                if path == build.child("dev").path() && source.raw_os_error() == Some(32)
+        );
+        file.assert("x");
+        build.child("release/build.ninja").assert("x");
+    }
+
+    #[test]
     fn execute_tolerates_concurrent_removal() {
         let tmp = TempDir::new().unwrap();
         let build_dir = tmp.child("build");
