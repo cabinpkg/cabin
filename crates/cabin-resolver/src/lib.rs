@@ -45,6 +45,7 @@ use semver::Version;
 pub use error::{ResolveError, ResolverConstraint};
 pub use input::{LinkDomain, LinksClaim, LockedVersion, ResolveInput, ResolveMode};
 pub use output::{BlockedRequirement, HeldBack, ResolveOutput, ResolvedPackage, ResolvedSource};
+pub use provider::FeatureObligations;
 
 use crate::explanation::explain_no_solution;
 use crate::output::{active_dependency, selected_dependencies_to_output};
@@ -3520,6 +3521,88 @@ mod tests {
                 .collect(),
             document: None,
         }
+    }
+
+    #[test]
+    fn pin_obligations_follow_many_features_of_an_omitted_child() {
+        let selected = format!("1.0.0-{}", "b".repeat(4096));
+        let mut input = make_input(vec![("fmt", &format!("={selected}"))]);
+        input.lazy_index = true;
+        let name = "z".repeat(4096);
+        let mut edge = optional(&format!(">=1.0.0-{}", "a".repeat(4096)));
+        edge.features = (0..256).map(|i| format!("f{i}")).collect();
+        let fmt = featured_version(
+            vec![(&name, edge)],
+            &[],
+            &[
+                ("extra", &["local", "local", &format!("dep:{name}")]),
+                ("local", &[]),
+            ],
+        );
+        let index = build_index(vec![featured("fmt", vec![(&selected, fmt)])]);
+        let out = resolve(&input, &index).unwrap();
+        out.feature_obligations(&index)
+            .probe(&input, &input, |offered, expand| {
+                let extra = offered
+                    .iter()
+                    .find(|(_, feature)| *feature == Some("extra"))
+                    .unwrap();
+                let children = expand(*extra).unwrap();
+                let local: Vec<_> = children
+                    .iter()
+                    .filter(|(child, _)| child.as_str() == "fmt")
+                    .map(|(_, feature)| feature.as_deref())
+                    .collect();
+                assert_eq!(local, [None, Some("local")]);
+                let requested: BTreeSet<_> = children
+                    .iter()
+                    .filter(|(child, _)| child.as_str() == name)
+                    .map(|(_, feature)| feature.as_deref())
+                    .collect();
+                assert_eq!(requested.len(), 257);
+                assert!(requested.contains(&None));
+                assert!(requested.contains(&Some("f255")));
+            });
+    }
+
+    #[test]
+    fn pin_obligations_ignore_incidental_registry_metadata() {
+        let mut input = make_input(vec![("fmt", "1")]);
+        input.lazy_index = true;
+        let fmt = featured_version(
+            vec![("opt", optional("1"))],
+            &[],
+            &[("extra", &["dep:opt"])],
+        );
+        let mut index = build_index(vec![featured("fmt", vec![("1.0.0", fmt)])]);
+        let out = resolve(&input, &index).unwrap();
+        let obligations = |index: &PackageIndex| {
+            out.feature_obligations(index)
+                .probe(&input, &input, |offered, expand| {
+                    offered
+                        .iter()
+                        .map(|&(name, feature)| {
+                            let request = (name.clone(), feature.map(str::to_owned));
+                            let children = expand((name, feature))
+                                .unwrap()
+                                .into_iter()
+                                .map(|(name, feature)| (name.clone(), feature))
+                                .collect::<Vec<_>>();
+                            (request, children)
+                        })
+                        .collect::<BTreeMap<_, _>>()
+                })
+        };
+        let rules = obligations(&index);
+        let extra = (pkg_name("fmt"), Some("extra".to_owned()));
+        assert!(rules[&extra].contains(&(pkg_name("opt"), None)));
+
+        let opt = featured_version(vec![], &["enabled"], &[("enabled", &[])]);
+        index.packages.insert(
+            pkg_name("opt"),
+            featured("opt", vec![("1.0.0", opt.clone()), ("1.1.0-alpha", opt)]),
+        );
+        assert_eq!(rules, obligations(&index));
     }
 
     fn plain(name: &str) -> IndexEntry {

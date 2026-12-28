@@ -38,8 +38,8 @@ pub use patch::{
     collect_patched_versioned_deps, resolve_active_patches,
 };
 pub use selection::{
-    ClosureVersionedDeps, LockedEntry, OnePackage, PackageSelection, ResolvedSelection,
-    SelectionMode, Supply, collect_closure_versioned_deps_excluding_with_dev, combine_version_reqs,
-    dependency_applies, entry_stays, keeps_unselected_entries, lists_dependency,
-    resolve_package_selection,
+    ClosureVersionedDeps, OnePackage, PackageSelection, PinGroup, PinNode, ResolvedSelection,
+    Retention, SelectionMode, Supply, collect_closure_versioned_deps_excluding_with_dev,
+    combine_version_reqs, dependency_applies, entry_stays, keeps_edge, keeps_unselected_entries,
+    lists_dependency, needs_dev_path, resolve_package_selection,
 };

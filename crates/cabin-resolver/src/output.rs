@@ -237,6 +237,7 @@ pub struct ResolvedPackage {
 /// through [`ResolvedSource::as_str`], which owns the stable `"root"` /
 /// `"index"` / `"local"` spellings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub enum ResolvedSource {
     /// The root package being resolved for.
     Root,
@@ -248,6 +249,12 @@ pub enum ResolvedSource {
 }
 
 impl ResolvedSource {
+    /// Only index results supply registry metadata and replace pins.
+    #[vstd::prelude::verus_spec(result => ensures result == (self is Index))]
+    pub fn is_index(self) -> bool {
+        matches!(self, Self::Index)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             ResolvedSource::Root => "root",

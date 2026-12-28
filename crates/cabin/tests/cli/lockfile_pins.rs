@@ -129,6 +129,7 @@ fn a_run_keeps_the_pins_of_dev_and_optional_dependencies_it_does_not_use() {
     let moved = lock.replace(&entry("1.0.0", "a"), &entry("1.1.0", "b"));
     assert_ne!(moved, lock);
     assert_eq!(updated.trim_end(), moved.trim_end());
+    assert_eq!(run(root, &["update"]), updated);
 }
 
 /// `one` can use `two`, but no feature here makes it.  Locking `two` for
@@ -252,16 +253,38 @@ fn a_run_keeps_the_pin_of_an_optional_dependency_of_a_registry_package() {
     write_index(
         root,
         &[
-            ("fmt", r#"{"simd":{"version":"^1","optional":true}}"#),
+            (
+                "fmt",
+                r#"{"simd":{"version":"^1","optional":true},"tls":{"version":"^1","optional":true}}"#,
+            ),
             ("simd", "{}"),
+            ("tls", "{}"),
         ],
     );
+    // The new fmt also uses simd for builds. Enabling it must
+    // satisfy both declarations. The tls requirement still fits.
+    let file = root.join("index/fmt.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    index["versions"]["1.1.0"]["build-dependencies"] =
+        serde_json::json!({"simd": {"version": ">=1.1", "optional": true}});
+    fs::write(file, index.to_string()).unwrap();
     let lock = write_lock(
         root,
-        &[("fmt", "dependencies = [\"simd\"]\n"), ("simd", "")],
+        &[
+            ("fmt", "dependencies = [\"simd\", \"tls\"]\n"),
+            ("simd", ""),
+            ("tls", ""),
+        ],
     );
     assert_eq!(run(root, &["resolve"]), lock);
     assert_eq!(run(root, &["resolve", "--locked"]), lock);
+    let updated = run(root, &["update"]);
+    assert!(updated.contains("dependencies = [\"tls\"]"), "{updated}");
+    assert!(
+        updated.contains("name = \"tls\"\nversion = \"1.0.0\""),
+        "{updated}"
+    );
+    assert!(!updated.contains("simd"), "{updated}");
 }
 
 /// `two` keeps its entry for the member that this run leaves out, but the
@@ -375,19 +398,98 @@ check = { version = "^1", optional = true }
     assert_eq!(run(root, &["resolve"]), lock);
 }
 
-/// `cabin update` chooses again for every package, also for those that
-/// only a later run needs.
+/// A full update replaces selected entries, even shared ones. A targeted
+/// update prefers the other pins. Neither needs an index for the dev
+/// dependency, or keeps the subtree of a removed dependency.
 #[test]
-fn update_does_not_keep_the_pins_it_does_not_choose_again() {
+fn updates_keep_the_omitted_pins_that_still_have_a_root() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
-    fs::write(root.join("cabin.toml"), MANIFEST).unwrap();
-    write_index(root, &[("check", "{}"), ("fmt", "{}"), ("ssl", "{}")]);
-    write_lock(root, &[("check", ""), ("fmt", ""), ("ssl", "")]);
-    let lock = run(root, &["update"]);
-    assert_eq!(lock.matches("[[package]]").count(), 1, "{lock}");
-    assert!(!lock.contains("1.0.0"), "{lock}");
-    assert!(lock.contains("name = \"fmt\""), "{lock}");
+    let manifest = MANIFEST.replace(
+        "[dev-dependencies]",
+        r#"old = { version = "^1", optional = true }
+
+[build-dependencies]
+old = { version = ">=1.1", optional = true }
+
+[patch]
+fork = { path = "fork" }
+
+[dev-dependencies]"#,
+    );
+    fs::write(root.join("cabin.toml"), manifest).unwrap();
+    dir.child("fork/cabin.toml")
+        .write_str("[package]\nname = \"fork\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    write_index(
+        root,
+        &[
+            ("fmt", r#"{"shared":"^1"}"#),
+            ("shared", "{}"),
+            ("ssl", r#"{"zlib":"^1"}"#),
+            ("zlib", r#"{"shared":"^1"}"#),
+        ],
+    );
+    for (args, shared) in [
+        (&["update", "--workspace"][..], "1.1.0"),
+        (&["update", "--package", "fmt"][..], "1.0.0"),
+    ] {
+        write_lock(
+            root,
+            &[
+                ("check", "dependencies = [\"fork\"]\n"),
+                ("fmt", "dependencies = [\"gone\", \"shared\"]\n"),
+                ("fork", "dependencies = [\"unused\"]\n"),
+                ("gone", "dependencies = [\"unused\"]\n"),
+                ("old", ""),
+                ("shared", ""),
+                ("ssl", "dependencies = [\"zlib\"]\n"),
+                ("unused", ""),
+                ("zlib", "dependencies = [\"shared\"]\n"),
+            ],
+        );
+        let lock = run(root, args);
+        let path = root.join("cabin.lock");
+        let stamp = pin_mtime(&path);
+        let parsed = cabin_lockfile::read_lockfile(&path).unwrap();
+        // The retained check package now gets fork from a local patch.
+        assert!(parsed.packages[0].dependencies.is_empty());
+        let versions: Vec<_> = parsed
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p.version.to_string()))
+            .collect();
+        assert_eq!(
+            versions,
+            [
+                ("check", "1.0.0".to_owned()),
+                ("fmt", "1.1.0".to_owned()),
+                ("shared", shared.to_owned()),
+                ("ssl", "1.0.0".to_owned()),
+                ("zlib", "1.0.0".to_owned()),
+            ],
+            "{args:?}"
+        );
+        assert_eq!(run(root, args), lock);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        assert_eq!(
+            run(root, &["resolve", "--features", "tls", "--locked"]),
+            lock
+        );
+    }
+
+    let path = root.join("cabin.lock");
+    let bytes = fs::read(&path).unwrap();
+    let stamp = pin_mtime(&path);
+    fs::remove_file(root.join("index/shared.json")).unwrap();
+    cabin()
+        .current_dir(root)
+        .args(["update", "--package", "fmt", "--index-path", "index"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("shared"));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), stamp);
 }
 
 #[test]
@@ -424,8 +526,7 @@ fn an_update_of_the_default_members_leaves_the_pins_of_the_others() {
     );
 }
 
-/// A plain run does not read a dev path package, so it cannot tell what
-/// that package needs and keeps every entry.
+/// Only the update reads the test helper to identify the pins it needs.
 #[test]
 fn a_run_keeps_what_a_dev_path_package_may_need() {
     let dir = TempDir::new().unwrap();
@@ -452,12 +553,1862 @@ version = "0.1.0"
 
 [dependencies]
 check = "^1"
+
+[build-dependencies]
+check = { version = ">=1.1", optional = true }
+
+[features]
+tools = ["dep:check"]
 "#,
         )
         .unwrap();
     write_index(root, &[("check", "{}"), ("fmt", "{}")]);
-    let lock = write_lock(root, &[("check", ""), ("fmt", "")]);
+    let lock = write_lock(root, &[("check", ""), ("fmt", ""), ("gone", "")]);
     assert_eq!(run(root, &["resolve"]), lock);
+    let updated = run(root, &["update", "--workspace"]);
+    assert!(
+        updated.contains("name = \"check\"\nversion = \"1.0.0\""),
+        "{updated}"
+    );
+    assert!(
+        updated.contains("name = \"fmt\"\nversion = \"1.1.0\""),
+        "{updated}"
+    );
+    assert!(!updated.contains("gone"), "{updated}");
+    assert_eq!(run(root, &["resolve", "--locked"]), updated);
+}
+
+/// The dev probe loads a local supply that was absent from the solve.
+/// It rules out the helper's own registry claim on that name, but not
+/// one another selection can use without activating dev paths.
+#[test]
+fn a_test_helper_cannot_keep_a_registry_pin_it_supplies_locally() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        &[("fmt", "{}"), ("old", r#"{"leaf":"1"}"#), ("leaf", "{}")],
+    );
+    dir.child("helper/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "helper"
+version = "1.0.0"
+
+[dependencies]
+old = { path = "old", optional = true }
+
+[build-dependencies]
+old = { version = "1", optional = true }
+
+[features]
+rt = ["dep:old"]
+"#,
+        )
+        .unwrap();
+    dir.child("helper/old/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "old"
+version = "1.0.0"
+"#,
+        )
+        .unwrap();
+    for (claim, keep) in [
+        ("", false),
+        (
+            r#"old = { version = "1", optional = true }
+
+[features]
+more = ["dep:old"]
+"#,
+            true,
+        ),
+    ] {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dev-dependencies]
+helper = {{ path = "helper", features = ["rt"] }}
+
+[dependencies]
+fmt = "1"
+{claim}"#
+            ))
+            .unwrap();
+        for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+            write_lock(
+                root,
+                &[
+                    ("fmt", ""),
+                    ("leaf", ""),
+                    ("old", r#"dependencies = ["leaf"]"#),
+                ],
+            );
+            let updated = run(root, args);
+            assert_eq!(updated.contains("\"old\""), keep, "{updated}");
+            assert_eq!(updated.contains("\"leaf\""), keep, "{updated}");
+            if keep {
+                assert_eq!(
+                    run(root, &["resolve", "--locked", "--features", "more"]),
+                    updated
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_preloaded_patch_can_still_require_dev_activation() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        &[("fmt", "{}"), ("old", r#"{"leaf":"1"}"#), ("leaf", "{}")],
+    );
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["other"]
+
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+
+[dev-dependencies]
+helper = "1"
+old = { path = "local" }
+
+[patch]
+helper = { path = "helper" }
+"#,
+        )
+        .unwrap();
+    dir.child("helper/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "helper"
+version = "1.0.0"
+[dependencies]
+old = "1"
+"#,
+        )
+        .unwrap();
+    dir.child("local/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "old"
+version = "1.0.0"
+"#,
+        )
+        .unwrap();
+    for (other, keep) in [
+        ("", false),
+        (r#"helper = "1""#, true),
+        (r#"helper = "2""#, false),
+    ] {
+        dir.child("other/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "other"
+version = "1.0.0"
+[dev-dependencies]
+{other}
+"#
+            ))
+            .unwrap();
+        for args in [
+            &["update", "--workspace"][..],
+            &["update", "--workspace", "--package", "fmt"][..],
+        ] {
+            write_lock(
+                root,
+                &[
+                    ("fmt", ""),
+                    ("leaf", ""),
+                    ("old", r#"dependencies = ["leaf"]"#),
+                ],
+            );
+            let updated = run(root, args);
+            assert_eq!(updated.contains("\"old\""), keep, "{updated}");
+            assert_eq!(updated.contains("\"leaf\""), keep, "{updated}");
+        }
+    }
+}
+
+#[test]
+fn an_unread_test_helper_can_share_a_name_with_a_loaded_package() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let manifest = |helper: &str| {
+        fs::write(
+            root.join("cabin.toml"),
+            format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[workspace]
+members = ["local"]
+
+[patch]
+spare = {{ path = "spare" }}
+
+[dependencies]
+fmt = "^1"
+
+[dev-dependencies]
+harness = {{ path = "{helper}" }}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    for path in ["local", "other"] {
+        dir.child(path)
+            .child("cabin.toml")
+            .write_str(
+                r#"[package]
+name = "harness"
+version = "1.0.0"
+
+[dev-dependencies]
+app = { path = ".." }
+"#,
+            )
+            .unwrap();
+    }
+    let spare = |deps: &str| {
+        dir.child("spare/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "spare"
+version = "1.0.0"
+
+[dependencies]
+{deps}
+"#
+            ))
+            .unwrap();
+    };
+    spare("");
+    write_index(root, &[("fmt", "{}")]);
+    manifest("unavailable");
+    for args in [
+        &["update", "--workspace"][..],
+        &["update", "--package", "fmt"][..],
+    ] {
+        write_lock(
+            root,
+            &[
+                ("check", "dependencies = [\"leaf\"]\n"),
+                ("fmt", ""),
+                ("leaf", ""),
+            ],
+        );
+        let lock = run(root, args);
+        assert!(
+            lock.contains("name = \"check\"\nversion = \"1.0.0\""),
+            "{lock}"
+        );
+        assert!(lock.contains("dependencies = [\"leaf\"]"), "{lock}");
+        assert!(
+            lock.contains("name = \"leaf\"\nversion = \"1.0.0\""),
+            "{lock}"
+        );
+        assert!(
+            lock.contains("name = \"fmt\"\nversion = \"1.1.0\""),
+            "{lock}"
+        );
+        assert_eq!(run(root, &["resolve", "--workspace", "--locked"]), lock);
+        assert_eq!(run(root, &["resolve", "--workspace"]), lock);
+    }
+    manifest("other");
+    let saved = fs::read_to_string(root.join("cabin.lock")).unwrap();
+    assert_eq!(run(root, &["update", "--workspace"]), saved);
+    assert_eq!(run(root, &["resolve", "--workspace", "--locked"]), saved);
+
+    // The members can test against one another separately. Loading
+    // both dev edges at once forms a cycle, but both manifests are known.
+    spare(r#"check = "1""#);
+    manifest("./local");
+    let lock = run(root, &["update", "--workspace"]);
+    assert_eq!(run(root, &["resolve", "--workspace", "--locked"]), lock);
+    assert_eq!(run(root, &["resolve", "--workspace"]), lock);
+    assert!(lock.contains("name = \"fmt\""), "{lock}");
+    assert!(
+        !lock.contains("\"check\"") && !lock.contains("\"leaf\""),
+        "{lock}"
+    );
+}
+
+#[test]
+fn a_patch_can_be_reached_through_an_omitted_registry_package() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let app = |extra: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[patch]
+fork = {{ path = "fork" }}
+
+[dependencies]
+fmt = "1"
+{extra}"#
+            ))
+            .unwrap();
+    };
+    // Each declaration fits the parser's 32-comparator limit. Their
+    // conjunction in a registry-reached fork need not.
+    let bounds = |prefix: &str, n| {
+        (1..=n)
+            .map(|i| format!("{prefix}.{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    dir.child("fork/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "fork"
+version = "1.0.0"
+
+[dependencies]
+old = "{}"
+
+[build-dependencies]
+old = "{}"
+"#,
+            bounds(">=0.0", 17),
+            bounds("<2.0", 16)
+        ))
+        .unwrap();
+    write_index(
+        root,
+        &[
+            ("fmt", "{}"),
+            ("wrapper", r#"{"fork":"1"}"#),
+            ("switch", r#"{"fork":{"version":"1","optional":true}}"#),
+            ("old", r#"{"leaf":"1"}"#),
+            ("leaf", "{}"),
+        ],
+    );
+    app(r#"wrapper = { version = "1", optional = true }
+
+[features]
+more = ["dep:wrapper"]
+"#);
+    let lock = run(root, &["resolve", "--features", "more"]);
+    assert!(
+        lock.contains("name = \"old\"") && lock.contains("name = \"leaf\""),
+        "{lock}"
+    );
+    for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+        assert_eq!(run(root, args), lock);
+        assert_eq!(
+            run(root, &["resolve", "--locked", "--features", "more"]),
+            lock
+        );
+    }
+
+    // A disabled local declaration also keeps the fork's dependencies.
+    app("[dev-dependencies]\nfork = \"1\"\n");
+    let partial = run(root, &["update"]);
+    assert!(
+        !partial.contains("wrapper") && partial.contains("name = \"old\""),
+        "{partial}"
+    );
+
+    // A selected registry package may enable the fork on another run.
+    app("switch = \"1\"\n");
+    let optional = run(root, &["update"]);
+    assert!(
+        optional.contains("name = \"old\"") && optional.contains("name = \"leaf\""),
+        "{optional}"
+    );
+
+    // With no route left, the configured patch is dormant.
+    app("");
+    let updated = run(root, &["update", "--package", "fmt"]);
+    let lock = cabin_lockfile::read_lockfile(root.join("cabin.lock")).unwrap();
+    assert_eq!(lock.packages.len(), 1);
+    assert_eq!(lock.packages[0].name.as_str(), "fmt");
+    assert_eq!(run(root, &["resolve", "--locked"]), updated);
+}
+
+#[test]
+fn a_feature_must_satisfy_both_optional_declarations_of_a_local_package() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    dir.child("fork/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "fork"
+version = "1.0.0"
+
+[dependencies]
+old = "1"
+"#,
+        )
+        .unwrap();
+    write_index(
+        root,
+        &[
+            ("fmt", "{}"),
+            ("spare", "{}"),
+            ("old", r#"{"leaf":"1"}"#),
+            ("leaf", "{}"),
+        ],
+    );
+    dir.child("other/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "other"
+version = "1.0.0"
+"#,
+        )
+        .unwrap();
+    // Even an omitted registry pin can reach only a configured patch
+    // and its dependencies, never an unrelated local path.
+    for (patch, source, spare, feature) in [
+        (r#"fork = { path = "fork" }"#, r#"version = "1""#, "", ""),
+        ("", r#"path = "fork""#, "", ""),
+        (
+            r#"other = { path = "other" }"#,
+            r#"path = "fork""#,
+            r#"spare = { version = "1", optional = true }"#,
+            r#", "dep:spare""#,
+        ),
+    ] {
+        let app = |build: &str| {
+            dir.child("cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "app"
+version = "0.1.0"
+
+[patch]
+{patch}
+
+[dependencies]
+fmt = "1"
+fork = {{ {source}, optional = true }}
+{spare}
+
+[build-dependencies]
+fork = {{ version = "{build}", optional = true }}
+
+[features]
+more = ["dep:fork"{feature}]
+"#
+                ))
+                .unwrap();
+        };
+        app("1");
+        let initial = run(root, &["resolve", "--features", "more"]);
+        assert!(initial.contains("leaf"), "{initial}");
+        for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+            app("1");
+            fs::write(root.join("cabin.lock"), &initial).unwrap();
+            assert_eq!(run(root, args), initial);
+            assert_eq!(
+                run(root, &["resolve", "--locked", "--features", "more"]),
+                initial
+            );
+            app(">=1.1");
+            let lock = run(root, args);
+            assert!(
+                !lock.contains("\"old\"") && !lock.contains("\"leaf\""),
+                "{lock}"
+            );
+            assert_eq!(lock.contains("\"spare\""), !spare.is_empty(), "{lock}");
+            assert_eq!(run(root, &["resolve", "--locked"]), lock);
+        }
+    }
+}
+
+#[test]
+fn an_optional_registry_edge_needs_a_compatible_patch_to_reach_a_local_helper() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    dir.child("fork/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "fork"
+version = "1.0.0"
+
+[dependencies]
+helper = { path = "helper" }
+"#,
+        )
+        .unwrap();
+    write_index(
+        root,
+        &[
+            ("fmt", r#"{"helper":{"version":"1","optional":true}}"#),
+            ("old", r#"{"leaf":"1"}"#),
+            ("leaf", "{}"),
+        ],
+    );
+    let patch = r#"helper = { path = "fork/helper" }"#;
+    for (extra, version, keep) in [
+        ("", "1.0.0", false),
+        (patch, "1.0.0", true),
+        (patch, "2.0.0", false),
+    ] {
+        dir.child("fork/helper/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "helper"
+version = "{version}"
+
+[dependencies]
+old = "1"
+"#
+            ))
+            .unwrap();
+        let app = |dep: &str| {
+            dir.child("cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "app"
+version = "0.1.0"
+
+[patch]
+fork = {{ path = "fork" }}
+{extra}
+
+[dependencies]
+fmt = "1"
+{dep}
+"#
+                ))
+                .unwrap();
+        };
+        app(r#"fork = "1""#);
+        let initial = run(root, &["resolve"]);
+        assert!(initial.contains("leaf"), "{initial}");
+        app("");
+        for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+            fs::write(root.join("cabin.lock"), &initial).unwrap();
+            let lock = run(root, args);
+            assert_eq!(lock.contains("\"old\""), keep, "{lock}");
+            assert_eq!(lock.contains("\"leaf\""), keep, "{lock}");
+            assert_eq!(run(root, &["resolve", "--locked"]), lock);
+        }
+    }
+}
+
+#[test]
+fn a_registry_reached_fork_can_opt_into_a_local_prerelease_through_a_path() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        &[
+            (
+                "fmt",
+                r#"{"fork":{"version":"1","optional":true,"features":["rt"]}}"#,
+            ),
+            ("old", "{}"),
+        ],
+    );
+    let file = root.join("index/fmt.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for meta in index["versions"].as_object_mut().unwrap().values_mut() {
+        meta["features"] = serde_json::json!({"features":{"more":["dep:fork"]}});
+    }
+    fs::write(file, index.to_string()).unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[patch]
+fork = { path = "fork" }
+
+[dependencies]
+fmt = "1"
+
+[features]
+more = ["fmt/more"]
+"#,
+        )
+        .unwrap();
+    dir.child("fork/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "fork"
+version = "1.0.0"
+
+[dependencies]
+helper = { path = "helper", optional = true }
+
+[build-dependencies]
+helper = { version = "*", optional = true }
+
+[features]
+rt = ["dep:helper"]
+"#,
+        )
+        .unwrap();
+    dir.child("fork/helper/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "helper"
+version = "2.1.0-alpha"
+
+[dependencies]
+old = "1"
+"#,
+        )
+        .unwrap();
+    let seed = run(root, &["resolve", "--features", "more"]);
+    assert!(seed.contains("\"old\""), "{seed}");
+    assert_eq!(run(root, &["update"]), seed);
+    assert_eq!(
+        run(root, &["resolve", "--locked", "--features", "more"]),
+        seed
+    );
+}
+
+fn write_prerelease_index(root: &Path) {
+    write_index(
+        root,
+        &[
+            ("fmt", "{}"),
+            ("wrapper", r#"{"fork":{"version":"1","features":["rt"]}}"#),
+            ("old", r#"{"leaf":"1"}"#),
+            ("leaf", "{}"),
+        ],
+    );
+    let file = root.join("index/old.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let versions = index["versions"].as_object_mut().unwrap();
+    let newer = versions.remove("1.1.0").unwrap();
+    versions.insert("2.1.0-alpha".to_owned(), newer);
+    fs::write(file, index.to_string()).unwrap();
+}
+
+fn write_prerelease_fork(dir: &TempDir, required: &str) {
+    write_fork(dir, "1.0.0", required);
+}
+
+fn write_fork(dir: &TempDir, version: &str, required: &str) {
+    dir.child("fork/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "fork"
+version = "{version}"
+
+[dependencies]
+old = {{ version = "<=2.1.0-alpha", optional = true }}
+
+[build-dependencies]
+old = "{required}"
+
+[features]
+rt = ["dep:old"]
+"#
+        ))
+        .unwrap();
+}
+
+/// The resolver checks a local package's mandatory edge separately
+/// when a version declaration requires provider activation.
+#[test]
+fn a_local_package_can_join_pre_release_requirements_on_an_independent_workspace_route() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    let wrapper = r#"wrapper = { version = "1", optional = true }
+
+[patch]
+fork = { path = "fork" }"#;
+    let patched = r#"fork = { version = "1", optional = true, features = ["rt"] }
+
+[patch]
+fork = { path = "fork" }"#;
+    let path = r#"fork = { path = "fork", optional = true, features = ["rt"] }"#;
+    let mixed = format!(
+        r#"{path}
+
+[build-dependencies]
+fork = {{ version = "1", optional = true }}"#
+    );
+    dir.child("mid/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "mid"
+version = "1.0.0"
+
+[dependencies]
+fork = { path = "../fork", optional = true, features = ["rt"] }
+
+[features]
+via = ["dep:fork"]
+"#,
+        )
+        .unwrap();
+    let through_mid = |features: &str| {
+        format!(
+            r#"mid = {{ path = "mid", optional = true, features = ["via"] }}
+
+[build-dependencies]
+mid = {{ version = "1", optional = true, features = [{features}] }}"#
+        )
+    };
+    let forced = through_mid(r#""via""#);
+    let dev = |version: &str| {
+        format!(
+            r#"{forced}
+
+[patch]
+fork = {{ path = "fork" }}
+
+[dev-dependencies]
+fork = {{ version = "{version}", features = ["rt"] }}"#
+        )
+    };
+    // The feature on other can only refer to fmt when both members'
+    // dev dependencies are active.
+    dir.child("other/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "other"
+version = "0.1.0"
+
+[dev-dependencies]
+fmt = "1"
+
+[features]
+probe = ["fmt/simd"]
+more = []
+"#,
+        )
+        .unwrap();
+    let file = root.join("index/fmt.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    index["versions"]["1.1.0"]["features"] = serde_json::json!({"features": {"simd": []}});
+    fs::write(file, index.to_string()).unwrap();
+    let joint = format!(
+        r#"{}
+other = {{ path = "other", features = ["probe"] }}
+
+[workspace]
+members = ["other"]
+"#,
+        dev("1")
+    );
+    let feature = Some(&["resolve", "--locked", "--features", "more"][..]);
+    // The patched dev route can still use the pin independently,
+    // even though activating "more" would now require the provider.
+    for (name, declarations, replay) in [
+        ("wrapper", wrapper, None),
+        ("fork", patched, feature),
+        ("fork", path, feature),
+        ("fork", &mixed, None),
+        ("mid", &through_mid(""), feature),
+        ("mid", &forced, None),
+        ("mid", &dev("1"), Some(&["resolve", "--locked"])),
+        ("mid", &dev("2"), None),
+        ("mid", &joint, Some(&["resolve", "--locked"])),
+    ] {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+{declarations}
+
+[features]
+more = ["dep:{name}"]
+"#
+            ))
+            .unwrap();
+        write_prerelease_fork(&dir, "=2.1.0-alpha");
+        let seed = run(root, &["resolve", "--features", "more"]);
+        assert!(
+            seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+            "{seed}"
+        );
+        write_prerelease_fork(&dir, "*");
+        for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+            fs::write(root.join("cabin.lock"), &seed).unwrap();
+            let updated = run(root, args);
+            if let Some(selection) = replay {
+                assert_eq!(updated, seed);
+                assert_eq!(run(root, selection), seed);
+            } else {
+                assert_eq!(updated.contains("wrapper"), name == "wrapper", "{updated}");
+                assert!(
+                    !updated.contains("\"old\"") && !updated.contains("leaf"),
+                    "{updated}"
+                );
+            }
+        }
+    }
+}
+
+fn check_prerelease_update(root: &Path, seed: &str, keep: bool) {
+    for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+        fs::write(root.join("cabin.lock"), seed).unwrap();
+        let updated = run(root, args);
+        if keep {
+            assert_eq!(updated, seed);
+            assert_eq!(
+                run(root, &["resolve", "--locked", "--features", "more"]),
+                seed
+            );
+        } else {
+            assert!(
+                !updated.contains("\"old\"") && !updated.contains("leaf"),
+                "{updated}"
+            );
+        }
+    }
+}
+
+/// The local loader follows paths before it joins the workspace's
+/// version declarations. Neither peer has to supply its own opt-in.
+#[test]
+fn two_paths_can_supply_each_others_prerelease_opt_in() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        &[("fmt", "{}"), ("old", r#"{"leaf":"1"}"#), ("leaf", "{}")],
+    );
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+left = { path = "left", features = ["via"], optional = true }
+right = { path = "right", features = ["via"], optional = true }
+
+[build-dependencies]
+left = { version = "*", optional = true }
+right = { version = "*", optional = true }
+
+[features]
+more = ["dep:left", "dep:right"]
+"#,
+        )
+        .unwrap();
+    let peer = |name: &str, other: &str, requirement: &str| {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "{name}"
+version = "1.0.0-alpha"
+
+[dependencies]
+old = "1"
+
+[build-dependencies]
+{other} = {{ version = "{requirement}", optional = true }}
+
+[features]
+via = ["dep:{other}"]
+"#
+            ))
+            .unwrap();
+    };
+    peer("left", "right", "=1.0.0-alpha");
+    peer("right", "left", "=1.0.0-alpha");
+    let seed = run(root, &["resolve", "--features", "more"]);
+    assert!(seed.contains("leaf"), "{seed}");
+    for (req, keep) in [("=1.0.0-alpha", true), ("*", false)] {
+        peer("right", "left", req);
+        check_prerelease_update(root, &seed, keep);
+    }
+}
+
+fn offer_extra(root: &Path, name: &str, child: &str, requirement: &str) {
+    let path = root.join(format!("index/{name}.json"));
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let version = &mut index["versions"]["1.1.0"];
+    version["dependencies"] =
+        serde_json::json!({(child): {"version": requirement, "optional": true}});
+    version["features"] = serde_json::json!({"features": {"extra": [format!("dep:{child}")]}});
+    fs::write(path, index.to_string()).unwrap();
+}
+
+#[test]
+fn a_rejected_registry_request_cannot_keep_an_incompatible_pin() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    write_index(root, &[("side", "{}")]);
+    offer_extra(root, "fmt", "fork", "=1.0.0-alpha");
+    // fmt/extra forces a separate check on old. Only an admissible
+    // request for the known supplies can offer another route.
+    for (child, req, route, keep) in [
+        ("fork", "*", "wrapper/extra", false),
+        ("fmt", "1", "wrapper/absent", false),
+        ("fmt", "2", "wrapper/extra", false),
+        ("fmt", "1", "dep:side", false),
+        ("fmt", "1", "wrapper/extra", true),
+    ] {
+        offer_extra(root, "wrapper", child, req);
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "=1.1.0"
+wrapper = "=1.1.0"
+side = "=1.1.0"
+fork = {{ version = "=1.0.0-alpha", optional = true, features = ["rt"] }}
+
+[build-dependencies]
+side = {{ version = "2", optional = true }}
+
+[patch]
+fork = {{ path = "fork" }}
+
+[features]
+forced = ["dep:fork", "fmt/extra"]
+more = ["dep:fork", "{route}"]
+"#
+            ))
+            .unwrap();
+        write_fork(&dir, "1.0.0-alpha", "=2.1.0-alpha");
+        let seed = run(root, &["resolve", "--features", "forced"]);
+        assert!(
+            seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+            "{seed}"
+        );
+        write_fork(&dir, "1.0.0-alpha", "*");
+        check_prerelease_update(root, &seed, keep);
+    }
+}
+
+#[test]
+fn a_prerelease_opt_in_carries_the_other_requests_of_its_selection() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    offer_extra(root, "fmt", "fork", "1");
+    dir.child("bridge/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "bridge"
+version = "1.0.0-alpha"
+"#,
+        )
+        .unwrap();
+    let tests = r#"[dev-dependencies]
+bridge = "=1.0.0-alpha"
+fmt = { version = "1", features = ["extra"] }
+"#;
+    for (helper, version, grant, keep) in [
+        (tests, "*", "", false),
+        ("", "=1.0.0-alpha", r#""dep:bridge", "fmt/extra""#, false),
+        ("", "=1.0.0-alpha", r#""dep:bridge""#, true),
+    ] {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[workspace]
+members = ["donor"]
+
+[patch]
+fork = {{ path = "fork" }}
+
+[dependencies]
+fmt = "1"
+fork = {{ version = "1", optional = true, features = ["rt"] }}
+bridge = {{ path = "bridge", optional = true }}
+
+[build-dependencies]
+bridge = {{ version = "*", optional = true }}
+
+{helper}
+[features]
+more = ["dep:fork", "dep:bridge"]
+grant = []
+forced = ["dep:fork", "fmt/extra"]
+"#
+            ))
+            .unwrap();
+        dir.child("donor/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "donor"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+bridge = {{ version = "{version}", optional = true }}
+
+[features]
+more = []
+grant = [{grant}]
+forced = []
+"#
+            ))
+            .unwrap();
+        write_prerelease_fork(&dir, "=2.1.0-alpha");
+        let seed = run(root, &["resolve", "--workspace", "--features", "forced"]);
+        assert!(
+            seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+            "{seed}"
+        );
+        write_prerelease_fork(&dir, "*");
+        for args in [
+            &["update", "--workspace"][..],
+            &["update", "--workspace", "--package", "fmt"][..],
+        ] {
+            fs::write(root.join("cabin.lock"), &seed).unwrap();
+            let updated = run(root, args);
+            if keep {
+                assert_eq!(updated, seed);
+                assert_eq!(
+                    run(
+                        root,
+                        &[
+                            "resolve",
+                            "--locked",
+                            "--workspace",
+                            "--features",
+                            "more,grant"
+                        ]
+                    ),
+                    seed
+                );
+            } else {
+                assert!(
+                    !updated.contains("\"old\"") && !updated.contains("leaf"),
+                    "{updated}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_targeted_update_checks_features_of_the_revision_it_keeps() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    write_index(root, &[("side", "{}")]);
+    offer_extra(root, "fmt", "fork", "1");
+    write_prerelease_fork(&dir, "=2.1.0-alpha");
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+side = "1"
+fork = { version = "1", optional = true, features = ["rt"] }
+
+[patch]
+fork = { path = "fork" }
+
+[features]
+more = ["dep:fork", "fmt/extra"]
+"#,
+        )
+        .unwrap();
+    let seed = run(root, &["resolve", "--features", "more"]);
+    assert!(
+        seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+        "{seed}"
+    );
+    write_prerelease_fork(&dir, "*");
+
+    // Only fmt's original revision forces a separate check of old.
+    let path = root.join("index/fmt.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["schema"] = 2.into();
+    let fmt = &mut doc["versions"]["1.1.0"];
+    let old = "b".repeat(16);
+    let new = "c".repeat(16);
+    let mut current = fmt["revisions"][&old].clone();
+    current["checksum"] = format!("sha256:{}", "c".repeat(64)).into();
+    fmt["revisions"][&old]["resolution"] = serde_json::json!({
+        "dependencies": fmt["dependencies"], "features": fmt["features"]
+    });
+    fmt["revisions"][&new] = current;
+    fmt["revision"] = new.into();
+    fmt["features"]["features"]["extra"] = serde_json::json!([]);
+    fs::write(path, doc.to_string()).unwrap();
+
+    let pruned = run(root, &["update", "--package", "side"]);
+    assert!(
+        !pruned.contains("\"old\"") && !pruned.contains("leaf"),
+        "{pruned}"
+    );
+    fs::write(root.join("cabin.lock"), seed).unwrap();
+    let kept = run(root, &["update", "--package", "fmt"]);
+    assert!(
+        kept.contains("2.1.0-alpha") && kept.contains("leaf") && kept.contains(&"c".repeat(64)),
+        "{kept}"
+    );
+    assert_eq!(
+        run(root, &["resolve", "--locked", "--features", "more"]),
+        kept
+    );
+}
+
+#[test]
+fn a_selected_registry_feature_can_require_the_patch_separately() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    offer_extra(root, "fmt", "fork", "1");
+
+    for (request, keep) in [("", true), (r#", "fmt/extra""#, false)] {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+fork = {{ version = "1", optional = true, features = ["rt"] }}
+
+[patch]
+fork = {{ path = "fork" }}
+
+[features]
+more = ["dep:fork"{request}]
+"#
+            ))
+            .unwrap();
+        write_prerelease_fork(&dir, "=2.1.0-alpha");
+        let seed = run(root, &["resolve", "--features", "more"]);
+        assert!(
+            seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+            "{seed}"
+        );
+        write_prerelease_fork(&dir, "*");
+        check_prerelease_update(root, &seed, keep);
+        if keep {
+            continue;
+        }
+
+        // Another member's tests can supply fmt locally. The local
+        // version must satisfy this request and provide extra.
+        let manifest = dir.child("cabin.toml");
+        let app = fs::read_to_string(manifest.path()).unwrap();
+        manifest
+            .write_str(&format!(
+                r#"{app}
+[workspace]
+members = ["other"]
+"#
+            ))
+            .unwrap();
+        write_index(root, &[("adapter", r#"{"fmt":"1"}"#)]);
+        let via = r#"extra = ["via"]
+via = ["dep:fork"]
+
+[dependencies]
+fork = { version = "1", optional = true }"#;
+        let mandatory = r#"extra = []
+
+[dependencies]
+fork = "1""#;
+        let check_workspace = |retain: bool| {
+            fs::write(root.join("cabin.lock"), &seed).unwrap();
+            let updated = run(root, &["update", "--workspace"]);
+            assert_eq!(updated.contains("2.1.0-alpha"), retain, "{updated}");
+            assert_eq!(updated.contains("leaf"), retain, "{updated}");
+        };
+        for (version, features, build, retain) in [
+            ("1.0.0", "extra = []", "", true),
+            ("1.0.0", "", "", false),
+            ("2.0.0-alpha", "extra = []", "", false),
+            // Both supplies require fork, even with different feature paths.
+            ("1.0.0", via, "", false),
+            ("1.0.0", mandatory, "", false),
+            // A registry parent cannot use the local helper. Its owner
+            // also cannot request a different version of the same name.
+            ("1.0.0", "extra = []", r#"adapter = "1""#, false),
+            ("1.0.0", "extra = []", r#"fmt = "=1.1.0""#, false),
+        ] {
+            dir.child("other/cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "other"
+version = "0.1.0"
+
+[dev-dependencies]
+fmt = {{ path = "../fmt" }}
+
+[features]
+more = []
+
+[build-dependencies]
+{build}
+"#
+                ))
+                .unwrap();
+            dir.child("fmt/cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "fmt"
+version = "{version}"
+
+[features]
+{features}
+"#
+                ))
+                .unwrap();
+            check_workspace(retain);
+        }
+
+        // These members only supply their own versioned dependency.
+        // They still count towards the workspace-wide limit.
+        let members = ["one", "two", "three"];
+        for member in members {
+            dir.child(format!("{member}/cabin.toml"))
+                .write_str(&format!(
+                    r#"[package]
+name = "{member}"
+version = "1.0.0"
+
+[build-dependencies]
+{member}helper = {{ version = "1", optional = true }}
+
+[dev-dependencies]
+{member}helper = {{ path = "helper" }}
+"#
+                ))
+                .unwrap();
+            dir.child(format!("{member}/helper/cabin.toml"))
+                .write_str(&format!(
+                    r#"[package]
+name = "{member}helper"
+version = "1.0.0"
+"#
+                ))
+                .unwrap();
+        }
+        for (subset, retain) in [(&members[..2], false), (&members[..], true)] {
+            manifest
+                .write_str(&format!(
+                    r#"{app}
+[workspace]
+members = {subset:?}
+"#
+                ))
+                .unwrap();
+            check_workspace(retain);
+        }
+
+        // Moving one's versioned request to a path dependency's dev
+        // section leaves only two possible suppliers.
+        dir.child("one/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "one"
+version = "1.0.0"
+
+[dependencies]
+common = { path = "common" }
+
+[dev-dependencies]
+onehelper = { path = "helper" }
+"#,
+            )
+            .unwrap();
+        dir.child("one/common/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "common"
+version = "1.0.0"
+
+[dev-dependencies]
+onehelper = "1"
+"#,
+            )
+            .unwrap();
+        check_workspace(false);
+    }
+}
+
+fn write_forwarding_registry(dir: &TempDir, local_features: &str) {
+    let root = dir.path();
+    let extra = r#"[dependencies]
+"acme/fork" = { version = "1", optional = true }
+
+[features]
+extra = ["dep:acme/fork"]"#;
+    for (name, version, deps) in [
+        ("leaf", "1.0.0", ""),
+        (
+            "old",
+            "2.1.0-alpha",
+            r#"[dependencies]
+"acme/leaf" = "1""#,
+        ),
+        ("fmt", "1.0.0", extra),
+        ("check", "1.0.0", extra),
+    ] {
+        let src = dir.child(format!("src-{name}"));
+        src.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "acme/{name}"
+version = "{version}"
+license = "MIT"
+c-standard = "c11"
+
+[target.{name}]
+type = "library"
+sources = ["lib.c"]
+
+{deps}
+"#
+            ))
+            .unwrap();
+        src.child("lib.c")
+            .write_str(&format!("int {name}_value(void) {{ return 1; }}\n"))
+            .unwrap();
+        cabin()
+            .current_dir(src.path())
+            .args(["publish", "--no-verify", "--registry-dir"])
+            .arg(root.join("index"))
+            .assert()
+            .success();
+    }
+    dir.child("fmt/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "acme/fmt"
+version = "1.0.0"
+
+[dependencies]
+"acme/fork" = {{ version = "1", optional = true, features = [{local_features}] }}
+
+[features]
+extra = ["dep:acme/fork"]
+"#
+        ))
+        .unwrap();
+}
+
+fn check_forwarding_update(dir: &TempDir, resolve: &[&str], selection: &[&str], keep: bool) {
+    let root = dir.path();
+    let fork = |req: &str| {
+        dir.child("fork/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "acme/fork"
+version = "1.0.0"
+
+[dependencies]
+"acme/old" = {{ version = "<=2.1.0-alpha", optional = true }}
+
+[build-dependencies]
+"acme/old" = "{req}"
+
+[features]
+rt = ["dep:acme/old"]
+"#
+            ))
+            .unwrap();
+    };
+    fork("=2.1.0-alpha");
+    let seed = run(root, resolve);
+    assert!(
+        seed.contains("2.1.0-alpha") && seed.contains("acme/leaf"),
+        "{seed}"
+    );
+    fork("*");
+    let replay = |dest: &str| {
+        cabin()
+            .current_dir(root)
+            .args([
+                "vendor",
+                "--include-dev",
+                "--locked",
+                "--index-path",
+                "index",
+            ])
+            .args(selection)
+            .arg(dest)
+            .env("CABIN_CACHE_DIR", root.join("cache"))
+            .assert()
+            .success();
+        assert_eq!(fs::read_to_string(root.join("cabin.lock")).unwrap(), seed);
+        for name in ["old", "leaf"] {
+            assert!(
+                root.join(dest)
+                    .join(format!("packages/acme/{name}.json"))
+                    .is_file()
+            );
+        }
+    };
+    if keep {
+        replay("before");
+    }
+    for (args, dest) in [
+        (&["update", "--workspace"][..], "full"),
+        (
+            &["update", "--workspace", "--package", "acme/fmt"][..],
+            "targeted",
+        ),
+    ] {
+        fs::write(root.join("cabin.lock"), &seed).unwrap();
+        let updated = run(root, args);
+        if keep {
+            assert_eq!(updated, seed);
+            replay(dest);
+        } else {
+            assert!(
+                !updated.contains("acme/old") && !updated.contains("acme/leaf"),
+                "{updated}"
+            );
+        }
+    }
+}
+
+const DEV_FIRST: &str = r#"[dev-dependencies]
+"acme/fmt" = { path = "../fmt" }
+
+[target.'cfg(os = "linux")'.dependencies]
+"acme/fmt" = "=1.0.0""#;
+
+/// Both forwarders have to use the dev path to avoid a separate
+/// constraint on the fork. Including the unrelated member would
+/// restore the same request through a different declaration.
+#[test]
+fn dev_forwarding_can_change_the_provider_requests_for_a_shared_patch() {
+    let dir = TempDir::new().unwrap();
+    write_forwarding_registry(&dir, "");
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[workspace]
+members = ["one", "two", "unrelated"]
+
+[patch]
+"acme/fork" = { path = "fork" }
+
+[dependencies]
+one = { path = "one" }
+two = { path = "two" }
+"acme/fork" = { version = "1", optional = true, features = ["rt"] }
+
+[features]
+more = ["dep:acme/fork", "one/probe", "two/probe"]
+"#,
+        )
+        .unwrap();
+    dir.child("unrelated/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "unrelated"
+version = "0.1.0"
+
+[dev-dependencies]
+"acme/fmt" = { version = "1", features = ["extra"] }
+"#,
+        )
+        .unwrap();
+    let normal_first = r#"[dependencies]
+"acme/fmt" = "=1.0.0"
+
+[target.'cfg(os = "linux")'.dev-dependencies]
+"acme/fmt" = { path = "../fmt" }"#;
+    for (declarations, keep) in [(DEV_FIRST, true), (normal_first, false)] {
+        for (member, deps) in [("one", DEV_FIRST), ("two", declarations)] {
+            dir.child(format!("{member}/cabin.toml"))
+                .write_str(&format!(
+                    r#"[package]
+name = "{member}"
+version = "0.1.0"
+
+[features]
+probe = ["acme/fmt/extra"]
+
+{deps}
+"#
+                ))
+                .unwrap();
+        }
+        check_forwarding_update(
+            &dir,
+            &["resolve", "--workspace", "--all-features"],
+            &["--workspace", "--exclude", "unrelated", "--all-features"],
+            keep,
+        );
+    }
+}
+
+/// Even without a dev path to load, another member can activate
+/// a patch through a dev version requirement.
+#[test]
+fn a_dev_patch_can_supply_another_members_prerelease_opt_in() {
+    let dir = TempDir::new().unwrap();
+    write_forwarding_registry(&dir, "");
+    for (path, manifest) in [
+        (
+            "cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[workspace]
+members = ["donor"]
+
+[patch]
+"acme/fork" = { path = "fork" }
+grantor = { path = "grantor" }
+
+[dependencies]
+"acme/fmt" = "1"
+"acme/fork" = { version = "1", optional = true, features = ["rt"] }
+bridge = { path = "bridge", optional = true }
+
+[build-dependencies]
+bridge = { version = "*", optional = true }
+
+[features]
+more = ["dep:acme/fork", "dep:bridge"]
+forced = ["dep:acme/fork", "acme/fmt/extra"]
+"#,
+        ),
+        (
+            "donor/cabin.toml",
+            r#"[package]
+name = "donor"
+version = "0.1.0"
+
+[dev-dependencies]
+grantor = "1"
+
+[features]
+more = []
+forced = []
+"#,
+        ),
+        (
+            "bridge/cabin.toml",
+            r#"[package]
+name = "bridge"
+version = "1.0.0-alpha"
+"#,
+        ),
+    ] {
+        dir.child(path).write_str(manifest).unwrap();
+    }
+    for (extra, keep) in [
+        ("", true),
+        (
+            r#""acme/fmt" = { version = "1", features = ["extra"] }"#,
+            false,
+        ),
+    ] {
+        dir.child("grantor/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "grantor"
+version = "1.0.0"
+
+[dependencies]
+bridge = "=1.0.0-alpha"
+{extra}
+"#
+            ))
+            .unwrap();
+        check_forwarding_update(
+            &dir,
+            &["resolve", "--workspace", "--features", "forced"],
+            &["--workspace", "--features", "more"],
+            keep,
+        );
+    }
+}
+
+#[test]
+fn two_dev_helpers_can_keep_a_pin_that_neither_can_use_alone() {
+    let dir = TempDir::new().unwrap();
+    write_forwarding_registry(&dir, r#""rt""#);
+    // One member enables the pin through its dev path. Another removes
+    // the separate registry requirement without enabling the pin itself.
+    // The fourth member makes the full test selection incompatible.
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[workspace]
+members = ["other", "third", "fourth"]
+
+[patch]
+"acme/fork" = { path = "fork" }
+
+[dependencies]
+other = { path = "other" }
+
+[features]
+more = ["other/probe"]
+"#,
+        )
+        .unwrap();
+    dir.child("other/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "other"
+version = "0.1.0"
+
+[features]
+more = []
+probe = ["acme/fmt/extra", "acme/check/extra"]
+
+[dependencies]
+"acme/check" = "1"
+
+{DEV_FIRST}
+"#
+        ))
+        .unwrap();
+    dir.child("third/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "third"
+version = "0.1.0"
+
+[dependencies]
+"acme/fmt" = "1"
+
+[dev-dependencies]
+"acme/check" = { path = "../check" }
+
+[features]
+more = []
+probe = ["acme/fmt/extra"]
+"#,
+        )
+        .unwrap();
+    dir.child("fourth/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "fourth"
+version = "0.1.0"
+
+[dev-dependencies]
+"acme/check" = "2"
+
+[features]
+more = []
+"#,
+        )
+        .unwrap();
+    dir.child("check/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/check"
+version = "1.0.0"
+
+[features]
+extra = []
+"#,
+        )
+        .unwrap();
+    check_forwarding_update(
+        &dir,
+        &["resolve", "-p", "app", "--features", "more"],
+        &[
+            "-p",
+            "app",
+            "-p",
+            "other",
+            "-p",
+            "third",
+            "--features",
+            "more",
+        ],
+        true,
+    );
+}
+
+/// A normal feature uses the registry adapter, while the local one
+/// loaded exclusively by the dev probe would also require the fork.
+#[test]
+fn only_the_requested_test_helpers_affect_the_provider() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    write_index(root, &[("adapter", "{}")]);
+    write_prerelease_fork(&dir, "*");
+    dir.child("adapter/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "adapter"
+version = "1.0.0"
+
+[dependencies]
+fork = { path = "../fork" }
+"#,
+        )
+        .unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+fork = { path = "fork", optional = true, features = ["rt"] }
+adapter = { version = "1", optional = true }
+
+[dev-dependencies]
+adapter = { path = "adapter" }
+
+[features]
+more = ["dep:fork", "dep:adapter"]
+"#,
+        )
+        .unwrap();
+    let seed = run(root, &["resolve", "--features", "more"]);
+    assert!(
+        seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+        "{seed}"
+    );
+    for args in [&["update"][..], &["update", "--package", "fmt"][..]] {
+        fs::write(root.join("cabin.lock"), &seed).unwrap();
+        assert_eq!(run(root, args), seed);
+        assert_eq!(
+            run(root, &["resolve", "--locked", "--features", "more"]),
+            seed
+        );
+    }
+}
+
+/// The path enables `via` locally. The other member can supply the
+/// pre-release opt-in for the workspace's joint requirement on bridge.
+#[test]
+fn a_mixed_path_can_rely_on_another_members_version_requirement() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write_prerelease_index(root);
+    write_prerelease_fork(&dir, "*");
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app", "other"]
+
+[patch]
+fork = { path = "fork" }
+"#,
+        )
+        .unwrap();
+    dir.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "1"
+bridge = { path = "../bridge", optional = true, features = ["via"] }
+
+[build-dependencies]
+bridge = { version = "*", optional = true }
+
+[features]
+more = ["dep:bridge"]
+"#,
+        )
+        .unwrap();
+    dir.child("bridge/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "bridge"
+version = "1.0.0-alpha"
+
+[dependencies]
+fork = { version = "1", optional = true, features = ["rt"] }
+
+[features]
+via = ["dep:fork"]
+"#,
+        )
+        .unwrap();
+    let other = |req| {
+        dir.child("other/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "other"
+version = "1.0.0"
+
+[dependencies]
+bridge = {{ version = "{req}", optional = true }}
+
+[features]
+more = ["dep:bridge"]
+"#
+            ))
+            .unwrap();
+    };
+    other("=1.0.0-alpha");
+    let seed = run(root, &["resolve", "--workspace", "--all-features"]);
+    assert!(
+        seed.contains("2.1.0-alpha") && seed.contains("leaf"),
+        "{seed}"
+    );
+    for update in [
+        &["update", "--workspace"][..],
+        &["update", "--workspace", "--package", "fmt"][..],
+    ] {
+        other("=1.0.0-alpha");
+        fs::write(root.join("cabin.lock"), &seed).unwrap();
+        assert_eq!(run(root, update), seed);
+        assert_eq!(
+            run(
+                root,
+                &["resolve", "--workspace", "--locked", "--all-features"]
+            ),
+            seed
+        );
+
+        other("*");
+        let pruned = run(root, update);
+        assert!(
+            !pruned.contains("\"old\"") && !pruned.contains("leaf"),
+            "{pruned}"
+        );
+    }
 }
 
 /// The lockfile that `cabin test` writes serves a build, which needs less
@@ -536,4 +2487,36 @@ deps = ["acme/check"]
     assert_eq!(cabin_in_app(&["build"]), lock);
     cabin_in_app(&["resolve", "--locked"]);
     cabin_in_app(&["test", "--locked"]);
+
+    // Both packages get new revisions. The test would fail with the
+    // new check revision, which the ordinary update does not select.
+    for (name, value) in [("used", 1), ("check", 23)] {
+        let pkg = root.join(format!("src-{name}"));
+        fs::write(
+            pkg.join(format!("src/{name}.c")),
+            format!("int {name}_value(void) {{ return {value}; }}\n"),
+        )
+        .unwrap();
+        cabin()
+            .current_dir(pkg)
+            .args(["publish", "--no-verify", "--new-revision", "--registry-dir"])
+            .arg(root.join("registry"))
+            .assert()
+            .success();
+    }
+    let read = || {
+        cabin_lockfile::read_lockfile(app.join("cabin.lock"))
+            .unwrap()
+            .packages
+    };
+    let old = read();
+    let updated = cabin_in_app(&["update", "--package", "acme/used"]);
+    let new = read();
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[0], old[0]);
+    assert_eq!(new[1].version, old[1].version);
+    assert_ne!(new[1].checksum, old[1].checksum);
+    fs::write(app.join("cabin.lock"), lock).unwrap();
+    assert_eq!(cabin_in_app(&["update"]), updated);
+    assert_eq!(cabin_in_app(&["test", "--locked"]), updated);
 }

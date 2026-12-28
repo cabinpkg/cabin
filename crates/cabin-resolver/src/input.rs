@@ -160,3 +160,13 @@ pub enum ResolveMode {
     /// it is re-resolved from scratch.
     UpdatePackage(PackageName),
 }
+
+impl ResolveMode {
+    /// An explicit update can prune obsolete entries outside its solve.
+    #[vstd::prelude::verus_spec(result =>
+        ensures result == (self is UpdateAll || self is UpdatePackage)
+    )]
+    pub fn is_update(&self) -> bool {
+        matches!(self, Self::UpdateAll | Self::UpdatePackage(_))
+    }
+}

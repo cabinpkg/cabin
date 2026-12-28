@@ -352,19 +352,23 @@ fn vendor_reproduces_the_pinned_revision_after_a_respin() {
 
 /// Publish `acme/b 1.0.0`, a header-only C library.
 fn publish_b(pkg_root: &Path, registry: &Path) {
+    publish_b_with(pkg_root, registry, "");
+}
+
+fn publish_b_with(pkg_root: &Path, registry: &Path, extra: &str) {
     assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
+        .write_str(&format!(
             r#"[package]
 name = "acme/b"
 version = "1.0.0"
 license = "MIT"
 interface-c-standard = "c11"
 
-[target.b]
+{extra}[target.b]
 type = "header-only"
 include-dirs = ["include"]
-"#,
-        )
+"#
+        ))
         .unwrap();
     assert_fs::fixture::ChildPath::new(pkg_root.join("include/b.h"))
         .write_str("#pragma once\nstatic inline int b_value(void) { return 7; }\n")
@@ -384,6 +388,96 @@ fn locks(lockfile_path: &Path, name: &str) -> bool {
         .unwrap()
         .lines()
         .any(|line| line == format!("name = \"{name}\""))
+}
+
+#[test]
+fn a_disabled_feature_can_need_a_new_revision_of_the_same_version() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let registry = root.join("registry");
+    let fmt = root.join("fmt");
+    publish_fmt(&fmt, &registry, "1", false);
+    publish_b_with(
+        &root.join("b"),
+        &registry,
+        r#"[dependencies]
+"fmtlib/fmt" = { version = "=10.2.1", optional = true }
+
+[features]
+forward = ["fmtlib/fmt/fast"]
+
+"#,
+    );
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+"acme/b" = "1"
+"fmtlib/fmt" = { version = "=10.2.1", optional = true }
+
+[features]
+format = ["dep:fmtlib/fmt"]
+forward = ["acme/b/forward"]
+fast = ["fmtlib/fmt/fast"]
+"#,
+        )
+        .unwrap();
+    let run = |args: &[&str]| {
+        cabin()
+            .current_dir(root)
+            .args(args)
+            .arg("--index-path")
+            .arg(&registry)
+            .assert()
+    };
+    run(&["resolve", "--features", "format"]).success();
+    let lock = root.join("cabin.lock");
+    let prior = fs::read(&lock).unwrap();
+
+    // An update cannot fill in a revision for a package it omits.
+    let mut incomplete = cabin_lockfile::read_lockfile(&lock).unwrap();
+    incomplete
+        .packages
+        .iter_mut()
+        .find(|p| p.name.as_str() == "fmtlib/fmt")
+        .unwrap()
+        .checksum = None;
+    cabin_lockfile::write_lockfile(&lock, &incomplete).unwrap();
+    run(&["update"]).success();
+    let omitted = fs::read(&lock).unwrap();
+    run(&["resolve", "--features", "format", "--locked"])
+        .failure()
+        .stderr(predicate::str::contains("no checksum"))
+        .stderr(predicate::str::contains("same selection"))
+        .stderr(predicate::str::contains("cabin resolve"));
+    assert_eq!(fs::read(&lock).unwrap(), omitted);
+    run(&["resolve", "--features", "format"]).success();
+    assert_eq!(fs::read(&lock).unwrap(), prior);
+
+    publish_fmt_with(&fmt, &registry, "2", true, "[features]\nfast = []");
+
+    run(&["update"]).success();
+    for feature in ["fast", "forward"] {
+        run(&["resolve", "--features", feature, "--locked"])
+            .failure()
+            .stderr(predicate::str::contains("fast"))
+            .stderr(predicate::str::contains("revision"))
+            .stderr(predicate::str::contains("regenerate"));
+        assert_eq!(fs::read(&lock).unwrap(), prior);
+        // Registry forwarding can also fail as a solver conflict.
+        run(&["resolve", "--features", feature]).failure();
+        assert_eq!(fs::read(&lock).unwrap(), prior);
+    }
+    fs::rename(&lock, root.join("saved.lock")).unwrap();
+    run(&["resolve", "--features", "forward"]).success();
+    let (current, _) = fmt_revisions(&registry);
+    assert_eq!(&locked_checksum(&lock)["sha256:".len()..][..16], current);
+    for feature in ["fast", "forward"] {
+        run(&["resolve", "--features", feature, "--locked"]).success();
+    }
 }
 
 /// A respin may add a dependency: a lockfile pinning the revision

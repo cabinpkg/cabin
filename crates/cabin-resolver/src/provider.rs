@@ -32,12 +32,13 @@
 //! original [`ResolveError`].
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
+use std::rc::Rc;
 
 use cabin_core::standard_compatibility::{ConsumerStandards, edge_compatible};
 use cabin_core::{
@@ -47,6 +48,7 @@ use cabin_core::{
 use cabin_index::{IndexEntry, IndexPackageDependency, PackageIndex, VersionMetadata};
 use pubgrub::{Dependencies, DependencyProvider, PackageResolutionStatistics, Ranges};
 use semver::{Version, VersionReq};
+use vstd::prelude::*;
 
 use crate::error::{ResolveError, ResolverConstraint};
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
@@ -61,15 +63,21 @@ use crate::range::req_to_range;
 /// declares it over a newer one that does not, and a conflict
 /// reached through a feature edge backtracks like any other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum Node {
+#[verus_verify]
+pub(crate) enum Node<N = PackageName> {
     /// The synthetic root, labeled with the root package's name.
-    Root(PackageName),
-    Package(PackageName),
-    Feature(PackageName, String),
+    Root(N),
+    Package(N),
+    Feature(N, String),
 }
 
-impl Node {
-    pub(crate) fn package_name(&self) -> &PackageName {
+impl<N> Node<N> {
+    #[verus_spec(result =>
+        ensures result == match self {
+            Node::Root(name) | Node::Package(name) | Node::Feature(name, _) => name,
+        },
+    )]
+    pub(crate) fn package_name(&self) -> &N {
         match self {
             Node::Root(name) | Node::Package(name) | Node::Feature(name, _) => name,
         }
@@ -154,10 +162,28 @@ enum StandardTier {
 
 /// Why a node's dependencies could not be produced: a fatal provider
 /// error, or a version `PubGrub` should treat as unusable and
-/// backtrack past.
-enum EdgeError {
-    Fatal(ResolveError),
+/// backtrack past. Keep the fatal diagnostic opaque so Verus can
+/// check the distinction without modeling version requirements.
+#[verus_verify]
+enum EdgeError<E = ResolveError> {
+    Fatal(E),
     Unavailable(String),
+}
+
+impl<E> EdgeError<E> {
+    /// An unavailable version rules out this activation. A failed
+    /// lookup or a provider limit gives no information about its edges.
+    #[verus_spec(result =>
+        ensures
+            result is None <==> self is Unavailable,
+            result is Some ==> result.unwrap()@.len() == 0,
+    )]
+    fn probe_edges<'a>(&self) -> Option<Vec<Request<'a>>> {
+        match self {
+            Self::Unavailable(_) => None,
+            Self::Fatal(_) => Some(Vec::new()),
+        }
+    }
 }
 
 impl From<ResolveError> for EdgeError {
@@ -174,21 +200,29 @@ const MAX_SPLIT_INTERVALS: usize = 1_000_000;
 
 /// Dependency constraints under construction.  A node required twice
 /// (a package edge and a feature entry naming the same dependency)
-/// keeps the intersection of its ranges.
-#[derive(Default)]
-struct Constraints(BTreeMap<Node, Ranges<Version>>);
+/// keeps the intersection of its ranges. Share a range across the
+/// requests on an edge until `PubGrub` needs owned constraints. Checking
+/// a disabled edge need not copy long bounds for each requested feature.
+type Constraints<'a> = BTreeMap<Node<&'a PackageName>, Rc<Ranges<Version>>>;
 
-impl Constraints {
-    fn require(&mut self, node: Node, range: Ranges<Version>) {
-        match self.0.entry(node) {
-            Entry::Vacant(slot) => {
-                slot.insert(range);
-            }
-            Entry::Occupied(mut slot) => {
-                let merged = slot.get().intersection(&range);
-                slot.insert(merged);
-            }
+/// A probe can expand many features of the same offered version.
+/// Build its singleton range only once, when a feature needs it.
+struct Candidate<'a> {
+    version: &'a Version,
+    exact: OnceCell<Rc<Ranges<Version>>>,
+}
+
+impl<'a> Candidate<'a> {
+    fn new(version: &'a Version) -> Self {
+        Self {
+            version,
+            exact: OnceCell::new(),
         }
+    }
+
+    fn exact(&self) -> &Rc<Ranges<Version>> {
+        self.exact
+            .get_or_init(|| Rc::new(Ranges::singleton(self.version.clone())))
     }
 }
 
@@ -320,16 +354,16 @@ impl<'a> Provider<'a> {
         Ok(())
     }
 
-    /// [`Constraints::require`] for a dependency edge's range, charged
-    /// against [`MAX_SPLIT_INTERVALS`].
-    fn require_range(
+    /// Intersect requirements for this node and charge new split
+    /// ranges against [`MAX_SPLIT_INTERVALS`].
+    fn require_range<'n>(
         &self,
-        deps: &mut Constraints,
-        node: Node,
-        range: &Ranges<Version>,
+        deps: &mut Constraints<'n>,
+        node: Node<&'n PackageName>,
+        range: &Rc<Ranges<Version>>,
     ) -> Result<(), ResolveError> {
         // Requiring the same range again stores nothing new.
-        if deps.0.get(&node) == Some(range) {
+        if deps.get(&node) == Some(range) {
             return Ok(());
         }
         let split = range.iter().count().saturating_sub(1);
@@ -342,22 +376,24 @@ impl<'a> Provider<'a> {
                 limit: MAX_SPLIT_INTERVALS,
             })?;
         self.intervals_left.set(left);
-        deps.require(node, range.clone());
+        deps.entry(node)
+            .and_modify(|current| *current = Rc::new(current.intersection(range)))
+            .or_insert_with(|| Rc::clone(range));
         Ok(())
     }
 
     /// Require one active dependency edge of `parent@version`: the
     /// package itself plus the features the edge requests.  Returns the
     /// edge's range.
-    fn require_edge(
+    fn require_edge<'n>(
         &self,
-        deps: &mut Constraints,
+        deps: &mut Constraints<'n>,
         parent: &PackageName,
         version: &Version,
         meta: &VersionMetadata,
-        dep_name: &PackageName,
+        dep_name: &'n PackageName,
         dep: &IndexPackageDependency,
-    ) -> Result<Ranges<Version>, EdgeError> {
+    ) -> Result<Rc<Ranges<Version>>, EdgeError> {
         self.check_locked_edge(parent, dep_name, dep)?;
         if let Some(local) = self.input.local_packages.get(dep_name)
             && let Some(local_version) = local.versions.keys().find(|v| !v.pre.is_empty())
@@ -387,42 +423,43 @@ impl<'a> Provider<'a> {
         if dep.default_features && self.declares_default_features(dep_name, &range)? {
             self.require_range(
                 deps,
-                Node::Feature(dep_name.clone(), DEFAULT_FEATURE_KEY.to_owned()),
+                Node::Feature(dep_name, DEFAULT_FEATURE_KEY.to_owned()),
                 &range,
             )?;
         }
         for feature in &dep.features {
-            self.require_range(
-                deps,
-                Node::Feature(dep_name.clone(), feature.clone()),
-                &range,
-            )?;
+            self.require_range(deps, Node::Feature(dep_name, feature.clone()), &range)?;
         }
-        self.require_range(deps, Node::Package(dep_name.clone()), &range)?;
+        self.require_range(deps, Node::Package(dep_name), &range)?;
         Ok(range)
     }
 
-    fn constraints(&self, node: &Node, version: &Version) -> Result<Constraints, EdgeError> {
-        let mut deps = Constraints::default();
+    fn constraints<'n>(
+        &'n self,
+        node: &'n Node,
+        version: &Version,
+    ) -> Result<Constraints<'n>, EdgeError> {
         let (name, feature) = match node {
             Node::Root(_) => {
+                let mut deps = Constraints::default();
                 for (name, range) in &self.root_dependencies {
-                    self.require_range(&mut deps, Node::Package(name.clone()), range)?;
+                    self.require_range(&mut deps, Node::Package(name), &Rc::new(range.clone()))?;
                 }
                 for (name, features) in &self.input.root_features {
-                    let range = self
-                        .root_dependencies
-                        .iter()
-                        .find(|(dep, _)| dep == name)
-                        .map_or_else(Ranges::full, |(_, range)| range.clone());
-                    self.require_range(&mut deps, Node::Package(name.clone()), &range)?;
+                    let range = Rc::new(
+                        self.root_dependencies
+                            .iter()
+                            .find(|(dep, _)| dep == name)
+                            .map_or_else(Ranges::full, |(_, range)| range.clone()),
+                    );
+                    self.require_range(&mut deps, Node::Package(name), &range)?;
                     for feature in features {
                         if feature == DEFAULT_FEATURE_KEY
                             && !self.declares_default_features(name, &range)?
                         {
                             continue;
                         }
-                        let node = Node::Feature(name.clone(), feature.clone());
+                        let node = Node::Feature(name, feature.clone());
                         self.require_range(&mut deps, node, &range)?;
                     }
                 }
@@ -432,6 +469,17 @@ impl<'a> Provider<'a> {
             Node::Feature(name, feature) => (name, Some(feature.as_str())),
         };
 
+        self.package_constraints(name, feature, &Candidate::new(version))
+    }
+
+    fn package_constraints<'n>(
+        &'n self,
+        name: &'n PackageName,
+        feature: Option<&str>,
+        candidate: &Candidate<'_>,
+    ) -> Result<Constraints<'n>, EdgeError> {
+        let version = candidate.version;
+        let mut deps = Constraints::default();
         let entry = self
             .entry(name)?
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
@@ -451,25 +499,26 @@ impl<'a> Provider<'a> {
             return Ok(deps);
         };
 
-        self.require_feature(&mut deps, name, version, meta, feature)?;
+        self.require_feature(&mut deps, name, candidate, meta, feature)?;
         Ok(deps)
     }
 
     /// Require what `feature` of `name@version` enables, besides that
     /// version of the package.
-    fn require_feature(
+    fn require_feature<'n>(
         &self,
-        deps: &mut Constraints,
-        name: &PackageName,
-        version: &Version,
-        meta: &VersionMetadata,
+        deps: &mut Constraints<'n>,
+        name: &'n PackageName,
+        candidate: &Candidate<'_>,
+        meta: &'n VersionMetadata,
         feature: &str,
     ) -> Result<(), EdgeError> {
-        let exact = Ranges::singleton(version.clone());
-        deps.require(Node::Package(name.clone()), exact.clone());
+        let version = candidate.version;
+        let exact = candidate.exact();
+        self.require_range(deps, Node::Package(name), exact)?;
         if feature == DEFAULT_FEATURE_KEY {
             for implied in &meta.features.default {
-                deps.require(Node::Feature(name.clone(), implied.clone()), exact.clone());
+                self.require_range(deps, Node::Feature(name, implied.clone()), exact)?;
             }
             return Ok(());
         }
@@ -480,7 +529,7 @@ impl<'a> Provider<'a> {
         };
         // The range of each dependency whose edge an earlier entry
         // handled: entries naming it again reuse it.
-        let mut edges: BTreeMap<&PackageName, Ranges<Version>> = BTreeMap::new();
+        let mut edges = BTreeMap::new();
         for raw in entries {
             let entry = FeatureEntry::parse(raw).map_err(|kind| {
                 EdgeError::Unavailable(format!(
@@ -490,7 +539,7 @@ impl<'a> Provider<'a> {
             })?;
             match entry {
                 FeatureEntry::Local(implied) => {
-                    deps.require(Node::Feature(name.clone(), implied), exact.clone());
+                    self.require_range(deps, Node::Feature(name, implied), exact)?;
                 }
                 FeatureEntry::OptionalDep(dep_name) => {
                     let (dep_name, dep) = declared_dep(name, version, feature, meta, &dep_name)?;
@@ -517,11 +566,171 @@ impl<'a> Provider<'a> {
                             edge_range(self.input, self.index, name, version, dep_name, &dep)?
                         }),
                     };
-                    self.require_range(deps, Node::Feature(dep_name.clone(), requested), range)?;
+                    self.require_range(deps, Node::Feature(dep_name, requested), range)?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Requests for a package (None) or a feature of that package, and
+/// what each request obliges the provider to check.
+type Request<'a> = (&'a PackageName, Option<String>);
+type Offered<'a> = (&'a PackageName, Option<&'a str>);
+
+/// Registry metadata for the revisions the update selected. Incidental
+/// records in a lazy index give no evidence about omitted dependencies.
+pub struct FeatureObligations {
+    index: PackageIndex,
+}
+
+impl crate::ResolveOutput {
+    /// Only the versions the solution selected have known registry
+    /// supplies when checking an omitted activation.
+    pub fn registry_versions(&self) -> impl Iterator<Item = (&PackageName, &Version)> {
+        self.packages
+            .iter()
+            .filter(|p| p.source.is_index())
+            .map(|p| (&p.name, &p.version))
+    }
+
+    /// Supply the same index with locked revisions selected as for
+    /// this solve. Local test helpers can vary between probes.
+    pub fn feature_obligations(&self, index: &PackageIndex) -> FeatureObligations {
+        // Provider constraints also inspect dependency metadata for
+        // defaults and pre-releases. A version rejected by the solve
+        // can have pulled in documents the result never selected.
+        let mut packages = BTreeMap::new();
+        for (name, version) in self.registry_versions() {
+            let Some(meta) = index
+                .package(name)
+                .and_then(|entry| entry.versions.get(version))
+            else {
+                continue;
+            };
+            packages.insert(
+                name.clone(),
+                IndexEntry {
+                    name: name.clone(),
+                    versions: BTreeMap::from([(version.clone(), meta.clone())]),
+                    document: None,
+                },
+            );
+        }
+        FeatureObligations {
+            index: PackageIndex {
+                root: index.root.clone(),
+                packages,
+            },
+        }
+    }
+}
+
+impl FeatureObligations {
+    /// Inspect the available package and feature names. Expand only
+    /// requests the caller reaches. Expansion returns None when the
+    /// provider rejects the request. Many unused features can name
+    /// the same dependency with a long list of requested features.
+    ///
+    /// Supply the original solve and a probe adding only the selected
+    /// dev paths. Registry parents keep their original edges even when
+    /// a local helper of the same name as a child makes an edge invalid.
+    /// Only local parents can use the helper. Both kinds of parent have
+    /// one version here. The probe must use the same local manifests.
+    ///
+    /// Verus cannot inspect `PubGrub` ranges or the metadata maps.
+    /// See the selected-revision and helper cases in `lockfile_pins`.
+    pub fn probe<T>(
+        &self,
+        input: &ResolveInput,
+        probe: &ResolveInput,
+        inspect: impl for<'s> FnOnce(
+            &[Offered<'s>],
+            &'s dyn Fn(Offered<'s>) -> Option<Vec<Request<'s>>>,
+        ) -> T,
+    ) -> T {
+        let registry = Provider::new(input, &self.index, BTreeMap::new(), Vec::new());
+        let workspace = Provider::new(probe, &self.index, BTreeMap::new(), Vec::new());
+        let selected = self
+            .index
+            .packages
+            .iter()
+            .filter(|(name, _)| !workspace.is_local(name));
+        // Missing children have no known version. Avoid constructing
+        // a lazy-index diagnostic for each requested feature.
+        let mut candidates = BTreeMap::new();
+        let mut offered = Vec::new();
+        for (name, entry) in probe.local_packages.iter().chain(selected) {
+            for (version, meta) in &entry.versions {
+                candidates.insert(name, Candidate::new(version));
+                offered.push((name, None));
+                let features = std::iter::once(DEFAULT_FEATURE_KEY)
+                    .chain(meta.features.features.keys().map(String::as_str));
+                offered.extend(features.map(|f| (name, Some(f))));
+            }
+        }
+        inspect(&offered, &|(name, feature)| {
+            let provider = if workspace.is_local(name) {
+                &workspace
+            } else {
+                &registry
+            };
+            let Some(candidate) = candidates.get(name) else {
+                return Some(Vec::new());
+            };
+            match provider.package_constraints(name, feature, candidate) {
+                Ok(deps) => deps
+                    .into_iter()
+                    .map(|(child, range)| {
+                        let fits = candidates
+                            .get(child.package_name())
+                            .map(|v| range.contains(v.version));
+                        child.request(fits)
+                    })
+                    .collect(),
+                Err(err) => err.probe_edges(),
+            }
+        })
+    }
+}
+
+impl<'a> Node<&'a PackageName> {
+    /// Only the solver stores owned keys. A pin probe can follow many
+    /// features on the same inactive edge without copying the name.
+    #[verus_spec(result =>
+        ensures result == match self {
+            Node::Root(name) => Node::Root(*name),
+            Node::Package(name) => Node::Package(*name),
+            Node::Feature(name, feature) => Node::Feature(*name, feature),
+        },
+    )]
+    fn into_owned(self) -> Node {
+        match self {
+            Self::Root(name) => Node::Root(name.clone()),
+            Self::Package(name) => Node::Package(name.clone()),
+            Self::Feature(name, feature) => Node::Feature(name.clone(), feature),
+        }
+    }
+
+    /// A known supply has to satisfy every provider range separately.
+    /// No range check is possible for an omitted registry version.
+    #[verus_spec(result =>
+        ensures result == if fits == Some(false) { None } else {
+            Some(match self {
+                Node::Package(name) | Node::Root(name) => (name, None),
+                Node::Feature(name, feature) => (name, Some(feature)),
+            })
+        },
+    )]
+    fn request(self, fits: Option<bool>) -> Option<Request<'a>> {
+        if matches!(fits, Some(false)) {
+            return None;
+        }
+        Some(match self {
+            Self::Package(name) | Self::Root(name) => (name, None),
+            Self::Feature(name, feature) => (name, Some(feature)),
+        })
     }
 }
 
@@ -539,16 +748,16 @@ fn edge_range(
     version: &Version,
     dep_name: &PackageName,
     dep: &IndexPackageDependency,
-) -> Result<Ranges<Version>, EdgeError> {
+) -> Result<Rc<Ranges<Version>>, EdgeError> {
     let range = req_to_range(&dep.req).map_err(|err| {
         EdgeError::Unavailable(format!(
             "{parent} {version} declares an unsupported version requirement for {dep_name}: {}",
             err.requirement,
         ))
     })?;
-    Ok(without_rejected_prereleases(
+    Ok(Rc::new(without_rejected_prereleases(
         input, index, dep_name, &dep.req, range,
-    ))
+    )))
 }
 
 /// `range`, the numeric range of `req` on `name`, without each
@@ -737,7 +946,11 @@ impl DependencyProvider for Provider<'_> {
         version: &Self::V,
     ) -> Result<Dependencies<Self::P, Self::VS, Self::M>, Self::Err> {
         match self.constraints(node, version) {
-            Ok(deps) => Ok(Dependencies::Available(deps.0.into_iter().collect())),
+            Ok(deps) => Ok(Dependencies::Available(
+                deps.into_iter()
+                    .map(|(node, range)| (node.into_owned(), Rc::unwrap_or_clone(range)))
+                    .collect(),
+            )),
             Err(EdgeError::Unavailable(reason)) => Ok(Dependencies::Unavailable(reason)),
             Err(EdgeError::Fatal(err)) => Err(err),
         }

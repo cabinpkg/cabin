@@ -426,11 +426,10 @@ is only offered for the forbidden classes (an interface `"none"`, the strict cro
 default) - exactly the ones the always-on build-time enforcement deliberately accepts; a range
 violation (either bound, including an empty intersection) is independently rejected by that
 enforcement, so exempting it here could not unblock the command.  A registry
-dependency whose resolved
-version came out of an existing `cabin.lock` additionally notes that the lockfile records version
-pins only - so the likely cause is a standard declaration that changed in a manifest after the
-lockfile was generated - and suggests `cabin update` to re-resolve (see
-[`lockfile.md`](lockfile.md)).  The check never influences version selection.  The resolver-level defaults apply (see [Version selection](#version-selection)
+dependency whose resolved version came from `cabin.lock` also gets a note about version pins.
+A standard declaration may have changed since Cabin wrote the lockfile. The note suggests
+`cabin update` for [dependencies it selects](lockfile.md#cabin-update).
+The check never influences version selection. The resolver-level defaults apply (see [Version selection](#version-selection)
 below): no implementation-standard fallback for compiled libraries, and `"none"` is unsatisfiable -
 so the check can disagree with the build-time enforcement above by design, in both directions.
 

@@ -151,11 +151,12 @@ Commit the lockfiles and build with `--locked`: without a pin, a project may res
 version that only another project needed.
 
 The directory holds one packaging revision per version, with one index entry.  When two projects
-need different revisions of the same version, `cabin vendor` fails.  If both come from one index,
-`cabin update` in each project selects the current revision; otherwise give the projects separate
-directories.  It also fails when the projects use different indexes that disagree about what the same
-archive needs, such as its dependencies or features: name one index for all projects, or use
-separate directories.
+need different revisions of the same version, `cabin vendor` fails. If both use the same index,
+`cabin update` in each project can align the revisions of the dependencies it selects. For
+dependencies it skips, see [updating omitted pins](lockfile.md#updating-omitted-pins).
+You can also use separate directories. Vendoring fails if different indexes disagree about
+what the same archive needs, such as its dependencies or features. Use one index for all
+projects or separate directories.
 A version that any of the indexes lists as yanked is yanked in the vendor directory.  Fields that do
 not affect a build, such as the publish time, come from the first project that needs the package,
 starting with the current one.
