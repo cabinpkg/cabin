@@ -52,18 +52,35 @@ enum MetadataSource {
 }
 
 impl MetadataSource {
-    /// Read `roots` and what they reach through non-optional edges,
-    /// skipping the names in `known`.
-    fn load(&self, roots: &[PackageName], known: &BTreeSet<PackageName>) -> Result<PackageIndex> {
+    /// Read `roots`, skipping the names in `known`. Unless probing a
+    /// saved build, prefetch their non-optional dependencies as well.
+    fn load(
+        &self,
+        roots: &[PackageName],
+        known: &BTreeSet<PackageName>,
+        read: IndexRead,
+    ) -> Result<PackageIndex> {
         match self {
             Self::File(index) => index
                 .load_package_index(roots, known)
                 .with_context(|| format!("failed to load index at {}", index.root().display())),
+            Self::Http(saved) if read.probing() => {
+                // A newer, unselected version can reference a document
+                // we never saved. Let the solver request only the names
+                // it needs, including the pinned revision's dependencies.
+                let mut index = saved.load_package_index(&[], known)?;
+                for name in roots.iter().filter(|name| !known.contains(*name)) {
+                    index
+                        .packages
+                        .insert(name.clone(), saved.fetch_package(name)?);
+                }
+                Ok(index)
+            }
             Self::Http(index) => Ok(index.load_package_index(roots, known)?),
             Self::Candidates { target, .. } => {
                 // The walk crosses between the two registries, so it
                 // runs here; the empty load gives the target's root.
-                let mut index = target.load(&[], known)?;
+                let mut index = target.load(&[], known, read)?;
                 index.packages =
                     cabin_index::walk_dependencies(roots, known, |wave| self.read(wave))?;
                 Ok(index)
@@ -144,12 +161,13 @@ impl MetadataSource {
 fn resolve_with_lazy_index(
     input: &ResolveInput,
     source: &MetadataSource,
+    read: IndexRead,
     lean: bool,
     reporter: Reporter,
 ) -> Result<(ResolveOutput, PackageIndex)> {
     let roots: Vec<PackageName> = input.root_dependencies.keys().cloned().collect();
     let mut known: BTreeSet<PackageName> = input.local_packages.keys().cloned().collect();
-    let mut index = source.load(&roots, &known)?;
+    let mut index = source.load(&roots, &known, read)?;
     known.extend(index.packages.keys().cloned());
     let mut rounds: u64 = 0;
     loop {
@@ -164,13 +182,13 @@ fn resolve_with_lazy_index(
         match result {
             Err(cabin_resolver::ResolveError::MetadataNeeded(names)) => {
                 let names: Vec<PackageName> = names.into_iter().collect();
-                let loaded = source.load(&names, &known)?;
+                let loaded = source.load(&names, &known, read)?;
                 known.extend(loaded.packages.keys().cloned());
                 index.packages.extend(loaded.packages);
             }
             result => {
                 source.warn_unsaved(reporter);
-                if result.is_err() && source.is_saved() {
+                if read.warn_if_stale(source.is_saved(), result.is_err()) {
                     reporter.warning(format_args!(
                         "without the network, the index is the copy that earlier runs saved, \
                          which may be older than `cabin.lock`; run once with the network \
@@ -451,7 +469,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
-        vendor: false,
+        purpose: ArtifactUse::Fetch,
         upstream_mirrors: effective_config
             .upstream_mirrors
             .as_ref()
@@ -698,7 +716,8 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     input.incompatible_standards =
         crate::cli::config::resolve_incompatible_standards(effective_config)?;
 
-    let (output, index) = resolve_with_lazy_index(&input, &source, false, reporter)?;
+    let (output, index) =
+        resolve_with_lazy_index(&input, &source, IndexRead::Requested, false, reporter)?;
     ensure_registry_edges_link(&output, &input, &patched_names)?;
 
     // Only the pin search needs the helper manifests. Keep resolution
@@ -959,6 +978,110 @@ impl LockPolicy {
     }
 }
 
+/// A probe opens only saved HTTP documents, without a client. The
+/// requested read follows the command's original network policy.
+#[derive(Clone, Copy)]
+enum IndexRead {
+    Requested,
+    Probe,
+}
+
+impl IndexRead {
+    fn probing(self) -> (probe: bool)
+        ensures probe == (self == Self::Probe),
+    {
+        matches!(self, Self::Probe)
+    }
+
+    /// The caller identifies a clientless HTTP source and a terminal
+    /// resolver error. A speculative failure gets a live retry.
+    fn warn_if_stale(self, saved: bool, failed: bool) -> (warn: bool)
+        ensures warn == (self == Self::Requested && saved && failed),
+    {
+        !self.probing() && saved && failed
+    }
+
+    /// Only the saved selection can be retried. The workspace loader
+    /// reports a missing mandatory edge before the full comparison.
+    fn refresh(self, missing: bool, mismatch: bool, script: bool) -> (retry: bool)
+        ensures retry == (self == Self::Probe && (missing || mismatch || script)),
+    {
+        self.probing() && (missing || mismatch || script)
+    }
+}
+
+/// Compare a positive declaration from the selected packaging revision
+/// with a successful directory listing. Never infer a script from a file.
+pub(super) fn script_disagrees(declared: &str, found: Option<&str>) -> (wrong: bool)
+    ensures wrong == match found {
+        Some(actual) => actual@ != declared@,
+        None => true,
+    },
+{
+    match found {
+        Some(actual) => actual != declared,
+        None => true,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ArtifactUse {
+    Build,
+    RefreshBuild,
+    Fetch,
+    Vendor,
+}
+
+impl ArtifactUse {
+    fn vendor(self) -> (keep: bool)
+        ensures keep == (self == Self::Vendor),
+    {
+        matches!(self, Self::Vendor)
+    }
+
+    /// Only an ordinary build can use saved inputs before looking
+    /// online. Install uses `ReadOnly` or a strict policy. Publication
+    /// verifies its candidates against the target registry.
+    fn try_saved(self, policy: &LockPolicy, offline: bool, candidates: bool, has_lock: bool)
+        -> (probe: bool)
+        ensures
+            probe == (self == Self::Build && *policy == LockPolicy::PreferLocked
+                && !offline && !candidates && has_lock),
+    {
+        matches!(self, Self::Build) && matches!(policy, LockPolicy::PreferLocked)
+            && !offline && !candidates && has_lock
+    }
+}
+
+/// The caller supplies the typed lockfile comparison for the entire
+/// solve and the result of planning its selected packaging revisions.
+/// A failed plan, even with an identical lock, needs a live read.
+fn saved_plan<T, E>(same_lock: bool, plan: Result<T, E>) -> (selected: Option<T>)
+    ensures
+        (same_lock && plan is Ok) ==> selected == Some(plan->Ok_0),
+        (!same_lock || plan is Err) ==> selected is None,
+{
+    match plan {
+        Ok(value) if same_lock => Some(value),
+        _ => None,
+    }
+}
+
+/// The caller sets `miss` only for `ArtifactError::FrozenCacheMiss`.
+/// Propagate any other validation error without trying a live read.
+fn cached_artifacts<T, E>(result: Result<T, E>, miss: bool) -> (out: Result<Option<T>, E>)
+    ensures
+        result is Ok ==> out == Ok(Some(result->Ok_0)),
+        (result is Err && miss) ==> out == Ok(None),
+        (result is Err && !miss) ==> out == Err(result->Err_0),
+{
+    match result {
+        Ok(packages) => Ok(Some(packages)),
+        Err(_) if miss => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 } // verus!
 
 pub(crate) struct ArtifactPipelineRequest<'a> {
@@ -974,9 +1097,7 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// Whether the run may not use the network: an HTTP index is then
     /// read from the copy in `cache`, and nothing is downloaded.
     pub(crate) offline: bool,
-    /// Whether the run also keeps what `cabin vendor` copies: every
-    /// recipe's upstream archive, and [`ArtifactPipeline::documents`].
-    pub(crate) vendor: bool,
+    pub(super) purpose: ArtifactUse,
     /// `[upstream] mirrors` from config, asked for an upstream archive
     /// before its URL.
     pub(crate) upstream_mirrors: &'a [String],
@@ -1018,6 +1139,22 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
 pub(super) struct RegistryResolution {
     pub index: PackageIndex,
     pub lockfile: Lockfile,
+    read: IndexRead,
+}
+
+impl RegistryResolution {
+    /// Compare all resolver-facing edges, even inactive ones, with
+    /// the fetched manifests. Patches use local declarations.
+    pub(super) fn validate_manifests(&self, graph: &PackageGraph) -> Result<()> {
+        for pkg in graph.packages.iter().filter(|pkg| pkg.kind.is_registry()) {
+            cabin_resolver::output::validate_registry_manifest(
+                &self.index,
+                &pkg.package,
+                &super::seed::manifest_metadata(graph, pkg),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct ArtifactPipeline {
@@ -1043,11 +1180,51 @@ pub(crate) struct ArtifactPipeline {
     /// script runs only when it is listed here.
     pub(crate) build_scripts: BTreeMap<PackageName, &'static str>,
     /// The index document of every package resolution read, exactly as
-    /// it was read.  Empty unless [`ArtifactPipelineRequest::vendor`].
+    /// it was read. Empty except for `cabin vendor`.
     pub(crate) documents: BTreeMap<PackageName, String>,
 }
 
 impl ArtifactPipeline {
+    /// A missing mandatory edge may prevent strict reload. Preserve
+    /// other load errors, including invalid paths. Only compare saved
+    /// declarations with the packages selected by this same solve.
+    pub(super) fn needs_refresh(&self, loaded: &Result<PackageGraph>) -> Result<bool> {
+        let Some(selection) = &self.resolution else {
+            return Ok(false);
+        };
+        let (missing, mismatch, script) = match loaded {
+            Ok(graph) if selection.read.probing() => (
+                false,
+                selection.validate_manifests(graph).is_err(),
+                self.stale_script()?,
+            ),
+            Ok(_) => (false, false, false),
+            Err(error) => (
+                matches!(
+                    error.downcast_ref::<cabin_workspace::WorkspaceError>(),
+                    Some(cabin_workspace::WorkspaceError::UnresolvedRegistryDependency { .. })
+                ),
+                false,
+                false,
+            ),
+        };
+        Ok(selection.read.refresh(missing, mismatch, script))
+    }
+
+    /// Discovery errors are hard failures. Only a successful listing
+    /// can show that a saved declaration is stale.
+    fn stale_script(&self) -> Result<bool> {
+        for pkg in &self.fetched {
+            if let Some(declared) = self.build_scripts.get(&pkg.name) {
+                let root = <&camino::Utf8Path>::try_from(pkg.source_dir.as_path())?;
+                if script_disagrees(declared, cabin_build_script::find(root)?) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Project each fetched package into the
     /// [`RegistryPackageSource`] the workspace loader consumes,
     /// pinning every manifest at `<source_dir>/cabin.toml`.  Shared
@@ -1125,23 +1302,6 @@ pub(crate) fn run_artifact_pipeline(
         existing_lockfile.as_ref(),
         request.policy.resolve_mode(),
     );
-    let (source, access) = open_index_for_pipeline(
-        request.index_source,
-        request.index_user_chosen,
-        request.offline || request.policy.frozen(),
-        request.cache,
-        request.vendor,
-        request.candidates.and_then(|candidates| candidates.token),
-        request.reporter,
-    )?;
-    let source = match request.candidates {
-        Some(candidates) => MetadataSource::Candidates {
-            candidates: open_local_index(candidates.registry)?,
-            names: candidates.names.clone(),
-            target: Box::new(source),
-        },
-        None => source,
-    };
     // Standard-aware version preference, matching `cabin resolve`, so a
     // fresh `cabin build` writes the same lockfile.  Scoped to the
     // selected closure - an unselected member must not lower it.
@@ -1153,71 +1313,157 @@ pub(crate) fn run_artifact_pipeline(
     );
     input.incompatible_standards = request.incompatible_standards;
 
-    // Patch / source-replacement state recorded into the new
-    // lockfile and compared against the existing lockfile under
-    // `--locked`.
-    let active_patch_records = crate::cli::patch::lockfile_patches(request.active_patches);
-    let active_replacement_records = crate::cli::patch::lockfile_source_replacements(
-        request.source_replacements,
-        request.no_patches,
-    );
-    if let Some(flag) = request.policy.lock_flag()
-        && let Some(prev) = &existing_lockfile
-    {
-        ensure_patch_state_current(
-            flag,
-            prev,
-            &lockfile_path,
-            &active_patch_records,
-            &active_replacement_records,
-        )?;
-    }
-
-    // No pipeline caller renders `held_back`, so use the lean resolve
-    // that skips the second `Allow`-mode solve behind the report.
-    let (output, mut index) = resolve_with_lazy_index(&input, &source, true, request.reporter)?;
-    ensure_registry_edges_link(&output, &input, request.patched_names)?;
-    let activated_patches = activated_patches(seed, &output, request.patched_names);
-
-    let mut new_lockfile = lockfile_from_resolution(
-        &output,
-        &index,
-        existing_lockfile.as_ref(),
-        &input,
-        || graph,
-        seed.resolved_selection.covers_all_primaries(graph),
-    );
-    new_lockfile.patches = active_patch_records;
-    new_lockfile.source_replacements = active_replacement_records;
-
-    if request.policy.allow_write() {
-        let needs_write = match &existing_lockfile {
-            Some(prev) => prev != &new_lockfile,
-            None => true,
-        };
-        if needs_write {
-            cabin_lockfile::write_lockfile(&lockfile_path, &new_lockfile)
-                .with_context(|| format!("failed to write {}", lockfile_path.display()))?;
-            request
-                .reporter
-                .verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
-        } else {
-            request.reporter.verbose(format_args!(
-                "cabin: {} is up to date",
-                lockfile_path.display()
-            ));
+    let solve = |source: MetadataSource, read: IndexRead| -> Result<_> {
+        // Patch / source-replacement state recorded into the new
+        // lockfile and compared against the existing lockfile under
+        // `--locked`.
+        let active_patch_records = crate::cli::patch::lockfile_patches(request.active_patches);
+        let active_replacement_records = crate::cli::patch::lockfile_source_replacements(
+            request.source_replacements,
+            request.no_patches,
+        );
+        if let Some(flag) = request.policy.lock_flag()
+            && let Some(prev) = &existing_lockfile
+        {
+            ensure_patch_state_current(
+                flag,
+                prev,
+                &lockfile_path,
+                &active_patch_records,
+                &active_replacement_records,
+            )?;
         }
-    }
 
-    let plan = build_fetch_plan(&output, &index, &access, &new_lockfile, request)?;
-    let result = cabin_artifact::fetch(
-        &plan,
-        request.cache,
-        FetchOptions {
-            frozen: request.policy.frozen(),
-            upstream_archives: request.vendor,
-        },
-    )?;
+        // No pipeline caller renders `held_back`, so use the lean resolve
+        // that skips the second `Allow`-mode solve behind the report.
+        let (output, index) =
+            resolve_with_lazy_index(&input, &source, read, true, request.reporter)?;
+        ensure_registry_edges_link(&output, &input, request.patched_names)?;
+
+        let mut new_lockfile = lockfile_from_resolution(
+            &output,
+            &index,
+            existing_lockfile.as_ref(),
+            &input,
+            || graph,
+            seed.resolved_selection.covers_all_primaries(graph),
+        );
+        new_lockfile.patches = active_patch_records;
+        new_lockfile.source_replacements = active_replacement_records;
+        Ok((
+            output,
+            RegistryResolution {
+                index,
+                lockfile: new_lockfile,
+                read,
+            },
+        ))
+    };
+
+    // Opening and solving a saved index can fail because it is older
+    // than this project. Discard that entire attempt on a miss. No
+    // lockfile write, cache population or download may precede a hit.
+    let cached = if request.purpose.try_saved(
+        &request.policy,
+        request.offline,
+        request.candidates.is_some(),
+        existing_lockfile.is_some(),
+    ) && let cabin_core::SourceLocator::IndexUrl { url } = request.index_source
+        && let Ok(saved) = cabin_index_http::HttpIndex::open_saved(url, request.cache.root())
+        && let Ok((output, resolution)) =
+            solve(MetadataSource::Http(Box::new(saved)), IndexRead::Probe)
+        && let Some(plan) = saved_plan(
+            existing_lockfile.as_ref() == Some(&resolution.lockfile),
+            build_fetch_plan(
+                &output,
+                &resolution,
+                &IndexAccess::Http(None),
+                request,
+                None,
+            ),
+        ) {
+        let result = cabin_artifact::fetch(
+            &plan,
+            request.cache,
+            FetchOptions {
+                frozen: true,
+                upstream_archives: false,
+            },
+        );
+        let miss = matches!(
+            result,
+            Err(cabin_artifact::ArtifactError::FrozenCacheMiss { .. })
+        );
+        cached_artifacts(result, miss)?.map(|packages| (output, resolution, packages))
+    } else {
+        None
+    };
+
+    let (output, mut resolution, result) = if let Some(ready) = cached {
+        request.reporter.verbose(format_args!(
+            "cabin: {} matches the saved index",
+            lockfile_path.display()
+        ));
+        ready
+    } else {
+        let (source, access) = open_index_for_pipeline(
+            request.index_source,
+            request.index_user_chosen,
+            request.offline || request.policy.frozen(),
+            request.cache,
+            request.purpose.vendor(),
+            request.candidates.and_then(|candidates| candidates.token),
+            request.reporter,
+        )?;
+        let source = match request.candidates {
+            Some(candidates) => MetadataSource::Candidates {
+                candidates: open_local_index(candidates.registry)?,
+                names: candidates.names.clone(),
+                target: Box::new(source),
+            },
+            None => source,
+        };
+        let (output, resolution) = solve(source, IndexRead::Requested)?;
+        if request.policy.allow_write() {
+            let needs_write = match &existing_lockfile {
+                Some(prev) => prev != &resolution.lockfile,
+                None => true,
+            };
+            if needs_write {
+                cabin_lockfile::write_lockfile(&lockfile_path, &resolution.lockfile)
+                    .with_context(|| format!("failed to write {}", lockfile_path.display()))?;
+                request
+                    .reporter
+                    .verbose(format_args!("cabin: wrote {}", lockfile_path.display()));
+            } else {
+                request.reporter.verbose(format_args!(
+                    "cabin: {} is up to date",
+                    lockfile_path.display()
+                ));
+            }
+        }
+
+        let download_upstream = (!request.offline)
+            .then(|| upstream_download(request.upstream_mirrors, request.reporter));
+        let plan = build_fetch_plan(
+            &output,
+            &resolution,
+            &access,
+            request,
+            download_upstream.as_ref(),
+        )?;
+        let result = cabin_artifact::fetch(
+            &plan,
+            request.cache,
+            FetchOptions {
+                frozen: request.policy.frozen(),
+                upstream_archives: request.purpose.vendor(),
+            },
+        )?;
+        (output, resolution, result)
+    };
+    let index = &mut resolution.index;
+    let activated_patches = activated_patches(seed, &output, request.patched_names);
     // `resolve_with_lazy_index` gave every version the lockfile keeps
     // the metadata of its pinned revision, the one fetched above.
     let build_scripts = result
@@ -1234,7 +1480,7 @@ pub(crate) fn run_artifact_pipeline(
     Ok(ArtifactPipeline {
         fetched: result.packages,
         activated_patches,
-        selected_edges: output.selected_edges(&input, &index),
+        selected_edges: output.selected_edges(&input, index),
         build_scripts,
         // `PreferLocked` falls back to a fresh selection when a pin
         // no longer satisfies its constraint, so membership is
@@ -1265,10 +1511,7 @@ pub(crate) fn run_artifact_pipeline(
             .iter_mut()
             .filter_map(|(name, entry)| entry.document.take().map(|doc| (name.clone(), doc)))
             .collect(),
-        resolution: Some(RegistryResolution {
-            index,
-            lockfile: new_lockfile,
-        }),
+        resolution: Some(resolution),
     })
 }
 
@@ -1451,13 +1694,14 @@ pub(crate) fn http_client(
 #[tracing::instrument(level = "info", skip_all)]
 fn build_fetch_plan(
     output: &ResolveOutput,
-    index: &PackageIndex,
+    resolution: &RegistryResolution,
     access: &IndexAccess,
-    lockfile: &Lockfile,
     request: &ArtifactPipelineRequest<'_>,
+    download_upstream: Option<&std::sync::Arc<cabin_artifact::DownloadUpstream>>,
 ) -> Result<FetchPlan> {
-    let download_upstream =
-        (!request.offline).then(|| upstream_download(request.upstream_mirrors, request.reporter));
+    let RegistryResolution {
+        index, lockfile, ..
+    } = resolution;
     let mut entries = Vec::new();
     for resolved in &output.packages {
         // Local selections (a `[patch]` fork reached through a
@@ -1523,7 +1767,7 @@ fn build_fetch_plan(
             (kind == cabin_index::SourceKind::Recipe).then(|| cabin_artifact::UpstreamFetch {
                 registry: matches!(source, cabin_index::SourceLocation::LocalPath(_))
                     .then(|| root.to_path_buf()),
-                download: download_upstream.clone(),
+                download: download_upstream.cloned(),
             });
         let fetch_source = match (source, access) {
             (cabin_index::SourceLocation::LocalPath(p), _) => {

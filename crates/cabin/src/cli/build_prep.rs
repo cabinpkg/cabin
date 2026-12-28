@@ -681,81 +681,9 @@ pub(super) fn resolve_workspace(
     let mut selected_edges = BTreeSet::new();
     let mut resolution = None;
 
-    let (registry, lockfile_pinned, checksums, activated_patches, registry_scripts) =
-        if has_versioned {
-            let inputs = super::config::resolve_pipeline_inputs(
-                resolved_index_source,
-                &effective_config,
-                resolved_cache_dir.as_ref(),
-                &probe_graph.root_dir,
-                args.locked,
-                args.frozen,
-                args.no_patches,
-            )?;
-            let pipeline = super::run_artifact_pipeline(&super::ArtifactPipelineRequest {
-                manifest_path: &manifest_path,
-                initial_graph: &probe_graph,
-                index_source: &inputs.index_source,
-                index_user_chosen: inputs.index_user_chosen,
-                policy: if args.install && !args.locked {
-                    super::LockPolicy::ReadOnly
-                } else {
-                    inputs.policy
-                },
-                offline,
-                vendor: false,
-                upstream_mirrors: effective_config
-                    .upstream_mirrors
-                    .as_ref()
-                    .map_or(&[], |mirrors| mirrors.value.as_slice()),
-                cache: &inputs.cache,
-                reporter,
-                seed: &seed,
-                patched_names: &patched_names,
-                active_patches: &active_patches,
-                source_replacements: &effective_config.source_replacements,
-                incompatible_standards: super::config::resolve_incompatible_standards(
-                    &effective_config,
-                )?,
-                no_patches: args.no_patches,
-                dev_for: &dev_for,
-                candidates,
-            })?;
-            let sources = pipeline.registry_sources();
-            selected_edges = pipeline.selected_edges;
-            resolution = pipeline.resolution;
-            (
-                sources,
-                pipeline.lockfile_pinned,
-                pipeline
-                    .fetched
-                    .iter()
-                    .map(|p| {
-                        let key = (p.name.as_str().to_owned(), p.version.to_string());
-                        (key, p.checksum.to_string())
-                    })
-                    .collect(),
-                pipeline.activated_patches,
-                pipeline.build_scripts,
-            )
-        } else {
-            super::enforce_locked_patch_state(
-                &manifest_path,
-                &super::LockPolicy::from_flags(args.locked, args.frozen),
-                &active_patches,
-                &effective_config.source_replacements,
-                args.no_patches,
-            )?;
-            (
-                Vec::new(),
-                BTreeSet::new(),
-                BTreeMap::new(),
-                seed.patched_deps.activated.clone(),
-                BTreeMap::new(),
-            )
-        };
-
-    let reloaded = if needs_registry_reload(has_versioned, patched_sources.len()) {
+    let reload = |registry: &[cabin_workspace::RegistryPackageSource],
+                  activated_patches: &BTreeSet<String>|
+     -> Result<PackageGraph> {
         // `strict_packages` controls which packages require their
         // versioned deps to be satisfied.  The set is the
         // selection's closure plus every package the resolver fetched
@@ -787,7 +715,7 @@ pub(super) fn resolve_workspace(
             let dev_aware_skeleton = cabin_workspace::load_workspace_with_options(
                 &manifest_path,
                 &cabin_workspace::WorkspaceLoadOptions {
-                    registry: &registry,
+                    registry,
                     patches: &patched_sources,
                     registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&BTreeSet::new()),
                     include_dev_for: &dev_for,
@@ -811,18 +739,97 @@ pub(super) fn resolve_workspace(
         }
         strict_packages.extend(activated_patches.iter().cloned());
         strict_packages.extend(registry.iter().map(|r| r.name.as_str().to_owned()));
-        Some(cabin_workspace::load_workspace_with_options(
+        Ok(cabin_workspace::load_workspace_with_options(
             &manifest_path,
             &cabin_workspace::WorkspaceLoadOptions {
-                registry: &registry,
+                registry,
                 patches: &patched_sources,
                 registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&strict_packages),
                 include_dev_for: &dev_for,
             },
         )?)
-    } else {
-        None
     };
+
+    let (reloaded, lockfile_pinned, checksums, registry_scripts) = if has_versioned {
+        let inputs = super::config::resolve_pipeline_inputs(
+            resolved_index_source,
+            &effective_config,
+            resolved_cache_dir.as_ref(),
+            &probe_graph.root_dir,
+            args.locked,
+            args.frozen,
+            args.no_patches,
+        )?;
+        let mut request = super::ArtifactPipelineRequest {
+            manifest_path: &manifest_path,
+            initial_graph: &probe_graph,
+            index_source: &inputs.index_source,
+            index_user_chosen: inputs.index_user_chosen,
+            policy: if args.install && !args.locked {
+                super::LockPolicy::ReadOnly
+            } else {
+                inputs.policy
+            },
+            offline,
+            purpose: super::resolve::ArtifactUse::Build,
+            upstream_mirrors: effective_config
+                .upstream_mirrors
+                .as_ref()
+                .map_or(&[], |mirrors| mirrors.value.as_slice()),
+            cache: &inputs.cache,
+            reporter,
+            seed: &seed,
+            patched_names: &patched_names,
+            active_patches: &active_patches,
+            source_replacements: &effective_config.source_replacements,
+            incompatible_standards: super::config::resolve_incompatible_standards(
+                &effective_config,
+            )?,
+            no_patches: args.no_patches,
+            dev_for: &dev_for,
+            candidates,
+        };
+        let mut pipeline = super::run_artifact_pipeline(&request)?;
+        let mut loaded = reload(&pipeline.registry_sources(), &pipeline.activated_patches);
+        // The lock can retain inactive dependencies. Even an identical
+        // lock need not mean that the saved index enabled the right
+        // features. Discard both the solve and its graph on disagreement.
+        if pipeline.needs_refresh(&loaded)? {
+            request.purpose = super::resolve::ArtifactUse::RefreshBuild;
+            pipeline = super::run_artifact_pipeline(&request)?;
+            loaded = reload(&pipeline.registry_sources(), &pipeline.activated_patches);
+        }
+        selected_edges = pipeline.selected_edges;
+        resolution = pipeline.resolution;
+        (
+            Some(loaded?),
+            pipeline.lockfile_pinned,
+            pipeline
+                .fetched
+                .iter()
+                .map(|p| {
+                    let key = (p.name.as_str().to_owned(), p.version.to_string());
+                    (key, p.checksum.to_string())
+                })
+                .collect(),
+            pipeline.build_scripts,
+        )
+    } else {
+        super::enforce_locked_patch_state(
+            &manifest_path,
+            &super::LockPolicy::from_flags(args.locked, args.frozen),
+            &active_patches,
+            &effective_config.source_replacements,
+            args.no_patches,
+        )?;
+        let graph = if needs_registry_reload(has_versioned, patched_sources.len()) {
+            Some(reload(&[], &seed.patched_deps.activated)?)
+        } else {
+            None
+        };
+        (graph, BTreeSet::new(), BTreeMap::new(), BTreeMap::new())
+    };
+
     let graph = reloaded.as_ref().unwrap_or(&probe_graph);
 
     // Resolve the workspace package selection up-front.  The planner
@@ -1169,7 +1176,8 @@ fn find_build_scripts(
             }
             let root = <&camino::Utf8Path>::try_from(package.manifest_dir.as_path())?;
             let found = cabin_build_script::find(root)?;
-            if let Some(declared) = declared.filter(|declared| !local && found != Some(**declared))
+            if let Some(declared) = declared
+                .filter(|declared| !local && super::resolve::script_disagrees(declared, found))
             {
                 bail!(
                     "the index declares the build script `{declared}` for package `{}`, which its archive does not hold",

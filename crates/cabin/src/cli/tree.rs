@@ -109,7 +109,7 @@ pub(crate) struct TreeArgs {
 pub(crate) fn tree(args: &TreeArgs, reporter: Reporter) -> Result<()> {
     if args.resolved {
         const PREPARE: &str = "`cabin tree --resolved` uses --frozen. For missing inputs, run \
-            `cabin fetch` (use `-p <member>` inside a workspace member) or `cabin build` with \
+            `cabin fetch` (use `-p <member>` inside a workspace member) with \
             the same packages, features, index and cache. If you suspect a damaged cache, \
             prepare with `--locked` in an empty `--cache-dir`, then inspect that cache";
         // Verus checks LockPolicy, not clap or the filesystem. Keep this
@@ -150,13 +150,7 @@ pub(crate) fn tree(args: &TreeArgs, reporter: Reporter) -> Result<()> {
         .context(PREPARE)?;
         let graph = &prepared.workspace.graph;
         let lockfile = if let Some(resolution) = &prepared.resolution {
-            for pkg in graph.packages.iter().filter(|pkg| pkg.kind.is_registry()) {
-                cabin_resolver::output::validate_registry_manifest(
-                    &resolution.index,
-                    &pkg.package,
-                    &super::seed::manifest_metadata(graph, pkg),
-                )?;
-            }
+            resolution.validate_manifests(graph)?;
             Some(&resolution.lockfile)
         } else {
             None

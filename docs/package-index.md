@@ -457,13 +457,14 @@ network choose the dependencies.  The rule covers every entry point - `--index-u
 index-url`, and a `[source-replacement]` URL - and every download: artifacts come from the index
 origin, or from a `dl` the same rule covers.
 
-Request shape:
+A live lookup uses these requests. [A repeat build](#when-builds-contact-the-registry)
+can skip all three.
 
 | Step | URL | Purpose |
 | --- | --- | --- |
 | 1 | `GET <url>/config.json` | Validates `schema = 2`, `kind = "file-registry"`, and the configured `packages` / `archives` subdirectories. |
 | 2 | `GET <url>/<config.packages>/<name>.json` (bare name) or `GET <url>/<config.packages>/<scope>/<name>.json` (scoped name) | One request per package referenced by the manifest's versioned dependencies and their transitive non-optional dependencies; an optional dependency's metadata is requested only once resolution enables it. |
-| 3 | `GET <artifact-url>` | Source-archive download for each `(name, version, revision)` triple `cabin fetch` / `cabin build` needs. |
+| 3 | `GET <artifact-url>` | Source archive for each selected revision that needs downloading. |
 
 The `config.json` fetched in step 1 recognizes the same optional `auth-required` / `api` / `dl`
 fields as the local loader (see [Registry-root layout](#registry-root-layout)); when a credential
@@ -513,16 +514,42 @@ Error mapping:
 - Mismatched checksum on a downloaded archive -> the same artifact error (`checksum mismatch for
   ...`).
 
+### When builds contact the registry
+
+On main, `cabin build`, `check`, `run` and `test` can reuse an HTTP index without sending a
+request, including after you edit C or C++ sources. Cabin saves the `config.json` and package
+documents it reads from the registry in the [cache directory](artifacts.md#cache-layout).
+An ordinary build skips these requests when all these checks pass.
+
+- The saved documents for the index URL **after source replacement** resolve the selected
+  packages, features and dependencies to the same `cabin.lock`, including patches and replacements.
+- The index lists each selected version and the revision pinned by its checksum.
+- The [archive and extracted source checks](artifacts.md#cache-layout) pass for each selected
+  registry dependency.
+- The saved normal dependencies, build dependencies and feature declarations agree with the
+  selected registry packages' manifests. Each [build script](build-scripts.md#which-build-scripts-run)
+  declared for a pinned revision must appear under that name in the extracted package.
+
+With no lockfile, an out-of-date lockfile or missing inputs, Cabin consults the registry.
+For example, running tests can require dev dependencies that a plain build did not fetch.
+An unusable saved document or a damaged archive also prompts a live lookup. A failed live
+lookup stops the build.
+
+A build that reuses the saved index cannot see later registry changes. To check the selected
+pins against the live index, use `cabin build --locked` or
+[`cabin fetch --locked` with the same selection](vendoring-offline.md#selection).
+Online `fetch`, `vendor`, `resolve` and `update` still read the registry. Use
+[`cabin update`](lockfile.md#cabin-update) to move pins deliberately.
+
 ### Offline and frozen runs
 
-Every command that resolves dependencies or looks up a package in an HTTP index saves the
-`config.json` and the package documents it read in the [cache directory](artifacts.md#cache-layout).  Under `--offline` or `--frozen` Cabin reads that
-copy and sends no request.  A run that may use the network never reads it.  This is on main; Cabin
-0.18.0 refuses an HTTP index under either flag.
+Use `--offline` or `--frozen` to guarantee that Cabin sends no request even if inputs are
+missing. On main, Cabin reads the saved index under either flag. Cabin 0.18.0 refuses an HTTP
+index under either flag.
 
 The copy belongs to one index URL, the one left after source replacement, and to one cache
-directory.  So a run with the network followed by the same command with `--offline` works, unless
-the second run needs a package or an archive that the first did not:
+directory. If an offline run needs a document the last live lookup did not save, Cabin reports
+what is missing.
 
 ```
 this run may not use the network, and `packages/fmtlib/fmt.json` of the index `https://registry.example.com/` was not saved
@@ -537,14 +564,14 @@ even when run from that member's directory.
 
 An offline run knows each package as it was when a run last read it from the registry.  It does not
 see later releases or yanks, and without a lockfile it can select a version whose archive is not in
-the cache, which then fails.  A lockfile written offline pins checksums like any other, so a later
-run with the network fails if the registry does not list those archives.
+the cache, which then fails. A lockfile written offline pins checksums like any other. A later
+live check fails if the registry does not list those archives.
 
 To move a project to a machine without the network, or to keep its dependencies with it, use
 [`cabin vendor`](vendoring-offline.md) instead.
 
-`--locked --index-url` uses the network: the lockfile lives on the local filesystem, and the
-resolver validates the fetched metadata against it.
+`--locked` alone allows the network. Combine it with `--offline` to require the existing pins
+and use the saved index. [`--frozen`](artifacts.md#--frozen) also prevents cache population.
 
 ### End-to-end example
 

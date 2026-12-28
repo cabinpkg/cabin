@@ -1436,6 +1436,13 @@ fn a_published_packages_build_script_runs_for_its_dependents() {
         server.url().as_ref(),
         "http-cache",
     );
+    let requests = server.requests();
+    run(
+        &["--build-dir", "warm", "--index-url"],
+        server.url().as_ref(),
+        "http-cache",
+    );
+    assert_eq!(server.requests(), requests);
 }
 
 /// A respin may drop the build script.  A lockfile pinning the

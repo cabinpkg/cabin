@@ -136,9 +136,9 @@ system; see the precedence chain below):
 - The tree rebuilt from a [recipe](#recipes) lives at `recipes/sha256/<hex>/` instead, under the
   recipe archive's hex.  The upstream archive it pins is kept under that archive's own SHA-256 and
   declared format (`.tar.gz` or `.zip`), and is hashed again before each use.
-- The documents of an HTTP index are saved at `index/<hex>/` for
-  [runs without the network](package-index.md#offline-and-frozen-runs), under the SHA-256 of the
-  index URL.
+- Cabin saves HTTP index documents at `index/<hex>/` under the SHA-256 of the effective index
+  URL. [Repeat builds](package-index.md#when-builds-contact-the-registry) and
+  [offline runs](package-index.md#offline-and-frozen-runs) can reuse them.
 - If a cached archive's bytes still hash to the expected value, it is reused as-is.
 - Cabin reuses an extracted source tree when the `<hex>.ok` file beside it marks extraction as
   complete and its `cabin.toml` validates against the resolved package name and version.  If either
@@ -200,8 +200,8 @@ unified build over local and registry packages.  See [`lockfile.md`](lockfile.md
 
 ## HTTP artifact downloads
 
-`cabin <fetch|build> --index-url <url>` reuses exactly the same artifact cache.  The HTTP path
-differs only in how archive bytes arrive:
+`cabin fetch` and `cabin build` use the same artifact cache with `--index-url <url>`.
+When an archive needs downloading, Cabin checks both its location and its contents.
 
 1. The HTTP index loader resolves each version's `source.path` into an absolute URL and rejects the
    result unless it stays on the same origin as the package metadata URL and contains no `userinfo`

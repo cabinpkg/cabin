@@ -257,7 +257,7 @@ fn vendor_entries(
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
-        vendor: true,
+        purpose: super::resolve::ArtifactUse::Vendor,
         upstream_mirrors: effective_config
             .upstream_mirrors
             .as_ref()

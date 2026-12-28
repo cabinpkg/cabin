@@ -28,8 +28,8 @@
 //!   `http` beyond loopback hosts;
 //! - it never honors redirects to alternate registries;
 //! - it saves the documents it reads below the cache when asked to
-//!   ([`HttpIndex::open_saving`]), and reads them back only for a run
-//!   without the network ([`HttpIndex::open_saved`]);
+//!   ([`HttpIndex::open_saving`]), and reads them back without a
+//!   network client ([`HttpIndex::open_saved`]);
 //! - it produces the same [`cabin_index::IndexEntry`] / [`cabin_index::PackageIndex`]
 //!   shape as the local file index, so the resolver and lockfile
 //!   layers stay HTTP-free.
