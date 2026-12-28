@@ -200,16 +200,17 @@ fn find(text: &str, a: char, b: char) -> (end: usize)
         end == upto(text@, a, b),
         end <= text@.len(),
 {
-    let len = text.unicode_len();
     let mut end = 0;
     assert(text@.skip(0) =~= text@);
-    while end < len && text.get_char(end) != a && text.get_char(end) != b
+    for c in iter: text.chars()
         invariant
-            len == text@.len(),
-            end <= len,
+            iter.seq() == text@,
+            end == iter.index(),
             end + upto(text@.skip(end as int), a, b) == upto(text@, a, b),
-        decreases len - end,
     {
+        if c == a || c == b {
+            return end;
+        }
         assert(text@.skip(end as int).skip(1) =~= text@.skip(end + 1));
         end += 1;
     }
@@ -431,6 +432,10 @@ mod tests {
             (&["-Ta.ld", "-Wl,-Tb.ld"], &["a.ld", "b.ld"]),
             (&["-Wl,-T,a.ld,--gc-sections"], &["a.ld"]),
             (&["-Wl,--version-script=a=b:c.map"], &["a=b:c.map"]),
+            (
+                &["-Wl,--version-script=mód.map,--script=日本.ld"],
+                &["mód.map", "日本.ld"],
+            ),
             (&["-Wl,--dynamic-list,a.txt"], &["a.txt"]),
             (
                 &["-Xlinker", "-order_file", "-Xlinker", "a.txt"],
