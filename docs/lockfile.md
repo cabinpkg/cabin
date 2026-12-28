@@ -160,9 +160,10 @@ arrays the renderer emits, so it is deterministic.
 
 The lockfile records the registry packages the selection reaches under its feature requests, and
 nothing about the features themselves: every run recomputes them from the manifests and the index
-(see [`features.md`](features.md#registry-packages)).  What an optional dependency needs from the
-registry enters it by a run whose features enable that dependency, and what a dev dependency needs
-by `cabin test`; [`cabin resolve`](#cabin-resolve) says which later runs keep the entries.  No run
+(see [`features.md`](features.md#registry-packages)). Enabling an optional dependency locks
+the registry packages it needs. For dev dependencies, run `cabin test` or prepare them on main
+with [`cabin fetch --include-dev`](vendoring-offline.md#selection). See
+[`cabin resolve`](#cabin-resolve) for which later runs keep the entries. No run
 adds a `[[package]]` entry or a `dependencies` item for a name that a local package supplies (a
 workspace member, path dependency, or `[patch]` fork).  Consequences:
 

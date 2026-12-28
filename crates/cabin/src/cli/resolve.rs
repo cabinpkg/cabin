@@ -389,15 +389,18 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         ..
     } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
     let patched_names = active_patches.owned_patched_names();
-    // `cabin fetch` does not currently expose feature flags,
-    // so feature resolution runs with the documented defaults
-    // (each selected root's `default` feature, no extras).  This
-    // still excludes disabled optional dependencies from the
-    // index-requirement check below - the user opts into them
-    // via `cabin build --features ...` / `cabin resolve
-    // --features ...`.
-    let fetch_request = cabin_core::SelectionRequest::default();
-    let dev_for: BTreeSet<String> = BTreeSet::new();
+    let fetch_request = build_selection_request(
+        &args.selection.features,
+        args.selection.all_features,
+        args.selection.no_default_features,
+    );
+    let (initial_graph, dev_for) = super::workspace_prep::probe_workspace(
+        &manifest_path,
+        initial_graph,
+        &workspace_selection,
+        &active_patches.workspace_sources(),
+        args.include_dev,
+    )?;
     // Computed before the fast path so a selection typo like
     // `--package missing` fails even when there is nothing to
     // fetch, and so only the selected closure decides whether an
@@ -976,11 +979,8 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// source-replacement records on the lockfile to match the
     /// "no local override policy" semantics.
     pub(crate) no_patches: bool,
-    /// Names of packages whose `[dev-dependencies]` should be
-    /// activated for this invocation.  Empty for `cabin build`;
-    /// `cabin test` passes the selected primary packages' names
-    /// so the resolver / fetch path picks up dev-deps the test
-    /// executables need.
+    /// Selected primary packages whose dev dependencies are active,
+    /// including those selected by `fetch` or `vendor` with `--include-dev`.
     pub(crate) dev_for: &'a BTreeSet<String>,
     /// The `[resolver] incompatible-standards` preference for this
     /// invocation (resolved from env / config).  Applied to the

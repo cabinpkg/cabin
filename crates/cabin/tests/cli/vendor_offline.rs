@@ -249,11 +249,7 @@ fn local_vendor(root: &Path, cache: &str) -> Command {
     cmd
 }
 
-#[test]
-fn include_dev_replays_a_selected_test_through_a_dev_path_offline() {
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    let index = stage_fmt_index(dir.path());
+fn write_dev_path_workspace(dir: &TempDir) {
     dir.child("cabin.toml")
         .write_str(
             r#"[workspace]
@@ -338,6 +334,62 @@ sources = ["main.c"]
     dir.child("sibling/main.c")
         .write_str("int main(void) { return 0; }\n")
         .unwrap();
+}
+
+#[test]
+fn fetch_includes_dev_paths_only_for_the_selected_packages() {
+    let dir = TempDir::new().unwrap();
+    stage_fmt_index(dir.path());
+    write_dev_path_workspace(&dir);
+    let fetch = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path())
+            .args([
+                "fetch",
+                "--offline",
+                "--index-path",
+                "index",
+                "--cache-dir",
+                "cache",
+            ])
+            .args(args);
+        cmd
+    };
+    let lock = dir.child("cabin.lock");
+    fetch(&[]).assert().success();
+    fetch(&["--features", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("missing"));
+    fetch(&["--include-dev", "--workspace"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(r#"local dependency "missing""#));
+    fetch(&["--include-dev", "--locked"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not exist"));
+    lock.assert(predicate::path::missing());
+
+    // The manifest names the sibling. Fetch still uses the workspace
+    // defaults, and only the selected member's dev path needs fmt.
+    let fetched =
+        run_json(fetch(&["--include-dev", "-m", "sibling/cabin.toml"]).args(["--format", "json"]));
+    assert_eq!(fetched["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(fetched["packages"][0]["name"], "fmt");
+    let pinned = fs::read(&lock).unwrap();
+    fetch(&["--include-dev", "-p", "app", "--frozen"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(lock).unwrap(), pinned);
+}
+
+#[test]
+fn include_dev_replays_a_selected_test_through_a_dev_path_offline() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let index = stage_fmt_index(dir.path());
+    write_dev_path_workspace(&dir);
 
     local_vendor(dir.path(), "stage").assert().success();
     dir.child("vendor/packages/fmt.json")
@@ -771,19 +823,11 @@ index-path = '{0}'
     assert_eq!(server.requests(), online);
 }
 
-/// A vendor directory written over sparse HTTP is all a cold machine
-/// needs: with the registry gone and an empty cache, a locked offline
-/// build and test run from it.  The closure takes a dependency only a
-/// feature enables, whose document is read after the first solve, and
-/// the C++ test's own dev dependency.
-#[test]
-fn an_http_vendor_replays_a_build_and_a_test_with_the_registry_gone() {
+fn write_registry_test_app(root: &Path, aaa_edge: &str, app_features: &str) -> PathBuf {
     use crate::optional_dependencies_and_features::{publish_c_lib, write_registry_feature_chain};
 
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
     publish_c_lib(
-        dir.path(),
+        root,
         "devonly",
         r#"
 [target.devonly]
@@ -794,9 +838,12 @@ c-standard = "c11""#,
         "int devonly_value(void) { return 7; }\n",
     );
     let manifest = write_registry_feature_chain(
-        dir.path(),
-        r#""acme/bbb" = { version = "^1", features = ["withc"] }"#,
-        r#"
+        root,
+        aaa_edge,
+        &format!(
+            r#"
+{app_features}
+
 [dev-dependencies]
 "acme/devonly" = "^1"
 
@@ -805,10 +852,11 @@ type = "test"
 sources = ["src/check.cc"]
 cxx-standard = "c++17"
 deps = ["acme/aaa", "acme/devonly"]
-"#,
+"#
+        ),
     );
     fs::write(
-        dir.path().join("app/src/check.cc"),
+        root.join("app/src/check.cc"),
         r#"extern "C" {
 #include "aaa.h"
 #include "devonly.h"
@@ -817,7 +865,126 @@ int main() { return aaa_value() == devonly_value() ? 0 : 1; }
 "#,
     )
     .unwrap();
+    manifest
+}
 
+#[test]
+fn fetch_prepares_a_feature_build_and_test_for_offline_use() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let manifest = write_registry_test_app(
+        dir.path(),
+        r#""acme/bbb" = "^1"
+
+[features]
+forward = ["acme/bbb/withc"]"#,
+        r#"[features]
+default = ["more"]
+more = ["acme/aaa/forward"]"#,
+    );
+    let server = crate::sparse_http::TestServer::serve(dir.path().join("registry"));
+    let url = server.url().to_owned();
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path())
+            .args(args)
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .args(["--index-url", &url])
+            .env(cabin_env::CABIN_CACHE_DIR, dir.path().join("cache"));
+        cmd
+    };
+    let fetched = |args: &[&str]| {
+        let output = run_json(run(&["fetch", "--format", "json"]).args(args));
+        output["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pkg| pkg["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let base = ["acme/aaa", "acme/bbb"];
+    let enabled = ["acme/aaa", "acme/bbb", "acme/ccc"];
+    assert_eq!(fetched(&["--no-default-features"]), base);
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|path| path.contains("/acme/devonly") || path.contains("/acme/ccc"))
+    );
+    let lock = dir.path().join("app/cabin.lock");
+    let narrow = fs::read(&lock).unwrap();
+    run(&["fetch", "--include-dev", "-F", "more", "--locked"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--locked"));
+    assert_eq!(fs::read(&lock).unwrap(), narrow);
+
+    assert_eq!(
+        fetched(&[
+            "--include-dev",
+            "--no-default-features",
+            "--features",
+            "more"
+        ]),
+        ["acme/aaa", "acme/bbb", "acme/ccc", "acme/devonly"]
+    );
+    let pinned = fs::read(&lock).unwrap();
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|path| path.starts_with("/archives/"))
+            .count(),
+        4
+    );
+    assert!(!dir.path().join("app/build").exists());
+    assert_eq!(fetched(&["--frozen"]), enabled);
+    assert_eq!(fetched(&["--frozen", "--no-default-features"]), base);
+    assert_eq!(
+        fetched(&["--frozen", "--no-default-features", "--all-features"]),
+        enabled
+    );
+    run(&["fetch", "--include-dev", "--frozen", "--cache-dir", "empty"])
+        .assert()
+        .failure()
+        .stdout("");
+    assert!(!dir.path().join("empty").exists());
+    assert_eq!(requests, server.requests());
+    drop(server);
+
+    let offline = |command| {
+        run(&[
+            command,
+            "--offline",
+            "--locked",
+            "--no-default-features",
+            "-F",
+            "more",
+        ])
+    };
+    offline("test")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("test app:check ... ok"));
+    offline("run").assert().success();
+    assert_eq!(fs::read(&lock).unwrap(), pinned);
+}
+
+/// A vendor directory written over sparse HTTP is all a cold machine
+/// needs: with the registry gone and an empty cache, a locked offline
+/// build and test run from it.  The closure takes a dependency only a
+/// feature enables, whose document is read after the first solve, and
+/// the C++ test's own dev dependency.
+#[test]
+fn an_http_vendor_replays_a_build_and_a_test_with_the_registry_gone() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let manifest = write_registry_test_app(
+        dir.path(),
+        r#""acme/bbb" = { version = "^1", features = ["withc"] }"#,
+        "",
+    );
     let registry = dir.path().join("registry");
     let vendor = dir.path().join("vendor");
     let server = crate::sparse_http::TestServer::serve(registry.clone());

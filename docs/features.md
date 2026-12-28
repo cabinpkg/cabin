@@ -92,9 +92,9 @@ error messages.
 
 Effects on commands:
 
-- **`cabin resolve` / `vendor`** carry the same feature state into dependency resolution (see
-  [Registry packages](#registry-packages)); **`update` / `fetch`** take no feature flags and use the
-  default features.  A disabled optional dependency, local or registry, adds nothing to the
+- **`cabin resolve`, `fetch` and `vendor`** carry the selected features into dependency
+  resolution (see [Registry packages](#registry-packages)). `cabin update` uses default
+  features. A disabled optional dependency, local or registry, adds nothing to the
   resolver's selection or the fetch plan.  Whether an entry that the lockfile already has for it
   stays is described under [`cabin resolve`](lockfile.md#cabin-resolve).  Dev
   dependencies remain excluded by default.
@@ -233,7 +233,7 @@ target that always builds, use `[target.'cfg(feature = "...")'.profile]` layers 
 
 ## CLI selection
 
-`cabin build` / `cabin resolve` / `cabin metadata` accept the same selection flag bundle:
+Use the same feature flags with `cabin build`, `resolve`, `fetch`, `vendor` and `metadata`.
 
 ```
 --features <names>          # repeatable; each value may be comma-separated

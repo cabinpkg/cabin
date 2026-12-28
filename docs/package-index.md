@@ -523,10 +523,10 @@ the second run needs a package or an archive that the first did not:
 this run may not use the network, and `packages/fmtlib/fmt.json` of the index `https://registry.example.com/` was not saved
 ```
 
-To prepare for offline work, run the same command once with the network, selecting the same
-packages and features.  For example, `cabin test` also needs the dev dependencies.  For a plain
-build of a workspace member named `app`, use `cabin fetch -p app`.  With no package-selection
-flags, `cabin fetch` uses the [workspace defaults](workspaces.md#default-behavior-with-no-flags)
+To prepare for offline work, [fetch the same packages and features](vendoring-offline.md#selection)
+while connected. For example, use `cabin fetch -p app` for a plain build of the workspace member
+`app` and `cabin fetch -p app --include-dev` for its tests. Without package-selection flags,
+`cabin fetch` uses the [workspace defaults](workspaces.md#default-behavior-with-no-flags)
 even when run from that member's directory.
 `cabin resolve`, `cabin update`, `cabin add`, and `cabin info` leave no archives.
 
