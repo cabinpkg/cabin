@@ -702,6 +702,85 @@ fn relative_artifact_path_resolves_correctly() {
     );
 }
 
+#[test]
+fn resolved_tree_only_reads_existing_pins_index_and_artifacts() {
+    let dir = TempDir::new().unwrap();
+    let server = TestServer::serve(publish_scoped_fmt_to_registry(dir.path()));
+    write_app_using_scoped_fmt(dir.path(), None);
+    let app = dir.path().join("app");
+    let lock = app.join("cabin.lock");
+    let cache = dir.path().join("cache");
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(&app)
+            .args(args)
+            .args(["--index-url", server.url()])
+            .env("CABIN_CACHE_DIR", &cache)
+            .env("CC", "no-such-compiler")
+            .env("CXX", "no-such-compiler");
+        cmd
+    };
+    let tree = ["tree", "--resolved", "--format", "json"];
+    let missing = || {
+        run(&tree)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains("cabin fetch"));
+    };
+    missing();
+    assert!(!lock.exists() && !cache.exists());
+    assert!(server.requests().is_empty());
+
+    run(&["resolve"]).assert().success();
+    let pinned = fs::read_to_string(&lock).unwrap();
+    let resolved = server.requests();
+    let saved = dir.path().join("saved");
+    fs::rename(&cache, &saved).unwrap();
+    missing();
+    assert!(!cache.exists());
+    fs::rename(&saved, &cache).unwrap();
+    missing();
+    assert_eq!(server.requests(), resolved);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), pinned);
+
+    run(&["fetch", "--locked"]).assert().success();
+    let fetched = server.requests();
+    let graph = run_json(&mut run(&tree));
+    let fmt = &graph[0]["children"][0];
+    assert_eq!(fmt["name"], "fmtlib/fmt");
+    assert_eq!(fmt["version"], "10.2.1");
+    let checksum = fmt["source"]["checksum"].as_str().unwrap();
+    assert!(pinned.contains(checksum));
+    run(&["tree", "--resolved"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "fmtlib/fmt v10.2.1 [normal] (registry, {checksum})"
+        )));
+    let mut missing_pin = cabin_lockfile::read_lockfile(&lock).unwrap();
+    missing_pin.packages.clear();
+    cabin_lockfile::write_lockfile(&lock, &missing_pin).unwrap();
+    missing();
+    assert_eq!(cabin_lockfile::read_lockfile(&lock).unwrap(), missing_pin);
+    fs::write(&lock, &pinned).unwrap();
+    cabin()
+        .current_dir(&app)
+        .args(["tree", "--format", "json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fmtlib/fmt").not());
+
+    let archive = cabin_artifact::ArtifactCache::new(&cache)
+        .archive_path(checksum.strip_prefix("sha256:").unwrap());
+    fs::remove_file(&archive).unwrap();
+    missing();
+    assert!(!archive.exists());
+    assert!(!app.join("build").exists());
+    assert_eq!(fs::read_to_string(lock).unwrap(), pinned);
+    assert_eq!(server.requests(), fetched);
+}
+
 /// After one run with the network, `--offline` and `--frozen` need the
 /// registry no more: they read the documents and archives that run left
 /// in the cache.  `cabin resolve` leaves no archives.

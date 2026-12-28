@@ -119,14 +119,14 @@ pub enum IndexHttpError {
 
     #[error(
         "this run may not use the network, and `{document}` of the index `{url}` was not saved; \
-         run this command once with the network, or use a local index (e.g. a `cabin vendor` \
+         save it with an online command that reads this index, or use a local index (e.g. a `cabin vendor` \
          output)"
     )]
     NotSaved { url: String, document: String },
 
     #[error(
         "this run may not use the network, and the saved index document {} cannot be used \
-         ({detail}); run this command once with the network to save it again",
+         ({detail}); save it again with an online command that reads this index",
         path.display(),
         detail = escape_control_chars(message),
     )]

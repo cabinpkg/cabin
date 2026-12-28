@@ -311,6 +311,7 @@ impl DependencyEdge {
 
 /// Where a [`WorkspacePackage`] came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum PackageKind {
     /// A local-filesystem package: the workspace root or a member, a
     /// `path = "..."` dependency, or a `[patch]`ed package.
@@ -328,6 +329,15 @@ pub enum PackageKind {
     /// `cflags` / `cxxflags` / `ldflags` are dropped during build-flag
     /// resolution.
     Registry,
+}
+
+impl PackageKind {
+    /// Only a registry package gets its declarations from the index.
+    /// A local patch supplies its own, even when it replaces a published version.
+    #[verus_spec(registry => ensures registry == (self is Registry))]
+    pub fn is_registry(self) -> bool {
+        matches!(self, Self::Registry)
+    }
 }
 
 /// Synthesize a root identity for resolving over a pure-workspace

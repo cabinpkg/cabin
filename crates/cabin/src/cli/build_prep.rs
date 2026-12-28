@@ -34,6 +34,7 @@ use anyhow::{Context, Result, bail};
 use cabin_workspace::{PackageGraph, loader::needs_registry_reload};
 
 use crate::cli::term_verbosity::Reporter;
+use crate::cli::workspace_prep::WorkspacePrep;
 
 /// Inputs to [`resolve_build_prep`].  The caller supplies the
 /// already-resolved toolchain and profile; the helper owns the flag /
@@ -593,15 +594,29 @@ pub(crate) fn prepare_workspace(
     prepare_workspace_with(args, None, reporter)
 }
 
-/// [`prepare_workspace`], which publish verification calls with the
-/// `candidates` of the batch: registry dependencies then resolve
-/// against them and their target registry, whatever index the
-/// arguments and the configuration name.
-pub(crate) fn prepare_workspace_with(
+/// The selected graph before toolchain detection, script discovery or
+/// build planning. Keep the two feature contexts with the graph whose
+/// package indices they use.
+pub(super) struct ResolvedWorkspace {
+    manifest_path: PathBuf,
+    pub resolution: Option<super::resolve::RegistryResolution>,
+    pub workspace: WorkspacePrep,
+    pub resolved_selection: cabin_workspace::ResolvedSelection,
+    pub feature_resolution: cabin_feature::FeatureResolution,
+    pub build_features: cabin_feature::FeatureResolution,
+    pub platform: cabin_core::TargetPlatform,
+    build_machine: cabin_core::TargetPlatform,
+    dev_for: BTreeSet<String>,
+    lockfile_pinned: BTreeSet<(String, String)>,
+    checksums: BTreeMap<(String, String), String>,
+    registry_scripts: BTreeMap<cabin_core::PackageName, &'static str>,
+}
+
+pub(super) fn resolve_workspace(
     args: &WorkspacePipelineArgs<'_>,
     candidates: Option<&super::resolve::Candidates<'_>>,
     reporter: Reporter,
-) -> Result<PreparedWorkspace> {
+) -> Result<ResolvedWorkspace> {
     let invocation = super::resolve_invocation(args.manifest_path)?;
     let platform = args.toolchain.platform();
 
@@ -614,7 +629,7 @@ pub(crate) fn prepare_workspace_with(
         invocation.scope(super::build_workspace_selection(args.workspace_selection))?;
     let manifest_path = invocation.manifest_path;
     let include_dev = matches!(args.dev, DevActivation::SelectedPrimaries);
-    let super::workspace_prep::WorkspacePrep {
+    let WorkspacePrep {
         effective_config,
         // Patched names are excluded from the closure / artifact
         // pipeline because they ship from a local working copy.
@@ -664,6 +679,7 @@ pub(crate) fn prepare_workspace_with(
     })?;
     let has_versioned = seed.has_versioned_deps();
     let mut selected_edges = BTreeSet::new();
+    let mut resolution = None;
 
     let (registry, lockfile_pinned, checksums, activated_patches, registry_scripts) =
         if has_versioned {
@@ -707,6 +723,7 @@ pub(crate) fn prepare_workspace_with(
             })?;
             let sources = pipeline.registry_sources();
             selected_edges = pipeline.selected_edges;
+            resolution = pipeline.resolution;
             (
                 sources,
                 pipeline.lockfile_pinned,
@@ -901,6 +918,54 @@ pub(crate) fn prepare_workspace_with(
         ))?;
     }
 
+    Ok(ResolvedWorkspace {
+        manifest_path,
+        resolution,
+        workspace: WorkspacePrep {
+            effective_config,
+            active_patches,
+            graph,
+        },
+        resolved_selection,
+        feature_resolution,
+        build_features,
+        platform,
+        build_machine,
+        dev_for,
+        lockfile_pinned,
+        checksums,
+        registry_scripts,
+    })
+}
+
+/// [`prepare_workspace`], which publish verification calls with the
+/// `candidates` of the batch: registry dependencies then resolve
+/// against them and their target registry, whatever index the
+/// arguments and the configuration name.
+pub(crate) fn prepare_workspace_with(
+    args: &WorkspacePipelineArgs<'_>,
+    candidates: Option<&super::resolve::Candidates<'_>>,
+    reporter: Reporter,
+) -> Result<PreparedWorkspace> {
+    let ResolvedWorkspace {
+        manifest_path,
+        workspace,
+        resolved_selection,
+        feature_resolution,
+        build_features,
+        platform,
+        build_machine,
+        dev_for,
+        lockfile_pinned,
+        checksums,
+        registry_scripts,
+        ..
+    } = resolve_workspace(args, candidates, reporter)?;
+    let WorkspacePrep {
+        effective_config,
+        graph,
+        ..
+    } = workspace;
     let build_root =
         super::config::resolve_build_dir(args.build_dir, &effective_config, &graph.root_dir)?;
     let build_dir = cabin_build::layout::platform_dir(&build_root, args.toolchain.target.as_ref());

@@ -14,6 +14,7 @@ use cabin_resolver::{
     LockedVersion, ResolveInput, ResolveMode, ResolveOutput, ResolvedPackage, ResolvedSource,
 };
 use cabin_workspace::{PackageGraph, RegistryPackageSource};
+use vstd::prelude::*;
 
 use super::seed::{ResolutionSeed, SeedInputs};
 use super::{
@@ -833,6 +834,8 @@ fn print_resolve_json(output: &ResolveOutput) -> Result<()> {
     crate::print_pretty_json(&value, "failed to serialize resolve output as JSON")
 }
 
+verus! {
+
 /// What kind of resolution the CLI is asking for, plus the write /
 /// network permissions that follow from it.  The resolver mode,
 /// `frozen`, and `allow_write` all derive from this one value, so
@@ -858,7 +861,10 @@ pub(crate) enum LockPolicy {
 }
 
 impl LockPolicy {
-    pub(crate) fn from_flags(locked: bool, frozen: bool) -> Self {
+    pub(crate) fn from_flags(locked: bool, frozen: bool) -> (policy: Self)
+        ensures
+            policy == if frozen { Self::Frozen } else if locked { Self::Locked } else { Self::PreferLocked },
+    {
         if frozen {
             LockPolicy::Frozen
         } else if locked {
@@ -869,7 +875,15 @@ impl LockPolicy {
     }
 
     /// Translate into the resolver's [`ResolveMode`].
-    pub(crate) fn resolve_mode(&self) -> ResolveMode {
+    pub(crate) fn resolve_mode(&self) -> (mode: ResolveMode)
+        ensures
+            mode == match self {
+                Self::PreferLocked | Self::ReadOnly => ResolveMode::PreferLocked,
+                Self::Locked | Self::Frozen => ResolveMode::Locked,
+                Self::UpdateAll => ResolveMode::UpdateAll,
+                Self::UpdatePackage(name) => ResolveMode::UpdatePackage(*name),
+            },
+    {
         match self {
             LockPolicy::PreferLocked | LockPolicy::ReadOnly => ResolveMode::PreferLocked,
             LockPolicy::Locked | LockPolicy::Frozen => ResolveMode::Locked,
@@ -879,17 +893,30 @@ impl LockPolicy {
     }
 
     /// Whether the lockfile may be written.
-    pub(crate) fn allow_write(&self) -> bool {
+    pub(crate) fn allow_write(&self) -> (allowed: bool)
+        ensures
+            allowed == matches!(self, Self::PreferLocked | Self::UpdateAll | Self::UpdatePackage(_)),
+    {
         !self.locked() && !matches!(self, LockPolicy::ReadOnly)
     }
 
     /// Whether the lockfile is authoritative (`--locked` or
     /// `--frozen`): resolution must not diverge from it.
-    pub(crate) fn locked(&self) -> bool {
+    pub(crate) fn locked(&self) -> (locked: bool)
+        ensures
+            locked == matches!(self, Self::Locked | Self::Frozen),
+    {
         self.lock_flag().is_some()
     }
 
-    fn lock_flag(&self) -> Option<&'static str> {
+    fn lock_flag(&self) -> (flag: Option<&'static str>)
+        ensures
+            flag == match self {
+                Self::Locked => Some("--locked"),
+                Self::Frozen => Some("--frozen"),
+                _ => None,
+            },
+    {
         match self {
             Self::Locked => Some("--locked"),
             Self::Frozen => Some("--frozen"),
@@ -899,10 +926,15 @@ impl LockPolicy {
 
     /// Whether `--frozen` additionally forbids network fetches and
     /// cache population.
-    pub(crate) fn frozen(&self) -> bool {
+    pub(crate) fn frozen(&self) -> (frozen: bool)
+        ensures
+            frozen == matches!(self, Self::Frozen),
+    {
         matches!(self, LockPolicy::Frozen)
     }
 }
+
+} // verus!
 
 pub(crate) struct ArtifactPipelineRequest<'a> {
     pub(crate) manifest_path: &'a Path,
@@ -959,8 +991,16 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     pub(crate) candidates: Option<&'a Candidates<'a>>,
 }
 
+/// The inputs of one fetch plan. Reading either again could label
+/// the graph with a different packaging revision.
+pub(super) struct RegistryResolution {
+    pub index: PackageIndex,
+    pub lockfile: Lockfile,
+}
+
 pub(crate) struct ArtifactPipeline {
     pub(crate) fetched: Vec<FetchedPackage>,
+    pub(super) resolution: Option<RegistryResolution>,
     /// Registry selections that came straight out of a pre-existing
     /// `cabin.lock`: the (name, version) pairs recorded there that
     /// resolution re-selected.  Empty when no lockfile existed, when
@@ -1030,6 +1070,7 @@ pub(crate) fn run_artifact_pipeline(
     if root_deps.is_empty() {
         return Ok(ArtifactPipeline {
             fetched: Vec::new(),
+            resolution: None,
             lockfile_pinned: BTreeSet::new(),
             activated_patches: seed.patched_deps.activated.clone(),
             selected_edges: BTreeSet::new(),
@@ -1112,7 +1153,7 @@ pub(crate) fn run_artifact_pipeline(
 
     // No pipeline caller renders `held_back`, so use the lean resolve
     // that skips the second `Allow`-mode solve behind the report.
-    let (output, index) = resolve_with_lazy_index(&input, &source, true, request.reporter)?;
+    let (output, mut index) = resolve_with_lazy_index(&input, &source, true, request.reporter)?;
     ensure_registry_edges_link(&output, &input, request.patched_names)?;
     let activated_patches = activated_patches(seed, &output, request.patched_names);
 
@@ -1199,9 +1240,13 @@ pub(crate) fn run_artifact_pipeline(
         },
         documents: index
             .packages
-            .into_iter()
-            .filter_map(|(name, entry)| Some((name, entry.document?)))
+            .iter_mut()
+            .filter_map(|(name, entry)| entry.document.take().map(|doc| (name.clone(), doc)))
             .collect(),
+        resolution: Some(RegistryResolution {
+            index,
+            lockfile: new_lockfile,
+        }),
     })
 }
 

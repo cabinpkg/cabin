@@ -25,6 +25,21 @@ pub enum ResolveError {
     UnknownPackage(String),
 
     #[error(
+        "the cached manifest of `{name}` {version} and the selected index entry disagree on {section}"
+    )]
+    #[diagnostic(
+        code(cabin::resolver::error),
+        help(
+            "try `cabin build --locked` with the same packages, features and index in an empty `--cache-dir`, then inspect that cache. If they still disagree, the index or package needs correction"
+        )
+    )]
+    RegistryManifestMismatch {
+        name: PackageName,
+        version: semver::Version,
+        section: &'static str,
+    },
+
+    #[error(
         "no version of {package:?} satisfies the following constraints: {}",
         format_constraints(.constraints)
     )]

@@ -27,7 +27,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin fetch` | `cargo fetch` | Downloads + verifies registry artifacts |
 | [`cabin update`](lockfile.md#cabin-update) | `cargo update` | Re-resolves, refreshes lockfile. To refresh one dependency write `--package <name>` ([which it takes](lockfile.md#cabin-update---package-name)): the name alone and `-p` are errors. |
 | `cabin metadata` | `cargo metadata` | Deterministic JSON state, in a [format of its own](metadata-tree-explain.md) |
-| [`cabin tree`](metadata-tree-explain.md#cabin-tree) | `cargo tree` | The tree of the selected packages, their path dependencies and patches. Unlike Cargo's, it leaves out dev-dependencies and registry packages; `cabin.lock` lists the registry packages that are locked. |
+| [`cabin tree`](metadata-tree-explain.md#cabin-tree) | `cargo tree` | Shows the selected packages, path dependencies and patches. Add `--resolved` to follow cached registry dependencies. Both views omit dev-dependencies. |
 | [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
 | [`cabin search`](remote-registry.md#search) | `cargo search` | Lists the registry's packages whose name or description contains a text |
 | [`cabin explain`](metadata-tree-explain.md) | (no direct analogue) | Typed answers about packages, targets, sources, features and the build configuration |
@@ -201,7 +201,7 @@ receive a scoped subset of the metadata as env vars; compile commands stay clean
 ### `cabin explain`
 
 `cabin explain` has no direct Cargo equivalent.  Its `package`, `target`, `source`, `feature` and
-`build-config` queries each [describe one thing](metadata-tree-explain.md).  Like `cabin tree`, they
+`build-config` queries each [describe one thing](metadata-tree-explain.md).  Like plain `cabin tree`, they
 leave out registry packages.
 
 ### `links` is per-target and uniqueness-only

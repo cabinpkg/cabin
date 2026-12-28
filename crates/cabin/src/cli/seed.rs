@@ -370,54 +370,7 @@ pub(crate) fn local_packages(graph: &PackageGraph) -> BTreeMap<PackageName, Inde
         .filter(|pkg| pkg.kind == PackageKind::Local)
         .map(|pkg| {
             let package = &pkg.package;
-            let dependencies = |kind| {
-                package
-                    .dependencies
-                    .iter()
-                    .filter(|dep| dep.kind == kind)
-                    .filter_map(|dep| {
-                        let req = match &dep.source {
-                            DependencySource::Version(req) => req.clone(),
-                            // The loader loads every path dependency,
-                            // whatever its condition.
-                            DependencySource::Path(_) => pkg
-                                .deps
-                                .iter()
-                                .map(|edge| &graph.packages[edge.index].package)
-                                .find(|target| target.name == dep.name)
-                                .map_or(semver::VersionReq::STAR, |target| {
-                                    exact_req(&target.version)
-                                }),
-                            DependencySource::Workspace { .. } => return None,
-                        };
-                        Some((
-                            dep.name.clone(),
-                            IndexPackageDependency {
-                                req,
-                                optional: dep.optional,
-                                features: dep.features.clone(),
-                                default_features: dep.default_features,
-                                condition: dep.condition.clone(),
-                            },
-                        ))
-                    })
-                    .collect()
-            };
-            let links = package
-                .targets
-                .iter()
-                .filter_map(|target| {
-                    let links = target.links.clone()?;
-                    Some((target.name.as_str().to_owned(), links))
-                })
-                .collect();
-            let meta = VersionMetadata {
-                dependencies: dependencies(DependencyKind::Normal),
-                build_dependencies: dependencies(DependencyKind::Build),
-                features: package.features.clone(),
-                links,
-                ..VersionMetadata::default()
-            };
+            let meta = manifest_metadata(graph, pkg);
             (
                 package.name.clone(),
                 IndexEntry {
@@ -428,6 +381,64 @@ pub(crate) fn local_packages(graph: &PackageGraph) -> BTreeMap<PackageName, Inde
             )
         })
         .collect()
+}
+
+/// The resolver-facing declarations of a loaded package. Use the
+/// same projection for local inputs and for comparing a registry
+/// manifest with the index. Include inactive and conditional edges.
+pub(super) fn manifest_metadata(
+    graph: &PackageGraph,
+    pkg: &cabin_workspace::WorkspacePackage,
+) -> VersionMetadata {
+    let package = &pkg.package;
+    let dependencies = |kind| {
+        package
+            .dependencies
+            .iter()
+            .filter(|dep| dep.kind == kind)
+            .filter_map(|dep| {
+                let req = match &dep.source {
+                    DependencySource::Version(req) => req.clone(),
+                    // The loader loads every path dependency,
+                    // whatever its condition.
+                    DependencySource::Path(_) => pkg
+                        .deps
+                        .iter()
+                        .map(|edge| &graph.packages[edge.index].package)
+                        .find(|target| target.name == dep.name)
+                        .map_or(semver::VersionReq::STAR, |target| {
+                            exact_req(&target.version)
+                        }),
+                    DependencySource::Workspace { .. } => return None,
+                };
+                Some((
+                    dep.name.clone(),
+                    IndexPackageDependency {
+                        req,
+                        optional: dep.optional,
+                        features: dep.features.clone(),
+                        default_features: dep.default_features,
+                        condition: dep.condition.clone(),
+                    },
+                ))
+            })
+            .collect()
+    };
+    let links = package
+        .targets
+        .iter()
+        .filter_map(|target| {
+            let links = target.links.clone()?;
+            Some((target.name.as_str().to_owned(), links))
+        })
+        .collect();
+    VersionMetadata {
+        dependencies: dependencies(DependencyKind::Normal),
+        build_dependencies: dependencies(DependencyKind::Build),
+        features: package.features.clone(),
+        links,
+        ..VersionMetadata::default()
+    }
 }
 
 fn exact_req(version: &semver::Version) -> semver::VersionReq {

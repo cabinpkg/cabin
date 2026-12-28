@@ -4,6 +4,7 @@ use cabin_core::{DEFAULT_FEATURE_KEY, DependencyKind, FeatureEntry, PackageName,
 use cabin_index::{IndexPackageDependency, PackageIndex, VersionMetadata};
 use pubgrub::SelectedDependencies;
 use semver::Version;
+use vstd::prelude::*;
 
 use crate::input::ResolveInput;
 use crate::provider::{Node, version_metadata};
@@ -54,6 +55,72 @@ impl ResolveOutput {
         edges
     }
 }
+
+/// Check the graph inputs of one registry manifest against the same
+/// index, with the same pinned revisions, that produced the resolution.
+/// Pass the manifest's full normal and build tables, before activating
+/// features or evaluating conditions for either build.
+///
+/// # Errors
+/// [`crate::ResolveError::RegistryManifestMismatch`] if the selected
+/// revision's graph inputs are missing or differ in either direction.
+pub fn validate_registry_manifest(
+    index: &PackageIndex,
+    package: &cabin_core::Package,
+    manifest: &VersionMetadata,
+) -> Result<(), crate::ResolveError> {
+    // Verus cannot check BTreeMap equality over semver requirements
+    // and recursive conditions. These typed comparisons must preserve
+    // names, requirements, conditions and every feature setting.
+    // The CLI tests alter one declaration or feature table at a time.
+    let agreement = index
+        .package(&package.name)
+        .and_then(|entry| entry.versions.get(&package.version))
+        .map(|selected| Agreement {
+            normal: selected.dependencies == manifest.dependencies,
+            build: selected.build_dependencies == manifest.build_dependencies,
+            features: selected.features == manifest.features,
+        });
+    if let Some(section) = mismatch(agreement) {
+        return Err(crate::ResolveError::RegistryManifestMismatch {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            section,
+        });
+    }
+    Ok(())
+}
+
+verus! {
+
+#[derive(Clone, Copy)]
+struct Agreement {
+    normal: bool,
+    build: bool,
+    features: bool,
+}
+
+fn mismatch(tables: Option<Agreement>) -> (section: Option<&'static str>)
+    ensures
+        section.is_none() == (tables matches Some(t) && t.normal && t.build && t.features),
+        section == match tables {
+            None => Some("package version"),
+            Some(t) => if !t.normal { Some("dependencies") }
+                else if !t.build { Some("build-dependencies") }
+                else if !t.features { Some("features") }
+                else { None },
+        },
+{
+    match tables {
+        None => Some("package version"),
+        Some(Agreement { normal: false, .. }) => Some("dependencies"),
+        Some(Agreement { build: false, .. }) => Some("build-dependencies"),
+        Some(Agreement { features: false, .. }) => Some("features"),
+        Some(_) => None,
+    }
+}
+
+} // verus!
 
 /// A standard-compatibility note about a resolved package.  Three
 /// shapes, distinguished by `newest` and `blocked_by`:
