@@ -844,13 +844,32 @@ void say_hello() {{ std::cout << "fmt {version}\n"; }}
     assert_eq!(output_of(&installed(&root, "app")), "fmt 10.2.1\n");
     assert!(record(&root).contains(r#""locked": false"#));
 
-    cabin_with_config()
-        .env("CABIN_CONFIG_HOME", config.path())
-        .args(["resolve", "--manifest-path"])
-        .arg(app.join("cabin.toml"))
-        .assert()
-        .success();
+    let resolve = || {
+        cabin_with_config()
+            .env("CABIN_CONFIG_HOME", config.path())
+            .args(["resolve", "--manifest-path"])
+            .arg(app.join("cabin.toml"))
+            .assert()
+            .success();
+    };
+    resolve();
     let locked = fs::read_to_string(&lockfile).unwrap();
+
+    // A successful unlocked install still cannot record a missing pin.
+    let mut missing = cabin_lockfile::read_lockfile(&lockfile).unwrap();
+    missing.packages[0].checksum = None;
+    cabin_lockfile::write_lockfile(&lockfile, &missing).unwrap();
+    install().assert().success();
+    assert_eq!(cabin_lockfile::read_lockfile(&lockfile).unwrap(), missing);
+    install()
+        .arg("--locked")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no checksum"))
+        .stderr(predicate::str::contains("cabin resolve"));
+    resolve();
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), locked);
+
     // A newer version is not taken while the lockfile names an older
     // one, with or without `--locked`.
     write_index(&[old, ("10.9.0", archive_fmt("10.9.0"))]);

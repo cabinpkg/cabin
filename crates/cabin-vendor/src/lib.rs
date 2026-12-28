@@ -543,7 +543,7 @@ pub enum VendorError {
     /// Two entries of the plan are different packaging revisions of one
     /// version.
     #[error(
-        "the projects need two packaging revisions of `{name} {version}`, `{first}` and `{second}`, and a vendor directory holds one per version; if both come from one index, `cabin update` in each project selects the current one, otherwise vendor the projects into separate directories"
+        "the projects need two packaging revisions of `{name} {version}`, `{first}` and `{second}`, and a vendor directory holds one per version. Use separate directories, or run `cabin update` in both projects if they use one index and both updates select this dependency"
     )]
     ConflictingRevisions {
         name: String,

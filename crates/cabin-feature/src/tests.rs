@@ -232,6 +232,57 @@ fn dep_dev_versioned(name: &str) -> Dependency {
 }
 
 #[test]
+fn pin_probe_expands_all_features_once_for_a_member_missing_many_names() {
+    use std::cell::Cell;
+
+    let mut groups = features(&[], &[("more", &["dep:old"])]);
+    for i in 0..64 {
+        let empty = format!("empty{i}");
+        groups.features.insert(empty.clone(), Vec::new());
+        groups.features.insert(format!("alias{i}"), vec![empty]);
+    }
+    let old = Dependency {
+        optional: true,
+        kind: DependencyKind::Normal,
+        ..dep_dev_versioned("old")
+    };
+    let root = make_project("root", vec![old, dep_normal("member", true)], groups);
+    let member = make_project(
+        "member",
+        vec![dep_dev_versioned("helper")],
+        empty_features(),
+    );
+    let mut graph = make_graph(vec![
+        (root, vec![(1, DependencyKind::Normal)]),
+        (member, vec![]),
+    ]);
+    graph.primary_packages.push(1);
+    let patches = BTreeSet::new();
+    let sources = cabin_workspace::selection::local_pin_sources(
+        &graph,
+        &BTreeSet::new(),
+        &patches,
+        BTreeMap::new(),
+        |_| true,
+        |_| false,
+        |_, _, _| unreachable!(),
+    );
+    let calls = Cell::new(0);
+    assert!(!allows_workspace_opt_in(
+        &graph,
+        &sources,
+        0,
+        &pkg("old"),
+        |_, _| {
+            calls.set(calls.get() + 1);
+            Some(true)
+        }
+    ));
+    // The root enables old alone, in its tests and with the other member.
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
 fn activated_versioned_dev_dep_participates_before_fetch() {
     // A feature entry referencing an activated *versioned* dev
     // dep must resolve even though no registry edge exists yet

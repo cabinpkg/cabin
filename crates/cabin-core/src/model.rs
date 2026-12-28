@@ -42,7 +42,7 @@ use crate::toolchain::ToolchainSettings;
 /// separator, the full string must never be used as a single
 /// filesystem path component - path sinks go through
 /// [`PackageName::path_components`] instead of `as_str`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 #[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct PackageName(String);
@@ -109,6 +109,16 @@ impl PackageName {
 }
 
 verus! {
+
+// A targeted lockfile update must reach the solver with exactly the
+// requested name. The derived clone lacks this postcondition.
+impl Clone for PackageName {
+    fn clone(&self) -> (copy: Self)
+        ensures copy == *self,
+    {
+        Self(self.0.clone())
+    }
+}
 
 /// Split the original UTF-8 spelling at its first slash.
 fn split_at_slash(name: &str) -> (parts: (Option<&str>, &str))

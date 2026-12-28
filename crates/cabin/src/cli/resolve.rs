@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cabin_artifact::{ArtifactCache, FetchEntry, FetchOptions, FetchPlan, FetchedPackage};
-use cabin_core::{DependencyKind, DependencySource, PackageName, UpstreamProvenance};
+use cabin_core::{DependencyKind, PackageName, UpstreamProvenance};
 use cabin_index::{PackageIndex, VersionMetadata};
 use cabin_lockfile::{LockedPackage, Lockfile};
 use cabin_resolver::{
@@ -509,24 +509,25 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // config for a `[registry]` default.  The orchestration layer
     // owns the final reconciliation; cabin-resolver / cabin-index
     // see only a concrete index source.
-    let crate::cli::workspace_prep::WorkspacePrep {
+    let mut workspace =
+        super::workspace_prep::load_workspace_and_patches(&manifest_path, request.no_patches)?;
+    let super::workspace_prep::WorkspacePrep {
         effective_config,
         active_patches,
         graph,
-        ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, request.no_patches)?;
+    } = &workspace;
     let patched_names = active_patches.owned_patched_names();
     let resolved_index_source = crate::cli::config::resolve_index_source(
         request.index_path,
         request.index_url,
-        &effective_config,
+        effective_config,
     )?;
     let (effective_index_source, index_user_chosen): (Option<cabin_core::SourceLocator>, bool) =
         match resolved_index_source.as_ref() {
             Some(source) => {
                 let (resolved, user_chosen) = crate::cli::config::resolve_index_locator(
                     source,
-                    &effective_config,
+                    effective_config,
                     request.no_patches,
                 )?;
                 (Some(resolved.resolved), user_chosen)
@@ -545,11 +546,11 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // its fork's local entry.
     let dev_for: BTreeSet<String> = BTreeSet::new();
     let seed = ResolutionSeed::compute(&SeedInputs {
-        graph: &graph,
+        graph,
         selection: &request.selection,
         request: &request.selection_request,
         patched_names: &patched_names,
-        active_patches: &active_patches,
+        active_patches,
         dev_for: &dev_for,
     })?;
     let root_deps = seed.root_deps()?;
@@ -563,16 +564,16 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     {
         // Only a name in `root_deps` can be targeted: a versioned
         // dependency declared by a local package of the selected
-        // closure or by a patch fork it references.  A transitive
-        // locked package is refreshed by `cabin update` without
-        // `--package`.  The message names the selection, the scope
-        // `root_deps` was gathered from.
+        // closure or by a patch fork it references. The message
+        // names the selection used to gather those dependencies.
         let scope = match seed.resolved_selection.packages.as_slice() {
             [idx] => format!("`{}`", graph.packages[*idx].package.name.as_str()),
             _ => "any selected package".to_owned(),
         };
         bail!(
-            "package {name:?} is not a direct versioned dependency of {scope}; `cabin update --package` only refreshes direct dependencies declared under `[dependencies]`",
+            "package {name:?} is not a direct versioned dependency selected for {scope}. \
+             `cabin update --package` only refreshes direct dependencies enabled by default \
+             under `[dependencies]` or `[build-dependencies]`",
             name = name.as_str(),
         );
     }
@@ -594,7 +595,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // lockfile and compared against the existing lockfile under
     // `--locked`; the no-versioned-deps fast path below settles it
     // too.
-    let active_patch_records = crate::cli::patch::lockfile_patches(&active_patches);
+    let active_patch_records = crate::cli::patch::lockfile_patches(active_patches);
     let active_replacement_records = crate::cli::patch::lockfile_source_replacements(
         &effective_config.source_replacements,
         request.no_patches,
@@ -655,12 +656,12 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // observe it.
     let effective_index_source = match effective_index_source {
         Some(locator) => locator,
-        None => crate::cli::config::default_index_locator(&effective_config, request.no_patches)?,
+        None => crate::cli::config::default_index_locator(effective_config, request.no_patches)?,
     };
     let mut input = resolve_input(
-        &graph,
+        graph,
         &seed,
-        &active_patches,
+        active_patches,
         root_deps,
         existing_lockfile.as_ref(),
         request.policy.resolve_mode(),
@@ -669,7 +670,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         &effective_index_source,
         index_user_chosen,
         resolution_offline || request.policy.frozen(),
-        &effective_config,
+        effective_config,
         Some(&graph.root_dir),
         reporter,
     )?;
@@ -685,24 +686,45 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // post-resolution validation (on the patched reload) then refuses,
     // never one `allow` would have avoided.
     input.consumer_standards = graph.consumer_standards(
-        &seed.resolved_selection.closure(&graph),
+        &seed.resolved_selection.closure(graph),
         &seed.resolved_selection.packages,
         &crate::cli::enabled_features_by_package(&seed.features),
         &dev_for,
     );
     input.incompatible_standards =
-        crate::cli::config::resolve_incompatible_standards(&effective_config)?;
+        crate::cli::config::resolve_incompatible_standards(effective_config)?;
 
     let (output, index) = resolve_with_lazy_index(&input, &source, false, reporter)?;
     ensure_registry_edges_link(&output, &input, &patched_names)?;
 
+    // Only the pin search needs the helper manifests. Keep resolution
+    // independent of this probe, assuming stable manifests and patches.
+    // A combined dev graph can be cyclic even when every helper was
+    // already loaded. On failure keep the original graph and check
+    // actual manifest identities below, just as for ordinary resolution.
+    let complete = seed.resolved_selection.covers_all_primaries(graph);
+    let updating = input.mode.is_update();
+    let pin_workspace = &mut workspace;
+    let pin_graph = || {
+        let workspace = pin_workspace;
+        let graph = &workspace.graph;
+        if graph
+            .primary_packages
+            .iter()
+            .flat_map(|&i| &graph.packages[i].package.dependencies)
+            .any(|dep| cabin_workspace::needs_dev_path(updating, dep))
+        {
+            let _ = workspace.load_dev_paths(&manifest_path);
+        }
+        &workspace.graph
+    };
     let mut new_lockfile = lockfile_from_resolution(
         &output,
         &index,
         existing_lockfile.as_ref(),
-        &input.mode,
-        &graph,
-        &seed.resolved_selection,
+        &input,
+        pin_graph,
+        complete,
     );
     new_lockfile.patches = active_patch_records;
     new_lockfile.source_replacements = active_replacement_records;
@@ -851,7 +873,7 @@ pub(crate) enum LockPolicy {
     /// `cabin install`: as `PreferLocked`, but the lockfile is never
     /// written.
     ReadOnly,
-    /// `cabin update`: re-resolve every locked package.
+    /// `cabin update`: re-resolve the selected dependencies.
     UpdateAll,
     /// `cabin update --package <name>`: refresh one direct dep.
     UpdatePackage(PackageName),
@@ -1120,9 +1142,9 @@ pub(crate) fn run_artifact_pipeline(
         &output,
         &index,
         existing_lockfile.as_ref(),
-        &input.mode,
-        graph,
-        &seed.resolved_selection,
+        &input,
+        || graph,
+        seed.resolved_selection.covers_all_primaries(graph),
     );
     new_lockfile.patches = active_patch_records;
     new_lockfile.source_replacements = active_replacement_records;
@@ -1424,8 +1446,9 @@ fn build_fetch_plan(
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "the lockfile pins `{} {}` to a packaging revision with checksum \
-                         {pinned} which the index no longer lists; run `cabin update` if the \
-                         index is the intended source",
+                         {pinned} which the index no longer lists. Verify the source and revision \
+                         change, then use `cabin update` if it selects this package or regenerate \
+                         the lockfile",
                         resolved.name.as_str(),
                         resolved.version
                     )
@@ -1633,25 +1656,25 @@ pub(crate) fn enforce_locked_patch_state(
     )
 }
 
-/// The lockfile a resolution writes: what it selected and, when
-/// [`keeps_unselected`] says so, every other entry of `previous` as it is.
-fn lockfile_from_resolution(
+/// Build the lockfile from the selected versions and the previous pins
+/// retained for other selections.
+fn lockfile_from_resolution<'g>(
     output: &ResolveOutput,
     index: &cabin_index::PackageIndex,
     previous: Option<&Lockfile>,
-    mode: &cabin_resolver::ResolveMode,
-    graph: &PackageGraph,
-    selection: &cabin_workspace::ResolvedSelection,
+    input: &ResolveInput,
+    graph: impl FnOnce() -> &'g PackageGraph,
+    complete: bool,
 ) -> Lockfile {
-    // `None` for what a local package, or a patch, supplies: it has no entry.
-    let mut resolved: BTreeMap<&str, Option<&VersionMetadata>> = graph
-        .packages
-        .iter()
-        .filter(|pkg| pkg.kind == cabin_workspace::PackageKind::Local)
-        .map(|pkg| (pkg.package.name.as_str(), None))
+    let mode = &input.mode;
+    // Only the packages supplied to the actual solve can override a pin.
+    let mut resolved: BTreeMap<&str, Option<&VersionMetadata>> = input
+        .local_packages
+        .keys()
+        .map(|name| (name.as_str(), None))
         .collect();
     resolved.extend(output.packages.iter().map(|pkg| {
-        let meta = (pkg.source == ResolvedSource::Index).then(|| {
+        let meta = pkg.source.is_index().then(|| {
             let entry = index
                 .package(&pkg.name)
                 .expect("index has every resolved package");
@@ -1663,11 +1686,22 @@ fn lockfile_from_resolution(
         (pkg.name.as_str(), meta)
     }));
     let previous_packages = previous.map_or(&[][..], |previous| &previous.packages);
-    let keep = keeps_unselected(previous_packages, &resolved, mode, graph, selection);
+    let retention = unselected_entries(
+        previous_packages,
+        &resolved,
+        input,
+        graph,
+        complete,
+        output,
+        index,
+    );
     let kept: BTreeMap<&PackageName, &LockedPackage> = previous_packages
         .iter()
-        .filter(|locked| cabin_workspace::entry_stays(keep, supply(&resolved, &locked.name)))
-        .map(|locked| (&locked.name, locked))
+        .enumerate()
+        .filter(|(i, locked)| {
+            cabin_workspace::entry_stays(&retention, *i, supply(&resolved, &locked.name))
+        })
+        .map(|(_, locked)| (&locked.name, locked))
         .collect();
     let mut packages: Vec<LockedPackage> = Vec::new();
     for pkg in &output.packages {
@@ -1708,7 +1742,16 @@ fn lockfile_from_resolution(
             dependencies: deps,
         });
     }
-    packages.extend(kept.into_values().cloned());
+    for mut pin in kept.values().copied().cloned() {
+        pin.dependencies.retain(|name| {
+            cabin_workspace::keeps_edge(
+                &retention,
+                supply(&resolved, name),
+                kept.contains_key(name),
+            )
+        });
+        packages.push(pin);
+    }
     packages.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     Lockfile {
         version: cabin_lockfile::LOCKFILE_VERSION,
@@ -1729,56 +1772,173 @@ fn supply(
     }
 }
 
-/// Whether a run may need the entries of `locked` that this resolution
-/// did not select, so that a build does not drop the pins that `cabin
-/// test` or a feature relies on.
-///
-/// [`cabin_workspace::keeps_unselected_entries`] decides that.  This
-/// function collects what it asks for from the package graph and the
-/// index, which Verus has no model of; the tests in `lockfile_pins`
-/// cover it.
-fn keeps_unselected(
+/// Index old pins and their edges by name, using the same order and
+/// supplies used to emit them. Verus cannot model `PackageGraph`, the
+/// maps or semver. The loader expands workspace sources and reads
+/// non-dev path manifests. For each
+/// dev path, compare its canonical manifest with the one actually read
+/// under that name. This filesystem check uses the loader's path rules
+/// and assumes stable paths. See the mixed selections and same-name
+/// helper in `lockfile_pins`.
+fn unselected_entries<'g>(
     locked: &[LockedPackage],
     resolved: &BTreeMap<&str, Option<&VersionMetadata>>,
-    mode: &ResolveMode,
-    graph: &PackageGraph,
-    selection: &cabin_workspace::ResolvedSelection,
-) -> bool {
-    // An optional dependency of a selected registry package counts too.
-    let mut declared: BTreeSet<&PackageName> = resolved
-        .values()
-        .flatten()
-        .flat_map(|meta| {
-            meta.dependencies
-                .keys()
-                .chain(meta.build_dependencies.keys())
+    input: &ResolveInput,
+    graph: impl FnOnce() -> &'g PackageGraph,
+    complete: bool,
+    output: &ResolveOutput,
+    index: &PackageIndex,
+) -> cabin_workspace::Retention {
+    use cabin_workspace::selection::{
+        PinGroup, PinSource, consider_disconnected_patches, local_pin_sources, locked_entry,
+        needs_feature_check, pin_group_matches, registry_pin_source,
+    };
+
+    let updating = input.mode.is_update();
+    let omitted = locked.iter().any(|pin| {
+        !matches!(
+            supply(resolved, &pin.name),
+            cabin_workspace::Supply::Registry
+        )
+    });
+    if !cabin_workspace::selection::inspects_omitted(complete, omitted) {
+        return cabin_workspace::keeps_unselected_entries(!complete, updating, &[], &[]);
+    }
+    let graph = graph();
+    let indices: BTreeMap<_, _> = locked
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (&p.name, i))
+        .collect();
+    let mut entries: Vec<_> = locked
+        .iter()
+        .map(|pin| {
+            let dependencies = pin
+                .dependencies
+                .iter()
+                .filter_map(|name| indices.get(name).copied())
+                .collect();
+            locked_entry(supply(resolved, &pin.name), dependencies)
         })
         .collect();
-    let packages: BTreeSet<_> = graph.packages.iter().map(|pkg| &pkg.package.name).collect();
-    let mut loaded = Vec::new();
-    for (idx, pkg) in graph.packages.iter().enumerate() {
-        let primary = graph.primary_packages.contains(&idx);
-        for dep in &pkg.package.dependencies {
-            if !cabin_workspace::dependency_applies(dep.kind == DependencyKind::Dev, primary) {
-                continue;
+    // Updates check all local routes, even without patches. Other runs
+    // only need to know whether a version was declared anywhere.
+    let mut referenced = updating.then(BTreeSet::new);
+    for meta in resolved.values().flatten() {
+        for (name, edge) in meta.resolved_dependencies(|_, _| true) {
+            if let Some(names) = &mut referenced
+                && let Some(local) = input.local_packages.get(name)
+                && registry_pin_source(
+                    input.patched_packages.contains(name),
+                    meta.dependencies.get(name).map(|d| d.optional),
+                    meta.build_dependencies.get(name).map(|d| d.optional),
+                    local
+                        .versions
+                        .keys()
+                        .any(|version| edge.req.matches(version)),
+                )
+            {
+                names.insert(name);
             }
-            declared.insert(&dep.name);
-            if matches!(dep.source, DependencySource::Path(_)) {
-                loaded.push(packages.contains(&dep.name));
+            if let Some(&i) = indices.get(name) {
+                entries[i]
+                    .requirements
+                    .push(edge.req.matches(&locked[i].version));
             }
         }
     }
-    let entries: Vec<cabin_workspace::LockedEntry> = locked
+    let manifests: BTreeMap<_, _> = graph
+        .packages
         .iter()
-        .map(|locked| cabin_workspace::LockedEntry {
-            supply: supply(resolved, &locked.name),
-            declared: declared.contains(&locked.name),
-        })
+        .map(|pkg| (&pkg.package.name, &pkg.manifest_path))
         .collect();
-    cabin_workspace::keeps_unselected_entries(
-        !selection.covers_all_primaries(graph),
-        matches!(mode, ResolveMode::UpdateAll),
-        &loaded,
-        &entries,
-    )
+    let mut loaded = Vec::new();
+    // Project the provider's exact path requirements only for mixed
+    // path and version declarations or a joint pre-release activation.
+    let locals = std::cell::LazyCell::new(|| super::seed::local_packages(graph));
+    let obligations = std::cell::LazyCell::new(|| output.feature_obligations(index));
+    let sources = referenced.map(|names| {
+        local_pin_sources(
+            graph,
+            &names,
+            &input.patched_packages,
+            output.registry_versions().collect(),
+            |name| input.local_packages.contains_key(name),
+            |name| indices.contains_key(name),
+            |parent, name, version| {
+                locals.get(parent).is_some_and(|entry| {
+                    entry.versions.values().any(|meta| {
+                        meta.resolved_dependencies(|dep, _| dep == name)
+                            .into_values()
+                            .any(|edge| edge.req.matches(version))
+                    })
+                })
+            },
+        )
+    });
+    let mut disconnected = Vec::new();
+    for (idx, pkg) in graph.packages.iter().enumerate() {
+        let primary = graph.primary_packages.contains(&idx);
+        let groups = cabin_workspace::selection::pin_groups(&pkg.package.dependencies, primary);
+        for (&(name, group), req) in &groups {
+            if group == PinGroup::Dev {
+                for path in &req.paths {
+                    loaded.push(manifests.get(name).is_some_and(|&manifest| {
+                        let target = pkg.manifest_dir.join(path).join("cabin.toml");
+                        cabin_fs::canonicalize(&target).is_ok_and(|p| &p == manifest)
+                    }));
+                }
+            }
+            let Some(&i) = indices.get(name) else {
+                continue;
+            };
+            let Some(fits) = req.joined_matches(&locked[i].version) else {
+                continue;
+            };
+            let source = sources
+                .as_ref()
+                .map_or(PinSource::Workspace, |s| s.claim(idx, group, name));
+            let required = groups.get(&(name, PinGroup::Required));
+            let independent = needs_feature_check(
+                source,
+                group,
+                entries[i].eligible,
+                required.and_then(|req| req.joined_matches(&locked[i].version)),
+                fits,
+                !locked[i].version.pre.is_empty(),
+            ) && sources.as_ref().is_some_and(|sources| {
+                cabin_feature::allows_workspace_opt_in(graph, sources, idx, name, |added, check| {
+                    if added.is_empty() {
+                        return obligations.probe(input, input, check);
+                    }
+                    let mut probe = input.clone();
+                    for &name in added {
+                        probe
+                            .local_packages
+                            .insert(name.clone(), locals[name].clone());
+                    }
+                    obligations.probe(input, &probe, check)
+                })
+            });
+            let accepts = pin_group_matches(
+                group,
+                matches!(source, PinSource::Workspace) || independent,
+                required.is_some(),
+                fits,
+            );
+            match source {
+                PinSource::Workspace | PinSource::Shared | PinSource::Provider => {
+                    entries[i].requirements.push(accepts);
+                }
+                PinSource::DormantPatch => disconnected.push((i, accepts)),
+                PinSource::Unreachable => {}
+            }
+        }
+    }
+    if !disconnected.is_empty() && consider_disconnected_patches(&entries) {
+        for (i, accepts) in disconnected {
+            entries[i].requirements.push(accepts);
+        }
+    }
+    cabin_workspace::keeps_unselected_entries(!complete, updating, &loaded, &entries)
 }

@@ -4,6 +4,8 @@ use cabin_core::PackageName;
 use miette::Diagnostic;
 use thiserror::Error;
 
+const FEATURE_REVISION: &str = "If the current packaging revision provides the feature, verify the change first. To adopt it, use `cabin update` if it selects this package, or regenerate the lockfile and review all pins";
+
 /// Errors produced by [`crate::resolve`].
 ///
 /// Each variant carries the actionable user context (package
@@ -45,7 +47,8 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "check the feature name against the package's `[features]` table, or relax the version requirement so a version declaring it is in range"
+            "check the feature name in `[features]` or relax the version requirement. {}",
+            FEATURE_REVISION
         )
     )]
     UnknownFeature { package: String, feature: String },
@@ -109,7 +112,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "run `cabin update` to refresh the lockfile, or restore the missing version in the index"
+            "verify the index and restore the missing version if possible. For an intended source change, use `cabin update` if it selects the package or regenerate the lockfile"
         )
     )]
     LockedVersionMissing { name: String, version: String },
@@ -121,7 +124,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "run `cabin update` to refresh the lockfile, or loosen the constraint so the locked version still applies"
+            "retry the same selection without `--locked` or `--frozen`, or use `cabin update` if it selects this package"
         )
     )]
     LockedVersionViolatesConstraint {
@@ -134,7 +137,8 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "run `cabin update` so resolution can pick a version that declares the feature, or stop requesting it"
+            "retry the same selection without `--locked` or `--frozen` to allow a different version, or stop requesting the feature. {}",
+            FEATURE_REVISION
         )
     )]
     LockedVersionLacksFeature {
@@ -149,7 +153,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "investigate the source-archive change before continuing; run `cabin update` only after confirming the index entry is the intended one"
+            "verify the index and archive change first. If the change is intended, use `cabin update` if it selects the package or regenerate the lockfile"
         )
     )]
     LockedChecksumMismatch {
@@ -164,7 +168,9 @@ pub enum ResolveError {
     )]
     #[diagnostic(
         code(cabin::resolver::error),
-        help("run `cabin resolve` to re-lock the package with its revision checksum")
+        help(
+            "use the same selection with `cabin resolve` or, for dev dependencies, `cabin test` without `--locked` or `--frozen` to record the revision checksum"
+        )
     )]
     LockedChecksumMissing { name: String, version: String },
 

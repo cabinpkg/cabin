@@ -29,6 +29,9 @@
 
 #[vstd::prelude::verus_verify]
 mod closure;
+mod pins;
+
+pub use pins::allows_workspace_opt_in;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,8 +288,17 @@ pub fn resolve_features(
     platform: Option<&TargetPlatform>,
     dev_active_for: &BTreeSet<String>,
 ) -> Result<FeatureResolution, FeatureResolverError> {
-    let resolver = Resolver::new(graph, platform, dev_active_for, false);
+    let facts = FactTable::new(graph);
+    let resolver = facts.resolver(platform, dev_active_for, false);
+    resolve_roots(&resolver, selected_roots, request)
+}
 
+fn resolve_roots(
+    resolver: &Resolver<'_>,
+    selected_roots: &[usize],
+    request: &RootFeatureRequest,
+) -> Result<FeatureResolution, FeatureResolverError> {
+    let graph = resolver.graph;
     // Seed: every selected root is *included* and receives the
     // root request.  Being included expands its non-optional
     // package-dep edges (which carry `features` /
@@ -390,8 +402,23 @@ pub fn resolve_build_context_features(
     target_platform: Option<&TargetPlatform>,
     build_machine: Option<&TargetPlatform>,
 ) -> Result<FeatureResolution, FeatureResolverError> {
+    resolve_build(
+        &FactTable::new(graph),
+        target,
+        target_platform,
+        build_machine,
+    )
+}
+
+fn resolve_build(
+    facts: &FactTable<'_>,
+    target: &FeatureResolution,
+    target_platform: Option<&TargetPlatform>,
+    build_machine: Option<&TargetPlatform>,
+) -> Result<FeatureResolution, FeatureResolverError> {
+    let graph = facts.graph;
     let no_dev = BTreeSet::new();
-    let resolver = Resolver::new(graph, build_machine, &no_dev, true);
+    let resolver = facts.resolver(build_machine, &no_dev, true);
     let mut seeds = Vec::new();
     let mut versioned_requests = BTreeMap::new();
     for &package in &target.included {
@@ -467,18 +494,24 @@ struct Resolver<'a> {
     /// Whether this pass resolves the build context, where build
     /// edges participate in place of dev edges.
     build_context: bool,
+    /// Restore dev edges between already loaded packages during the
+    /// pin probe. The indices name the active dev primaries.
+    pin_probe: Option<(&'a cabin_workspace::selection::PinSources<'a>, &'a [usize])>,
+    facts: &'a [Fact<'a>],
+}
+
+/// Changing the root request, dev primaries or build context does not
+/// change the facts the graph can supply. Keep their numbering together
+/// with the graph so a pin probe can reuse it for every activation.
+struct FactTable<'a> {
+    graph: &'a PackageGraph,
     /// Every fact the graph's packages can give, sorted: a fact's
     /// number is its position.
     facts: Vec<Fact<'a>>,
 }
 
-impl<'a> Resolver<'a> {
-    fn new(
-        graph: &'a PackageGraph,
-        platform: Option<&'a TargetPlatform>,
-        dev_active_for: &'a BTreeSet<String>,
-        build_context: bool,
-    ) -> Self {
+impl<'a> FactTable<'a> {
+    fn new(graph: &'a PackageGraph) -> Self {
         let mut facts = BTreeSet::new();
         for (package, pkg) in graph.packages.iter().enumerate() {
             let feature = DEFAULT_FEATURE_KEY;
@@ -499,13 +532,28 @@ impl<'a> Resolver<'a> {
         }
         Self {
             graph,
-            platform,
-            dev_active_for,
-            build_context,
             facts: facts.into_iter().collect(),
         }
     }
 
+    fn resolver<'b>(
+        &'b self,
+        platform: Option<&'b TargetPlatform>,
+        dev_active_for: &'b BTreeSet<String>,
+        build_context: bool,
+    ) -> Resolver<'b> {
+        Resolver {
+            graph: self.graph,
+            platform,
+            dev_active_for,
+            build_context,
+            pin_probe: None,
+            facts: &self.facts,
+        }
+    }
+}
+
+impl<'a> Resolver<'a> {
     fn number(&self, fact: Fact<'_>) -> usize {
         self.facts
             .binary_search(&fact)
@@ -735,11 +783,21 @@ impl<'a> Resolver<'a> {
     /// The graph's package behind a declaration, when it holds one.
     fn target(&self, from_package: usize, declared: &cabin_core::Dependency) -> Option<usize> {
         let mut deps = self.graph.packages[from_package].deps.iter();
-        deps.find(|edge| {
-            edge.kind == declared.kind
-                && self.graph.packages[edge.index].package.name == declared.name
-        })
-        .map(|edge| edge.index)
+        let edge = deps
+            .find(|edge| {
+                edge.kind == declared.kind
+                    && self.graph.packages[edge.index].package.name == declared.name
+            })
+            .map(|edge| edge.index);
+        let Some((sources, dev)) = self.pin_probe else {
+            return edge;
+        };
+        pins::chosen_target(
+            edge,
+            declared,
+            sources.is_patched(&declared.name),
+            sources.local_index(&declared.name, dev),
+        )
     }
 
     /// `feature`, as an edge requests it of the package `target`.

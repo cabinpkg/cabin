@@ -21,12 +21,540 @@ pub use dev::{dev_primaries, needs_dev};
 #[verus_verify]
 mod lock;
 pub use lock::{
-    LockedEntry, Supply, dependency_applies, entry_stays, keeps_unselected_entries,
-    lists_dependency,
+    PinGroup, PinNode, PinSource, Retention, Supply, consider_disconnected_patches,
+    dependency_applies, entry_stays, inspects_omitted, keeps_edge, keeps_unselected_entries,
+    lists_dependency, local_pin_edge, locked_entry, needs_dev_path, needs_feature_check,
+    pin_group_matches, registry_pin_source,
 };
 #[verus_verify]
 mod one;
 pub use one::OnePackage;
+
+/// One package's declarations of a name that can be active together.
+#[derive(Default)]
+pub struct PinRequirements<'a> {
+    /// Keep individual paths to check whether a dev manifest was read.
+    pub paths: Vec<&'a std::path::Path>,
+    versions: Vec<&'a semver::VersionReq>,
+}
+
+impl PinRequirements<'_> {
+    /// A path alone cannot justify an old registry pin. Join typed
+    /// comparators as in the resolver so pre-release opt-in applies to
+    /// the whole group, even past the parser's limit for one string.
+    pub fn joined_matches(&self, version: &semver::Version) -> Option<bool> {
+        let (&first, rest) = self.versions.split_first()?;
+        if rest.is_empty() {
+            return Some(first.matches(version));
+        }
+        let mut joined = first.clone();
+        for req in rest {
+            joined.comparators.extend(req.comparators.iter().cloned());
+        }
+        Some(joined.matches(version))
+    }
+}
+
+/// Group the loader's expanded declarations for both old pins and local
+/// supplies. The caller supplies the declaring package's primary status.
+/// Verus proves eligibility and membership, not the maps or version tests.
+pub fn pin_groups(
+    deps: &[cabin_core::Dependency],
+    primary: bool,
+) -> BTreeMap<(&cabin_core::PackageName, PinGroup), PinRequirements<'_>> {
+    let mut groups = BTreeMap::<_, PinRequirements<'_>>::new();
+    for dep in deps {
+        let dev = dep.kind == cabin_core::DependencyKind::Dev;
+        if !dependency_applies(dev, primary) {
+            continue;
+        }
+        for group in [PinGroup::Required, PinGroup::Enabled, PinGroup::Dev] {
+            if lock::pin_group_includes(group, dev, dep.optional) {
+                let entry = groups.entry((&dep.name, group));
+                match &dep.source {
+                    cabin_core::DependencySource::Path(path) => {
+                        entry.or_default().paths.push(path.as_std_path());
+                    }
+                    cabin_core::DependencySource::Version(req) => {
+                        entry.or_default().versions.push(req);
+                    }
+                    cabin_core::DependencySource::Workspace { .. } => {}
+                }
+            }
+        }
+    }
+    groups
+}
+
+/// The graph after the dev probe contains helpers loaded by different
+/// members. For each pin, exclude every dev selection that supplies
+/// its name locally. Group names with the same exclusions together.
+pub struct PinSources<'a> {
+    registry: BTreeMap<&'a cabin_core::PackageName, &'a semver::Version>,
+    indices: BTreeMap<&'a cabin_core::PackageName, usize>,
+    patches: &'a BTreeSet<cabin_core::PackageName>,
+    owners: BTreeMap<&'a cabin_core::PackageName, Vec<usize>>,
+    interacting: BTreeSet<usize>,
+    opt_ins: OptIns<'a>,
+    routes: BTreeMap<Vec<usize>, Vec<PinSource>>,
+}
+
+impl PinSources<'_> {
+    /// Is the package present for these dev primaries?
+    pub fn local_index(&self, name: &cabin_core::PackageName, dev: &[usize]) -> Option<usize> {
+        let &index = self.indices.get(name)?;
+        let owners = self.owners.get(name).map_or(&[][..], Vec::as_slice);
+        lock::supplied(dev, owners).then_some(index)
+    }
+
+    pub fn is_patched(&self, name: &cabin_core::PackageName) -> bool {
+        self.patches.contains(name)
+    }
+
+    /// Only co-select a member whose activation can change the
+    /// availability of a local package or a pre-release opt-in.
+    pub fn other_primaries(
+        &self,
+        graph: &PackageGraph,
+        root: usize,
+        pin: &cabin_core::PackageName,
+        tests: bool,
+    ) -> Vec<usize> {
+        graph
+            .primary_packages
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let dev = if tests { std::slice::from_ref(&i) } else { &[] };
+                lock::other_primary(
+                    root,
+                    i,
+                    self.local_index(pin, dev),
+                    tests,
+                    self.opt_ins.donors.contains(&i),
+                    self.interacting.contains(&i),
+                    &graph.packages[i].package.dependencies,
+                )
+            })
+            .collect()
+    }
+
+    /// These dev paths add local names to the original solve. Scopes
+    /// supplying the same names can share a provider projection.
+    pub fn additions(&self, dev: &[usize]) -> BTreeSet<&cabin_core::PackageName> {
+        self.owners
+            .keys()
+            .copied()
+            .filter(|name| self.local_index(name, dev).is_some())
+            .collect()
+    }
+
+    /// Check versions known in this exact selection. A matching
+    /// comparator in another manifest shows that the other constraints
+    /// can fit. Its feature must still be activated in the same scope.
+    /// Supply the target/build union for these dev roots. See the
+    /// `SemVer` and pre-release cases in `lockfile_pins`.
+    pub fn pin_activation<'a>(
+        &self,
+        graph: &'a PackageGraph,
+        requested: bool,
+        included: impl Iterator<Item = usize>,
+        enabled: impl Fn(usize, &str) -> bool,
+        dev: &[usize],
+    ) -> Option<PinActivation<'a>> {
+        let mut activation = PinActivation {
+            requested,
+            ..Default::default()
+        };
+        for i in included {
+            for dep in &graph.packages[i].package.dependencies {
+                let Some(req) = versioned_dep_active(dep, i, dev.contains(&i), &enabled) else {
+                    continue;
+                };
+                let local = self
+                    .local_index(&dep.name, dev)
+                    .map(|i| &graph.packages[i].package.version);
+                let Some(version) =
+                    lock::active_version(local, self.registry.get(&dep.name).copied())
+                else {
+                    continue;
+                };
+                let witness = self.opt_ins.witnesses.get(&(&dep.name, version));
+                let direct = req.matches(version);
+                let joint = witness.map(|other| {
+                    let group = PinRequirements {
+                        versions: vec![req, *other],
+                        paths: Vec::new(),
+                    };
+                    group.joined_matches(version) == Some(true)
+                });
+                match lock::admission(self.is_patched(&dep.name), direct, joint) {
+                    lock::Admission::Rejected => return None,
+                    lock::Admission::Direct => {}
+                    lock::Admission::Offers => {
+                        activation.offers.insert(&dep.name);
+                    }
+                    lock::Admission::Needs => {
+                        activation.needs.insert(&dep.name);
+                    }
+                }
+            }
+        }
+        lock::contributes(requested, !activation.offers.is_empty()).then_some(activation)
+    }
+
+    /// Only query names from the previous lock with indices in this graph.
+    pub fn claim(
+        &self,
+        index: usize,
+        group: PinGroup,
+        name: &cabin_core::PackageName,
+    ) -> PinSource {
+        let excluded = self.owners.get(name).map_or(&[][..], Vec::as_slice);
+        lock::claim_source(self.routes[excluded][index], index, group, excluded)
+    }
+}
+
+/// For each newly loaded package, record the members whose dev paths
+/// load it. A disabled path can supply a name. Loading all patches
+/// before the probe does not make them independent activation roots.
+/// The loader guarantees an acyclic graph and valid indices. Verus
+/// verifies the traversal but cannot inspect the graph or identify names.
+fn dev_owners(
+    graph: &PackageGraph,
+    present: impl Fn(&cabin_core::PackageName) -> bool,
+) -> BTreeMap<&cabin_core::PackageName, Vec<usize>> {
+    let mut owners = BTreeMap::<_, Vec<_>>::new();
+    let edges: Vec<Vec<_>> = graph
+        .packages
+        .iter()
+        .map(|pkg| {
+            pkg.deps
+                .iter()
+                .filter(|edge| edge.kind.is_resolved_by_default())
+                .map(|edge| edge.index)
+                .collect()
+        })
+        .collect();
+    for &primary in &graph.primary_packages {
+        let roots: Vec<_> = graph.packages[primary]
+            .deps
+            .iter()
+            .filter(|edge| edge.kind == cabin_core::DependencyKind::Dev)
+            .map(|edge| edge.index)
+            .collect();
+        if roots.is_empty() {
+            continue;
+        }
+        for i in postorder_from(&edges, &roots)
+            .expect("the loader validates every index")
+            .expect("the loader rejects cycles")
+        {
+            let name = &graph.packages[i].package.name;
+            if !present(name) {
+                owners.entry(name).or_default().push(primary);
+            }
+        }
+    }
+    owners
+}
+
+/// Classify the local manifests and their registry claims.
+/// The workspace combines requirements before resolution. A dormant
+/// fork can also enter through a registry dependency, whose constraints
+/// apply independently. Follow disabled edges in both cases.
+///
+/// Verus proves the closures, root rules and edge eligibility.
+/// It cannot inspect `PackageGraph` or the maps. The local graph must
+/// contain the paths and patches of this solve, with unique names
+/// and stable indices. Supply the forks that selected registry versions
+/// can reach. Match each requirement against the loaded version and
+/// use the provider's metadata for a path and version together. See the
+/// mixed patch and optional registry cases in `lockfile_pins`.
+/// `registry` includes only versions in the selected solution.
+/// `present` identifies local names in the solve before loading dev paths.
+/// `pinned` covers every name that will be queried by `claim`.
+pub fn local_pin_sources<'a>(
+    graph: &'a PackageGraph,
+    from_registry: &BTreeSet<&cabin_core::PackageName>,
+    patches: &'a BTreeSet<cabin_core::PackageName>,
+    registry: BTreeMap<&'a cabin_core::PackageName, &'a semver::Version>,
+    present: impl Fn(&cabin_core::PackageName) -> bool,
+    pinned: impl Fn(&cabin_core::PackageName) -> bool,
+    mixed_matches: impl Fn(&cabin_core::PackageName, &cabin_core::PackageName, &semver::Version) -> bool,
+) -> PinSources<'a> {
+    let indices: BTreeMap<_, _> = graph
+        .packages
+        .iter()
+        .enumerate()
+        .map(|(i, pkg)| (&pkg.package.name, i))
+        .collect();
+    let owners = dev_owners(graph, present);
+    let classify = |excluded: &[usize]| {
+        let mut workspace_nodes = Vec::new();
+        let mut provider_nodes = Vec::new();
+        let mut resolver_roots = Vec::new();
+        let mut joins = BTreeMap::<usize, lock::WorkspaceJoin>::new();
+        for (i, pkg) in graph.packages.iter().enumerate() {
+            let primary = graph.primary_packages.contains(&i);
+            let groups = pin_groups(
+                &pkg.package.dependencies,
+                lock::activates_dev(primary, i, excluded),
+            );
+            let mut local = Vec::new();
+            let mut provider = Vec::new();
+            for (&(name, group), req) in &groups {
+                let Some(&target) = indices.get(name) else {
+                    continue;
+                };
+                if !lock::available(owners.get(name).map_or(&[], Vec::as_slice), excluded) {
+                    continue;
+                }
+                let version = &graph.packages[target].package.version;
+                let individual: Vec<_> = req.versions.iter().map(|r| r.matches(version)).collect();
+                let path = !req.paths.is_empty();
+                let combined = req.joined_matches(version);
+                let mixed =
+                    path && combined.is_some() && mixed_matches(&pkg.package.name, name, version);
+                let routes =
+                    lock::local_routes(patches.contains(name), path, combined, &individual, mixed);
+                if routes.workspace {
+                    local.push(target);
+                } else if lock::path_needs_opt_in(path, &routes) {
+                    joins
+                        .entry(target)
+                        .or_insert_with(|| lock::WorkspaceJoin {
+                            target,
+                            paths: Vec::new(),
+                            versions: Vec::new(),
+                        })
+                        .paths
+                        .push(i);
+                }
+                if routes.resolver_root {
+                    resolver_roots.push((i, target));
+                }
+                let required = groups.contains_key(&(name, PinGroup::Required));
+                if lock::provider_edge(group, required, routes.provider) {
+                    provider.push(target);
+                }
+            }
+            let registry = from_registry.contains(&pkg.package.name);
+            workspace_nodes.push(lock::local_manifest(primary, local));
+            provider_nodes.push(lock::local_manifest(registry, provider));
+        }
+        for &(from, to) in &resolver_roots {
+            if let Some(join) = joins.get_mut(&to) {
+                join.versions.push(from);
+            }
+        }
+        let joins: Vec<_> = joins.into_values().collect();
+        let workspace = lock::workspace_reachable(&workspace_nodes, joins);
+        // A matching unpatched local version enters the resolver through
+        // the workspace's collection of versioned dependencies.
+        for (from, to) in resolver_roots {
+            provider_nodes[to].requirements.push(workspace[from]);
+        }
+        let provider = lock::reachable(&provider_nodes, &[]);
+        // An omitted registry pin can use any configured fork. Local paths
+        // outside these provider closures cannot be hidden behind such a pin.
+        for (i, pkg) in graph.packages.iter().enumerate() {
+            provider_nodes[i]
+                .requirements
+                .push(patches.contains(&pkg.package.name));
+        }
+        let via_patch = lock::reachable(&provider_nodes, &[]);
+        workspace
+            .into_iter()
+            .zip(provider)
+            .zip(via_patch)
+            .map(|((w, p), v)| lock::pin_source(w, p, v))
+            .collect()
+    };
+    let mut routes = BTreeMap::from([(Vec::new(), classify(&[]))]);
+    for (_, excluded) in owners.iter().filter(|(name, _)| pinned(name)) {
+        routes
+            .entry(excluded.clone())
+            .or_insert_with(|| classify(excluded));
+    }
+    PinSources {
+        opt_ins: possible_opt_ins(graph, &indices, patches, &registry),
+        registry,
+        interacting: interacting_members(graph, &indices, &owners),
+        indices,
+        patches,
+        owners,
+        routes,
+    }
+}
+
+#[derive(Default)]
+struct OptIns<'a> {
+    donors: BTreeSet<usize>,
+    witnesses: BTreeMap<(&'a cabin_core::PackageName, &'a semver::Version), &'a semver::VersionReq>,
+}
+
+/// Any primary can be tested. Dev dependencies of other packages can
+/// neither supply a pre-release opt-in nor redirect a local request.
+fn pin_declarations(
+    graph: &PackageGraph,
+) -> impl Iterator<Item = (usize, &cabin_core::Dependency)> {
+    graph.packages.iter().enumerate().flat_map(|(i, pkg)| {
+        let primary = graph.primary_packages.contains(&i);
+        pkg.package.dependencies.iter().filter_map(move |dep| {
+            let dev = dep.kind == cabin_core::DependencyKind::Dev;
+            dependency_applies(dev, primary).then_some((i, dep))
+        })
+    })
+}
+
+/// A version requirement accepting a pre-release supplies the opt-in
+/// for its exact major, minor and patch. Joining any such witness tests
+/// the other comparators without relying on which feature enables it.
+/// Use declarations for reverse edges. A dev patch can supply the opt-in
+/// via a helper even when the loader left the dev edge inactive.
+fn possible_opt_ins<'a>(
+    graph: &'a PackageGraph,
+    indices: &BTreeMap<&cabin_core::PackageName, usize>,
+    patches: &BTreeSet<cabin_core::PackageName>,
+    registry: &BTreeMap<&'a cabin_core::PackageName, &'a semver::Version>,
+) -> OptIns<'a> {
+    let mut candidates = BTreeMap::<_, Vec<_>>::new();
+    for (i, dep) in pin_declarations(graph) {
+        let cabin_core::DependencySource::Version(req) = &dep.source else {
+            continue;
+        };
+        if patches.contains(&dep.name) {
+            continue;
+        }
+        let local = indices
+            .get(&dep.name)
+            .map(|&i| &graph.packages[i].package.version);
+        for version in local.into_iter().chain(registry.get(&dep.name).copied()) {
+            if !version.pre.is_empty() {
+                candidates
+                    .entry((&dep.name, version))
+                    .or_default()
+                    .push((i, req));
+            }
+        }
+    }
+    let mut opt_ins = OptIns::default();
+    let mut donors = BTreeSet::new();
+    for (key, declarations) in candidates {
+        if declarations.iter().all(|(_, req)| req.matches(key.1)) {
+            continue;
+        }
+        for (i, req) in declarations {
+            if req.matches(key.1) {
+                donors.insert(i);
+                opt_ins.witnesses.insert(key, req);
+            }
+        }
+    }
+    if !donors.is_empty() {
+        let mut reverse: Vec<_> = (0..graph.packages.len())
+            .map(|i| lock::local_manifest(donors.contains(&i), Vec::new()))
+            .collect();
+        for (i, dep) in pin_declarations(graph) {
+            if local_pin_edge(dep, patches.contains(&dep.name))
+                && let Some(&to) = indices.get(&dep.name)
+            {
+                reverse[to].dependencies.push(i);
+            }
+        }
+        let reaches = lock::reachable(&reverse, &[]);
+        opt_ins.donors.extend(
+            graph
+                .primary_packages
+                .iter()
+                .copied()
+                .filter(|&i| reaches[i]),
+        );
+    }
+    opt_ins
+}
+
+/// One root request and its additive local effects. Combine only
+/// activations from the same primary selection and local supplies.
+#[derive(Default, Eq, PartialEq, Ord, PartialOrd)]
+pub struct PinActivation<'a> {
+    requested: bool,
+    offers: BTreeSet<&'a cabin_core::PackageName>,
+    needs: BTreeSet<&'a cabin_core::PackageName>,
+}
+
+/// Can these requests enable the dependency? For an independent
+/// activation, discard requests forcing the provider to check the
+/// parent separately. Activation is additive and every edge was
+/// checked against the same known supplies.
+///
+/// Each request starts at entry 0. Reaching its end requires all its
+/// opt-ins. Only then does it contribute its own offers and, if
+/// applicable, reach entry 1. Reuse the workspace join closure so
+/// two requests can supply one another. The map gives each pre-release
+/// a shared entry.
+pub fn permits_activation(
+    requests: &BTreeSet<(bool, PinActivation<'_>)>,
+    independent: bool,
+) -> bool {
+    let mut entries = vec![
+        lock::local_manifest(true, Vec::new()),
+        lock::local_manifest(false, Vec::new()),
+    ];
+    let mut joins = Vec::new();
+    let mut names = BTreeMap::new();
+    let mut number = |name, entries: &mut Vec<PinNode>| {
+        *names.entry(name).or_insert_with(|| {
+            entries.push(lock::local_manifest(false, Vec::new()));
+            entries.len() - 1
+        })
+    };
+    for (separate, request) in requests {
+        if !lock::usable_request(*separate, independent) {
+            continue;
+        }
+        let mut from = 0;
+        for &name in &request.needs {
+            let donor = number(name, &mut entries);
+            let target = entries.len();
+            entries.push(lock::local_manifest(false, Vec::new()));
+            joins.push(lock::activation_step(from, target, donor));
+            from = target;
+        }
+        for &name in &request.offers {
+            let offer = number(name, &mut entries);
+            entries[from].dependencies.push(offer);
+        }
+        lock::finish_activation(&mut entries[from].dependencies, request.requested);
+    }
+    lock::workspace_reachable(&entries, joins)[1]
+}
+
+/// An additional test primary can redirect another root's requests
+/// if that root can reach the primary, or if a dev path supplies
+/// a versioned name. Include all expanded declarations, even disabled
+/// ones, and the owners of nested helpers. A registry parent cannot
+/// use an unpatched dev path. Independent roots only add constraints.
+/// They still get their own probes and participate in version joins.
+fn interacting_members(
+    graph: &PackageGraph,
+    indices: &BTreeMap<&cabin_core::PackageName, usize>,
+    owners: &BTreeMap<&cabin_core::PackageName, Vec<usize>>,
+) -> BTreeSet<usize> {
+    let mut interacting = BTreeSet::new();
+    for (_, dep) in pin_declarations(graph) {
+        if let Some(&i) = indices.get(&dep.name) {
+            interacting.insert(i);
+        }
+        if lock::version_reference(dep)
+            && let Some(suppliers) = owners.get(&dep.name)
+        {
+            interacting.extend(suppliers);
+        }
+    }
+    interacting
+}
 
 /// Selection mode the user requested.
 #[derive(Debug, Clone, PartialEq, Eq)]

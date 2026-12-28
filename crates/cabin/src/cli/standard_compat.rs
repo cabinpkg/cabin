@@ -230,7 +230,7 @@ fn violation_diagnostic(
     let lockfile_note = if from_lockfile && violation.dependency_is_registry {
         "; this dependency's resolved version was loaded from cabin.lock, which records \
          version pins only - if a standard declaration changed in a manifest after the \
-         lockfile was generated, run `cabin update` to re-resolve"
+         lockfile was generated, run `cabin update` to re-resolve if the update selects this dependency"
     } else {
         ""
     };
@@ -779,7 +779,7 @@ interface-cxx-standard = "c++20"
         assert!(
             rendered.contains(
                 "if a standard declaration changed in a manifest after the lockfile was \
-                 generated, run `cabin update` to re-resolve"
+                 generated, run `cabin update` to re-resolve if the update selects this dependency"
             ),
             "expected the likely cause and the update remedy in: {rendered}"
         );

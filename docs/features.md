@@ -321,5 +321,6 @@ selection: an optional dependency nothing enables is never downloaded, and its p
 even have to exist in the registry.  Over a sparse HTTP index, Cabin fetches an optional
 dependency's metadata only once resolution enables it.  The building commands refuse a feature pass over the fetched manifests
 that enables a dependency the selection lacks.
-Under `--locked`, a locked version that does not declare a requested feature fails with
-`locked package ... does not declare the requested feature`, and `cabin update` refreshes it.
+If a locked version lacks a requested feature, repeat the same selection without `--locked`
+or `--frozen` to let the resolver choose another version. See
+[updating omitted pins](lockfile.md#updating-omitted-pins) if you need a different packaging revision.
