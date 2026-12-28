@@ -472,6 +472,49 @@ fn build_via_index_url_builds_executable() {
 }
 
 #[test]
+fn empty_fetch_and_vendor_reject_conflicting_indexes_before_writing() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let server = TestServer::serve(dir.path().join("unused"));
+    let run = |command| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path()).args([
+            command,
+            "--index-url",
+            server.url(),
+            "--cache-dir",
+            "cache",
+        ]);
+        cmd
+    };
+    for command in ["fetch", "vendor"] {
+        run(command)
+            .args(["--index-path", "local"])
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(
+                "use either --index-path or --index-url, not both",
+            ));
+    }
+    dir.child("vendor").assert(predicate::path::missing());
+    run("fetch").assert().success();
+    run("vendor").assert().success();
+    dir.child("vendor/config.json")
+        .assert(predicate::path::is_file());
+    dir.child("cabin.lock").assert(predicate::path::missing());
+    dir.child("cache").assert(predicate::path::missing());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn index_path_and_index_url_together_fail() {
     let dir = TempDir::new().unwrap();
     let registry = publish_scoped_fmt_to_registry(dir.path());
