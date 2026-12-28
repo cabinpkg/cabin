@@ -1,13 +1,13 @@
 //! Guards that keep an out-of-order or premature workflow run from
 //! mutating a shared resource, decided from repository files, git
-//! history and GitHub Actions run state.
+//! history and GitHub Actions run state. Also checks for missing
+//! results from scheduled runs.
 //!
 //! This is the only crate allowed to read `GITHUB_*` context, write
 //! `$GITHUB_OUTPUT` / `$GITHUB_ENV`, and call the GitHub REST API. It
 //! never touches the live registry service and never performs the
-//! mutation it gates - it reads committed repository state and GitHub
-//! Actions run state, and only decides whether the mutation may
-//! proceed. It holds no secret beyond the run's own `GITHUB_TOKEN`.
+//! mutation it gates. It holds no secret beyond the run's own
+//! `GITHUB_TOKEN`.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, bail};
 
 pub mod await_deploy;
 pub mod filter_coverage;
+pub mod macos_result;
 pub mod migrations_pending;
 pub mod superseded;
 

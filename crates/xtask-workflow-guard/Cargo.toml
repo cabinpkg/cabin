@@ -11,13 +11,18 @@ description = "Repository tool: guards over GitHub Actions runs and their change
 # run that spawned them, so a published copy would have no run to guard.
 publish = false
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 anyhow = { workspace = true }
 cabin-core = { workspace = true }
 clap = { workspace = true }
+humantime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }

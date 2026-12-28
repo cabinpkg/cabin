@@ -49,6 +49,8 @@ enum Command {
     /// covers every crate and non-Cargo input its jobs build from
     /// (`cargo workflow-filter-coverage`).
     FilterCoverage,
+    /// Check for a result from the latest scheduled macOS test.
+    MacosResult,
 }
 
 fn main() -> ExitCode {
@@ -75,6 +77,9 @@ fn run(command: &Command) -> Result<ExitCode> {
         }
         Command::AwaitDeploy { repository, sha } => {
             Ok(xtask_workflow_guard::await_deploy::run(sha, repository))
+        }
+        Command::MacosResult => {
+            xtask_workflow_guard::macos_result::run().map(|()| ExitCode::SUCCESS)
         }
         Command::FilterCoverage => {
             xtask_workflow_guard::filter_coverage::run().map(|()| ExitCode::SUCCESS)

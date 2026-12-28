@@ -3855,9 +3855,11 @@ dependencies = [
  "assert_fs",
  "cabinpkg-core",
  "clap",
+ "humantime",
  "serde",
  "serde_json",
  "sha2",
+ "vstd",
 ]
 
 [[package]]

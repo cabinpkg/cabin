@@ -50,3 +50,4 @@ workflow-superseded = "run --quiet --locked -p xtask-workflow-guard -- supersede
 workflow-migrations-pending = "run --quiet --locked -p xtask-workflow-guard -- migrations-pending"
 workflow-await-deploy = "run --quiet --locked -p xtask-workflow-guard -- await-deploy"
 workflow-filter-coverage = "run --quiet --locked -p xtask-workflow-guard -- filter-coverage"
+workflow-macos-result = "run --quiet --locked -p xtask-workflow-guard -- macos-result"
