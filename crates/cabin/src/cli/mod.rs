@@ -292,7 +292,7 @@ pub struct Cli {
     )]
     pub(crate) unstable: Vec<cabin_core::ExperimentalFeature>,
 
-    /// Print version info and exit.
+    /// Print version info without running a command.
     //
     // Replaces clap's auto `--version` so the flag can route
     // through `cabin version`'s dispatcher: `cabin --version`
@@ -302,7 +302,6 @@ pub struct Cli {
     #[arg(
         short = 'V',
         long = "version",
-        global = true,
         action = clap::ArgAction::SetTrue,
         display_order = 6,
     )]
@@ -1374,8 +1373,6 @@ pub(crate) fn run(
     color: cabin_core::ColorChoice,
 ) -> Result<std::process::ExitCode> {
     use std::process::ExitCode;
-    // `--version` wins over any subcommand and over `--list`,
-    // matching cargo's precedence.
     if cli.version {
         crate::cli::version::version(crate::cli::version::VersionArgs {}, reporter.verbosity())?;
         return Ok(ExitCode::SUCCESS);

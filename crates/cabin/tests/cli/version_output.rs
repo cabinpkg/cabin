@@ -32,6 +32,34 @@ fn verbose_version_reports_release_metadata() {
     let stdout = run_version(&["--version", "--verbose"]);
     assert!(stdout.starts_with(&format!("cabin {CABIN_VERSION}\n")));
     assert!(stdout.contains(&format!("release: {CABIN_VERSION}\n")));
+    assert_eq!(run_version(&["-vV"]), stdout);
+    assert_eq!(run_version(&["-Vv"]), stdout);
+}
+
+#[test]
+fn version_flags_cannot_skip_an_action() {
+    let dir = TempDir::new().unwrap();
+    for args in [
+        &["--version", "new", "demo"][..],
+        &["new", "demo", "-V"],
+        &["-vV", "b"],
+        &["build", "--version"],
+        &["install", "acme/tool", "--version"],
+        &["--list", "-V"],
+        &["--version", "..."],
+        &["--version", "help", "build"],
+        &["-V", "help"],
+        &["build", "--help", "--version"],
+    ] {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("error:"));
+        dir.child("demo").assert(predicate::path::missing());
+    }
 }
 
 #[test]
