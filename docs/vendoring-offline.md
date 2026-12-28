@@ -98,9 +98,24 @@ the [workspace defaults](workspaces.md#default-behavior-with-no-flags) unless yo
 explicitly.  The default vendor directory is at the workspace root.  From a member one level
 below it, use `--index-path ../vendor` for the offline build.
 
-To include the optional dependencies your build needs, give `cabin vendor` the same
-[feature flags](features.md#cli-selection) as `cabin build`.  `cabin fetch` uses the selected
-packages' default features and takes no feature flags.
+Use the same [feature flags](features.md#cli-selection) when you prepare dependencies and
+when you build or test. Without flags, both `cabin fetch` and `cabin vendor` use each selected
+package's default features and follow normal and build dependencies. Add `--include-dev`
+for [tests](testing.md) and examples. `--all-features` alone does not enable dev dependencies.
+
+On main, you can prepare the local cache for offline tests without building anything.
+For example, if `app` declares the feature `ssl`, run these commands at the workspace root.
+
+```sh
+cabin fetch -p app --include-dev --features ssl
+cabin test -p app --offline --locked --features ssl
+```
+
+Cabin 0.18.0 lacks these flags on `fetch` and cannot use an HTTP index offline. With that
+version, pass `--index-path` to `cabin test` and supply a local index containing the test
+dependencies and their archives.
+
+For a directory you can copy to another machine, use `cabin vendor`.
 
 ```sh
 cabin vendor --workspace
@@ -111,12 +126,10 @@ cabin vendor --no-default-features
 cabin vendor --no-patches
 ```
 
-By default, `cabin vendor` follows the normal and build dependencies of the selected packages,
-as a plain `cabin build` does.  Add `--include-dev` to include their `[dev-dependencies]` for
-[`cabin test`](testing.md), `cabin build --all-targets`, or a build that selects tests or examples.
-For example, if a local test helper depends on a registry library, Cabin vendors the library.
-Keep the helper on disk.  Cabin skips the helper's own dev dependencies and unrelated workspace
-members unless you select those packages too.
+Both commands include dev dependencies only for the selected primary packages. If a local
+test helper needs a registry library, `--include-dev` brings in that library too. Keep the helper
+on disk. Cabin skips the helper's own dev dependencies and unrelated workspace members unless
+you select those packages too.
 
 ## Several projects in one directory
 

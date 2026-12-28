@@ -260,11 +260,16 @@ unsupported archive entry `evil``.
 ```sh
 cabin fetch \
   [--manifest-path <path>] \
-  [--index-path <path>] \
-  [--cache-dir <path>] \
+  [--index-path <path> | --index-url <url>] \
+  [--cache-dir <path>] [--offline] \
+  [--include-dev] [--features <names>] [--all-features] [--no-default-features] \
   [--locked | --frozen] \
   [--format human|json]
 ```
+
+To prepare an offline build or test, [select the same packages and features](vendoring-offline.md#selection).
+Add `--include-dev` for test and example dependencies. The JSON `packages` array lists the
+artifacts for this selection, including cache hits. The lockfile may also retain other pins.
 
 Behavior:
 

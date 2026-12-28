@@ -940,8 +940,7 @@ impl ToolchainSelectionArgs {
     }
 }
 
-/// Feature-selection flag bundle shared by `cabin metadata`, `tree`,
-/// and `explain`.
+/// Feature selection shared by `metadata`, `tree`, `explain` and `fetch`.
 #[derive(Debug, Args, Default)]
 pub(crate) struct ConfigSelectionArgs {
     /// Enable named features.  May be repeated and/or comma-separated.
@@ -1058,6 +1057,13 @@ pub(crate) struct FetchArgs {
     /// Workspace package-selection flags.
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
+
+    /// Include dev dependencies of the selected packages, as for `cabin test`.
+    #[arg(long)]
+    pub include_dev: bool,
+
+    #[command(flatten)]
+    pub selection: ConfigSelectionArgs,
 
     /// Disable every active patch and source-replacement entry
     /// for this invocation.  See `docs/patch-overrides.md`.

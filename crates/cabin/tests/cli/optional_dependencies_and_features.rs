@@ -117,14 +117,8 @@ openssl = { version = "^3", optional = true }
 
 #[test]
 fn fetch_does_not_pull_disabled_optional_into_lockfile() {
-    // `cabin fetch` resolves with default features (no
-    // `--features` flag is exposed on this command today).
-    // The disabled optional `openssl` must not appear in the
-    // lockfile that fetch writes, even though the artifact
-    // step itself fails on the missing fmt artifact (the
-    // index fixture names an archive that does not exist -
-    // that's a fetch concern, not a feature concern).  We only assert the
-    // dep-set decision the feature resolver made.
+    // Fetch writes the lockfile before discovering the missing fmt
+    // archive. The default selection must leave openssl out of it.
     let dir = TempDir::new().unwrap();
     write_app_with_optional_openssl(dir.path());
     cabin()
