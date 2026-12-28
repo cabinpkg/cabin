@@ -437,6 +437,107 @@ fn is_bad(c: char) -> (r: bool)
     c == '\n' || c == '\r' || c == '\0'
 }
 
+// No character needs quoting and none is forbidden. In particular,
+// a space at the start of a value would be skipped by Ninja.
+fn can_copy(s: &str, path: bool) -> (plain: bool)
+    ensures
+        plain ==> !has_bad(s@) && esc(s@, path) == s@,
+{
+    let mut first = true;
+    for c in iter: s.chars()
+        invariant
+            iter.seq() == s@,
+            first == (iter.index() == 0),
+            !has_bad(s@.take(iter.index())),
+            esc(s@.take(iter.index()), path) == s@.take(iter.index()),
+    {
+        if is_bad(c) || c == '$' || (c == ' ' && (path || first))
+            || (path && (c == ':' || c == '|')) {
+            return false;
+        }
+        proof {
+            let prefix = s@.take(iter.index() + 1);
+            assert(prefix.drop_last() =~= s@.take(iter.index()));
+            assert(prefix =~= prefix.drop_last() + seq![c]);
+            assert forall|i: int| 0 <= i < prefix.len() implies !bad(#[trigger] prefix[i]) by {
+                if i < iter.index() {
+                    assert(prefix[i] == s@.take(iter.index())[i]);
+                }
+            }
+        }
+        first = false;
+    }
+    assert(s@.take(s@.len() as int) == s@);
+    true
+}
+
+/// Append a path token or a variable value to the manifest. As with
+/// the rest of the statement, discard the buffer on error.
+pub(crate) fn append_escaped(out: &mut String, s: &str, path: bool) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => !has_bad(s@) && final(out)@ == old(out)@ + esc(s@, path)
+                && reads_back(esc(s@, path), s@, path),
+            Err(error) => has_bad(s@) && if path {
+                error is PathHasNewline
+            } else {
+                error matches NinjaError::ValueHasNewline(value) && value@ == s@
+            },
+        },
+{
+    if can_copy(s, path) {
+        out.push_str(s);
+        proof { lemma_reads_back(s@, path); }
+        return Ok(());
+    }
+    let mut first = true;
+    for c in iter: s.chars()
+        invariant
+            iter.seq() == s@,
+            first == (iter.index() == 0),
+            !has_bad(s@.take(iter.index())),
+            out@ == old(out)@ + esc(s@.take(iter.index()), path),
+    {
+        if is_bad(c) {
+            proof {
+                assert(s@[iter.index()] == c);
+            }
+            return Err(if path {
+                NinjaError::PathHasNewline(diagnostic_path(s))
+            } else {
+                NinjaError::ValueHasNewline(s.to_owned())
+            });
+        }
+        match c {
+            '$' => out.push_str("$$"),
+            ' ' if path || first => out.push_str("$ "),
+            ':' if path => out.push_str("$:"),
+            '|' if path => out.push_str("${pipe}"),
+            other => out.push(other),
+        }
+        first = false;
+        proof {
+            reveal_strlit("$ ");
+            reveal_strlit("$:");
+            reveal_strlit("$$");
+            reveal_strlit("${pipe}");
+            let prefix = s@.take(iter.index() + 1);
+            assert(prefix.drop_last() =~= s@.take(iter.index()));
+            assert(out@ =~= old(out)@ + esc(prefix, path));
+            assert forall|i: int| 0 <= i < prefix.len() implies !bad(#[trigger] prefix[i]) by {
+                if i < iter.index() {
+                    assert(prefix[i] == s@.take(iter.index())[i]);
+                }
+            }
+        };
+    }
+    proof {
+        assert(s@.take(s@.len() as int) == s@);
+        lemma_reads_back(s@, path);
+    }
+    Ok(())
+}
+
 /// Escape a path for use as a token inside a Ninja `build` edge.
 ///
 /// In token positions, Ninja recognizes `$$` for a literal `$`, `$ ` for a
@@ -456,44 +557,7 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
         },
 {
     let mut out = String::new();
-    for c in iter: s.chars()
-        invariant
-            iter.seq() == s@,
-            !has_bad(s@.take(iter.index())),
-            out@ == esc(s@.take(iter.index()), true),
-    {
-        proof {
-            assert(s@.take(iter.index() + 1).drop_last() =~= s@.take(iter.index()));
-        }
-        if is_bad(c) {
-            proof {
-                assert(s@[iter.index()] == c);
-            }
-            return Err(NinjaError::PathHasNewline(diagnostic_path(s)));
-        }
-        match c {
-            ' ' => out.push_str("$ "),
-            ':' => out.push_str("$:"),
-            '$' => out.push_str("$$"),
-            '|' => out.push_str("${pipe}"),
-            other => out.push(other),
-        }
-        proof {
-            reveal_strlit("$ ");
-            reveal_strlit("$:");
-            reveal_strlit("$$");
-            reveal_strlit("${pipe}");
-            assert forall|i: int| 0 <= i < iter.index() + 1 implies !bad(#[trigger] s@.take(iter.index() + 1)[i]) by {
-                if i < iter.index() {
-                    assert(s@.take(iter.index() + 1)[i] == s@.take(iter.index())[i]);
-                }
-            }
-        };
-    }
-    proof {
-        assert(s@.take(s@.len() as int) == s@);
-        lemma_reads_back(s@, true);
-    }
+    append_escaped(&mut out, s, true)?;
     Ok(out)
 }
 
@@ -556,45 +620,7 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
         },
 {
     let mut out = String::new();
-    let mut first = true;
-    for c in iter: s.chars()
-        invariant
-            iter.seq() == s@,
-            first == (iter.index() == 0),
-            !has_bad(s@.take(iter.index())),
-            out@ == esc(s@.take(iter.index()), false),
-    {
-        proof {
-            assert(s@.take(iter.index() + 1).drop_last() =~= s@.take(iter.index()));
-        }
-        if is_bad(c) {
-            proof {
-                assert(s@[iter.index()] == c);
-            }
-            return Err(NinjaError::ValueHasNewline(s.to_owned()));
-        }
-        if c == '$' {
-            out.push_str("$$");
-        } else if c == ' ' && first {
-            out.push_str("$ ");
-        } else {
-            out.push(c);
-        }
-        first = false;
-        proof {
-            reveal_strlit("$ ");
-            reveal_strlit("$$");
-            assert forall|i: int| 0 <= i < iter.index() + 1 implies !bad(#[trigger] s@.take(iter.index() + 1)[i]) by {
-                if i < iter.index() {
-                    assert(s@.take(iter.index() + 1)[i] == s@.take(iter.index())[i]);
-                }
-            }
-        };
-    }
-    proof {
-        assert(s@.take(s@.len() as int) == s@);
-        lemma_reads_back(s@, false);
-    }
+    append_escaped(&mut out, s, false)?;
     Ok(out)
 }
 
@@ -613,10 +639,11 @@ mod tests {
 
     #[test]
     fn diagnostics_keep_the_rejected_text() {
-        let name = "a/./mód|ule\n.o";
-        assert_matches!(escape_path(name), Err(NinjaError::PathHasNewline(p)) if p.as_os_str() == name);
-        assert_matches!(escape_dyndep_path(name), Err(NinjaError::DyndepPathHasPipe(p)) if p.as_os_str() == name);
-        assert_matches!(escape_value(name), Err(NinjaError::ValueHasNewline(s)) if s == name);
+        for name in ["a/./mód|ule\n.o", "src/日本語|a\r.cc", "lib/ü|b\0.c"] {
+            assert_matches!(escape_path(name), Err(NinjaError::PathHasNewline(p)) if p.as_os_str() == name);
+            assert_matches!(escape_dyndep_path(name), Err(NinjaError::DyndepPathHasPipe(p)) if p.as_os_str() == name);
+            assert_matches!(escape_value(name), Err(NinjaError::ValueHasNewline(s)) if s == name);
+        }
     }
 
     /// `lexer_model` is a model of Ninja's lexer; this checks it against
@@ -627,6 +654,7 @@ mod tests {
         let mut texts: Vec<String> = ["#", "é", "$$", "${x}", "a$ b", "  "]
             .map(String::from)
             .into();
+        texts.extend(["a日c", "日 $é|z", "aé b", "aé:b", "aé$b"].map(String::from));
         for c in ["$", " ", ":", "|", "#", "é"] {
             texts.extend([format!("{c}a"), format!("a{c}")]);
         }
