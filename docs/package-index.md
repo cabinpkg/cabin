@@ -523,10 +523,12 @@ the second run needs a package or an archive that the first did not:
 this run may not use the network, and `packages/fmtlib/fmt.json` of the index `https://registry.example.com/` was not saved
 ```
 
-To prepare for offline work, run the same command with the same features once with the network, such
-as `cabin test`, which also needs the dev dependencies.  `cabin fetch` leaves what a plain
-`cabin build` needs.  `cabin resolve`, `cabin update`, `cabin add`, and `cabin info` leave no
-archives.
+To prepare for offline work, run the same command once with the network, selecting the same
+packages and features.  For example, `cabin test` also needs the dev dependencies.  For a plain
+build of a workspace member named `app`, use `cabin fetch -p app`.  With no package-selection
+flags, `cabin fetch` uses the [workspace defaults](workspaces.md#default-behavior-with-no-flags)
+even when run from that member's directory.
+`cabin resolve`, `cabin update`, `cabin add`, and `cabin info` leave no archives.
 
 An offline run knows each package as it was when a run last read it from the registry.  It does not
 see later releases or yanks, and without a lockfile it can select a version whose archive is not in
