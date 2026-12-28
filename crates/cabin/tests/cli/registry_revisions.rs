@@ -429,6 +429,19 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
     // Re-resolving and a locked fetch keep revision 1's graph and
     // bytes: no `acme/b`, the same pin.
     let before = fs::read_to_string(&lockfile).unwrap();
+    let graph = run_json(
+        cabin()
+            .args(["tree", "--resolved", "--format", "json", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--index-path")
+            .arg(&registry)
+            .arg("--cache-dir")
+            .arg(&cache),
+    );
+    let fmt = &graph[0]["children"][0];
+    assert_eq!(fmt["source"]["checksum"], pinned);
+    assert!(fmt["children"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(&manifest)

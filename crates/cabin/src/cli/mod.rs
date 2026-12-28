@@ -469,11 +469,11 @@ enum Command {
     /// subsequent commands.
     #[command(hide = true)]
     Vendor(crate::cli::vendor::VendorArgs),
-    /// Display the dependency tree of the local packages.
+    /// Display the dependency tree of the selected packages.
     ///
-    /// Shows the selected packages with their path dependencies
-    /// and patches.  Registry packages and dev-dependencies are
-    /// left out.
+    /// Shows local dependencies and patches by default. Use
+    /// `--resolved` to include cached registry packages. Both
+    /// views leave out dev-dependencies.
     #[command(hide = true)]
     Tree(crate::cli::tree::TreeArgs),
     /// Explain a loaded package, target, source, or feature.
@@ -1443,7 +1443,7 @@ pub(crate) fn run(
         Command::Vendor(args) => {
             crate::cli::vendor::vendor(&args, reporter).map(|()| ExitCode::SUCCESS)
         }
-        Command::Tree(args) => crate::cli::tree::tree(&args).map(|()| ExitCode::SUCCESS),
+        Command::Tree(args) => crate::cli::tree::tree(&args, reporter).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => {
             crate::cli::explain::explain(&args, reporter).map(|()| ExitCode::SUCCESS)
         }

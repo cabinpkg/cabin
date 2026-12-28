@@ -7,21 +7,16 @@ Cabin gives you three complementary observability commands for the loaded worksp
   of each selected package that declares features or language standards.  Each local package
   reports its declared [license](manifest.md#license) and [catalog fields](manifest.md#catalog-fields)
   in `packages`.  File references are package-relative declarations.  Packaging checks inclusion.
-- `cabin tree` - the loaded workspace / local-path dependency graph, rooted at the selected primary
-  packages, as either a Unicode-drawing tree (`--format human`, the default) or a structured JSON
-  document.
+- `cabin tree` shows dependencies of the selected packages as a Unicode tree (`--format human`, the
+  default) or a JSON document. Add `--resolved` to follow registry dependencies too.
 - `cabin explain` - typed answers to "why is X selected?" / "where does X come from?" / "what does
   the build configuration for X look like?", available as five subcommands: `package`, `target`,
   `source`, `feature`, `build-config`.
 
-All three commands load the same workspace + lockfile + patch set + source-replacement state.  They
-load the current manifests on each invocation, but do not resolve registry versions or touch the
-network: you can interleave metadata / tree / explain queries against a project without altering the
-lockfile, the artifact cache, or the working copy.  None of these commands materialize
-registry-versioned dependencies.  The graph-shaped views (`cabin tree` and `cabin explain
-package/source`) reflect the workspace closure (workspace members + local-path edges) plus any
-active `[patch]` overrides.  Registry packages appear in `cabin metadata` through the lockfile
-section only; they are not turned into tree nodes and their dependency edges are not walked.
+All three commands read the current manifests, configuration and active patches. They leave the
+lockfile, artifact cache and working copy unchanged and never contact a registry. Plain `cabin tree`
+and `cabin explain` follow workspace members, local paths and active patches. Registry packages
+appear in `cabin metadata` through the lockfile section only.
 
 [`cabin info`](#cabin-info) is the exception: it shows one package, and reads its registry entry when
 the package is not a local one.
@@ -32,6 +27,7 @@ the package is not a local one.
 |---|---|
 | Pipe the full state into `jq` or another tool | `cabin metadata --format json` |
 | See how the local packages depend on each other | `cabin tree` |
+| Follow the selected packages' direct and transitive registry dependencies | `cabin tree --resolved` |
 | See the locked registry packages and their versions | `cabin.lock`, or `lockfile.packages` in `cabin metadata` |
 | Filter the tree to one dependency kind | `cabin tree --kind normal` |
 | See what depends on a package | `cabin tree --invert <name>` |
@@ -73,8 +69,8 @@ Rules:
   features can differ.
 - Provenance labels are surfaced in parentheses: `workspace` for workspace members, `local path` for
   `path = "..."` dependencies outside the workspace, and `patched via <layer>` for active `[patch]`
-  overrides.  Registry-versioned dependencies are not materialized into `cabin tree` nodes; inspect
-  `cabin metadata` lockfile entries for their checksums.
+  overrides. With `--resolved`, registry packages show their selected version and the checksum of
+  the locked archive.
 - Edges show their dependency kind in `[brackets]`.  Roots carry no edge label.
 
 `--format json` emits the same forest as a structured document.  Each node carries `name`,
@@ -103,6 +99,46 @@ Feature flags (`--features`, `--all-features`, and `--no-default-features`) go t
 feature resolver used by `cabin metadata`, so unknown features and invalid `dep:` entries surface
 here too, and an optional dependency is shown below a package only where an enabled feature turns it
 on.
+
+### Inspect registry dependencies offline
+
+Run these commands at the root of a workspace or a standalone package. After the first command,
+you can inspect the default selection offline.
+
+```sh
+cabin fetch
+cabin tree --resolved
+cabin tree --resolved --kind normal --format json
+```
+
+`--resolved` follows the graph of a frozen build for the current machine. A package can have
+different features in the target and build contexts. Selection and feature flags apply before the tree
+filters. For example, `--kind normal` hides build edges after resolution, so their inputs still need
+to be available. The tree omits unrelated packages that happen to be in `cabin.lock`.
+
+For registry packages, Cabin needs matching lockfile pins, index metadata, cached archives and
+their extracted manifests. Use the same index, cache and patch settings as the preparation command.
+`--index-path` reads a file index directly. For an HTTP index, `--index-url` identifies the saved
+copy in the cache. The usual registry configuration, source replacements and `--cache-dir` apply.
+These index and cache flags require `--resolved`.
+
+Inside a workspace member, `cabin tree --resolved` selects that member. Use
+`cabin fetch -p <member>` to prepare it. Bare `cabin fetch` still selects the
+[workspace defaults](vendoring-offline.md#selection).
+
+Alongside the usual [cache checks](artifacts.md#cache-layout), a resolved tree requires the
+cached manifest and the index entry for the pinned revision to agree on `[dependencies]`,
+`[build-dependencies]` and `[features]`. This includes optional and conditional declarations,
+default feature settings and the order of feature lists. A build can accept an older or incomplete
+index that lacks some of this information. The resolved view refuses to print a partial tree.
+
+If an input is missing, prepare it using the same packages, features, index and cache.
+Use `cabin fetch` for default features or `cabin build` for a custom feature selection.
+Add `--locked` to require the existing pins to satisfy that selection. `cabin resolve` alone
+does not cache archives. If the manifest disagrees with the index, retry preparation in an
+empty `--cache-dir` and inspect that cache. A persistent mismatch requires a corrected index
+or package. Inspection never downloads or extracts a package, probes a compiler or runs a
+build script.
 
 ## `cabin explain`
 
@@ -219,7 +255,7 @@ with the language standards their headers ask for.
 | Dependency kinds | Tree's `--kind` filter walks all edges (default) or `normal` edges only; explain's `package` view reports edge kind on each step.  Build edges and the packages they reach show with kind `build`.  Dev edges stay declaration-only - `cabin metadata` lists them, but tree and explain do not walk them |
 | Patches | `[patch]` entries (manifest + config) light up `patched via <layer>` provenance in tree and explain. `--no-patches` disables patch application and source-replacement resolution for package inputs |
 | Source replacements | Surfaced in `cabin explain source` and `cabin metadata`; `explain source --no-patches` still lists configured declarations as observability data |
-| Vendoring / offline | `cabin tree` and `cabin explain` never reach the network and accept no `--index-path` / `--offline` flag of their own; they operate on the workspace closure plus active patches |
+| Vendoring / offline | `cabin tree` and `cabin explain` always run offline. [Resolved trees](#inspect-registry-dependencies-offline) can use a local vendor index. |
 | C/C++ | The language summary in `cabin explain target` reports `c`, `cxx`, or both, classified through the same `classify_source` helper Cabin uses elsewhere |
 
 ## Determinism guarantees
@@ -252,3 +288,5 @@ does not make two machines, or two checkouts, print the same output:
   `cabin explain package`, and `cabin explain source` include the directory of a patched package in
   its provenance.  Relative build and cache directories resolve as [`[paths]`](config.md#paths)
   describes.
+- **Registry inputs.**  [`cabin tree --resolved`](#inspect-registry-dependencies-offline)
+  also reads the selected index entries and cached packages. Plain `cabin tree` uses neither.

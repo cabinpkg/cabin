@@ -82,6 +82,14 @@ fn tree_json_format_is_valid_structured_document() {
             .args(["--format", "json"]),
     );
     let arr = value.as_array().expect("forest must be a JSON array");
+    let local =
+        run_json(
+            cabin()
+                .current_dir(dir.path())
+                .args(["tree", "--resolved", "--format", "json"]),
+        );
+    assert_eq!(local, value);
+    assert!(!dir.path().join("cabin.lock").exists());
     let app = arr
         .iter()
         .find(|n| n["name"] == "app")
@@ -269,6 +277,260 @@ app v0.1.0 (workspace)
     └── zlib v0.1.0 [normal] (local path) (*)
 ",
         );
+}
+
+#[test]
+fn resolved_tree_separates_build_features_and_walks_shared_registry_edges() {
+    let dir = TempDir::new().unwrap();
+    crate::optional_dependencies_and_features::write_registry_feature_chain(
+        dir.path(),
+        r#""acme/bbb" = "1"
+
+[features]
+forward = ["acme/bbb/withc"]"#,
+        r#"
+[features]
+default = ["withc"]
+withc = ["acme/aaa/forward"]
+
+[build-dependencies]
+gen = { path = "../gen" }
+"#,
+    );
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app", "other"]
+default-members = ["app"]
+
+[patch]
+"acme/ccc" = { path = "src-ccc" }
+"#,
+        )
+        .unwrap();
+    dir.child("other/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "other"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"acme/missing" = "1"
+"#,
+        )
+        .unwrap();
+    dir.child("gen/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "gen"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"acme/bbb" = { version = "1", features = ["withc"] }
+"acme/ccc" = "1"
+"#,
+        )
+        .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path())
+            .args(args)
+            .args(["--index-path", "registry"])
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"));
+        cmd
+    };
+    run(&["fetch"]).assert().success();
+    let tree =
+        |args: &[&str]| run_json(run(&["tree", "--resolved", "--format", "json"]).args(args));
+    let defaults = tree(&[]);
+    assert_eq!(defaults, tree(&["-p", "app"]));
+    assert_eq!(defaults, tree(&["--no-default-features", "-F", "withc"]));
+    assert_eq!(defaults, tree(&["--no-default-features", "--all-features"]));
+    run(&["tree", "--resolved", "--depth", "0"])
+        .assert()
+        .success()
+        .stdout("app v0.1.0 (workspace)\n");
+    assert_eq!(defaults, tree(&["--workspace", "--exclude", "other"]));
+    cabin()
+        .current_dir(dir.path().join("other"))
+        .args(["tree", "--resolved", "--index-path"])
+        .arg(dir.path().join("registry"))
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(
+            predicate::str::contains("acme/missing").and(predicate::str::contains("cabin fetch")),
+        );
+    let without_defaults = tree(&["--no-default-features"]);
+    let children = without_defaults[0]["children"].as_array().unwrap();
+    let normal = &children[0]["children"][0];
+    assert_eq!(normal["name"], "acme/bbb");
+    assert_eq!(normal["source"]["kind"], "registry");
+    assert!(normal["children"].as_array().unwrap().is_empty());
+    assert_eq!(children[1]["edge_kind"], "build");
+    let tools = &children[1]["children"];
+    assert_eq!(tools[0]["children"][0]["name"], "acme/ccc");
+    assert_eq!(tools[0]["children"][0]["source"]["kind"], "patched");
+    assert_eq!(tools[1]["repeated"], true);
+    let enabled = tree(&["--kind", "normal", "-i", "acme/ccc"]);
+    assert_eq!(enabled.as_array().unwrap().len(), 1);
+    let parent = &enabled[0]["children"][0];
+    assert_eq!(parent["name"], "acme/bbb");
+    assert_eq!(parent["children"][0]["name"], "acme/aaa");
+    assert_eq!(parent["children"][0]["children"][0]["name"], "app");
+    run(&["tree", "--resolved", "--workspace"])
+        .assert()
+        .failure();
+    run(&["tree", "--resolved", "--no-patches"])
+        .assert()
+        .failure();
+
+    // Losing a declaration in a cached manifest would silently drop
+    // aaa -> bbb even though bbb still appears under gen.
+    let cache = cabin_artifact::ArtifactCache::new(dir.path().join("cache"));
+    let key = children[0]["source"]["checksum"].as_str().unwrap();
+    let manifest = cache
+        .source_dir(key.strip_prefix("sha256:").unwrap())
+        .join("cabin.toml");
+    let original = fs::read(&manifest).unwrap();
+    let lock = dir.path().join("cabin.lock");
+    let pins = fs::read(&lock).unwrap();
+    let inspect = [
+        "tree",
+        "--resolved",
+        "--format",
+        "json",
+        "--kind",
+        "normal",
+        "-F",
+        "withc",
+        "-i",
+        "acme/ccc",
+    ];
+    // Workspace loading and feature resolution can reject a damaged
+    // manifest before the registry comparison. Both paths need recovery advice.
+    for (tables, args, detail) in [
+        (
+            "",
+            &["tree", "--resolved", "--no-default-features"][..],
+            "disagreeondependencies",
+        ),
+        (
+            r#"[dependencies]
+"acme/bbb" = "1"
+
+[features]
+forward = []"#,
+            &inspect[..],
+            "disagreeonfeatures",
+        ),
+        (
+            r#"[dependencies]
+"acme/bbb" = { version = "1", default-features = false }
+
+[features]
+forward = ["acme/bbb/withc"]"#,
+            &inspect[..],
+            "disagreeondependencies",
+        ),
+        (
+            r#"[dependencies]
+"acme/absent" = "1""#,
+            &inspect[..],
+            "acme/absent",
+        ),
+        (
+            r#"[dependencies]
+"acme/bbb" = "1""#,
+            &inspect[..],
+            "forward",
+        ),
+    ] {
+        let changed = format!(
+            r#"[package]
+name = "acme/aaa"
+version = "1.0.0"
+c-standard = "c11"
+
+{tables}
+"#
+        );
+        fs::write(&manifest, &changed).unwrap();
+        let failed = run(args).assert().failure().stdout("");
+        let message = stderr_with_wrapping_joined(&failed);
+        assert!(message.contains(detail), "{message}");
+        assert!(message.contains("empty`--cache-dir`"), "{message}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), changed);
+        assert_eq!(fs::read(&lock).unwrap(), pins);
+    }
+    run(&["fetch", "--locked", "--cache-dir", "fresh"])
+        .assert()
+        .success();
+    assert_eq!(
+        run_json(run(&inspect).args(["--cache-dir", "fresh"])),
+        enabled
+    );
+    assert_eq!(fs::read(lock).unwrap(), pins);
+    fs::write(manifest, original).unwrap();
+
+    // Even a view that cuts the tree off above bbb needs a complete graph.
+    let checksum = normal["source"]["checksum"].as_str().unwrap();
+    let source = cache.source_dir(checksum.strip_prefix("sha256:").unwrap());
+    let marker = cabin_artifact::cache::extraction_marker_path(&source);
+    fs::remove_file(&marker).unwrap();
+    run(&["tree", "--resolved", "--depth", "0", "--format", "json"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("acme/bbb"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn resolved_tree_rejects_a_missing_index_edge_even_when_another_kind_loads_the_package() {
+    let dir = TempDir::new().unwrap();
+    crate::optional_dependencies_and_features::write_registry_feature_chain(
+        dir.path(),
+        r#""acme/bbb" = "1"
+
+[build-dependencies]
+"acme/bbb" = "1""#,
+        "",
+    );
+    let run = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir.path()).args(args).args([
+            "--manifest-path",
+            "app/cabin.toml",
+            "--index-path",
+            "registry",
+            "--cache-dir",
+            "cache",
+        ]);
+        cmd
+    };
+    run(&["fetch"]).assert().success();
+    let graph = run_json(&mut run(&["tree", "--resolved", "--format", "json"]));
+    let edges = graph[0]["children"][0]["children"].as_array().unwrap();
+    assert_eq!(edges.len(), 2);
+    assert_eq!(edges[0]["edge_kind"], "normal");
+    assert_eq!(edges[1]["edge_kind"], "build");
+    assert!(edges.iter().all(|edge| edge["name"] == "acme/bbb"));
+
+    let path = dir.child("registry/packages/acme/aaa.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let metadata = index["versions"]["1.0.0"].as_object_mut().unwrap();
+    assert!(metadata.remove("build-dependencies").is_some());
+    path.write_str(&index.to_string()).unwrap();
+    run(&["tree", "--resolved", "--format", "json"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("build-dependencies"));
 }
 
 #[test]

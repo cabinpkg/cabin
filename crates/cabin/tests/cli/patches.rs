@@ -859,6 +859,13 @@ fn update_refreshes_a_stale_patch_record_with_nothing_to_resolve() {
     let parent = TempDir::new().unwrap();
     let (root, index) = lockfile_then_add_covering_patch(parent.path());
     let lockfile = root.join("cabin.lock");
+    let tree = || {
+        let mut cmd = cabin();
+        cmd.current_dir(&root)
+            .args(["tree", "--resolved", "--index-path"])
+            .arg(&index);
+        cmd
+    };
     let update = || {
         cabin()
             .args(["update", "--manifest-path"])
@@ -869,7 +876,17 @@ fn update_refreshes_a_stale_patch_record_with_nothing_to_resolve() {
             .success();
     };
     let before = parse_lock(&lockfile);
+    tree()
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("cabin update"));
+    assert_eq!(parse_lock(&lockfile), before);
     update();
+    tree()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("patched"));
     let refreshed = parse_lock(&lockfile);
     assert_eq!(
         refreshed.packages, before.packages,

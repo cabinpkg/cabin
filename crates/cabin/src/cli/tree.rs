@@ -1,21 +1,20 @@
 //! Glue layer for `cabin tree`.
 //!
-//! `cabin tree` walks the same resolved [`cabin_workspace::PackageGraph`] +
-//! lockfile + active-patch state that `cabin metadata` already
-//! exposes, and renders it either as a Unicode-drawing tree
-//! (`--format human`, the default) or as a JSON document
-//! (`--format json`).  All domain logic lives in `cabin-explain`;
-//! this module orchestrates the typed inputs.
+//! The default graph is local like `cabin metadata`. With `--resolved`
+//! take the graph of a frozen build before it looks for any tools.
+//! Both views use the same `cabin-explain` walk and renderers.
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 
 use cabin_core::DependencyKind;
 
+use super::build_prep::{DevActivation, WorkspacePipelineArgs, resolve_workspace};
+use super::workspace_prep::WorkspacePrep;
 use crate::cli::{
-    ConfigSelectionArgs, ResolveFormat, WorkspaceSelectionArgs, build_selection_request,
+    ConfigSelectionArgs, Reporter, ResolveFormat, WorkspaceSelectionArgs, build_selection_request,
     build_workspace_selection, compute_feature_resolution, lockfile_path_for,
     read_optional_lockfile, resolve_invocation,
 };
@@ -49,6 +48,28 @@ pub(crate) struct TreeArgs {
     /// Path to the cabin.toml manifest.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
+
+    /// Include registry dependencies using the lockfile and cached
+    /// packages. Never contact a registry or populate the cache.
+    #[arg(long)]
+    pub resolved: bool,
+
+    /// Read this local index for the resolved tree.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "resolved",
+        conflicts_with = "index_url"
+    )]
+    pub index_path: Option<PathBuf>,
+
+    /// Read the saved copy of this sparse index for the resolved tree.
+    #[arg(long, value_name = "URL", requires = "resolved")]
+    pub index_url: Option<String>,
+
+    /// Locate the saved index and packages in this cache.
+    #[arg(long, value_name = "PATH", requires = "resolved")]
+    pub cache_dir: Option<PathBuf>,
 
     /// Output format. `human` is a Unicode-drawing tree (the
     /// default); `json` is a structured document for tooling.
@@ -85,15 +106,78 @@ pub(crate) struct TreeArgs {
     pub no_patches: bool,
 }
 
-pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
+pub(crate) fn tree(args: &TreeArgs, reporter: Reporter) -> Result<()> {
+    if args.resolved {
+        const PREPARE: &str = "`cabin tree --resolved` uses --frozen. For missing inputs, run \
+            `cabin fetch` (use `-p <member>` inside a workspace member) or `cabin build` with \
+            the same packages, features, index and cache. If you suspect a damaged cache, \
+            prepare with `--locked` in an empty `--cache-dir`, then inspect that cache";
+        // Verus checks LockPolicy, not clap or the filesystem. Keep this
+        // frozen and outside install mode, which can allow cache writes.
+        // The sparse HTTP test checks the cache and request log.
+        let prepared = resolve_workspace(
+            &WorkspacePipelineArgs {
+                manifest_path: args.manifest_path.as_deref(),
+                offline: true,
+                cache_dir: args.cache_dir.as_deref(),
+                build_dir: None,
+                locked: false,
+                frozen: true,
+                no_patches: args.no_patches,
+                features: &args.selection.features,
+                all_features: args.selection.all_features,
+                no_default_features: args.selection.no_default_features,
+                index_path: args.index_path.as_deref(),
+                index_url: args.index_url.as_deref(),
+                profile: None,
+                release: false,
+                workspace_selection: &args.workspace_selection,
+                toolchain: &Default::default(),
+                dev: DevActivation::Disabled,
+                build_context: false,
+                install: false,
+            },
+            None,
+            reporter,
+        )
+        .inspect_err(|error| {
+            // The renderer shows rich diagnostics alone,
+            // dropping the context on a missing or stale pin.
+            if crate::error_rendering::shows_only_a_diagnostic(error) {
+                reporter.help(PREPARE);
+            }
+        })
+        .context(PREPARE)?;
+        let graph = &prepared.workspace.graph;
+        let lockfile = if let Some(resolution) = &prepared.resolution {
+            for pkg in graph.packages.iter().filter(|pkg| pkg.kind.is_registry()) {
+                cabin_resolver::output::validate_registry_manifest(
+                    &resolution.index,
+                    &pkg.package,
+                    &super::seed::manifest_metadata(graph, pkg),
+                )?;
+            }
+            Some(&resolution.lockfile)
+        } else {
+            None
+        };
+        return render(
+            args,
+            &prepared.workspace,
+            lockfile,
+            &prepared.resolved_selection,
+            &prepared.platform,
+            &prepared.feature_resolution,
+            &prepared.build_features,
+        );
+    }
+
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let tree_selection = invocation.scope(build_workspace_selection(&args.workspace_selection))?;
     let manifest_path = invocation.manifest_path;
-    let crate::cli::workspace_prep::WorkspacePrep {
-        active_patches,
-        graph,
-        ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    let workspace =
+        super::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    let graph = &workspace.graph;
 
     let lockfile_path = lockfile_path_for(&manifest_path);
     let lockfile = read_optional_lockfile(&lockfile_path)?;
@@ -106,40 +190,60 @@ pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
         args.selection.all_features,
         args.selection.no_default_features,
     );
-    let resolved_selection = cabin_workspace::resolve_package_selection(&graph, &tree_selection)?;
+    let resolved_selection = cabin_workspace::resolve_package_selection(graph, &tree_selection)?;
     let platform = cabin_core::TargetPlatform::current();
     let feature_resolution = compute_feature_resolution(
-        &graph,
+        graph,
         &resolved_selection,
         &request,
         Some(&platform),
         &std::collections::BTreeSet::new(),
     )?;
     let build_features = cabin_feature::resolve_build_context_features(
-        &graph,
+        graph,
         &feature_resolution,
         Some(&platform),
         Some(&platform),
     )?;
     crate::cli::patch::validate_patch_versions(
-        &graph,
-        &active_patches,
+        graph,
+        &workspace.active_patches,
         feature_resolution.included.union(&build_features.included),
     )?;
+    render(
+        args,
+        &workspace,
+        lockfile.as_ref(),
+        &resolved_selection,
+        &platform,
+        &feature_resolution,
+        &build_features,
+    )
+}
+
+fn render(
+    args: &TreeArgs,
+    workspace: &WorkspacePrep,
+    lockfile: Option<&cabin_lockfile::Lockfile>,
+    selection: &cabin_workspace::ResolvedSelection,
+    platform: &cabin_core::TargetPlatform,
+    features: &cabin_feature::FeatureResolution,
+    build_features: &cabin_feature::FeatureResolution,
+) -> Result<()> {
     let context = |enabled_optional_deps| cabin_explain::PathContext {
-        platform: &platform,
+        platform,
         enabled_optional_deps,
     };
     let (target, build) = (
-        crate::cli::enabled_optional_deps_by_package(&feature_resolution),
-        crate::cli::enabled_optional_deps_by_package(&build_features),
+        crate::cli::enabled_optional_deps_by_package(features),
+        crate::cli::enabled_optional_deps_by_package(build_features),
     );
 
     let inputs = cabin_explain::TreeInputs {
-        graph: &graph,
-        roots: &resolved_selection.packages,
-        lockfile: lockfile.as_ref(),
-        active_patches: Some(&active_patches),
+        graph: &workspace.graph,
+        roots: &selection.packages,
+        lockfile,
+        active_patches: Some(&workspace.active_patches),
         kind_filter: args.kind.to_filter(),
         scope: Some(cabin_explain::PathScope {
             target: context(&target),
