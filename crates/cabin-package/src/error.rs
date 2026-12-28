@@ -48,6 +48,23 @@ pub enum PackageError {
     )]
     SourceEscapesPackageRoot { target: String, path: PathBuf },
 
+    #[error(
+        "refusing to package untracked files ignored by Git ({paths}). \
+         Choose the files to package with `[package] include` in cabin.toml"
+    )]
+    IgnoredFiles { paths: String },
+
+    #[error(
+        "could not check ignored files with `git ls-files` in {}. \
+         Check the Git checkout or choose files with `[package] include` in cabin.toml",
+         root.display()
+    )]
+    GitIndex {
+        root: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     #[error("package archive would not contain cabin.toml at its root")]
     ArchiveMissingManifest,
 

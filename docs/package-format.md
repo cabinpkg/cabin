@@ -145,8 +145,8 @@ file and re-run.
 
 ## Include / exclude policy
 
-By default the archive includes every regular file under the package root and excludes a small fixed
-list of generated / dependency / VCS artifacts:
+By default Cabin considers every regular file under the package root except for these fixed
+exclusions.  An ignored, untracked input can stop packaging, as described below.
 
 | Excluded | Reason |
 | --- | --- |
@@ -163,8 +163,8 @@ list of generated / dependency / VCS artifacts:
 | `cabin.lock` | Generated lockfile. |
 | `credentials.toml` | Cabin registry bearer credentials. This filename is matched case-insensitively and excluded anywhere in the tree, including when `CABIN_CONFIG_HOME` points inside a package root. |
 
-Cabin matches directory names anywhere in the tree.  Nested submodules and build trees stay out of
-the archive.
+Cabin matches directory names anywhere in the tree.  It skips the `.git` marker in a nested
+checkout.  The checkout’s source files are still candidates for the archive.
 
 A manifest can narrow the walk with [`[package] include`](manifest.md#package): the archive then
 holds the root `cabin.toml`, the root [build script](build-scripts.md) (`build.c` or `build.cpp`)
@@ -176,12 +176,26 @@ a declared source or patch, fail staging.  For a [recipe](artifacts.md#recipes) 
 tree rebuilt from it instead: staging refuses only a list that leaves out a declared patch, and an
 entry that matches no file or a declared source the tree lacks is refused where the tree is rebuilt.
 
-`.gitignore` does not narrow the archive.  Unless the package is a recipe or its `include` list
-names files, `cabin package` and `cabin publish` warn when the archive holds files that the
-repository's ignore rules match, such as a `.env` file or a private key, and name the first five.
-When git ignores the package directory as a whole, only rules that match its files on their own
-count.  Look into the archive of `cabin package` before you publish: a published version cannot be
-taken back.
+With no `include` entries, `cabin package` and `cabin publish` refuse to archive an **untracked**
+file that matches the repository's `.gitignore` rules or local `.git/info/exclude`.  They name up
+to five such files.  This check also runs for `--dry-run` and `--no-verify`.  One refusal stops
+the whole publish batch before Cabin writes or uploads any archive.
+
+For example, to keep a local `.env` out of the archive and ship a generated header, add
+`include = ["src", "generated/version.h"]` to `[package]` in `cabin.toml`.  List every other
+input you need too.  A listed directory includes its ignored descendants, so name individual
+files when only some belong in the package.  Inspect the ZIP from `cabin package` before publishing.
+
+Ignore rules never remove files from the archive.  Tracked files remain eligible even when a
+pattern matches them.  When the repository ignores the package directory itself or one of its
+parents, only rules that independently match files or directories **inside** the package count.
+Global Git ignore rules do not count.
+
+For default selection, Cabin runs `git ls-files` for inputs in a Git checkout.  Each input uses
+its nearest checkout, including a nested repository in an otherwise non-Git project.  Git can
+warn and skip an unreadable ignore file, so Cabin stops if Git fails or writes to stderr.
+Check that Git is on `$PATH` and can read the index and ignore rules without warnings, or set
+`include`.  Files outside any checkout, explicit selections and recipes need no Git lookup.
 
 A `.cabinignore` file format is **not** part of the current local archive format.
 

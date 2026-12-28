@@ -4684,6 +4684,51 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
     );
 }
 
+#[test]
+fn an_ignored_untracked_input_stops_the_entire_publish_batch() {
+    let dir = TempDir::new().unwrap();
+    git_fixture(dir.path(), &["init", "--template="]);
+    write_scoped_zlib_package(&dir.path().join("first"));
+    write_scoped_publishable_package(&dir.path().join("second"));
+    dir.child(".gitignore").write_str("*.generated\n").unwrap();
+    dir.child("second/src/extra.generated").touch().unwrap();
+    let batch = || {
+        let mut cmd = cabin();
+        cmd.current_dir(&dir)
+            .args(["-Z", "remote-registry", "publish", "--no-verify"])
+            .args(["-m", "first/cabin.toml", "-m", "second/cabin.toml"]);
+        cmd
+    };
+    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let remote = || {
+        batch()
+            .args(["--index-url", &server.url])
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .assert()
+    };
+    for failed in [
+        remote(),
+        batch().args(["--registry-dir", "registry"]).assert(),
+        batch().args(["--dry-run"]).assert(),
+        batch()
+            .args(["--dry-run", "--registry-dir", "registry"])
+            .assert(),
+    ] {
+        let stderr = stderr_with_wrapping_joined(&failed.failure().stdout(""));
+        assert!(
+            stderr.contains("extra.generated") && stderr.contains("[package]"),
+            "{stderr}"
+        );
+    }
+    assert!(server.puts.lock().unwrap().is_empty());
+    assert!(!dir.path().join("registry").exists());
+    assert!(!dir.path().join("dist").exists());
+
+    git_fixture(dir.path(), &["add", "-f", "second/src/extra.generated"]);
+    remote().success();
+    assert_eq!(server.puts.lock().unwrap().len(), 2);
+}
+
 /// A lint rejection renders target names, not package names; the
 /// batch flow's context must say which member to fix - and the
 /// rejection publishes nothing (lints run before the first upload).

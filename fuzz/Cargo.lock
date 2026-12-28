@@ -140,6 +140,7 @@ name = "cabinpkg-package"
 version = "0.18.0"
 dependencies = [
  "cabinpkg-core",
+ "cabinpkg-env",
  "cabinpkg-fs",
  "cabinpkg-manifest",
  "camino",

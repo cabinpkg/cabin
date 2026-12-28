@@ -55,8 +55,7 @@ The prebuilt binaries need:
   Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which
   Visual Studio and its Build Tools install with the C++ toolset.
 
-The subcommands that drive the C/C++ toolchain also need the relevant tools installed on `$PATH`.
-Each tool only matters for the subcommand it backs:
+Install the tools needed by your commands on `$PATH`.
 
 | Tool | Required by | Override |
 | --- | --- | --- |
@@ -66,6 +65,7 @@ Each tool only matters for the subcommand it backs:
 | Ninja (≥ 1.10; ≥ 1.11 to build [C++ modules](targets.md#c-modules)) | `cabin build` / `cabin run` / `cabin test` | `NINJA` |
 | `pkg-config` | builds in which a build script reports a [`pkg-config` line](system-dependencies.md) | `CABIN_PKG_CONFIG` |
 | `clang-format` | [`cabin fmt`](fmt.md) | `CABIN_FMT` |
+| Git | `cabin package` and `cabin publish` with [default file selection](package-format.md#include--exclude-policy) in a Git checkout | — |
 | `run-clang-tidy` | [`cabin tidy`](tidy.md) | `CABIN_TIDY` |
 
 On **Windows**, Cabin defaults to the MSVC toolchain and **auto-discovers** it: if `cl.exe` /

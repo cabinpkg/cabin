@@ -212,6 +212,8 @@ exit {status}
 #[cfg(unix)]
 fn write_executable(path: &Path, body: &str) {
     Command::new("sh")
+        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
+        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
         .args(["-c", r#"printf %s "$2" >"$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
         .arg(body)

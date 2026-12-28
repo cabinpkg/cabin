@@ -2,11 +2,11 @@
 //!
 //! Two related responsibilities live behind this crate:
 //!
-//! - `cabin package` (and the `cabin publish` dry-run flow):
-//!   a single-package manifest is validated, the source tree is
-//!   enumerated under the fixed exclusions and the manifest's optional
-//!   `include` list, and a deterministic `.zip` plus a canonical
-//!   per-version metadata document are written to an output directory.
+//! - `cabin package` and `cabin publish` share the staging step. It validates
+//!   the manifest and enumerates the source tree under fixed exclusions.
+//!   Default selection rejects untracked files ignored by Git. An explicit
+//!   `include` list chooses the inputs instead. The result is a deterministic
+//!   ZIP and a canonical per-version metadata document.
 //!   A package that declares `[package.upstream]` is archived as a
 //!   recipe instead: its manifest, its declared patches and its root
 //!   build script, and none of its source tree.
@@ -25,6 +25,7 @@
 
 pub mod archive;
 pub mod error;
+mod git;
 pub mod metadata;
 pub mod scaffold;
 pub mod validate;
@@ -76,10 +77,6 @@ pub struct StagedPackage {
     /// read the resolved D6 manifest attributes without re-loading the
     /// manifest.
     pub package: cabin_core::Package,
-    /// The archive's files, relative to the package root, when they are
-    /// whatever the package directory holds.  Empty when the manifest
-    /// chooses them, by `include` or as a recipe.
-    pub unlisted_files: Vec<String>,
 }
 
 /// Validate the package, walk the source tree under the fixed
@@ -123,7 +120,9 @@ pub struct StagedPackage {
 /// ([`validate::load_and_validate_with_project`]), source-tree
 /// enumeration ([`archive::collect_package_files`],
 /// [`archive::ensure_manifest_included`],
-/// [`archive::ensure_include_matched`]), and archive construction
+/// [`archive::ensure_include_matched`]), default selection
+/// ([`PackageError::IgnoredFiles`] or [`PackageError::GitIndex`]),
+/// and archive construction
 /// ([`archive::build_zip`]), and returns
 /// [`PackageError::SourceMissing`] for a target source a source
 /// archive would not contain or [`PackageError::MissingDisplayFile`]
@@ -179,6 +178,13 @@ pub fn stage_with_project(
         )?,
     };
 
+    if directory_chooses_files(
+        &validated.package.include,
+        validated.package.upstream.as_ref(),
+    ) {
+        git::check_default_files(&validated.package_root, &files)?;
+    }
+
     validated
         .package
         .display
@@ -194,15 +200,6 @@ pub fn stage_with_project(
 
     let build_script = archive::build_script(files.iter().map(|file| file.rel_path.as_str()))?;
     let metadata = metadata::canonical_metadata(&validated.package, &checksum, build_script);
-    let unlisted_files = if directory_chooses_files(
-        &validated.package.include,
-        validated.package.upstream.as_ref(),
-    ) {
-        files.into_iter().map(|file| file.rel_path).collect()
-    } else {
-        Vec::new()
-    };
-
     Ok(StagedPackage {
         name: validated.package.name.clone(),
         version: validated.package.version.clone(),
@@ -210,7 +207,6 @@ pub fn stage_with_project(
         checksum,
         metadata,
         package: validated.package,
-        unlisted_files,
     })
 }
 
