@@ -25,8 +25,8 @@ share a file:
 
 The `cabin: wrote trace` line goes to stderr and is suppressed by `--quiet`; stdout, exit status,
 and everything the command writes are the same with and without capture.  Keep the directory
-outside the package: `cabin package` and `cabin publish` archive every file under the package
-root, a trace directory there included.
+outside the package.  Under the [default file selection](package-format.md#include--exclude-policy),
+`cabin package` and `cabin publish` can archive traces or refuse to proceed if Git ignores them.
 
 Capture adds a small fixed cost per invocation, for creating the files, starting and joining the
 writer thread, and the renames.  In one measurement, a warm `cabin fetch` of a single

@@ -27,6 +27,28 @@ pub use foundation_port_smoke::{PortBuildRun, run_port_build_then_run};
 #[allow(unused_imports)]
 pub use ports_registry::{RegistryConsumer, pinned_ports_registry, stage_ports_registry};
 
+/// Run Git in a disposable checkout, even when a hook supplied a different index.
+pub fn git_fixture(root: &std::path::Path, args: &[&str]) {
+    Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
+        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env("GIT_DEFAULT_REF_FORMAT", "files")
+        .env("GIT_CONFIG_GLOBAL", root.join("absent.gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .assert()
+        .success();
+}
+
 /// File name of the executable built from `stem` in the host's
 /// build dialect (`app` on Unix, `app.exe` on Windows).
 pub fn host_exe(stem: &str) -> String {
@@ -211,6 +233,10 @@ pub fn cabin() -> Command {
         "PKG_CONFIG_PATH",
         "PKG_CONFIG_LIBDIR",
         "PKG_CONFIG_SYSROOT_DIR",
+        // Git can pass command-line settings through a hook and
+        // override the fixture checkout's own core.ignoreCase.
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
         // Automatic color detection honors `NO_COLOR` (termcolor) and
         // `CLICOLOR` / `CLICOLOR_FORCE` (clap's anstream).  Strip them
         // so a developer's shell configuration cannot change what

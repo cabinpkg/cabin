@@ -291,10 +291,11 @@ of each in `CABIN_PLUGIN_<NAME>`.  On Windows, both commands prepend the program
 Cabin removes `CABIN_REGISTRY_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the child
 environment to keep these credentials out of the programs it runs.  Cabin also removes them
 when it starts other tools (Ninja and the compile / wrapper commands it runs,
-the compiler / archiver / wrapper detection probes, `clang-format`, `run-clang-tidy`,
-`pkg-config`).  `cabin run`'s working directory is the user's invoking cwd (matching `cargo run`);
-`cabin test` runs each executable in its owning package's manifest directory so tests can reach
-repository-relative fixture data deterministically.
+the compiler / archiver / wrapper detection probes, `clang-format`, `run-clang-tidy`, `pkg-config`
+and [Git during packaging](package-format.md#include--exclude-policy)).  `cabin run`'s working
+directory is the user's invoking cwd (matching `cargo run`).  `cabin test` runs each executable in
+its owning package's manifest directory so tests can reach repository-relative fixture data
+deterministically.
 
 ## Variables a build script sees
 

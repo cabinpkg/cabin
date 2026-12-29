@@ -56,34 +56,47 @@ fn read_archive_entries(archive: &Path) -> BTreeSet<String> {
     out
 }
 
-/// The archive takes every file of the package directory, also a secret
-/// that git ignores, so both commands that write one say so.
 #[test]
-fn packaging_warns_about_files_that_git_ignores() {
+fn default_archive_refuses_ignored_untracked_files_before_writing() {
     let dir = TempDir::new().unwrap();
     let package = dir.path().join("fmt");
     write_scoped_package(&package);
-    fs::create_dir(dir.path().join(".git")).unwrap();
-    fs::write(dir.path().join(".gitignore"), ".env\n").unwrap();
-    fs::write(package.join(".env"), "secret\n").unwrap();
-    let run = |args: &[&str]| cabin().current_dir(&package).args(args).assert().success();
-    let stderr = stderr_with_wrapping_joined(&run(&["package", "--output-dir", "../one"]));
-    let one = "thearchiveof`acme/fmt10.2.1`holdsfilesthatgitignores:.env;";
-    assert!(stderr.contains(one), "{stderr}");
-
-    fs::create_dir(package.join("keys")).unwrap();
-    fs::write(package.join("keys/.gitignore"), "*.key\n!public.key\n").unwrap();
+    git_fixture(dir.path(), &["init", "--template="]);
+    dir.child(".gitignore").write_str(".env\n").unwrap();
+    dir.child("fmt/.env").write_str("example\n").unwrap();
+    dir.child("fmt/keys/.gitignore")
+        .write_str("*.key\n!public.key\n")
+        .unwrap();
     for key in ["a", "b", "c", "d", "e", "f", "public"] {
-        fs::write(package.join(format!("keys/{key}.key")), "secret\n").unwrap();
+        dir.child(format!("fmt/keys/{key}.key"))
+            .write_str("example\n")
+            .unwrap();
     }
-    let named = ":.env,keys/a.key,keys/b.key,keys/c.key,keys/d.key,and2more;";
+
+    let refuse = |cwd: &Path, args: &[&str]| {
+        let failed = cabin()
+            .current_dir(cwd)
+            .args(args)
+            .args(["--format", "json"])
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = stderr_with_wrapping_joined(&failed);
+        assert!(
+            stderr.contains(".env,keys/a.key,keys/b.key,keys/c.key,keys/d.key,and2more"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("[package]") && stderr.contains("include"),
+            "{stderr}"
+        );
+    };
     let publish = ["publish", "--dry-run", "--no-verify"];
-    for args in [&["package"][..], &publish] {
-        let stderr = stderr_with_wrapping_joined(&run(args));
-        assert!(stderr.contains(named), "{stderr}");
-    }
-    let archived = read_archive_entries(&package.join("dist/acme-fmt-10.2.1.zip"));
-    assert!(archived.contains("keys/a.key"), "{archived:?}");
+    refuse(&package, &["package"]);
+    refuse(&package, &publish);
+    refuse(&package, &["publish", "--dry-run"]);
+    let dist = package.join("dist");
+    assert!(!dist.exists());
 
     // A link to the manifest packages the directory that it leads to.
     #[cfg(unix)]
@@ -91,36 +104,269 @@ fn packaging_warns_about_files_that_git_ignores() {
         let link = TempDir::new().unwrap();
         std::os::unix::fs::symlink(package.join("cabin.toml"), link.path().join("cabin.toml"))
             .unwrap();
-        let linked = cabin().current_dir(&link).arg("package").assert().success();
-        let stderr = stderr_with_wrapping_joined(&linked);
-        assert!(stderr.contains(named), "{stderr}");
+        refuse(link.path(), &["package"]);
+        assert!(!link.path().join("dist").exists());
     }
 
-    // Also when the archive cannot join the older metadata beside it.
-    fs::remove_file(package.join("dist/acme-fmt-10.2.1.zip")).unwrap();
-    fs::write(package.join("dist/acme-fmt-10.2.1.json"), "{}").unwrap();
-    let failed = cabin()
-        .current_dir(&package)
-        .arg("package")
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&failed);
-    assert!(stderr.contains(named), "{stderr}");
+    let metadata = dir.child("fmt/dist/acme-fmt-10.2.1.json");
+    metadata.write_str("previous").unwrap();
+    refuse(&package, &["package"]);
+    metadata.assert("previous");
+    let zip = dir.child("fmt/dist/acme-fmt-10.2.1.zip");
+    assert!(!zip.path().exists());
+    zip.write_str("previous zip").unwrap();
+    refuse(&package, &publish);
+    metadata.assert("previous");
+    zip.assert("previous zip");
 
-    // A manifest that lists its files means them.
-    let manifest = fs::read_to_string(package.join("cabin.toml")).unwrap();
-    fs::write(
-        package.join("cabin.toml"),
-        manifest.replace(
-            "license = \"MIT\"\n",
-            "license = \"MIT\"\ninclude = [\"include\", \"src\", \"keys\"]\n",
-        ),
-    )
-    .unwrap();
-    fs::remove_dir_all(package.join("dist")).unwrap();
+    let path = package.join("cabin.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    let (before, after) = manifest.split_once("[target.fmt]").unwrap();
+    let select = |entries: &str| {
+        fs::write(
+            &path,
+            format!("{before}include = {entries}\n[target.fmt]{after}"),
+        )
+        .unwrap();
+    };
+    select("[]");
+    refuse(&package, &["package"]);
+
+    // A listed directory deliberately includes ignored descendants.
+    select(r#"["include", "src", "keys"]"#);
+    fs::remove_file(metadata.path()).unwrap();
+    fs::remove_file(zip.path()).unwrap();
     for args in [&["package"][..], &publish] {
-        run(args).stderr(predicate::str::contains("git ignores").not());
+        cabin().current_dir(&package).args(args).assert().success();
     }
+    let archived = read_archive_entries(&dist.join("acme-fmt-10.2.1.zip"));
+    assert!(archived.contains("keys/a.key") && archived.contains("keys/public.key"));
+    assert!(!archived.contains(".env"));
+}
+
+#[test]
+fn default_archive_distinguishes_git_tracking_from_pattern_matches() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("nested/fmt");
+    write_scoped_package(&package);
+    dir.child("nested/fmt/.gitignore")
+        .write_str("*.gen\nbuild/\n")
+        .unwrap();
+    dir.child("nested/fmt/include/tracked.gen").touch().unwrap();
+    dir.child("nested/fmt/build/ignored.gen").touch().unwrap();
+    // A user-wide exclusion of an untracked source must not block the archive.
+    dir.child("user/git/ignore").write_str("*.cc\n").unwrap();
+    let run = |dest: &str| {
+        cabin()
+            .current_dir(&package)
+            .args(["package", "--output-dir"])
+            .arg(dir.path().join(dest))
+            .env("XDG_CONFIG_HOME", dir.path().join("user"))
+            .env("GIT_CONFIG_GLOBAL", dir.path().join("absent.gitconfig"))
+            .env("GIT_ICASE_PATHSPECS", "1")
+            .assert()
+    };
+    let archive = |dest: &str| dir.path().join(dest).join("acme-fmt-10.2.1.zip");
+    // TMPDIR itself can be inside a checkout.
+    let outside = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .ancestors()
+        .all(|path| !path.join(".git").exists())
+        .then(|| {
+            run("outside").success();
+            fs::read(archive("outside")).unwrap()
+        });
+
+    git_fixture(dir.path(), &["init", "--template="]);
+    git_fixture(&package, &["add", "-f", "include/tracked.gen"]);
+    run("tracked").success();
+    let files = read_archive_entries(&archive("tracked"));
+    assert!(files.contains("src/fmt.cc"));
+    assert!(files.contains("include/tracked.gen"));
+    assert!(!files.contains("build/ignored.gen"));
+    if let Some(outside) = outside {
+        assert_eq!(outside, fs::read(archive("tracked")).unwrap());
+    }
+
+    dir.child(".git/info/exclude")
+        .write_str("local/\n")
+        .unwrap();
+    let local = dir.child("nested/fmt/include/local/data[1].txt");
+    local.touch().unwrap();
+    let stderr = stderr_with_wrapping_joined(&run("refused").failure());
+    assert!(
+        stderr.contains("include/local/data[1].txt") && !stderr.contains("tracked.gen"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("refused").exists());
+
+    // Ignoring the package itself must not hide an independent exclusion
+    // or make every untracked source an error.
+    dir.child(".gitignore")
+        .write_str("/nested/\n/nested/fmt/\n")
+        .unwrap();
+    let parent = stderr_with_wrapping_joined(&run("parent").failure());
+    assert_eq!(parent, stderr);
+    fs::remove_file(local.path()).unwrap();
+    run("parent-only").success();
+    assert_eq!(
+        fs::read(archive("tracked")).unwrap(),
+        fs::read(archive("parent-only")).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn default_archive_drops_registry_credentials_from_git() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_package(dir.path());
+    git_fixture(dir.path(), &["init", "--template="]);
+    let tools = TempDir::new().unwrap();
+    let checked = tools.child("checked");
+    write_executable(
+        &tools.path().join("git"),
+        r#"#!/bin/sh
+test -z "${CABIN_REGISTRY_TOKEN+x}${ACTIONS_ID_TOKEN_REQUEST_TOKEN+x}" || exit 4
+: > "$CHECKED"
+"#,
+    );
+    cabin()
+        .current_dir(&dir)
+        .arg("package")
+        .env("PATH", tools.path())
+        .env("CHECKED", checked.path())
+        .env(cabin_env::CABIN_REGISTRY_TOKEN, "synthetic")
+        .env(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN, "synthetic")
+        .assert()
+        .success();
+    checked.assert(predicate::path::is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn default_archive_checks_a_checkout_with_an_unborn_symlink_head() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_package(dir.path());
+    git_fixture(dir.path(), &["init", "--template="]);
+    git_fixture(
+        dir.path(),
+        &[
+            "-c",
+            "core.preferSymlinkRefs=true",
+            "symbolic-ref",
+            "HEAD",
+            "refs/heads/pending",
+        ],
+    );
+    let head = dir.path().join(".git/HEAD");
+    assert!(head.is_symlink());
+    assert!(!head.try_exists().unwrap());
+    dir.child(".gitignore").write_str("private/\n").unwrap();
+    dir.child("private/local.input").touch().unwrap();
+
+    let refused = cabin().current_dir(&dir).arg("package").assert().failure();
+    let stderr = stderr_with_wrapping_joined(&refused);
+    assert!(stderr.contains("private/local.input"), "{stderr}");
+    assert!(!dir.path().join("dist").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn default_archive_stops_when_git_warns_about_unreadable_rules() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    git_fixture(dir.path(), &["init", "--template="]);
+    let rules = dir.child(".gitignore");
+    rules.write_str("local.input\n").unwrap();
+    dir.child("fmt/local.input").touch().unwrap();
+    let run = || cabin().current_dir(&package).arg("package").assert();
+
+    // Git can warn and exit successfully with an incomplete list.
+    fs::set_permissions(rules.path(), fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = fs::File::open(rules.path()).is_err();
+    let result = run();
+    fs::set_permissions(rules.path(), fs::Permissions::from_mode(0o600)).unwrap();
+    let stderr = stderr_with_wrapping_joined(&result.failure().stdout(""));
+    if unreadable {
+        assert!(stderr.contains("gitls-files"), "{stderr}");
+    }
+    assert!(stderr.contains("[package]"), "{stderr}");
+    assert!(!package.join("dist").exists());
+
+    let restored = stderr_with_wrapping_joined(&run().failure());
+    assert!(restored.contains("local.input"), "{restored}");
+}
+
+#[cfg(unix)]
+#[test]
+fn default_archive_stops_at_the_first_checkout_or_probe_error() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    git_fixture(&package, &["init", "--template="]);
+    // Looking through the outer marker fails with a symlink loop.
+    std::os::unix::fs::symlink(".git", dir.path().join(".git")).unwrap();
+    let run = || cabin().current_dir(&package).arg("package").assert();
+    run().success();
+    fs::rename(package.join(".git"), dir.path().join("saved")).unwrap();
+    let error = stderr_with_wrapping_joined(&run().failure());
+    assert!(error.contains("gitls-files"), "{error}");
+}
+
+#[test]
+fn default_archive_consults_the_nested_checkout_and_stops_on_git_errors() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    git_fixture(
+        dir.path(),
+        &[
+            "init",
+            "--template=",
+            "--separate-git-dir=state",
+            "fmt/nested",
+        ],
+    );
+    git_fixture(
+        &package.join("nested"),
+        &["config", "core.ignoreCase", "true"],
+    );
+    dir.child("state/info/exclude")
+        .write_str("*.INC\n")
+        .unwrap();
+    dir.child("fmt/nested/generated.inc").touch().unwrap();
+    let run = || cabin().current_dir(&package).arg("package").assert();
+    let refused = stderr_with_wrapping_joined(&run().failure());
+    assert!(refused.contains("nested/generated.inc"), "{refused}");
+    assert!(!package.join("dist").exists());
+
+    git_fixture(dir.path(), &["init", "--template="]);
+    dir.child(".git/info/exclude")
+        .write_str("outer.input\n")
+        .unwrap();
+    let outer = dir.child("fmt/outer.input");
+    outer.touch().unwrap();
+    let both = stderr_with_wrapping_joined(&run().failure());
+    assert!(both.contains("nested/generated.inc,outer.input"), "{both}");
+    fs::remove_file(outer.path()).unwrap();
+    git_fixture(&package.join("nested"), &["add", "-f", "generated.inc"]);
+    run().success();
+    let zip = package.join("dist/acme-fmt-10.2.1.zip");
+    assert!(read_archive_entries(&zip).contains("nested/generated.inc"));
+    fs::remove_file(&zip).unwrap();
+
+    fs::write(dir.path().join("state/index"), "invalid index").unwrap();
+    let error = stderr_with_wrapping_joined(&run().failure());
+    assert!(
+        error.contains("gitls-files") && error.contains("[package]"),
+        "{error}"
+    );
+    assert!(!zip.exists());
 }
 
 #[test]
@@ -674,10 +920,10 @@ patches = ["patches/0001-fix-msvc-build.patch"]
 ",
         )
         .unwrap();
-    fs::create_dir(dir.path().join(".git")).unwrap();
+    git_fixture(dir.path(), &["init", "--template="]);
     fs::write(dir.path().join(".gitignore"), "patches\n").unwrap();
     let dist = dir.path().join("dist");
-    // No warning that git ignores the patch: the manifest asks for it.
+    // A recipe intentionally names its patches even when Git ignores them.
     cabin()
         .args(["package", "--manifest-path"])
         .arg(&manifest_path)

@@ -32,8 +32,8 @@ pub const MAX_ENTRIES: usize = 10_000;
 /// two bytes of path.
 pub const MAX_PATH_BYTES: usize = 256;
 
-/// Directory names excluded from package archives.  Matched at any
-/// depth, so nested submodules / build trees do not leak in.
+/// Directory names excluded at any depth. A submodule's sources remain
+/// candidates even though the walk skips its Git metadata.
 pub const EXCLUDED_DIR_NAMES: &[&str] = &[
     ".git",
     ".hg",
@@ -481,7 +481,7 @@ fn walk(
 /// [`walk`] (a non-UTF-8 entry name is rejected with
 /// [`PackageError::NonUtf8Path`] or skipped before it reaches here),
 /// so `to_str()` always yields `Some`.
-fn rel_str(root: &Path, path: &Path) -> String {
+pub(super) fn rel_str(root: &Path, path: &Path) -> String {
     let stripped = path.strip_prefix(root).unwrap_or(path);
     stripped
         .components()

@@ -662,6 +662,7 @@ version = "0.18.0"
 dependencies = [
  "assert_fs",
  "cabinpkg-core",
+ "cabinpkg-env",
  "cabinpkg-fs",
  "cabinpkg-manifest",
  "camino",

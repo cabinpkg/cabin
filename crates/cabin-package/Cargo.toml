@@ -15,6 +15,7 @@ verify = true
 
 [dependencies]
 cabin-core = { workspace = true }
+cabin-env = { workspace = true }
 cabin-fs = { workspace = true }
 cabin-manifest = { workspace = true }
 camino = { workspace = true }

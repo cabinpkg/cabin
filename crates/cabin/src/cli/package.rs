@@ -26,35 +26,7 @@ fn resolve_output_dir(chosen: Option<&Path>) -> Result<PathBuf> {
     Ok(absolute)
 }
 
-/// Warn about files that git ignores, such as a `.env` or a key, when
-/// the archive has them only because they lie in the package.
-fn warn_about_ignored_files(
-    reporter: Reporter,
-    manifest_path: &Path,
-    staged: &cabin_package::StagedPackage,
-) {
-    // The archive is of the directory that a symlinked manifest is in.
-    let manifest = cabin_fs::canonicalize_or_input(manifest_path);
-    let Some(root) = manifest.parent() else {
-        return;
-    };
-    let ignored = cabin_source_discovery::ignored_by_git(root, &staged.unlisted_files);
-    if ignored.is_empty() {
-        return;
-    }
-    let shown = ignored[..ignored.len().min(5)].join(", ");
-    let more = match ignored.len() {
-        0..=5 => String::new(),
-        n => format!(", and {} more", n - 5),
-    };
-    reporter.warning(format_args!(
-        "the archive of `{} {}` holds files that git ignores: {shown}{more}; to choose what it \
-         holds, list it in `include` of `[package]`",
-        staged.name, staged.version
-    ));
-}
-
-pub(super) fn package(args: &PackageArgs, reporter: Reporter) -> Result<()> {
+pub(super) fn package(args: &PackageArgs) -> Result<()> {
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let selected = select_single_package_manifest(&invocation, args.package.as_deref(), "package")?;
     let output_dir = resolve_output_dir(args.output_dir.as_deref())?;
@@ -64,7 +36,6 @@ pub(super) fn package(args: &PackageArgs, reporter: Reporter) -> Result<()> {
         Some(&output_dir),
         &selected.workspace_dependencies,
     )?;
-    warn_about_ignored_files(reporter, &selected.manifest_path, &staged);
     let artifact = cabin_package::write_staged(&staged, &output_dir)?;
     emit_package_output(&artifact, args.format)?;
     Ok(())
@@ -245,7 +216,6 @@ pub(super) fn publish(
             &workspace_dependencies,
         )
         .with_context(|| format!("{label} {}", manifest_path.display()))?;
-        warn_about_ignored_files(reporter, &manifest_path, &staged);
         batch.push((staged, manifest_path));
         root_manifests.push(root_manifest);
     }

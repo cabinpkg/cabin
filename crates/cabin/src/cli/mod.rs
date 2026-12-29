@@ -1450,7 +1450,7 @@ pub(crate) fn run(
         Command::Explain(args) => {
             crate::cli::explain::explain(&args, reporter).map(|()| ExitCode::SUCCESS)
         }
-        Command::Package(args) => package(&args, reporter).map(|()| ExitCode::SUCCESS),
+        Command::Package(args) => package(&args).map(|()| ExitCode::SUCCESS),
         Command::Publish(args) => {
             publish(&args, reporter, &experimental_features, color).map(|()| ExitCode::SUCCESS)
         }
