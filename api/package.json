@@ -2,6 +2,6 @@
   "name": "cabin-api-worker",
   "private": true,
   "dependencies": {
-    "wrangler": "4.176.2"
+    "wrangler": "4.177.0"
   }
 }
