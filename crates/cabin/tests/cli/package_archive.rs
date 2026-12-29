@@ -302,6 +302,22 @@ fn default_archive_stops_when_git_warns_about_unreadable_rules() {
     assert!(restored.contains("local.input"), "{restored}");
 }
 
+#[cfg(unix)]
+#[test]
+fn default_archive_stops_at_the_first_checkout_or_probe_error() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    git_fixture(&package, &["init", "--template="]);
+    // Looking through the outer marker fails with a symlink loop.
+    std::os::unix::fs::symlink(".git", dir.path().join(".git")).unwrap();
+    let run = || cabin().current_dir(&package).arg("package").assert();
+    run().success();
+    fs::rename(package.join(".git"), dir.path().join("saved")).unwrap();
+    let error = stderr_with_wrapping_joined(&run().failure());
+    assert!(error.contains("gitls-files"), "{error}");
+}
+
 #[test]
 fn default_archive_consults_the_nested_checkout_and_stops_on_git_errors() {
     let dir = TempDir::new().unwrap();
@@ -330,6 +346,14 @@ fn default_archive_consults_the_nested_checkout_and_stops_on_git_errors() {
     assert!(!package.join("dist").exists());
 
     git_fixture(dir.path(), &["init", "--template="]);
+    dir.child(".git/info/exclude")
+        .write_str("outer.input\n")
+        .unwrap();
+    let outer = dir.child("fmt/outer.input");
+    outer.touch().unwrap();
+    let both = stderr_with_wrapping_joined(&run().failure());
+    assert!(both.contains("nested/generated.inc,outer.input"), "{both}");
+    fs::remove_file(outer.path()).unwrap();
     git_fixture(&package.join("nested"), &["add", "-f", "generated.inc"]);
     run().success();
     let zip = package.join("dist/acme-fmt-10.2.1.zip");

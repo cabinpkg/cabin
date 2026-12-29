@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process::Command;
 
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::iter::IteratorSpec;
 
 use crate::PackageError;
 use crate::archive::{PackageFile, rel_str};
@@ -29,24 +31,40 @@ pub(super) fn check_default_files(root: &Path, files: &[PackageFile]) -> Result<
 /// Gitfiles mark submodules and linked worktrees. A plain directory
 /// called .git without a HEAD is not a checkout. Use the closest marker
 /// so a nested repository supplies its own rules and index.
+///
+/// vstd has no model of `Path::ancestors`, marker metadata or path
+/// components. On a stable tree we rely on one lazy probe per parent,
+/// nearest first, with `strip_prefix` measuring depth from that checkout.
+/// `default_archive_stops_at_the_first_checkout_or_probe_error` exercises
+/// this order with a symlink loop above a valid checkout.
+///
+/// Path ordering and `BTreeMap::entry` are also outside vstd. Each retained
+/// file with a checkout must reach exactly one group under the returned
+/// key, relative to its base.
+/// `default_archive_consults_the_nested_checkout_and_stops_on_git_errors`
+/// checks both indexes in a single archive and a failure in the nested one.
 fn ignored_files(root: &Path, files: &[PackageFile]) -> io::Result<Vec<String>> {
     let mut groups = BTreeMap::new();
     for file in files {
-        for dir in file.abs_path.ancestors().skip(1) {
-            let git = dir.join(".git");
-            let pointer = git.is_file();
-            // A symbolic HEAD can name an unborn or packed branch.
-            let head = git.join("HEAD");
-            let link = !pointer && head.is_symlink();
-            let present = !pointer && !link && head.try_exists()?;
-            let depth = root.strip_prefix(dir).ok().map(|p| p.components().count());
-            if let Some((base, levels)) = query_root(root, dir, depth, pointer, link, present) {
-                groups
-                    .entry((base, levels))
-                    .or_insert_with(Vec::new)
-                    .push(rel_str(base, &file.abs_path));
-                break;
-            }
+        let mut probes = file
+            .abs_path
+            .ancestors()
+            .skip(1)
+            .map(|dir| -> io::Result<_> {
+                let git = dir.join(".git");
+                let pointer = git.is_file();
+                // A symbolic HEAD can name an unborn or packed branch.
+                let head = git.join("HEAD");
+                let link = !pointer && head.is_symlink();
+                let present = !pointer && !link && head.try_exists()?;
+                let depth = root.strip_prefix(dir).ok().map(|p| p.components().count());
+                Ok(query_root(root, dir, depth, pointer, link, present))
+            });
+        if let Some(key) = first_checkout(&mut probes)? {
+            groups
+                .entry(key)
+                .or_insert_with(Vec::new)
+                .push(rel_str(key.0, &file.abs_path));
         }
     }
 
@@ -71,7 +89,10 @@ fn ignored_files(root: &Path, files: &[PackageFile]) -> io::Result<Vec<String>> 
 /// Disable global excludes and the filesystem monitor. A hook can leave
 /// environment overrides pointing at an unrelated repository or index.
 /// The literal pathspecs are UTF-8 file names checked by the archive walk.
-/// Git returns only ignored untracked paths, relative to `base`, NUL-separated.
+/// Verus cannot check `Command::output` or the index. We rely on Git to
+/// return only ignored untracked paths, relative to `base`, NUL-separated.
+/// `default_archive_distinguishes_git_tracking_from_pattern_matches` checks
+/// this with tracked and untracked inputs and repository-local exclusions.
 fn list_ignored(base: &Path, rules: &[String], paths: &[String]) -> io::Result<String> {
     let output = Command::new("git")
         .current_dir(base)
@@ -112,6 +133,31 @@ fn list_ignored(base: &Path, rules: &[String], paths: &[String]) -> io::Result<S
 }
 
 verus! {
+
+/// Given lazy nearest-first probes, stop at the first checkout or I/O
+/// error. A more distant ancestor must not affect that answer.
+fn first_checkout<T, E, I: Iterator<Item = Result<Option<T>, E>>>(
+    probes: &mut I,
+) -> (result: Result<Option<T>, E>)
+    ensures (*old(probes)).obeys_prophetic_iter_laws() ==> {
+        let all = (*old(probes)).remaining();
+        let left = (*final(probes)).remaining();
+        let i = all.len() - left.len() - 1;
+        &&& left.is_suffix_of(all)
+        &&& if result == Ok(None) {
+            &&& left.len() == 0
+            &&& forall|j: int| 0 <= j < all.len() ==> #[trigger] all[j] == Ok(None)
+        } else {
+            &&& 0 <= i < all.len()
+            &&& result == all[i]
+            &&& forall|j: int| 0 <= j < i ==> #[trigger] all[j] == Ok(None)
+        }
+    },
+{
+    probes.find(|answer: &Result<Option<T>, E>| -> (stop: bool)
+        ensures stop == (*answer != Ok(None)),
+    { !matches!(answer, Ok(None)) }).unwrap_or(Ok(None))
+}
 
 /// The caller visits ancestors nearest first. Depth counts the components
 /// of the canonical package path below the checkout, or is absent when
