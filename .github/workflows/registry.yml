@@ -98,7 +98,7 @@ jobs:
       # Stays on PATH for the smoke's `wrangler dev`, which runs
       # wrangler.jsonc's build.command again.
       - name: Install worker-build
-        uses: taiki-e/cache-cargo-install-action@v3.0.8
+        uses: taiki-e/cache-cargo-install-action@v3.0.9
         with:
           tool: ${{ env.WORKER_BUILD }}
 
@@ -473,7 +473,7 @@ jobs:
 
       - name: Install worker-build
         if: steps.freshness.outputs.superseded != 'true'
-        uses: taiki-e/cache-cargo-install-action@v3.0.8
+        uses: taiki-e/cache-cargo-install-action@v3.0.9
         with:
           tool: ${{ env.WORKER_BUILD }}
 

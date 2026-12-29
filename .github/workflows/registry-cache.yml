@@ -55,7 +55,7 @@ jobs:
       - run: cargo build --locked -p cabinpkg-registry-verify
         working-directory: .
 
-      - uses: taiki-e/cache-cargo-install-action@v3.0.8
+      - uses: taiki-e/cache-cargo-install-action@v3.0.9
         with:
           tool: worker-build@0.8.5
       - run: worker-build --release
