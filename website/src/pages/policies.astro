@@ -1,18 +1,14 @@
 ---
-import { Content as UsagePolicy } from "../policies/usage-policy.md";
-import BaseLayout from "../layouts/BaseLayout.astro";
+import { Content, getHeadings } from "../policies/usage-policy.md";
+import PolicyLayout from "../layouts/PolicyLayout.astro";
 import { POLICIES_PATH } from "../lib/constants";
 ---
 
-<BaseLayout
+<PolicyLayout
     title="Usage Policy"
     description="Acceptable use policies for the Cabin registry."
-    canonicalPath={POLICIES_PATH}
-    contentClass="container-shell max-w-3xl py-10"
+    path={POLICIES_PATH}
+    headings={getHeadings()}
 >
-    <article
-        class="prose prose-invert max-w-none"
-    >
-        <UsagePolicy />
-    </article>
-</BaseLayout>
+    <Content />
+</PolicyLayout>

@@ -56,6 +56,19 @@ test("an unknown address shows the 404 page", async ({ page }) => {
     await expect(page.locator("h1")).toBeVisible();
 });
 
+test("the policies lead to each section at any width", async ({ page }) => {
+    const links = page.locator("[data-toc-link]:visible");
+    await page.setViewportSize(PHONE);
+    await page.goto("/policies/");
+    await page.locator("main summary").click();
+    await links.nth(2).click();
+    const { hash } = new URL(page.url());
+    await expect(page.locator(hash)).toBeInViewport();
+    await page.setViewportSize(WIDE);
+    await links.nth(1).click();
+    await expect(links.nth(1)).toHaveAttribute("aria-current", "location");
+});
+
 test.describe("accessibility rules", () => {
     test.use({ registry: "member" });
     for (const path of [

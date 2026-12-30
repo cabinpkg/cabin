@@ -8,90 +8,78 @@
 import AccountShell from "../../components/account/AccountShell.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import Badge from "../../components/ui/Badge.astro";
+
+const linkClass = "-my-1 py-1 font-semibold text-link underline underline-offset-4 hover:text-ink";
+const itemClass =
+    "flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-line py-3 font-mono text-ui wrap-anywhere";
 ---
 
 <BaseLayout
     title="Package"
     description="A package's verified versions, dependencies, and dependents on the Cabin registry."
     canonicalPath="/dashboard/package"
-    contentClass="container-shell max-w-4xl py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
-    <AccountShell title="Package">
-        <header class="mb-8">
-            <p
-                class="font-mono text-subheading text-ink"
-                data-package-name
-            >
-            </p>
-            <p class="mt-1 text-caption text-ink-muted">
-                Verified versions only; yanked versions stay listed because
-                they stay resolvable for existing lockfiles.
-            </p>
-        </header>
+    <AccountShell title="Package" backToDashboard>
+        <div class="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-x-12">
+            <section aria-labelledby="versions-heading">
+                <h2 id="versions-heading" class="text-heading">Versions</h2>
+                <p class="mt-2 mb-4 max-w-[72ch] text-ui text-ink-muted">
+                    Verified versions only; yanked versions stay listed because
+                    they stay resolvable for existing lockfiles.
+                </p>
+                <ul class="@container border-t border-line" data-package-versions></ul>
+            </section>
 
-        <section class="mb-10" aria-labelledby="versions-heading">
-            <h2 id="versions-heading" class="spec-label mb-4">Versions</h2>
-            <ul class="grid" data-package-versions></ul>
-        </section>
+            <div class="space-y-10">
+                <section aria-labelledby="dependencies-heading">
+                    <h2 id="dependencies-heading" class="text-heading">
+                        Dependencies
+                    </h2>
+                    <p class="mt-2 mb-4 text-ui text-ink-muted" data-dependencies-note></p>
+                    <p class="text-ink-soft" data-dependencies-empty hidden>
+                        No runtime dependencies.
+                    </p>
+                    <ul data-package-dependencies></ul>
+                </section>
 
-        <section class="mb-10" aria-labelledby="dependencies-heading">
-            <h2 id="dependencies-heading" class="spec-label mb-4">
-                Dependencies
-            </h2>
-            <p class="mb-3 text-caption text-ink-muted" data-dependencies-note></p>
-            <p class="text-ui text-ink-muted" data-dependencies-empty hidden>
-                No runtime dependencies.
-            </p>
-            <ul class="grid gap-1" data-package-dependencies></ul>
-        </section>
-
-        <section aria-labelledby="dependents-heading">
-            <h2 id="dependents-heading" class="spec-label mb-4">Dependents</h2>
-            <p class="mb-3 text-caption text-ink-muted">
-                Packages with at least one verified version depending on this
-                one.
-            </p>
-            <p class="text-ui text-ink-muted" data-dependents-empty hidden>
-                No packages depend on this one.
-            </p>
-            <ul class="grid gap-1" data-package-dependents></ul>
-        </section>
+                <section aria-labelledby="dependents-heading">
+                    <h2 id="dependents-heading" class="text-heading">Dependents</h2>
+                    <p class="mt-2 mb-4 text-ui text-ink-muted">
+                        Packages with at least one verified version depending on this
+                        one.
+                    </p>
+                    <p class="text-ink-soft" data-dependents-empty hidden>
+                        No packages depend on this one.
+                    </p>
+                    <ul data-package-dependents></ul>
+                </section>
+            </div>
+        </div>
 
         <template id="package-version-template">
-            <li
-                class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
-            >
-                <code class="font-mono text-ui" data-slot="version"></code>
-                <code class="font-mono text-caption text-ink-muted" data-slot="revision"></code>
-                <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
-                <a
-                    class="ml-auto text-caption text-link hover:underline"
-                    data-slot="source">source</a
-                >
-                <span class="text-caption text-ink-muted" data-slot="downloads">
+            <li class="version-row">
+                <span class="font-mono font-semibold" data-slot="version"></span>
+                <span class="text-ink-muted">
+                    revision <code class="font-mono" data-slot="revision"></code>
                 </span>
-                <span class="text-caption text-ink-muted" data-slot="published">
-                </span>
+                <span><Badge tone="warning" data-slot="yanked" hidden>yanked</Badge></span>
+                <span class="text-ink-muted" data-slot="downloads"></span>
+                <span class="text-ink-muted" data-slot="published"></span>
+                <a data-slot="source">Browse files</a>
             </li>
         </template>
         <template id="package-dependency-template">
-            <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
-                <a
-                    class="font-mono text-ui text-link hover:underline"
-                    data-slot="link"
-                    hidden></a>
-                <span class="font-mono text-ui" data-slot="name" hidden></span>
-                <code class="text-caption text-ink-muted" data-slot="requirement"
-                ></code>
+            <li class={itemClass}>
+                <a class={linkClass} data-slot="link" hidden></a>
+                <span class="font-semibold" data-slot="name" hidden></span>
+                <code class="text-ink-muted" data-slot="requirement"></code>
             </li>
         </template>
         <template id="package-dependent-template">
-            <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
-                <a
-                    class="font-mono text-ui text-link hover:underline"
-                    data-slot="link"></a>
-                <span class="text-caption text-ink-muted" data-slot="versions">
-                </span>
+            <li class={itemClass}>
+                <a class={linkClass} data-slot="link"></a>
+                <span class="font-sans text-ink-muted" data-slot="versions"></span>
             </li>
         </template>
     </AccountShell>

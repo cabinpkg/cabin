@@ -63,7 +63,23 @@ const MEMBER: Record<string, unknown> = {
         packages: [
             {
                 name: "acme/widget",
-                versions: [version("2.1.0"), version("1.0.0", true)],
+                versions: [
+                    {
+                        ...version("2.1.0"),
+                        revision: "3a3b2c3d4e5f6a7b",
+                        published_at: "2026-12-02T10:00:00Z",
+                        verification: "pending",
+                        current: false,
+                    },
+                    version("2.1.0"),
+                    {
+                        ...version("2.1.0"),
+                        revision: "0a0b2c3d4e5f6a7b",
+                        published_at: "2026-11-30T10:00:00Z",
+                        current: false,
+                    },
+                    { ...version("1.0.0", true), downloads: 7 },
+                ],
             },
         ],
     },
@@ -81,7 +97,10 @@ const MEMBER: Record<string, unknown> = {
     "/api/v1/user/package/acme/widget": {
         scope: "acme",
         name: "widget",
-        versions: [version("2.1.0"), version("1.0.0", true)],
+        versions: [
+            version("2.1.0"),
+            { ...version("1.0.0", true), downloads: 7 },
+        ],
         newest_version: "2.1.0",
         dependencies: { "cabin-ports/zlib": "^1.3" },
     },

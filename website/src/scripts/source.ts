@@ -423,6 +423,7 @@ if (publicViewer instanceof HTMLElement) {
                 "error",
                 "the source viewer needs a published package and version, " +
                     "reached from a package's version list on the dashboard",
+                false,
             );
             return;
         }
@@ -430,7 +431,7 @@ if (publicViewer instanceof HTMLElement) {
             url: `/api/v1/user/source/${packageName}/${version}`,
             credentials: "same-origin",
         };
-        setText(shell.root, "[data-source-package]", packageName);
+        setText(shell.root, "h1", packageName);
         setText(shell.root, "[data-source-version]", version);
 
         const failure = await openArchive(shell.root);

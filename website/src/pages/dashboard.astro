@@ -1,226 +1,213 @@
 ---
 // The signed-in landing page (the registry's OAuth callback redirects here):
-// today's usage with quota progress, and the user's packages with each
-// version's verification and yanked state. All data is fetched by
+// the user's packages with each version's verification and yanked state, and
+// usage against the quotas. All data is fetched by
 // dashboard.ts from the session user API; the static build carries only
 // the skeleton.
 import AccountShell from "../components/account/AccountShell.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Badge from "../components/ui/Badge.astro";
-import Card from "../components/ui/Card.astro";
 import { SCOPES_DOC_URL } from "../lib/constants";
 
-const barClass = "mt-3 h-1.5 overflow-hidden rounded-sm bg-surface-raised";
-const statClass = "mt-2 font-mono text-subheading text-ink";
-const quotaClass = "mt-1 text-caption text-ink-muted";
-const searchInputClass =
-    "h-10 w-full rounded-sm border border-line-strong bg-surface px-3.5 " +
-    "text-body text-ink placeholder:text-ink-muted " +
-    "transition-colors focus:border-accent";
+const usage = [
+    { key: "packages", label: "Packages", meter: "Packages used against the quota" },
+    { key: "storage", label: "Storage", meter: "Stored bytes against the quota" },
+    {
+        key: "claims",
+        label: "Scope claims",
+        href: SCOPES_DOC_URL,
+        meter: "Lifetime scope claims used against the quota",
+    },
+    {
+        key: "uploads",
+        label: "Uploads today",
+        meter: "Uploads today against the daily allowance",
+    },
+    {
+        key: "upload-bytes",
+        label: "Uploaded today",
+        meter: "Bytes uploaded today against the daily allowance",
+    },
+];
+const jumpClass =
+    "inline-flex min-h-11 items-center text-link underline underline-offset-4 hover:text-ink";
+const slot = (name: string) => ({ [`data-usage-${name}`]: "" });
 ---
 
 <BaseLayout
     title="Dashboard"
     description="Your packages, usage, and quotas on the Cabin registry."
     canonicalPath="/dashboard"
-    contentClass="container-shell max-w-4xl py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
     <AccountShell title="Dashboard">
-        <section class="mb-10" aria-labelledby="usage-heading">
-            <h2 id="usage-heading" class="spec-label mb-4">Usage</h2>
-            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Card class="p-5">
-                    <p class="spec-label">Packages</p>
-                    <p class={statClass} data-usage-packages></p>
-                    <p class={quotaClass} data-usage-packages-quota></p>
-                    <div
-                        class={barClass}
-                        role="progressbar"
-                        aria-label="Packages used against the quota"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        data-usage-packages-bar
-                    >
-                        <div class="h-full w-0 bg-accent" data-fill></div>
-                    </div>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">Storage</p>
-                    <p class={statClass} data-usage-storage></p>
-                    <p class={quotaClass} data-usage-storage-quota></p>
-                    <div
-                        class={barClass}
-                        role="progressbar"
-                        aria-label="Stored bytes against the quota"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        data-usage-storage-bar
-                    >
-                        <div class="h-full w-0 bg-accent" data-fill></div>
-                    </div>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">
-                        <a
-                            href={SCOPES_DOC_URL}
-                            class="underline! underline-offset-4 hover:text-ink!"
-                        >Scope claims</a>
+        <div
+            class="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr] lg:gap-x-12"
+        >
+            <section aria-labelledby="packages-heading">
+                <div class="mb-4 flex flex-wrap items-baseline justify-between gap-x-4">
+                    <h2 id="packages-heading" class="text-heading">Your packages</h2>
+                    {/* A long list pushes these far down. */}
+                    <p class="flex gap-x-4 text-ui">
+                        <a href="#usage-heading" class={`${jumpClass} lg:hidden`}>Usage</a>
+                        <a href="#search-heading" class={jumpClass}>Find a package</a>
                     </p>
-                    <p class={statClass} data-usage-claims></p>
-                    <p class={quotaClass} data-usage-claims-quota></p>
-                    <div
-                        class={barClass}
-                        role="progressbar"
-                        aria-label="Lifetime scope claims used against the quota"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        data-usage-claims-bar
-                    >
-                        <div class="h-full w-0 bg-accent" data-fill></div>
-                    </div>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">Uploads today</p>
-                    <p class={statClass} data-usage-uploads></p>
-                    <p class={quotaClass} data-usage-uploads-quota></p>
-                    <div
-                        class={barClass}
-                        role="progressbar"
-                        aria-label="Uploads today against the daily allowance"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        data-usage-uploads-bar
-                    >
-                        <div class="h-full w-0 bg-accent" data-fill></div>
-                    </div>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">Uploaded today</p>
-                    <p class={statClass} data-usage-upload-bytes></p>
-                    <p class={quotaClass} data-usage-upload-bytes-quota></p>
-                    <div
-                        class={barClass}
-                        role="progressbar"
-                        aria-label="Bytes uploaded today against the daily allowance"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        data-usage-upload-bytes-bar
-                    >
-                        <div class="h-full w-0 bg-accent" data-fill></div>
-                    </div>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">Downloads</p>
-                    <p class={statClass} data-usage-downloads></p>
-                    <p class={quotaClass}>across the packages listed below</p>
-                </Card>
-                <Card class="p-5">
-                    <p class="spec-label">Version status</p>
-                    <dl class="mt-2 space-y-1 font-mono text-ui">
-                        <div class="flex justify-between">
-                            <dt class="text-ink-muted">verified</dt>
-                            <dd data-usage-verified></dd>
-                        </div>
-                        <div class="flex justify-between">
-                            <dt class="text-ink-muted">pending</dt>
-                            <dd data-usage-pending></dd>
-                        </div>
-                        <div class="flex justify-between">
-                            <dt class="text-ink-muted">rejected</dt>
-                            <dd data-usage-rejected></dd>
-                        </div>
-                    </dl>
-                </Card>
-            </div>
-            <p class="mt-4 text-caption text-ink-muted">
-                The daily upload allowances reopen at 00:00 UTC, and an upload
-                stays charged to its day whatever becomes of it. The registry's
-                shared daily capacity bounds uploads as well.
-            </p>
-        </section>
+                </div>
+                <p class="text-ink-soft" data-packages-empty hidden>
+                    No packages to show.
+                </p>
+                <ul class="space-y-8" data-packages-list></ul>
+            </section>
 
-        <section class="mb-10" aria-labelledby="search-heading">
-            <h2 id="search-heading" class="spec-label mb-4">Find a package</h2>
-            <input
-                class={searchInputClass}
-                type="search"
-                placeholder="Search every registry package by name"
-                aria-label="Search registry packages by name"
-                maxlength="64"
-                data-search-input
-            />
-            <p class="mt-2 text-ui text-ink-muted" data-search-status hidden></p>
-            <ul class="mt-4 grid gap-2" data-search-results></ul>
-        </section>
+            <section
+                aria-labelledby="usage-heading"
+                class="lg:col-start-2 lg:row-span-2 lg:row-start-1"
+            >
+                <h2 id="usage-heading" class="mb-4 text-heading">Usage</h2>
+                <dl>
+                    {
+                        usage.map(({ key, label, href, meter }) => (
+                            <div class="border-t border-line py-3">
+                                <dt class="text-ui text-ink-muted">
+                                    {href ? (
+                                        <a
+                                            href={href}
+                                            class="-my-1 inline-block py-1 text-link underline underline-offset-4 hover:text-ink"
+                                        >
+                                            {label}
+                                        </a>
+                                    ) : (
+                                        label
+                                    )}
+                                </dt>
+                                <dd>
+                                    <p class="flex flex-wrap items-baseline gap-x-2">
+                                        <span class="font-mono font-semibold" {...slot(key)} />{" "}
+                                        <span class="text-ui text-ink-muted" {...slot(`${key}-quota`)} />
+                                    </p>
+                                    <div
+                                        class="mt-2 h-2 overflow-hidden rounded-sm border border-line-strong bg-surface"
+                                        role="meter"
+                                        aria-label={meter}
+                                        aria-valuemin="0"
+                                        aria-valuemax="100"
+                                        {...slot(`${key}-bar`)}
+                                    >
+                                        <div class="h-full w-0 bg-accent" data-fill />
+                                    </div>
+                                </dd>
+                            </div>
+                        ))
+                    }
+                    {/* Counts each packaging revision that you published, also
+                        into packages that others created and that the list
+                        does not show. */}
+                    <div class="border-t border-line py-3">
+                        <dt class="text-ui text-ink-muted">Revisions you published</dt>
+                        <dd class="flex flex-wrap gap-x-4 gap-y-1">
+                            {
+                                ["verified", "pending", "rejected"].map((status) => (
+                                    <span class="whitespace-nowrap">
+                                        <span class="font-mono font-semibold" {...slot(status)} />{" "}
+                                        <span class="text-ui text-ink-muted">{status}</span>
+                                    </span>
+                                ))
+                            }
+                        </dd>
+                    </div>
+                    <div class="border-t border-line py-3">
+                        <dt class="text-ui text-ink-muted">Downloads</dt>
+                        <dd class="flex flex-wrap items-baseline gap-x-2">
+                            <span class="font-mono font-semibold" data-usage-downloads></span>{" "}
+                            <span class="text-ui text-ink-muted">across your packages</span>
+                        </dd>
+                    </div>
+                </dl>
+                <p class="border-t border-line pt-3 text-ui text-ink-muted">
+                    The daily upload allowances reopen at 00:00 UTC, and an upload
+                    stays charged to its day whatever becomes of it. The registry's
+                    shared daily capacity bounds uploads as well.
+                </p>
+            </section>
 
-        <section aria-labelledby="packages-heading">
-            <h2 id="packages-heading" class="spec-label mb-4">Your packages</h2>
-            <p class="text-ink-muted" data-packages-empty hidden>
-                No packages to show.
-            </p>
-            <ul class="grid gap-4" data-packages-list></ul>
-        </section>
+            <section aria-labelledby="search-heading" class="border-t border-line pt-6">
+                <h2 id="search-heading" class="text-heading">Find a package</h2>
+                <label for="registry-search" class="mt-2 block text-ui text-ink-muted">
+                    Every registry package with a verified version, by name
+                </label>
+                <input
+                    id="registry-search"
+                    class="mt-2 h-11 w-full max-w-xl rounded-sm border border-line-strong bg-surface px-3 text-body text-ink"
+                    type="search"
+                    maxlength="64"
+                    data-search-input
+                />
+                <p
+                    role="status"
+                    class="mt-2 text-ui wrap-anywhere text-ink-muted"
+                    data-search-status
+                ></p>
+                <div class="flex flex-wrap items-center gap-x-4 text-ui">
+                    <p
+                        role="alert"
+                        class="text-danger first-letter:uppercase"
+                        data-search-failure
+                    ></p>
+                    <button
+                        type="button"
+                        class="min-h-11 cursor-pointer font-semibold text-link underline underline-offset-4 hover:text-ink"
+                        data-search-retry
+                        hidden
+                    >
+                        Try again
+                    </button>
+                </div>
+                <ul class="mt-2" data-search-results></ul>
+            </section>
+        </div>
 
         <template id="search-hit-template">
             <li>
                 <a
-                    class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere rounded-md border border-line bg-surface px-4 py-3 transition-colors hover:border-accent"
+                    class="result-row flex! flex-wrap items-baseline gap-x-4 gap-y-1"
                     data-slot="link"
                 >
-                    <span
-                        class="font-mono text-ui font-semibold text-link"
-                        data-slot="name"
-                    >
-                    </span>
-                    <code class="text-caption text-ink-muted" data-slot="version"></code>
+                    <span class="result-name" data-slot="name"></span>
+                    <span class="font-mono text-ui text-ink-muted" data-slot="version"></span>
                     <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
-                    <span
-                        class="ml-auto text-caption text-ink-muted"
-                        data-slot="downloads"
-                    >
-                    </span>
+                    <span class="text-ui text-ink-muted sm:ml-auto" data-slot="downloads"></span>
                 </a>
             </li>
         </template>
         <template id="package-template">
             <li>
-                <article class="rounded-md border border-line bg-surface p-5">
-                    <div class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
-                        <h3
-                            class="font-mono text-subheading text-ink"
-                            data-slot="name"
-                        >
+                <article>
+                    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-line-strong pb-2 wrap-anywhere">
+                        <h3 class="text-subheading">
+                            <a data-slot="name"></a>
                         </h3>
-                        <p
-                            class="ml-auto text-ui text-ink-muted"
-                            data-slot="package-downloads"
-                        >
-                        </p>
+                        <p class="text-ui text-ink-muted" data-slot="package-downloads"></p>
                     </div>
-                    <ul class="mt-2" data-slot="versions"></ul>
+                    <ul class="@container" data-slot="versions"></ul>
                 </article>
             </li>
         </template>
         <template id="version-template">
-            <li
-                class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
-            >
-                <code class="font-mono text-ui" data-slot="version"></code>
-                <code class="font-mono text-caption text-ink-muted" data-slot="revision"></code>
-                <Badge tone="success" data-slot="verified" hidden>verified</Badge>
-                <Badge tone="muted" data-slot="pending" hidden>pending</Badge>
-                <Badge tone="danger" data-slot="rejected" hidden>rejected</Badge>
-                <Badge tone="muted" data-slot="current" hidden>serving</Badge>
-                <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
-                <a
-                    class="ml-auto text-caption text-link hover:underline"
-                    data-slot="source"
-                    hidden>source</a
-                >
-                <span class="text-caption text-ink-muted" data-slot="downloads">
+            <li class="version-row">
+                <span class="font-mono font-semibold" data-slot="version"></span>
+                <span class="text-ink-muted">
+                    revision <code class="font-mono" data-slot="revision"></code>
                 </span>
-                <span class="text-caption text-ink-muted" data-slot="published">
+                <span class="flex flex-wrap gap-2">
+                    <Badge tone="success" data-slot="verified" hidden>verified</Badge>
+                    <Badge tone="muted" data-slot="pending" hidden>pending</Badge>
+                    <Badge tone="danger" data-slot="rejected" hidden>rejected</Badge>
+                    <Badge tone="muted" data-slot="current" hidden>serving</Badge>
+                    <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
                 </span>
+                <span class="text-ink-muted" data-slot="downloads"></span>
+                <span class="text-ink-muted" data-slot="published"></span>
+                <a data-slot="source" hidden>Browse files</a>
             </li>
         </template>
     </AccountShell>

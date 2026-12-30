@@ -13,7 +13,7 @@ import {
 } from "../lib/account.ts";
 import { bootAccountShell, setText } from "../lib/accountShell";
 import { ACCOUNT_URLS } from "../lib/constants";
-import { formatCount, formatRelativeTime } from "../lib/format";
+import { formatCount, formatPublished } from "../lib/format";
 
 const params = new URLSearchParams(window.location.search);
 const packageName = params.get("name") ?? "";
@@ -60,7 +60,7 @@ function renderVersions(root: HTMLElement, detail: PackageDetail): void {
         }
         const published = row.querySelector('[data-slot="published"]');
         if (published instanceof HTMLElement) {
-            published.textContent = formatRelativeTime(version.published_at);
+            published.textContent = formatPublished(version.published_at);
         }
         list.append(row);
     }
@@ -145,10 +145,10 @@ function renderDependents(
 
 bootAccountShell(async (shell) => {
     if (!PACKAGE_NAME_PATTERN.test(packageName)) {
-        shell.show("error", "missing or malformed package name");
+        shell.show("error", "missing or malformed package name", false);
         return;
     }
-    setText(shell.root, "[data-package-name]", packageName);
+    setText(shell.root, "h1", packageName);
     const slash = packageName.indexOf("/");
     const scope = packageName.slice(0, slash);
     const name = packageName.slice(slash + 1);

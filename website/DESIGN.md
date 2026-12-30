@@ -8,9 +8,6 @@ live in the code, so read them there:
 - [`src/lib/classes.ts`](src/lib/classes.ts): buttons, badges and surfaces
 - [`src/components/ui/`](src/components/ui): the primitives
 
-Where an existing page and this guide disagree, follow the guide and bring that
-part of the page into line.
-
 ## Principles
 
 1. **The reader's task comes first.** Someone new to Cabin wants to understand
@@ -88,18 +85,18 @@ text within 72 characters. Code and tables take the width they need.
 
 Prefer the native element. A primitive exists where the site repeats itself.
 
-| You need                          | Use                                                        |
-| --------------------------------- | ---------------------------------------------------------- |
-| to go somewhere                   | a link; `Button` with `href` if it is the page's next step |
-| the one main action               | `Button` `primary`, once per view                          |
-| an alternative to it              | `Button` `secondary`; `ghost` in toolbars                  |
-| a state of a thing                | `Badge` with the tone below                                |
-| facts with a name and a value     | `<dl class="fact-list">`                                   |
-| one hit in a list of results      | `result-row`, with the matching words in `<mark>`          |
-| a self-contained object in a list | `Card`; not for a page section                             |
-| a literal line to copy            | `CodeBlock` and a `copy-button`                            |
-| something to open and close       | `<details>`, or a button with `aria-expanded`              |
-| a menu or panel over the page     | `popoverClass`, with `menu-item` for its entries           |
+| You need                         | Use                                                        |
+| -------------------------------- | ---------------------------------------------------------- |
+| to go somewhere                  | a link; `Button` with `href` if it is the page's next step |
+| the one main action              | `Button` `primary`, once per view                          |
+| an alternative to it             | `Button` `secondary`; `ghost` in toolbars                  |
+| a state of a thing               | `Badge` with the tone below                                |
+| facts with a name and a value    | `<dl class="fact-list">`                                   |
+| one hit in a list of results     | `result-row`, with the matching words in `<mark>`          |
+| one version on the account pages | `version-row`                                              |
+| a literal line to copy           | `CodeBlock` and a `copy-button`                            |
+| something to open and close      | `<details>`, or a button with `aria-expanded`              |
+| a menu or panel over the page    | `popoverClass`, with `menu-item` for its entries           |
 
 Badge tones: `success` for verified, `warning` for something that still works
 but needs attention (yanked), `danger` for something that failed (rejected),

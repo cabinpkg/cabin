@@ -8,63 +8,52 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
 import Icon from "../../components/Icon.astro";
 import ExternalLink from "../../components/ui/ExternalLink.astro";
 
-const rowClass = "flex flex-wrap items-center justify-between gap-2 px-5 py-4";
-const labelClass = "text-ui text-ink-muted";
-const valueClass = "font-mono text-ui text-ink";
 ---
 
 <BaseLayout
     title="Profile"
     description="Your account on the Cabin registry."
     canonicalPath="/settings/profile"
-    contentClass="container-shell max-w-4xl py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
     <AccountShell title="Profile">
-        <section aria-labelledby="identity-heading">
-            <h2 id="identity-heading" class="spec-label mb-4">
-                GitHub identity
-            </h2>
-            <div class="divide-y divide-line rounded-md border border-line bg-surface">
-                <div class={rowClass}>
-                    <span class={labelClass}>Avatar</span>
-                    {/* Fixed-size wrapper so swapping the fallback icon
-                        for the loaded avatar never shifts the layout. */}
-                    <span class="flex h-12 w-12 items-center justify-center">
-                        <span data-avatar-fallback>
-                            <Icon
-                                name="user"
-                                class="h-6 w-6 text-ink-muted"
-                            />
-                        </span>
-                        <img
-                            data-avatar-image
-                            alt=""
-                            class="h-12 w-12 rounded-full"
-                            referrerpolicy="no-referrer"
-                            hidden
-                        />
+        <section aria-labelledby="identity-heading" class="max-w-[72ch]">
+            <div class="mb-4 flex flex-wrap items-center gap-4">
+                {/* Fixed-size wrapper so swapping the fallback icon
+                    for the loaded avatar never shifts the layout. */}
+                <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-line bg-surface-raised">
+                    <span data-avatar-fallback>
+                        <Icon name="user" class="h-6 w-6 text-ink-muted" />
                     </span>
-                </div>
-                <div class={rowClass}>
-                    <span class={labelClass}>Login</span>
-                    <span class={valueClass} data-profile-login></span>
-                </div>
-                <div class={rowClass}>
-                    <span class={labelClass}>Numeric id</span>
-                    <span class={valueClass} data-profile-id></span>
-                </div>
-                <div class={rowClass}>
-                    <span class={labelClass}>Quota class</span>
-                    <span class={valueClass} data-profile-quota-class></span>
-                </div>
-                <div class={rowClass}>
-                    <span class={labelClass}>Notification email</span>
-                    <span
-                        class={valueClass}
-                        data-profile-notification-email></span>
-                </div>
+                    <img
+                        data-avatar-image
+                        alt=""
+                        class="h-12 w-12 rounded-full"
+                        referrerpolicy="no-referrer"
+                        hidden
+                    />
+                </span>
+                <h2 id="identity-heading" class="text-heading">GitHub identity</h2>
             </div>
-            <p class="mt-4 text-ui text-ink-muted">
+            <dl class="fact-list border-b border-line">
+                <div>
+                    <dt>Login</dt>
+                    <dd class="font-mono" data-profile-login></dd>
+                </div>
+                <div>
+                    <dt>Numeric id</dt>
+                    <dd class="font-mono" data-profile-id></dd>
+                </div>
+                <div>
+                    <dt>Quota class</dt>
+                    <dd class="font-mono" data-profile-quota-class></dd>
+                </div>
+                <div>
+                    <dt>Notification email</dt>
+                    <dd class="font-mono" data-profile-notification-email></dd>
+                </div>
+            </dl>
+            <p class="mt-6 text-ink-soft">
                 The registry identifies you by your numeric GitHub id and
                 keeps nothing editable here. Name and avatar come from
                 your GitHub account. The registry keeps its verified
