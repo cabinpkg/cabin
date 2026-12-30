@@ -455,10 +455,15 @@ fn summary_entries(registry: &FileRegistry, plan: &VendorPlan) -> Vec<VendorSumm
 /// The entries of the previous run's summary that name a file `plan`
 /// does not write, each with those files.  Removing them makes the
 /// directory follow the lockfile rather than the runs before.  Without a
-/// readable summary there is nothing to remove.
+/// readable summary there is nothing to remove, and one with a schema or
+/// field this Cabin does not know is not readable: what it lists may have
+/// another meaning.
 ///
 /// The summary comes with the checkout, so each path is built from its
 /// parsed name, version, and checksum, never from its `source`.
+///
+/// Outside Verus: `serde_json` decides what is readable, and a contract
+/// for the schema would only repeat the comparison.
 fn dropped_since_last_run(
     vendor_dir: &Path,
     registry: &FileRegistry,
@@ -478,7 +483,8 @@ fn dropped_since_last_run(
     refuse_symlinks_below(vendor_dir, &path)?;
     let previous = fs::read(&path)
         .ok()
-        .and_then(|body| serde_json::from_slice::<VendorSummary>(&body).ok());
+        .and_then(|body| serde_json::from_slice::<VendorSummary>(&body).ok())
+        .filter(|summary| summary.schema == VENDOR_SUMMARY_SCHEMA);
     Ok(previous
         .into_iter()
         .flat_map(|summary| summary.entries)
@@ -519,6 +525,7 @@ fn remove_file(vendor_dir: &Path, path: &Path) -> Result<(), VendorError> {
 
 /// Stable serialized summary of one vendor invocation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VendorSummary {
     pub schema: u32,
     pub entries: Vec<VendorSummaryEntry>,
@@ -526,6 +533,7 @@ pub struct VendorSummary {
 
 /// One entry in a [`VendorSummary`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VendorSummaryEntry {
     pub name: String,
     pub version: String,
@@ -1442,6 +1450,37 @@ mod tests {
         assert!(files("archives/spdlog").is_empty());
         assert!(vendor.child("NOTES").path().is_file());
         assert!(root.child("victim").path().is_file());
+    }
+
+    /// A summary with a schema or field this Cabin does not know gives it
+    /// no license to delete.
+    #[test]
+    fn materialize_removes_nothing_a_later_summary_lists() {
+        for (pointer, field) in [("", "schema"), ("", "later"), ("/entries/0", "later")] {
+            let cache = TempDir::new().unwrap();
+            let vendor = TempDir::new().unwrap();
+            let (archive, checksum) = write_archive(&cache, "fmt", "1.0.0", b"zip");
+            let plan = VendorPlan::new(vec![entry("fmt", "1.0.0", archive, &checksum)]).unwrap();
+            materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
+            let index = vendor.child("packages/fmt.json");
+            let index_body = fs::read_to_string(index.path()).unwrap();
+            let summary = vendor.child(VENDOR_SUMMARY_FILENAME);
+            let mut later: serde_json::Value =
+                serde_json::from_slice(&fs::read(summary.path()).unwrap()).unwrap();
+            later.pointer_mut(pointer).unwrap()[field] = (VENDOR_SUMMARY_SCHEMA + 1).into();
+            summary.write_str(&later.to_string()).unwrap();
+
+            materialize(
+                &VendorPlan::default(),
+                vendor.path(),
+                &VendorOptions::default(),
+            )
+            .unwrap();
+            index.assert(index_body);
+            vendor
+                .child(format!("archives/fmt/fmt-1.0.0-{}.zip", rev(&checksum)))
+                .assert("zip");
+        }
     }
 
     /// A checkout-planted file at the old predictable staging name is
