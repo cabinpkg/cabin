@@ -15,6 +15,10 @@ and not (
         or http.request.uri.path in {
           "/policies"
           "/policies/"
+          "/policies/privacy"
+          "/policies/privacy/"
+          "/policies/rights"
+          "/policies/rights/"
           "/.well-known/security.txt"
           "/mark-steel.svg"
         }
