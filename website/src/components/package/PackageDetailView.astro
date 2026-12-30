@@ -1,25 +1,24 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import {
-    getPackageArchiveUrl,
-    getPackageSourceHref,
+    getPackageHref,
     getPackageVersionHref,
     type PackageRecord,
     type PackageVersionListItem,
 } from "../../lib/packages";
-import IconTile from "../IconTile.astro";
-import Icon from "../Icon.astro";
 import InstallSnippet from "./InstallSnippet.astro";
 import PackageDependencies from "./PackageDependencies.astro";
+import PackageDownloads from "./PackageDownloads.astro";
+import PackageFacts from "./PackageFacts.astro";
 import PackageFeatures from "./PackageFeatures.astro";
-import PackageMetaGrid from "./PackageMetaGrid.astro";
+import PackageVersions from "./PackageVersions.astro";
 
 interface Props {
     pack: PackageRecord;
     versions: PackageVersionListItem[];
     // The version whose canonical page this is, or null on the latest
-    // page (whose URL is not any version's own page, so the versions
-    // card links them all).
+    // page (whose URL is not any version's own page, so the version
+    // list links them all).
     currentVersion: string | null;
     title: string;
     description: string;
@@ -28,80 +27,76 @@ interface Props {
 
 const { pack, versions, currentVersion, title, description, canonicalPath } =
     Astro.props;
+const latest = versions.find((item) => item.isLatest)?.version;
+const linkClass = "text-link underline underline-offset-4 hover:text-ink";
 ---
 
 <BaseLayout
     title={title}
     description={description}
     canonicalPath={canonicalPath}
-    contentClass="container-shell py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
-    <header class="mb-8 flex flex-wrap items-center gap-4">
-        <div class="flex min-w-0 flex-1 basis-80 items-start gap-3">
-            <IconTile name="cube" size="lg" class="shrink-0" />
-            <div class="min-w-0 wrap-anywhere">
-                <h1 class="text-title">
-                    {pack.name}
-                </h1>
-                <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-ui text-ink-muted">
-                    {
-                        currentVersion === null ? (
-                            <a
-                                href={getPackageVersionHref(pack.name, pack.version)}
-                                class="font-mono"
-                            >
-                                <span class="text-link underline underline-offset-4 hover:text-ink">v{pack.version}</span>
-                            </a>
-                        ) : (
-                            <span class="font-mono">v{pack.version}</span>
-                        )
-                    }
-                    <span>Packaging revision <code data-revision>{pack.revision}</code></span>
-                </div>
-                {pack.description && (
-                    <p class="mt-3 max-w-prose text-ink-soft" data-description>
-                        {pack.description}
-                    </p>
-                )}
-                {pack.keywords.length > 0 && (
-                    <p class="mt-2 font-mono text-ui text-ink-muted" data-keywords>
-                        {pack.keywords.join(", ")}
-                    </p>
-                )}
-            </div>
+    <header class="mb-6 max-w-[72ch] wrap-anywhere md:mb-8">
+        <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <h1 class="text-title">{pack.name}</h1>
+            <p class="font-mono text-body text-ink-muted">
+                {
+                    currentVersion === null ? (
+                        <a
+                            href={getPackageVersionHref(pack.name, pack.version)}
+                            class={`inline-block ${linkClass}`}
+                        >
+                            v{pack.version}
+                        </a>
+                    ) : (
+                        `v${pack.version}`
+                    )
+                }
+            </p>
         </div>
-        <div class="flex flex-wrap gap-x-5 gap-y-2 text-ui font-medium text-link">
-            <a
-                href={getPackageSourceHref(pack.name, pack.version)}
-                class="group flex items-center gap-2 py-2"
-            >
-                <Icon name="code" class="h-4 w-4" />
-                <span class="group-hover:underline">Browse files</span>
-            </a>
-            <a
-                href={getPackageArchiveUrl(pack)}
-                class="group flex items-center gap-2 py-2"
-            >
-                <Icon name="download" class="h-4 w-4" />
-                <span class="group-hover:underline">Package ZIP</span>
-            </a>
-        </div>
+        {
+            pack.description && (
+                <p class="mt-3 text-lead text-ink-soft" data-description>
+                    {pack.description}
+                </p>
+            )
+        }
+        {
+            latest && latest !== pack.version && (
+                <p class="mt-3 text-ink-soft">
+                    The latest version is{" "}
+                    <a href={getPackageHref(pack.name)} class={linkClass}>
+                        {latest}
+                    </a>
+                    .
+                </p>
+            )
+        }
     </header>
 
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div class="contents lg:col-span-2 lg:flex lg:flex-col lg:gap-6">
-            <InstallSnippet package={pack} />
-            {/* On phones keep the license above long dependency lists. */}
-            <div class="row-start-3 space-y-6 empty:hidden">
-                <PackageDependencies package={pack} />
-                <PackageFeatures package={pack} />
-            </div>
+    {/* The facts come second in the page, so that phones show the license
+        before any long list. */}
+    <div
+        class="grid grid-cols-1 gap-6 md:gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_1fr] lg:gap-x-12"
+    >
+        <InstallSnippet package={pack} />
+        <aside class="flex flex-col gap-8 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+            <PackageFacts package={pack} versionCount={versions.length} />
+        </aside>
+        <div class="flex min-w-0 flex-col gap-8">
+            <PackageDependencies package={pack} />
+            <PackageFeatures package={pack} />
+            {/* A single version is already in the heading. */}
+            {
+                versions.length > 1 && (
+                    <PackageVersions
+                        versions={versions}
+                        currentVersion={currentVersion}
+                    />
+                )
+            }
+            <PackageDownloads name={pack.name} />
         </div>
-
-        <PackageMetaGrid
-            package={pack}
-            versions={versions}
-            currentVersion={currentVersion}
-        />
     </div>
 </BaseLayout>

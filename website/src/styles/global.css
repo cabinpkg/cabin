@@ -185,6 +185,40 @@ body {
         padding-block: 1rem;
         overflow-wrap: anywhere;
     }
+    /* Label and value rows of a <dl>, each pair in a <div>. Large text puts
+       the value below its label. */
+    .fact-list {
+        container-type: inline-size;
+    }
+    @container (width >= 16rem) {
+        .fact-list > div {
+            grid-template-columns: 7.5rem minmax(0, 1fr);
+        }
+    }
+    .fact-list > div {
+        display: grid;
+        gap: 0.25rem 1rem;
+        border-block-start: 1px solid var(--color-line);
+        padding-block: 0.75rem;
+        font-size: var(--text-ui);
+        line-height: var(--text-ui--line-height);
+        overflow-wrap: anywhere;
+    }
+    .fact-list > div[hidden] {
+        display: none;
+    }
+    .fact-list > div > dt {
+        color: var(--color-ink-muted);
+    }
+    /* A link fills its row, for a finger. */
+    .fact-list dd:has(> a) {
+        margin-block: -0.75rem;
+    }
+    .fact-list dd > a {
+        display: inline-block;
+        padding-block: 0.75rem;
+    }
+
     .result-name {
         color: var(--color-link);
         font-weight: 600;

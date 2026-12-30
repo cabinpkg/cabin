@@ -1,0 +1,124 @@
+---
+import type { PackageRecord } from "../../lib/packages";
+import { getPackageArchiveUrl, getPackageSourceHref } from "../../lib/packages";
+
+interface Props {
+    package: PackageRecord;
+    versionCount: number;
+}
+
+const { package: pack, versionCount } = Astro.props;
+
+// Those of a build that uses the package; the list marks the others.
+const dependencies = pack.manifest.dependencies.filter(
+    ({ kind }) => kind === "normal",
+).length;
+
+const linkLabels = {
+    repository: "Repository",
+    homepage: "Home page",
+    documentation: "Documentation",
+} as const;
+
+const linkClass = "text-link underline underline-offset-4 hover:text-ink";
+---
+
+<section>
+    <h2 class="mb-2 text-subheading">Package Info</h2>
+    <dl class="fact-list">
+        {
+            pack.license && (
+                <div>
+                    <dt>License</dt>
+                    <dd class="font-mono" data-license>{pack.license}</dd>
+                </div>
+            )
+        }
+        <div>
+            {/* The archive of a port holds its recipe, not the library. */}
+            <dt>{pack.upstream ? "Port recipe" : "Source"}</dt>
+            <dd class="flex flex-wrap gap-x-4">
+                <a
+                    href={getPackageSourceHref(pack.name, pack.version)}
+                    class={linkClass}>Browse files</a
+                >
+                <a href={getPackageArchiveUrl(pack)} class={linkClass}
+                    >Package ZIP</a
+                >
+            </dd>
+        </div>
+        {
+            pack.links.map(({ kind, url }) => (
+                <div>
+                    <dt>{linkLabels[kind]}</dt>
+                    <dd>
+                        <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class={linkClass}
+                        >
+                            {url}
+                        </a>
+                    </dd>
+                </div>
+            ))
+        }
+        <div>
+            <dt>Versions</dt>
+            <dd>{versionCount}</dd>
+        </div>
+        <div>
+            <dt>Dependencies</dt>
+            <dd>{dependencies || "None"}</dd>
+        </div>
+        <div data-downloads-total hidden>
+            <dt>Downloads</dt>
+            <dd data-downloads-count></dd>
+        </div>
+        {
+            pack.keywords.length > 0 && (
+                <div>
+                    <dt>Keywords</dt>
+                    <dd data-keywords>{pack.keywords.join(", ")}</dd>
+                </div>
+            )
+        }
+        <div>
+            <dt>Packaging revision</dt>
+            <dd><code data-revision>{pack.revision}</code></dd>
+        </div>
+    </dl>
+</section>
+
+{
+    pack.upstream && (
+        <section>
+            <h2 class="mb-2 text-subheading">Provenance</h2>
+            <p class="mb-3 text-ui text-ink-soft">
+                Built from this pinned upstream source archive.
+                {pack.license &&
+                    " The license in Package Info is the upstream library's: the terms of the code built from it."}
+            </p>
+            <dl class="fact-list">
+                <div>
+                    <dt>Source archive</dt>
+                    <dd class="break-all">
+                        <a
+                            href={pack.upstream.archiveUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class={linkClass}
+                        >
+                            {pack.upstream.archiveUrl}
+                        </a>
+                    </dd>
+                </div>
+                <div>
+                    <dt>Checksum</dt>
+                    <dd class="break-all font-mono">{pack.upstream.checksum}</dd>
+                </div>
+            </dl>
+        </section>
+    )
+}

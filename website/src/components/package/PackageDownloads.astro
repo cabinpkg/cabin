@@ -1,0 +1,42 @@
+---
+import Icon from "../Icon.astro";
+
+interface Props {
+    name: string;
+}
+
+const { name } = Astro.props;
+---
+
+<section class="border-t border-line pt-6" data-package-downloads data-package={name} hidden>
+    <h2 class="text-subheading">Daily downloads</h2>
+    <p class="mb-4 mt-1 text-ui text-ink-muted" data-downloads-summary></p>
+    <div class="h-24" data-downloads-plot></div>
+    <p
+        class="mt-2 flex flex-wrap justify-between font-mono text-caption text-ink-muted"
+        aria-hidden="true"
+    >
+        <span data-downloads-first></span>
+        <span data-downloads-last></span>
+    </p>
+    <details class="group mt-1 text-ui">
+        <summary class="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 font-semibold text-link hover:text-ink [&::-webkit-details-marker]:hidden">
+            <Icon name="chevron-down" class="h-4 w-4 -rotate-90 group-open:rotate-0" />
+            Downloads per day as a table
+        </summary>
+        <table
+            class="w-full max-w-sm [&_:is(td,th)]:border-b [&_:is(td,th)]:border-line [&_:is(td,th)]:py-1.5 [&_:is(td,th):last-child]:text-right [&_td]:font-mono"
+        >
+            <caption class="sr-only">Downloads per UTC day</caption>
+            <thead class="text-ink-muted">
+                <tr>
+                    <th scope="col" class="text-left font-semibold">Day (UTC)</th>
+                    <th scope="col" class="font-semibold">Downloads</th>
+                </tr>
+            </thead>
+            <tbody data-downloads-rows></tbody>
+        </table>
+    </details>
+</section>
+
+<script src="../../scripts/package-downloads.ts"></script>

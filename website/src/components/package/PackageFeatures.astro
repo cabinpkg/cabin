@@ -4,8 +4,6 @@
 import type { FeatureReference } from "../../lib/manifestInfo";
 import type { PackageRecord } from "../../lib/packages";
 import Badge from "../ui/Badge.astro";
-import Card from "../ui/Card.astro";
-import Icon from "../Icon.astro";
 
 interface Props {
     package: PackageRecord;
@@ -38,13 +36,14 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
 
 {
     features !== null && (
-        <Card class="p-6">
-            <div class="mb-4 flex items-center gap-2">
-                <Icon name="wrench" class="h-5 w-5 text-accent" />
-                <h2 class="text-subheading">Features</h2>
-            </div>
-            <dl class="space-y-3">
-                <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
+        <section class="border-t border-line pt-6">
+            <h2 class="mb-2 text-subheading">Features</h2>
+            <p class="mb-2 text-ui text-ink-muted">
+                What each feature enables. A feature can also change which
+                targets are built and with which flags.
+            </p>
+            <dl>
+                <div class="grid gap-x-6 gap-y-1 border-b border-line py-3 last:border-b-0 wrap-anywhere sm:grid-cols-[12rem_minmax(0,1fr)]">
                     <dt class="font-mono text-ui font-semibold text-ink">
                         default
                     </dt>{" "}
@@ -66,16 +65,13 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                     </dd>
                 </div>
                 {features.entries.map((feature) => (
-                    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
+                    <div class="grid gap-x-6 gap-y-1 border-b border-line py-3 last:border-b-0 wrap-anywhere sm:grid-cols-[12rem_minmax(0,1fr)]">
                         <dt class="font-mono text-ui font-semibold text-ink">
                             {feature.name}
                         </dt>{" "}
                         <dd class="flex flex-wrap items-center gap-1.5">
                             {feature.enables.length === 0 ? (
-                                <span
-                                    class="text-ui text-ink-muted"
-                                    title="The feature may still gate targets or conditional flags; this list covers only what it enables."
-                                >
+                                <span class="text-ui text-ink-muted">
                                     enables no other features
                                 </span>
                             ) : (
@@ -97,6 +93,6 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                     </div>
                 ))}
             </dl>
-        </Card>
+        </section>
     )
 }

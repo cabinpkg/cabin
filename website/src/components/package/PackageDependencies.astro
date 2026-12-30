@@ -16,8 +16,6 @@ import {
     type PackageRecord,
 } from "../../lib/packages";
 import Badge from "../ui/Badge.astro";
-import Card from "../ui/Card.astro";
-import Icon from "../Icon.astro";
 
 interface Props {
     package: PackageRecord;
@@ -47,29 +45,26 @@ const badgeLabels = (dependency: DependencyInfo): string[] =>
 
 {
     groups.length > 0 && (
-        <Card class="p-6">
-            <div class="mb-4 flex items-center gap-2">
-                <Icon name="branch" class="h-5 w-5 text-accent" />
-                <h2 class="text-subheading">Dependencies</h2>
-            </div>
-            <div class="space-y-5">
+        <section class="border-t border-line pt-6">
+            <h2 class="mb-2 text-subheading">Dependencies</h2>
+            <div class="space-y-6">
                 {groups.map((group) => (
                     <div>
                         {group.condition !== null && (
-                            <p class="mb-2 font-mono text-caption text-ink-muted">
+                            <p class="pt-1 font-mono text-ui text-ink-muted">
                                 cfg({group.condition})
                             </p>
                         )}
-                        <ul class="space-y-2">
+                        <ul>
                             {group.entries.map((dependency) => {
                                 const href = hrefFor(dependency);
                                 const labels = badgeLabels(dependency);
                                 return (
-                                    <li class="flex flex-wrap items-baseline wrap-anywhere gap-x-3 gap-y-1 rounded-sm border border-line bg-surface px-3 py-2">
+                                    <li class="flex flex-wrap items-baseline wrap-anywhere gap-x-4 gap-y-1 border-b border-line py-3 last:border-b-0">
                                         {href !== null ? (
                                             <a
                                                 href={href}
-                                                class="font-mono text-ui font-semibold text-link hover:text-ink"
+                                                class="-my-1 py-1 font-mono text-ui font-semibold text-link underline underline-offset-4 hover:text-ink"
                                             >
                                                 {dependency.name}
                                             </a>
@@ -102,6 +97,6 @@ const badgeLabels = (dependency: DependencyInfo): string[] =>
                     </div>
                 ))}
             </div>
-        </Card>
+        </section>
     )
 }

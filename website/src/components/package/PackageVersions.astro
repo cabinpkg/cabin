@@ -3,7 +3,6 @@
 // statically rendered (currentVersion semantics: PackageDetailView).
 import type { PackageVersionListItem } from "../../lib/packages";
 import Badge from "../ui/Badge.astro";
-import Card from "../ui/Card.astro";
 
 interface Props {
     versions: PackageVersionListItem[];
@@ -13,23 +12,21 @@ interface Props {
 const { versions, currentVersion } = Astro.props;
 ---
 
-<Card class="p-6">
-    <h2 class="mb-4 text-subheading">Versions</h2>
-    <ul class="space-y-2">
+<section class="border-t border-line pt-6">
+    <h2 class="mb-2 text-subheading">Versions</h2>
+    {/* A long history fills columns from the top; a short one is one column. */}
+    <ul class={versions.length > 10 ? "columns-[11rem] gap-x-6" : ""}>
         {
             versions.map((item) => (
-                <li class="flex items-center justify-between gap-3 wrap-anywhere">
+                <li class="flex min-h-11 break-inside-avoid items-center gap-3 wrap-anywhere font-mono text-ui">
                     {item.version === currentVersion ? (
-                        <span
-                            aria-current="page"
-                            class="font-mono text-ui font-semibold text-ink"
-                        >
+                        <span aria-current="page" class="font-semibold text-ink">
                             {item.version}
                         </span>
                     ) : (
                         <a
                             href={item.href}
-                            class="font-mono text-ui font-medium text-link hover:text-ink"
+                            class="py-2 text-link underline underline-offset-4 hover:text-ink"
                         >
                             {item.version}
                         </a>
@@ -39,4 +36,4 @@ const { versions, currentVersion } = Astro.props;
             ))
         }
     </ul>
-</Card>
+</section>
