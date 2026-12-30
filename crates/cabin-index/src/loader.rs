@@ -447,6 +447,10 @@ impl EntryContext<'_> {
     /// current revision does and is unreadable with it.  None is known to
     /// be superseded when `revision` names none that is listed.
     ///
+    /// The one it names may be in a form that only a later Cabin reads, its
+    /// id included.  That trusts the registry with nothing new: it states
+    /// the `resolution` of the others in an entry this Cabin reads as well.
+    ///
     /// What decides is whether `serde` reads a value, whether the text of
     /// `yanked` is `false`, and whether a map has a key.  Verus has no
     /// model of `serde` and its values;
@@ -1252,6 +1256,14 @@ mod tests {
             later["versions"]["1.0.0"]["revision"] = current;
             assert_eq!(selected_in(&later, "a"), None);
         }
+
+        // The current one can be in a later form, its id included.
+        let id = REV_B.repeat(2);
+        let mut later = document(&old);
+        later["versions"]["1.0.0"]["revision"] = id.as_str().into();
+        later["versions"]["1.0.0"]["revisions"] =
+            serde_json::json!({ REV_A: old, id: { "signature": "x" } });
+        assert_eq!(selected_in(&later, "a"), Some(pinned.clone()));
 
         // Refused for its `resolution`, so not to be had by a pin either.
         let mut current = document(&old);
