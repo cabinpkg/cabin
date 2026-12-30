@@ -546,9 +546,10 @@ A published package keeps the `[toolchain]` and `[profile]` tables of its manife
 metadata and the index hold them too.  **What you choose in the environment or on the command line
 is never published.**  The resolver ignores these tables.
 
-Leave the `[toolchain]` tables, `[profile.<name>]` and `[build] compiler-wrapper` out of a library
-that you publish: they are for the package or workspace at the root of a build.  Your [config
-files](config.md#toolchain) can hold a toolchain and a wrapper for your own builds.
+Leave the `[toolchain]` tables, `[profile.<name>]` and `[build] compiler-wrapper` out of a package
+that you publish: they are for the package or workspace at the root of a build, and `cabin install`
+refuses a package from a registry that has them.  Your [config files](config.md#toolchain) can hold
+a toolchain and a wrapper for your own builds.
 
 ## Windows / MSVC
 

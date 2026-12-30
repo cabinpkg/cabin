@@ -64,6 +64,9 @@ Choose a fork that meets these requirements.
 - The patched package must declare its own `version`.  One that it inherits surfaces `patch package
   <name> sets version = { workspace = true }; a patch must declare its own version`.  Other values
   it inherits come from [its own workspace](workspaces.md#the-workspace-a-package-inherits-from).
+- The patched package must not declare `[profile.<name>]`, `[toolchain]` or `[build]
+  compiler-wrapper`, which [only the root manifest may](profiles.md#workspace-scope).  Cabin ignores
+  them in a package from a registry, so remove them from a copy of one.
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
   patched package's `[package].version` must satisfy that constraint.  Mismatches surface `patch
   package <name> has version <ver>, which does not satisfy dependency requirement <req>`.
