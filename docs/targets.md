@@ -578,9 +578,9 @@ Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[d
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
 reference the owning package's `[dev-dependencies]`, which `cabin test`, `cabin tidy`, and a
 `cabin build`, `cabin check`, or `cabin run` that selects a test or an example, activate for the
-selected packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a dev-only
-target referencing one outside that activation - fails with a diagnostic naming the
-`[dev-dependencies]` policy.
+selected packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency, itself
+or through a `test` or `example` in its `deps` - or a dev-only target referencing one outside that
+activation - fails with a diagnostic naming the dependency.
 
 ### Platform-conditional sources
 

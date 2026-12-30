@@ -45,10 +45,10 @@ mod tests;
 
 use self::compile::{ByReader, Interface};
 use self::lowering::{
-    collect_interfaces, collect_link_libs, collect_link_names, collect_system_link_args,
-    dependencies_of, depfile_path, is_plugin, kind_of, library_export, link_asks_for_lto,
-    link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
-    topo_sort_targets, with_lto_default,
+    check_dev_dependencies_stay_out, collect_interfaces, collect_link_libs, collect_link_names,
+    collect_system_link_args, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
+    link_asks_for_lto, link_closure, loaded_libraries, object_path, promote_dir,
+    resolve_target_dep_edge, topo_sort_targets, with_lto_default,
 };
 use self::plan::Plan;
 #[cfg(verus_only)]
@@ -811,6 +811,7 @@ fn resolve_dependencies(
     })?;
 
     let topo = topo_sort_targets(&reachable, &resolved_deps, req.graph)?;
+    check_dev_dependencies_stay_out(&topo, &resolved_deps, req)?;
 
     // Post-resolution standard-compatibility check (D13 over
     // every resolved edge).

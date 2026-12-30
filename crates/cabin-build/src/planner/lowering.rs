@@ -223,6 +223,38 @@ pub(super) fn resolve_target_dep(
     Err(BuildError::UnknownTargetReference(raw.to_owned()))
 }
 
+/// Refuse a dev dependency that an ordinary target would link through
+/// a test or example in its `deps`: a link takes what those reach too.
+///
+/// Resolving the `deps` of the tests and examples that ordinary targets
+/// reach without Dev edges again changes no edge, since an active Normal
+/// edge comes first either way, and fails where only a Dev edge had led
+/// on.
+///
+/// The walk is proven, and so is [`TargetKind::is_dev_only`].  That the
+/// walk starts at every ordinary target, and that each test and example
+/// it meets is resolved again, is not: Verus has no model of the package
+/// graph, where both look targets up.  The planner tests
+/// `ordinary_target_cannot_link_dev_dependency_through_tests_or_examples`
+/// and `disabled_optional_dependency_leaves_other_lookups_alone` cover it.
+pub(super) fn check_dev_dependencies_stay_out(
+    topo: &[TargetId],
+    resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &PlanRequest<'_>,
+) -> Result<(), BuildError> {
+    let dev_only = |tid: &&TargetId| kind_of(req, tid).is_some_and(TargetKind::is_dev_only);
+    let ordinary = topo.iter().filter(|tid| !dev_only(tid)).collect();
+    let reached = reverse_postorder(ordinary, |tid| {
+        resolved[tid].iter().map(|edge| &edge.to).collect()
+    });
+    for tid in reached.into_iter().filter(dev_only) {
+        for decl in &lookup_target(tid, req.graph)?.deps {
+            resolve_target_dep(&decl.reference, tid, false, req)?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // internal: target topological sort
 // ---------------------------------------------------------------------------
