@@ -785,7 +785,14 @@ impl HttpIndexConfig {
                 ),
             });
         }
-        validate_subdir(base, "packages", &raw.packages)?;
+        // Trimmed first, so that what is checked is what is fetched.
+        // Slashes alone leave nothing, which the check refuses.
+        // Outside Verus, which has no model of `trim_end_matches`: it is
+        // assumed to remove the trailing slashes and nothing else, and
+        // `open_reads_a_packages_directory_written_with_a_trailing_slash`
+        // and `slashes_alone_name_no_packages_directory` cover it.
+        let packages = raw.packages.trim_end_matches('/');
+        validate_subdir(base, "packages", packages)?;
         validate_subdir(base, "archives", &raw.archives)?;
         if let Some(api) = raw.api.as_deref()
             && let Some(message) = api_url_error(api)
@@ -822,7 +829,7 @@ impl HttpIndexConfig {
         Ok(Self {
             schema: raw.schema,
             kind: raw.kind,
-            packages: raw.packages,
+            packages: packages.to_owned(),
             archives: raw.archives,
             auth_required: raw.auth_required.unwrap_or(false),
             api: raw.api,
@@ -1765,6 +1772,36 @@ mod tests {
         // The test index is loopback, so the accessor's loopback rule
         // would refuse this remote `api`; read the parsed field.
         assert_eq!(index.api.as_deref(), Some("https://registry.cabinpkg.com"));
+    }
+
+    /// `"packages": "packages/"` names the same directory.
+    #[test]
+    fn open_reads_a_packages_directory_written_with_a_trailing_slash() {
+        const CONFIG: &str = r#"{
+            "schema": 2,
+            "kind": "file-registry",
+            "packages": "packages/",
+            "archives": "archives"
+        }"#;
+        const PACKAGE: &str = r#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
+        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        index
+            .fetch_package(&PackageName::new("fmt").unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn slashes_alone_name_no_packages_directory() {
+        for value in ["/", "//"] {
+            let mut raw = raw_config("");
+            raw.packages = value.to_owned();
+            assert_matches!(
+                HttpIndexConfig::from_raw(raw, &example_base()),
+                Err(IndexHttpError::InvalidConfig { .. }),
+                "accepted {value:?}"
+            );
+        }
     }
 
     /// What is missing is the registry's configuration, not a package.
