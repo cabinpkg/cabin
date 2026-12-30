@@ -6,9 +6,11 @@
 //! scanner paths. `public-hosts`: the index and archives hosts answer only
 //! reads of what their buckets serve. `private-alpha`: until anonymous reads
 //! open, they serve only `config.json`. `blocked-revisions`: the archives it
-//! names are refused on every host. The functions are defined as Cloudflare's
-//! Rules language documents them; Cloudflare normalizes the path before the
-//! rules run, which this does not model.
+//! names are refused on every host. `challenge-website-traffic`: the website
+//! asks for a browser check, except where a machine or a reader without
+//! scripts must get through. The functions are defined as Cloudflare's Rules
+//! language documents them; Cloudflare normalizes the path before the rules
+//! run, which this does not model.
 
 // The functions' signature is wirefilter's function pointer type.
 #![expect(clippy::unnecessary_wraps)]
@@ -22,6 +24,7 @@ const SUSPICIOUS_PATHS: &str = include_str!("../../../infra/core/rules/block-sus
 const PUBLIC_HOSTS: &str = include_str!("../../../infra/core/rules/public-hosts.txt");
 const PRIVATE_ALPHA: &str = include_str!("../../../infra/core/rules/private-alpha.txt");
 const BLOCKED_REVISIONS: &str = include_str!("../../../infra/core/rules/blocked-revisions.txt");
+const CHALLENGE: &str = include_str!("../../../infra/core/rules/challenge-website-traffic.txt");
 
 const FIELDS: [&str; 4] = [
     "http.host",
@@ -79,6 +82,7 @@ fn scheme() -> Scheme {
     for field in FIELDS {
         builder.add_field(field, Type::Bytes).unwrap();
     }
+    builder.add_field("cf.client.bot", Type::Bool).unwrap();
     builder
         .add_function(
             "lower",
@@ -110,14 +114,22 @@ fn scheme() -> Scheme {
     builder.build()
 }
 
-/// Whether `rule` blocks each request, given as `FIELDS` in order.
+/// Whether `rule` applies to each request, given as `FIELDS` in order.
 fn blocked(rule: &str, requests: &[[&str; 4]]) -> Vec<bool> {
+    evaluate(rule, requests, false)
+}
+
+/// `verified_bot`: whether the requests come from a crawler that Cloudflare
+/// has verified.
+fn evaluate(rule: &str, requests: &[[&str; 4]], verified_bot: bool) -> Vec<bool> {
     let scheme = scheme();
     let filter = scheme.parse(rule).unwrap().compile();
     requests
         .iter()
         .map(|request| {
             let mut ctx = ExecutionContext::new(&scheme);
+            ctx.set_field_value(scheme.get_field("cf.client.bot").unwrap(), verified_bot)
+                .unwrap();
             for (field, value) in FIELDS.iter().zip(request) {
                 ctx.set_field_value(scheme.get_field(field).unwrap(), *value)
                     .unwrap();
@@ -327,6 +339,73 @@ or starts_with(http.request.uri.path, "/api/v1/user/source/acme/zlib/")
     assert_eq!(
         blocked(rule, &requests),
         [true, true, true, false, false],
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn machines_and_policy_readers_meet_no_challenge() {
+    let requests = [
+        ["cabinpkg.com", "GET", "/policies", ""],
+        ["cabinpkg.com", "GET", "/policies/", ""],
+        ["cabinpkg.com", "HEAD", "/policies/", ""],
+        ["cabinpkg.com", "GET", "/.well-known/security.txt", ""],
+        ["cabinpkg.com", "GET", "/_astro/index.css", ""],
+        ["cabinpkg.com", "HEAD", "/_astro/index.css", ""],
+        ["cabinpkg.com", "GET", "/mark-steel.svg", ""],
+        ["cabinpkg.com", "HEAD", "/mark-steel.svg", ""],
+        ["cabinpkg.com", "PUT", "/api/v1/packages/new", ""],
+        ["cabinpkg.com", "GET", "/demo.gif", ""],
+        ["cabinpkg.com", "GET", "/bimi.svg", ""],
+        ["cabinpkg.com", "GET", "/catalog-provenance.json", ""],
+        ["cabinpkg.com", "GET", "/third-party-notices.txt", ""],
+        ["registry.cabinpkg.com", "GET", "/healthz", ""],
+        [INDEX, "GET", "/config.json", ""],
+    ];
+    assert_eq!(
+        blocked(CHALLENGE, &requests),
+        vec![false; requests.len()],
+        "{requests:?}"
+    );
+    let home = [["cabinpkg.com", "GET", "/", ""]];
+    assert_eq!(evaluate(CHALLENGE, &home, true), [false]);
+}
+
+#[test]
+fn the_rest_of_the_website_stays_challenged() {
+    let requests = [
+        ["cabinpkg.com", "GET", "/", ""],
+        ["cabinpkg.com", "GET", "/packages/acme/zlib/", ""],
+        ["cabinpkg.com", "GET", "/account/", ""],
+        ["cabinpkg.com", "POST", "/_astro/index.css", ""],
+        ["cabinpkg.com", "OPTIONS", "/_astro/index.css", ""],
+        ["cabinpkg.com", "PUT", "/_astro/index.css", ""],
+        ["cabinpkg.com", "DELETE", "/_astro/index.css", ""],
+        ["cabinpkg.com", "GET", "/_astro", ""],
+        ["cabinpkg.com", "GET", "/_astro-old/index.css", ""],
+        ["cabinpkg.com", "GET", "/_ASTRO/index.css", ""],
+        ["cabinpkg.com", "GET", "/docs/_astro/index.css", ""],
+        ["cabinpkg.com", "POST", "/mark-steel.svg", ""],
+        ["cabinpkg.com", "OPTIONS", "/mark-steel.svg", ""],
+        ["cabinpkg.com", "GET", "/mark-steel.svg/", ""],
+        ["cabinpkg.com", "GET", "/mark-steel.svg.bak", ""],
+        ["cabinpkg.com", "GET", "/mark-white.svg", ""],
+        ["cabinpkg.com", "GET", "/favicon.ico", ""],
+        ["cabinpkg.com", "GET", "/site.webmanifest", ""],
+        ["cabinpkg.com", "GET", "/docs/mark-steel.svg", ""],
+        ["cabinpkg.com", "POST", "/policies/", ""],
+        ["cabinpkg.com", "OPTIONS", "/policies/", ""],
+        ["cabinpkg.com", "GET", "/policies-old", ""],
+        ["cabinpkg.com", "GET", "/policies/other/", ""],
+        ["cabinpkg.com", "GET", "/docs/policies/", ""],
+        ["cabinpkg.com", "GET", "/security.txt", ""],
+        ["cabinpkg.com", "GET", "/.well-known/security.txt.bak", ""],
+        ["cabinpkg.com", "GET", "/.well-known/other.txt", ""],
+        ["cabinpkg.com", "POST", "/.well-known/security.txt", ""],
+    ];
+    assert_eq!(
+        blocked(CHALLENGE, &requests),
+        vec![true; requests.len()],
         "{requests:?}"
     );
 }

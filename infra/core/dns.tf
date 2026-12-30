@@ -80,7 +80,7 @@ resource "cloudflare_dns_record" "github_domain_verification" {
 resource "cloudflare_email_sending_subdomain" "cabinpkg_com" {
   zone_id                    = local.zone_id
   name                       = "cabinpkg.com"
-  preview_enabled            = true
+  preview_enabled            = false
   drop_suppressed_recipients = false
 
   # Enabling sending on a zone without a DMARC record publishes Cloudflare's
