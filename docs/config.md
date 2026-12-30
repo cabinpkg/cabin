@@ -1,17 +1,13 @@
 # Configuration files
 
-Cabin reads typed TOML configuration files for *local policy* - defaults the user, the workspace, or
-a single project want to apply across many invocations of `cabin build`, `cabin metadata`, and the
-resolution / fetch family.  Config is **not** package source spec: it never enters the manifest, the
-lockfile, the published package metadata, or the registry index.
-
-This document is the canonical specification for config discovery, parsing, merging, precedence, and
-validation.
+Configuration files hold settings for your machine, a workspace or a project: which registry and
+tools to use, where to put caches and build output.  They cannot declare dependencies, features or
+flags, and `cabin package` leaves out `.cabin/`.
 
 ## File locations
 
-A single command consults at most three files.  The discovery order is intentionally short so the
-precedence stays auditable.
+A command reads at most two of these files for a project: the user file, and the workspace or the
+package file.
 
 | Source     | Location                                                                        |
 | ---------- | ------------------------------------------------------------------------------- |
@@ -20,11 +16,9 @@ precedence stays auditable.
 | Package    | `<package-root>/.cabin/config.toml` when the entry-point manifest is a single-package project |
 | Explicit   | `$CABIN_CONFIG=<path>` - exactly one file, missing files are a hard error      |
 
-When `CABIN_CONFIG_HOME` is unset, Cabin computes the user config home via the
-[`etcetera`](https://crates.io/crates/etcetera) crate - the platform's user config directory
-with a `cabin` suffix - and looks for `config.toml` there.  Cargo's `$CARGO_HOME` model is not used.
-On Linux and macOS the lookup follows the XDG Base Directory specification (`$XDG_CONFIG_HOME`,
-falling back to `$HOME/.config`); empty or relative values are treated as unset.  Cabin does not read system-wide
+When `CABIN_CONFIG_HOME` is unset, Cabin looks in the platform's user config directory.  On Linux
+and macOS the lookup follows the XDG Base Directory specification (`$XDG_CONFIG_HOME`, falling back
+to `$HOME/.config`); empty or relative values are treated as unset.  Cabin does not read system-wide
 XDG config directories (`/etc/xdg`, `$XDG_CONFIG_DIRS`).
 
 Discovery does **not** walk arbitrary parent directories beyond the workspace root.  Member-local
@@ -33,12 +27,12 @@ Discovery does **not** walk arbitrary parent directories beyond the workspace ro
 `cabin install` consults the User file only, or the Explicit one: no Workspace or Package file.  See
 [`installing-programs.md`](installing-programs.md).
 
-If `CABIN_CONFIG` is set to a non-empty value, it short-circuits discovery: only that one file
-loads, and a missing file is an explicit `config file <path> was requested explicitly but could not
-be read` error rather than a silent fallback.
+If `CABIN_CONFIG` is set to a non-empty value, only that file loads.  A missing file is an error
+(`config file <path> was requested explicitly but could not be read`) in every command that needs
+the configuration; `cabin package`, for one, does not.
 
-If `CABIN_NO_CONFIG=1` is set, no files load at all.  The metadata view still reports an empty
-`config.loaded_files = []` block so consumers can distinguish "config absent" from "config silent".
+If `CABIN_NO_CONFIG=1` is set, no files load at all.  `cabin metadata` then shows an empty
+`config.loaded_files`.
 
 ## Precedence
 
@@ -58,16 +52,16 @@ package-local and workspace layer, which cannot set it; see [`[term]`](#term)):
 6. **Built-in defaults** - Cabin's documented fallbacks (`dev` profile, `c++`/`clang++`/`g++` for
    the C++ compiler, `ar` for the archiver).
 
-A `CABIN_CONFIG` file slots in at the same precedence as a workspace / project config - Cabin treats
-the explicit file as the sole config layer.  The metadata view reports its provenance label as
-`explicit-config`.
+A `CABIN_CONFIG` file ranks where a workspace or project file does, and is then the only file.
 
 A setting skips the layers that cannot supply it; the tables below name the flags and environment
 variables that override their keys.
 
-`cabin metadata` reports every effective config value paired with its `value_source` (one of `cli`,
-`env`, `user-config`, `workspace-config`, `package-config`, `explicit-config`, `manifest`,
-`builtin-default`) so the precedence is auditable without re-deriving it.
+`cabin metadata` reports config values paired with their `value_source` (`env`, `user-config`,
+`workspace-config`, `package-config`, `explicit-config` or `builtin-default`) so you can see where
+each one comes from.  For the compilers, the archiver and the compiler wrapper, `config` has what
+the config files set, and `toolchain` has what Cabin uses and its `source`
+([Precedence](toolchains.md#precedence)).
 
 ## Schema
 
@@ -124,8 +118,7 @@ aarch64-unknown-linux-gnu = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]
 aarch64-unknown-linux-gnu = "/opt/sysroots/aarch64"
 ```
 
-Every other top-level table - and every unknown field inside a known table - is rejected at parse
-time with a clear error.
+Every other top-level table - and every unknown field inside a known table - is an error.
 
 ### `[registry]`
 
@@ -246,11 +239,11 @@ identical to Cargo's `resolver.incompatible-rust-versions`**.
 
 ### `[patch]` and `[source-replacement]`
 
-Local-development override policy.  The `[patch]` table replaces a registry-resolved package
-candidate with a local working copy; the `[source-replacement]` table redirects one supported index
-source to another supported index source.  Both tables are *config-only* surfaces (manifest
-`[patch]` tables are also supported but live in `cabin.toml`); both follow the same
-config-precedence ladder as the rest of this file.
+`[patch]` builds a local copy of a package instead of the registry's.  `[source-replacement]` uses
+one index in place of another.  For a registry set in [`[registry]`](#registry), a replacement with
+an `index-url` also [redirects `cabin publish` and `cabin yank` over
+HTTP](patch-overrides.md#replacement-chain--cycle-detection), unless you pass `--index-url`.  A
+workspace root's `cabin.toml` can have a `[patch]` table too, which these files override.
 
 ```toml
 [patch]
@@ -260,18 +253,9 @@ fmt = { path = "../forks/fmt" }
 "https://example.com/index" = { index-path = "../mirror" }
 ```
 
-The full schema, validation rules, and lockfile / metadata behavior live in
-[`patch-overrides.md`](patch-overrides.md).  Important guarantees:
-
-- `git`, `url`, and `version` patch source kinds are rejected at parse time.
-- URLs containing `userinfo` (e.g., `https://user:pw@example.com/index`) are rejected so credentials
-  never leak.
-- Replacement chains are walked once with cycle detection.
-- A chain that walks an entry from a project's own `.cabin/config.toml` must end at an index the
-  project may name itself, as for `[registry]`, so a project cannot redirect an index the user chose.
-- Member manifests cannot declare `[patch]` tables.
-- `cabin package` rejects manifests with a non-empty `[patch]` table; config patches and source
-  replacements are excluded from package archives by `.cabin/`'s existing exclusion rule.
+See [Patch, override, and source replacement](patch-overrides.md) for the rules and the effect on
+the lockfile.  A chain of replacements that uses an entry from a project's own `.cabin/config.toml`
+must end at an index the project may name itself, as for [`[registry]`](#registry).
 
 ### `[term]`
 
@@ -393,10 +377,6 @@ Per-tool precedence: `--cc` / `--cxx` / `--ar` - > `CC` / `CXX` / `AR` env - > `
 `[toolchain]` - > the tool beside the compiler chosen for the other language, then Cabin's
 documented fallback list.
 
-The same `--cxx` / `CXX` / `[toolchain].cxx` value is read at every layer; the resolver's source
-label distinguishes which layer ultimately won (`user-config`, `workspace-config`, `package-config`,
-or `explicit-config` for the config layer).
-
 ### `[runner]`
 
 The program `cabin run --target <triple>` and `cabin test --target <triple>` run each executable
@@ -428,40 +408,25 @@ config file's entry for a triple replaces a lower one's.  Without `--target`, no
 
 ## What config does **not** do
 
-These items are explicitly out of scope for the config layer and will not be added here.
-
-- **No credentials, tokens, registry authentication, or credential-helper integration.** Cabin's
-  config file is not a secrets store.  Tables named `auth`, `credentials`, `tokens`, `token`, or
-  `registries` are rejected with a dedicated error so a typo never silently smuggles a credential
-  into a published archive.  Registry sessions live in the platform keychain, falling back to a
-  separate `credentials.toml` next to the user-level `config.toml`; see
+- **No credentials.** Tables named `auth`, `credentials`, `tokens`, `token`, or `registries` are an
+  error.  Registry sessions live in the platform keychain.  Without one, or with `CABIN_CONFIG_HOME`
+  set, they live in a separate `credentials.toml` next to the user-level `config.toml`; see
   [`remote-registry.md`](remote-registry.md#client-side-token-handling).
-- **No vendoring policy table.** `cabin vendor` may consume the configured registry/path defaults,
-  but config does not declare vendored entries or a `[vendor]` table.
-- **No offline config key.** Offline mode is controlled by `--offline` / `CABIN_NET_OFFLINE`, not by
-  a persistent config setting.
-- **No new registry protocols.** `index-path` and `index-url` remain the only supported flavors.
-- **No remote-cache configuration.** Compiler-cache server settings (`SCCACHE_*`, `CCACHE_DIR`,
-  `CCACHE_MAXSIZE`, ...) belong to the wrapper's own configuration mechanism.
-- **No target-conditioned config tables.** Encountering `[target.'cfg(...)'.<...>]` in a config file
-  produces `target-conditioned config tables are not supported`.  The equivalent feature lives in
-  the package manifest.
-- **No new package semantics.** The config file may not declare dependencies, features,
-  target-conditioned build flags, or any other field the package manifest already owns.
-- **No network publish, account, ownership, or website support.**
+- **No offline setting.** Use `--offline` or `CABIN_NET_OFFLINE`.
+- **No compiler-cache settings** beyond the wrapper.  Set `SCCACHE_*`, `CCACHE_DIR` or
+  `CCACHE_MAXSIZE` the way the wrapper documents.
+- **No conditional tables.** `[target.'cfg(...)'.<...>]` is an error here (`target-conditioned
+  config tables are not supported`).  Put it in the [manifest](target-dependencies.md).
+- **No package declarations**, such as dependencies, features or build flags.  They belong in
+  `cabin.toml`.
 
 ## Package + index metadata
 
-Config is local policy.  Cabin never:
-
-- writes the contents of `.cabin/config.toml` into the canonical per-version package metadata
-  (`<name>-<version>.json`);
-- writes config-derived effective values into `cabin.lock` or any registry index file;
-- includes `.cabin/` in deterministic source archives (`cabin package` excludes the directory).
-
-Manifest declarations remain the only source-spec surface for published packages.  `cabin
-metadata`'s `config` block is intended for human / tool consumption of *the local environment* and
-is not serialized to the registry.
+Nothing from a configuration file enters a package's metadata or a registry index, and archives
+leave out `.cabin/`.  A file that `CABIN_CONFIG` names elsewhere in the package is archived like any
+other file, so keep it out with [`include`](manifest.md#package) or outside the package.
+`cabin.lock` records only the [patches and source
+replacements](lockfile.md#patch-and-source-replacement-arrays), used or not.
 
 ## Examples
 
@@ -521,4 +486,5 @@ profile = "release"
 CABIN_NO_CONFIG=1 cabin build --release
 ```
 
-Useful in CI when a developer's workspace config might mask the intended behavior.
+Use it to see what a build does without anyone's configuration files, for example in CI.
+Environment variables still apply.
