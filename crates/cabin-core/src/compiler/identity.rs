@@ -245,7 +245,7 @@ pub struct CompilerIdentity {
     pub version: Option<CompilerVersion>,
     /// Default target triple as the compiler's `--version` output
     /// reports it: Clang's `Target: …` line, or the triple for the
-    /// architecture ending `cl`'s banner.  GCC's `--version` reports
+    /// architecture named in `cl`'s banner.  GCC's `--version` reports
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
