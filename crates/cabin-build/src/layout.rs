@@ -10,7 +10,7 @@
 //!
 //! <profile-dir>/build.ninja, compile_commands.json, cabin-toolchain.json
 //! <profile-dir>/.cabin-build.lock            the tree's lock (crate::gc::BuildDirLock)
-//! <profile-dir>/.cabin-<digest>              what a name in a flag leads to (crate::graph)
+//! <profile-dir>/.cabin-<digest>              what a flag or a search leads to (crate::graph)
 //! <profile-dir>/packages/<pkg>/              the target context's units
 //! <profile-dir>/build-machine/packages/<pkg>/   the build context's units
 //! <profile-dir>/[build-machine/].std/<digest>/  the context's standard modules

@@ -178,6 +178,70 @@ fn a_flag_file_that_is_older_or_gone_builds_again() {
     assert!(idle.contains("ninja: no work to do."), "{idle}");
 }
 
+/// GNU linkers take such a script from the first directory that has it.  The
+/// last one here has the program, which is called like the script.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linker_script_that_a_search_finds_links_again() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.demo]
+type = "executable"
+sources = ["main.c"]
+
+[profile]
+ldflags = [
+  "-L../../first",
+  "-L../../second",
+  "-Lpackages/demo",
+  "-Wl,--version-script=demo",
+]
+"#,
+    );
+    write(dir, "main.c", "int main(void) { return 0; }\n");
+    let build = || cabin().current_dir(dir).args(["-v", "build"]).assert();
+    let builds_once = || {
+        build().success();
+        let (_, idle) = printed(&build().success());
+        assert!(idle.contains("ninja: no work to do."), "{idle}");
+    };
+    let write_old = |path, body| write_old(dir, path, body, 1_000_000_000);
+    let (valid, invalid) = ("{ main; };\n", "{\n");
+
+    write_old("second/demo", valid);
+    builds_once();
+    write_old("second/demo", invalid);
+    build().failure();
+    write_old("second/demo", valid);
+    builds_once();
+    write_old("first/demo", invalid);
+    build().failure();
+    write_old("first/demo", valid);
+    builds_once();
+    write_old("second/demo", invalid);
+    builds_once();
+    fs::remove_file(dir.join("first/demo")).unwrap();
+    build().failure();
+    write_old("second/demo", valid);
+    builds_once();
+
+    write(dir, "second/demo", invalid);
+    Command::new("ninja")
+        .arg("-C")
+        .arg(dir.join("build/dev"))
+        .assert()
+        .failure();
+}
+
 /// `cabin check` compiles a module interface to its object, as `cabin
 /// build` does, so each has to see what the other built it from.
 #[test]
