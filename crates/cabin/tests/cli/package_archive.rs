@@ -244,6 +244,38 @@ test -z "${CABIN_REGISTRY_TOKEN+x}${ACTIONS_ID_TOKEN_REQUEST_TOKEN+x}" || exit 4
     checked.assert(predicate::path::is_file());
 }
 
+/// A Git hook can leave these variables pointing at its own repository,
+/// whose index tracks a file of the same name here. The ignored file comes
+/// after more files than one query takes.
+#[test]
+fn default_archive_checks_every_file_in_its_own_checkout() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_package(dir.path());
+    for n in 0..70 {
+        dir.child(format!("include/h{n}.h")).touch().unwrap();
+    }
+    dir.child("src/z.generated").touch().unwrap();
+    git_fixture(dir.path(), &["init", "--template="]);
+    dir.child(".git/info/exclude")
+        .write_str("*.generated\n")
+        .unwrap();
+    let other = TempDir::new().unwrap();
+    other.child("src/z.generated").touch().unwrap();
+    git_fixture(other.path(), &["init", "--template="]);
+    git_fixture(other.path(), &["add", "-f", "src/z.generated"]);
+
+    for (variable, path) in [("GIT_DIR", ".git"), ("GIT_INDEX_FILE", ".git/index")] {
+        let refused = cabin()
+            .current_dir(&dir)
+            .arg("package")
+            .env(variable, other.path().join(path))
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&refused);
+        assert!(stderr.contains("(src/z.generated)"), "{variable}: {stderr}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn default_archive_checks_a_checkout_with_an_unborn_symlink_head() {
