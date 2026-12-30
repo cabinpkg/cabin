@@ -14,10 +14,11 @@ use anyhow::{Context, Result, bail};
 use cabin_core::{
     DependencySource, Features, PackageName, Requirement, StandardsMetadata, escape_control_chars,
 };
+use cabin_index::ChosenVersion;
 use clap::Args;
 use semver::VersionReq;
 
-use super::resolve::{latest_rank, settle_version, unreadable_version};
+use super::resolve::{settle_version, unreadable_version};
 use crate::cli::term_verbosity::Reporter;
 
 #[derive(Debug, Args)]
@@ -172,8 +173,7 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     if let Some((version, Some(checksum))) = &locked {
         entry.select_revision(version, checksum);
     }
-    let ranked = |(version, yanked)| latest_rank(version, yanked);
-    let latest = entry.published().filter_map(ranked).max();
+    let latest = entry.latest();
     let (version, meta) = if let Some((locked, checksum)) = &locked {
         entry
             .versions
@@ -187,20 +187,17 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
                 None => format!("{index} does not have the version {locked} of `{name}` that cabin.lock selects; name another with `{name}@<VERSION>`"),
             })?
     } else if let Some(wanted) = &wanted {
-        // Named, so a yanked one will do when there is no other.
-        settle_version(
-            &entry,
-            |version, yanked| wanted.matches(version).then(|| (!yanked, version.clone())),
-            reporter,
-            || {
+        let chosen = entry
+            .greatest(|version| wanted.matches(version))
+            .with_context(|| {
                 let version = version.unwrap_or_default();
                 format!("`{name}` has no version {version} in {index}")
-            },
-        )?
+            })?;
+        settle_version(&entry.name, chosen, reporter)?
     } else {
-        settle_version(&entry, latest_rank, reporter, || {
-            format!("{index} has no version of `{name}` that is not yanked")
-        })?
+        let latest = latest
+            .with_context(|| format!("{index} has no version of `{name}` that is not yanked"))?;
+        settle_version(&entry.name, latest, reporter)?
     };
     let mut notes = Vec::new();
     if locked.is_some() {
@@ -209,8 +206,8 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     if meta.yanked {
         notes.push("yanked".to_owned());
     }
-    if let Some((_, latest)) = latest
-        && latest != *version
+    if let Some(latest) = latest.map(ChosenVersion::version)
+        && latest != version
     {
         notes.push(format!("latest {latest}"));
     }

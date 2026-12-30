@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cabin_artifact::{ArtifactCache, FetchEntry, FetchOptions, FetchPlan, FetchedPackage};
 use cabin_core::{DependencyKind, PackageName, UpstreamProvenance};
-use cabin_index::{IndexEntry, PackageIndex, VersionMetadata};
+use cabin_index::{ChosenVersion, PackageIndex, VersionMetadata};
 use cabin_lockfile::{LockedPackage, Lockfile};
 use cabin_resolver::{
     LockedVersion, ResolveInput, ResolveMode, ResolveOutput, ResolvedPackage, ResolvedSource,
@@ -230,46 +230,29 @@ pub(crate) fn unreadable_version(
     )
 }
 
-/// The greater the better; `None` rules the version out.
-pub(crate) type VersionRank = Option<(bool, semver::Version)>;
-
-/// The version the registry's catalog calls `latest` ranks highest: the
-/// greatest one without a pre-release tag, which a `*` requirement
-/// selects, or the greatest pre-release when there is nothing else.
-/// Yanked versions do not count.
-pub(crate) fn latest_rank(version: &semver::Version, yanked: bool) -> VersionRank {
-    (!yanked).then(|| (version.pre.is_empty(), version.clone()))
-}
-
-/// The published version of `entry` that `rank`, given each and whether
-/// it is yanked, puts first.  The best readable one takes the place of
-/// one this Cabin cannot read, with a warning, and when there is none
-/// that is the error.  `none` is what to say when `rank` rules out every
-/// version.
-///
-/// All it decides is which version ranks higher, by the order of
-/// `semver`, which Verus has no model of;
-/// `a_version_left_out_as_unreadable_is_reported` covers it.
-pub(crate) fn settle_version(
-    entry: &IndexEntry,
-    rank: impl Fn(&semver::Version, bool) -> VersionRank,
+/// The version a command goes on with.  The best one that this Cabin
+/// can read takes the place of one it cannot, with a warning, and when
+/// there is none that is the error.
+pub(crate) fn settle_version<'a>(
+    name: &PackageName,
+    chosen: ChosenVersion<'a>,
     reporter: Reporter,
-    none: impl FnOnce() -> String,
-) -> Result<(&semver::Version, &VersionMetadata)> {
-    let ranked = |(version, yanked)| Some((rank(version, yanked)?, version));
-    let Some((_, first)) = entry.published().filter_map(ranked).max() else {
-        bail!(none());
-    };
-    let Some(unreadable) = entry.unreadable.get(first) else {
-        return Ok((first, &entry.versions[first]));
-    };
-    let unreadable = unreadable_version(&entry.name, first, &unreadable.reason);
-    let readable = entry.versions.iter().map(|(v, meta)| (v, meta.yanked));
-    let Some((_, version)) = readable.filter_map(ranked).max() else {
-        bail!(unreadable);
-    };
-    reporter.warning(format_args!("{unreadable}"));
-    Ok((version, &entry.versions[version]))
+) -> Result<(&'a semver::Version, &'a VersionMetadata)> {
+    match chosen {
+        ChosenVersion::Readable(version, meta) => Ok((version, meta)),
+        ChosenVersion::Unreadable {
+            version,
+            reason,
+            instead,
+        } => {
+            let unreadable = unreadable_version(name, version, reason);
+            let Some(instead) = instead else {
+                bail!(unreadable);
+            };
+            reporter.warning(format_args!("{unreadable}"));
+            Ok(instead)
+        }
+    }
 }
 
 /// A version published while Cabin read `system = true` lists the

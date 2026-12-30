@@ -50,6 +50,47 @@ impl IndexEntry {
         readable.chain(self.unreadable.iter().map(|(v, it)| (v, it.yanked)))
     }
 
+    /// The version the registry's catalog calls `latest`: the greatest
+    /// one without a pre-release tag, which a `*` requirement selects,
+    /// or the greatest pre-release when there is nothing else.  Yanked
+    /// versions do not count, so `None` means every version is yanked.
+    #[must_use]
+    pub fn latest(&self) -> Option<ChosenVersion<'_>> {
+        self.choose(|version, yanked| (!yanked).then(|| (version.pre.is_empty(), version.clone())))
+    }
+
+    /// The greatest version `wanted` accepts.  It was asked for by name,
+    /// so a yanked one will do when there is no other.
+    pub fn greatest(&self, wanted: impl Fn(&semver::Version) -> bool) -> Option<ChosenVersion<'_>> {
+        self.choose(|version, yanked| wanted(version).then(|| (!yanked, version.clone())))
+    }
+
+    /// The published version that `rank`, given each and whether it is
+    /// yanked, puts first.  `rank` rules a version out with `None`.
+    ///
+    /// All it decides is which version ranks higher, by the order of
+    /// `semver`, which Verus has no model of; the CLI test
+    /// `a_version_left_out_as_unreadable_is_reported` covers it.
+    fn choose(
+        &self,
+        rank: impl Fn(&semver::Version, bool) -> Option<(bool, semver::Version)>,
+    ) -> Option<ChosenVersion<'_>> {
+        let ranked = |(version, yanked)| Some((rank(version, yanked)?, version));
+        let (_, version) = self.published().filter_map(ranked).max()?;
+        let Some(unreadable) = self.unreadable.get(version) else {
+            return Some(ChosenVersion::Readable(version, &self.versions[version]));
+        };
+        let readable = self.versions.iter().map(|(v, meta)| (v, meta.yanked));
+        Some(ChosenVersion::Unreadable {
+            version,
+            reason: &unreadable.reason,
+            instead: readable
+                .filter_map(ranked)
+                .max()
+                .map(|(_, version)| (version, &self.versions[version])),
+        })
+    }
+
     /// The newest unreadable version `wanted` accepts that is not yanked,
     /// so that a new selection could have been it.
     pub fn latest_unreadable(
@@ -93,6 +134,28 @@ impl IndexEntry {
         }) {
             self.versions.insert(version.clone(), meta.clone());
             self.unreadable.remove(version);
+        }
+    }
+}
+
+/// The published version that best fits what a command looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChosenVersion<'a> {
+    Readable(&'a semver::Version, &'a VersionMetadata),
+    /// This Cabin cannot read it, for `reason`.  `instead` is the best of
+    /// those it can read.
+    Unreadable {
+        version: &'a semver::Version,
+        reason: &'a str,
+        instead: Option<(&'a semver::Version, &'a VersionMetadata)>,
+    },
+}
+
+impl<'a> ChosenVersion<'a> {
+    #[must_use]
+    pub fn version(self) -> &'a semver::Version {
+        match self {
+            Self::Readable(version, _) | Self::Unreadable { version, .. } => version,
         }
     }
 }
