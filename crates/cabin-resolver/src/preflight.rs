@@ -87,7 +87,11 @@ pub(crate) fn preflight_root_dependencies(
                 admits(&pin.version) && reason.is_some()
             });
             // The solver reports a feature that only an unreadable version
-            // or pinned revision may declare, along with that one.
+            // or pinned revision may declare, along with that one.  Verus
+            // has no model of `semver` requirements, which decide here;
+            // `a_feature_of_an_unreadable_pinned_revision_is_not_unknown`
+            // and `needing_an_unreadable_version_fails_with_the_reason`
+            // cover it.
             let declared = feature == DEFAULT_FEATURE_KEY
                 || unreadable_pin
                 || entry.unreadable.keys().any(admits)

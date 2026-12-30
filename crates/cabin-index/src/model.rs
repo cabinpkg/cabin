@@ -93,6 +93,10 @@ impl IndexEntry {
 
     /// The newest unreadable version `wanted` accepts that is not yanked,
     /// so that a new selection could have been it.
+    ///
+    /// It relies on the order of `semver`, by which the map is keyed and
+    /// which Verus has no model of; the resolver test
+    /// `an_unreadable_version_is_reported_when_it_is_newer` covers it.
     pub fn latest_unreadable(
         &self,
         wanted: impl Fn(&semver::Version) -> bool,
@@ -106,6 +110,12 @@ impl IndexEntry {
     /// Why this Cabin cannot read what a lockfile pins: `version`, or its
     /// revision with `checksum`.  `None` also when it is not listed; for a
     /// revision of an unreadable version, ask [`UnreadableVersion::revisions`].
+    ///
+    /// All it decides is which map to look in.  Verus has no model of maps
+    /// keyed by a `semver` version; the resolver tests
+    /// `an_unreadable_pin_is_kept_until_a_requirement_rules_it_out` and
+    /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
+    /// cover one each.
     #[must_use]
     pub fn unreadable_pin(
         &self,
@@ -123,6 +133,12 @@ impl IndexEntry {
     /// `checksum`, as a lockfile pinning that revision must see it.  An
     /// unreadable version becomes a readable one by this if that revision
     /// is readable.  A no-op when the revision is not listed.
+    ///
+    /// For an unreadable version it decides by the equality of whole
+    /// checksums, then moves the version from one map to the other.  Verus
+    /// has no model of maps keyed by a `semver` version;
+    /// `a_pinned_revision_outlives_an_unreadable_respin` covers a revision
+    /// that is readable, one that is not, and one that is not listed.
     pub fn select_revision(&mut self, version: &semver::Version, checksum: &cabin_core::Checksum) {
         if let Some(meta) = self.versions.get_mut(version) {
             meta.select_revision(checksum);

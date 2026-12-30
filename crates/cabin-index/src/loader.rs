@@ -505,6 +505,9 @@ impl EntryContext<'_> {
     /// resolver-only fixture that cannot be materialized) or present
     /// together.  An unreadable superseded revision is set apart with
     /// its reason; an unreadable current one makes the version so.
+    ///
+    /// That split hangs on whether `serde` reads a value, which Verus has
+    /// no model of; `revision_resolution_loads_and_selects` covers it.
     fn revisions(
         &self,
         current: Option<&str>,
@@ -1240,6 +1243,7 @@ mod tests {
         assert_eq!(selected_in(&current, "a"), None);
 
         assert_eq!(selected(&old, "b"), None);
+        assert_eq!(selected(&old, "c"), None);
         assert_eq!(selected(&revision("a", None), "a"), None);
         let mut old = old;
         old["signature"] = "x".into();
