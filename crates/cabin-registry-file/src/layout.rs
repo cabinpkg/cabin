@@ -88,6 +88,9 @@ impl RegistryConfig {
         }
         validate_subdir(path, "packages", &self.packages)?;
         validate_subdir(path, "archives", &self.archives)?;
+        // All that decides here is `api_url_error`, through `url`'s
+        // parser, which Verus has no model of.
+        // `opens_the_config_of_a_registry_served_over_http` covers it.
         if let Some(api) = &self.api
             && let Some(message) = api_url_error(api)
         {
