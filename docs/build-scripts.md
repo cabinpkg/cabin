@@ -99,7 +99,7 @@ build's own compilers, or under `--target` the ones `HOST_CC`, `HOST_CXX`, and `
 ## What a script is given
 
 A script takes no arguments.  It starts in the package's root with this environment and nothing
-else, whatever the platform:
+else, whatever the platform.  A later version of Cabin may add `CABIN_*` variables to it:
 
 | Variable | Value |
 |---|---|

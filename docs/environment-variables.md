@@ -1,7 +1,10 @@
 # Environment variables
 
 This page lists every runtime `CABIN_*` environment variable Cabin reads and the small fixed set Cabin
-sets on a child process (`cabin run` / `cabin test`).
+sets on a child process (`cabin run` / `cabin test`).  Cabin itself ignores any other `CABIN_*`
+variable, but a later version may give the name a meaning.  For variables of your own, use another
+prefix.  Of the `CABIN_*` names, only those that start with
+[`CABIN_SDK_`](#variables-a-build-script-sees) stay yours.
 
 ## Read-side variables
 
