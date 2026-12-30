@@ -477,7 +477,6 @@ impl EntryContext<'_> {
         UnreadableVersion {
             reason: reason(error),
             superseded: superseded.collect(),
-            revisions: revisions.into_keys().collect(),
             yanked,
         }
     }
@@ -1227,15 +1226,9 @@ mod tests {
             );
         }
 
-        // A later form of the revisions leaves the yank and hides them.
-        let mut reshaped = later.clone();
-        reshaped["versions"]["1.0.0"]["revisions"] = serde_json::json!([]);
-        for (document, revisions) in [(&later, &[REV_A, REV_B][..]), (&reshaped, &[])] {
-            let entry = parse(document).unwrap();
-            let unreadable = &entry.unreadable[&version];
-            assert!(unreadable.yanked);
-            assert_eq!(unreadable.revisions, revisions);
-        }
+        // A later form of the revisions leaves the yank.
+        later["versions"]["1.0.0"]["revisions"] = serde_json::json!([]);
+        assert!(parse(&later).unwrap().unreadable[&version].yanked);
 
         // Refused for its `resolution`, so not to be had by a pin either.
         let mut current = document(&old);

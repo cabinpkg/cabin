@@ -66,21 +66,6 @@ pub(crate) fn check_locked_pin_listed(
     check_locked_revision(name, locked, locked_metadata(name, locked, entry)?)
 }
 
-/// Whether this Cabin cannot read what `locked` pins, for no other
-/// reason to distrust the index: it still lists what is pinned.
-///
-/// Verus has no model of the version-keyed maps this looks into;
-/// `an_unreadable_pin_the_index_dropped_never_moves` covers it.
-pub(crate) fn is_unreadable_but_listed(locked: &LockedVersion, entry: &IndexEntry) -> bool {
-    let checksum = locked.checksum.as_ref();
-    let unreadable = entry.unreadable.get(&locked.version);
-    entry.unreadable_pin(&locked.version, checksum).is_some()
-        && unreadable.zip(checksum).is_none_or(|(version, checksum)| {
-            let mut ids = version.revisions.iter();
-            ids.any(|id| id == checksum.revision_id())
-        })
-}
-
 fn locked_metadata<'a>(
     name: &PackageName,
     locked: &LockedVersion,

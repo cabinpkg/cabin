@@ -220,15 +220,14 @@ fn resolve_once(input: &ResolveInput, index: &PackageIndex) -> Result<ResolveOut
     // Checked against the locked version, not the selected one: an
     // index that drops a pinned revision can also rewrite that
     // version's metadata so the solver moves elsewhere.  An unreadable
-    // pin moves only when a requirement rules it out and the index still
-    // lists its revision.  `Locked` already validated every pin it used.
+    // pin fails here too, since nobody can tell whether the index still
+    // means what was pinned.  `Locked` already validated every pin it used.
     if !matches!(input.mode, ResolveMode::Locked) {
         let locked = effective_locked(input);
         for pkg in &output.packages {
             if pkg.source == ResolvedSource::Index
                 && let Some(pin) = locked.get(&pkg.name)
                 && let Some(entry) = index.package(&pkg.name)
-                && (pin.version == pkg.version || !locked::is_unreadable_but_listed(pin, entry))
             {
                 locked::check_locked_pin_listed(&pkg.name, pin, entry)?;
             }
@@ -793,7 +792,6 @@ mod tests {
             let unreadable = cabin_index::UnreadableVersion {
                 reason: format!("later field in {hidden}"),
                 superseded: Vec::new(),
-                revisions: Vec::new(),
                 yanked: meta.yanked,
             };
             entry.unreadable.insert(hidden, unreadable);
@@ -904,10 +902,11 @@ mod tests {
         }
     }
 
-    /// What this Cabin cannot read of a pin does not hold a run back that
-    /// moves the pin, or drops its package, for the requirements' sake.
+    /// A lockfile's pin on what this Cabin cannot read stays, whatever the
+    /// requirements say, until an update moves it or nothing needs its
+    /// package.
     #[test]
-    fn an_unreadable_pin_is_kept_until_a_requirement_rules_it_out() {
+    fn an_unreadable_pin_moves_only_by_an_update() {
         let two = |name, first, second| {
             entry(
                 name,
@@ -929,14 +928,27 @@ mod tests {
             two("new-fmt", vec![], vec![("fmt", "^1")]),
         ]);
         let pins = vec![("fmt", "2.0.0"), ("spdlog", "2.0.0")];
-        for (roots, selected) in [
-            (vec![("fmt", "1")], Some("1.1.0")),
-            (vec![("fmt", ">=1"), ("old-fmt", ">=1")], Some("1.1.0")),
-            (vec![("fmt", ">=1"), ("new-fmt", ">=1")], Some("1.1.0")),
-            (vec![("spdlog", ">=1"), ("old-spdlog", ">=1")], None),
+        let unneeded = vec![("spdlog", ">=1"), ("old-spdlog", ">=1")];
+        let update = ResolveMode::UpdatePackage(pkg_name("fmt"));
+        for (roots, mode, selected) in [
+            (unneeded, ResolveMode::PreferLocked, None),
+            (vec![("fmt", "1")], update.clone(), Some("1.1.0")),
+            (vec![("fmt", ">=1")], update, Some("1.1.0")),
+        ] {
+            let input = input_with_locked(roots, pins.clone(), mode);
+            assert_eq!(resolve_fmt(&input, &index).0, selected.map(version));
+        }
+        for roots in [
+            vec![("fmt", "1")],
+            vec![("fmt", ">=1"), ("old-fmt", ">=1")],
+            vec![("fmt", ">=1"), ("new-fmt", ">=1")],
         ] {
             let input = input_with_locked(roots, pins.clone(), ResolveMode::PreferLocked);
-            assert_eq!(resolve_fmt(&input, &index).0, selected.map(version));
+            assert_matches!(
+                resolve(&input, &index),
+                Err(ResolveError::UnreadableVersion { name, version, .. })
+                    if name == "fmt" && version == "2.0.0"
+            );
         }
         for roots in [vec![("fmt", ">=1")], vec![("spdlog", ">=1")]] {
             let mut input = input_with_locked(roots, pins.clone(), ResolveMode::PreferLocked);
@@ -950,43 +962,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// An index without the pinned revision is not the one the lockfile was
-    /// resolved against, which an unreadable version does not hide.
-    #[test]
-    fn an_unreadable_pin_the_index_dropped_never_moves() {
-        let pinned = cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64))).unwrap();
-        let resolve_with = |listed: &[&str], roots: Vec<(&str, &str)>| {
-            let two =
-                |name, one, two| entry(name, vec![("1.0.0", one, false), ("2.0.0", two, false)]);
-            let mut fmt = two("fmt", vec![], vec![]);
-            hide(&mut fmt, &["2.0.0"]);
-            let unreadable = fmt.unreadable.values_mut().next().unwrap();
-            unreadable.revisions = listed.iter().map(|digit| digit.repeat(16)).collect();
-            let spdlog = two("spdlog", vec![("fmt", "^1")], vec![("fmt", "^2")]);
-            let index = build_index(vec![fmt, spdlog]);
-            let pins = vec![("spdlog", "2.0.0"), ("fmt", "2.0.0")];
-            let mut input = input_with_locked(roots, pins, ResolveMode::PreferLocked);
-            let pin = input.locked.get_mut(&pkg_name("fmt")).unwrap();
-            pin.checksum = Some(pinned.clone());
-            resolve(&input, &index)
-        };
-        let direct = vec![("fmt", "1")];
-        for (listed, roots) in [
-            (vec![], direct.clone()),
-            (vec!["b"], direct.clone()),
-            (vec![""], direct.clone()),
-            (vec!["b"], vec![("spdlog", ">=1")]),
-            (vec!["b"], vec![("spdlog", "^1")]),
-        ] {
-            assert_matches!(
-                resolve_with(&listed, roots),
-                Err(ResolveError::UnreadableVersion { name, version, .. })
-                    if name == "fmt" && version == "2.0.0"
-            );
-        }
-        resolve_with(&["b", "a"], direct).unwrap();
     }
 
     /// A readable version can have an unreadable revision.  A feature that
@@ -4339,43 +4314,27 @@ mod tests {
         assert_eq!(selected(&out, "shared").features, set(["full"]));
     }
 
-    /// The version's current revision must not decide in place of a
-    /// pinned one that cannot be read when the solver looks at it.
+    /// What the version's current revision depends on says nothing of a
+    /// pinned one that cannot be read.
     #[test]
     fn a_current_revision_does_not_speak_for_an_unreadable_pinned_one() {
-        let resolve_with = |default: &[&str]| {
-            let mut pinned = featured_version(vec![], default, &[("full", &[])]);
-            pinned
-                .unreadable_revisions
-                .insert("a".repeat(16), "later field".to_owned());
-            let newer = featured_version(vec![], &[], &[]);
-            let old = featured_version(vec![], &[], &[]);
-            let new = featured_version(vec![("lib", edge("^2"))], &[], &[]);
-            let index = build_index(vec![
-                featured(
-                    "lib",
-                    vec![
-                        ("1.0.0", pinned),
-                        ("2.0.0", newer.clone()),
-                        ("3.0.0", newer),
-                    ],
-                ),
-                featured("user", vec![("1.0.0", old), ("2.0.0", new)]),
-            ]);
-            let mut input = input_with_locked(
-                vec![("lib", ">=1"), ("user", ">=1")],
-                vec![("lib", "1.0.0")],
-                ResolveMode::PreferLocked,
-            );
-            let checksum = format!("sha256:{}", "a".repeat(64));
-            input.locked.values_mut().next().unwrap().checksum =
-                Some(cabin_core::Checksum::parse(&checksum).unwrap());
-            request(&mut input, "lib", &["default"]);
-            let out = resolve(&input, &index).unwrap();
-            selected(&out, "lib").version.clone()
-        };
-        assert_eq!(resolve_with(&[]), version("2.0.0"));
-        assert_eq!(resolve_with(&["full"]), version("2.0.0"));
+        let mut lib = featured_version(vec![("gone", edge("^1"))], &["full"], &[("full", &[])]);
+        lib.unreadable_revisions
+            .insert("a".repeat(16), "later field".to_owned());
+        let index = build_index(vec![featured("lib", vec![("1.0.0", lib)])]);
+        let mut input = input_with_locked(
+            vec![("lib", "1")],
+            vec![("lib", "1.0.0")],
+            ResolveMode::PreferLocked,
+        );
+        let checksum = format!("sha256:{}", "a".repeat(64));
+        input.locked.values_mut().next().unwrap().checksum =
+            Some(cabin_core::Checksum::parse(&checksum).unwrap());
+        request(&mut input, "lib", &["default"]);
+        assert_matches!(
+            resolve(&input, &index),
+            Err(ResolveError::UnreadableVersion { reason, .. }) if reason == "later field"
+        );
     }
 
     /// A requested feature selects the newest version declaring it,

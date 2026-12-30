@@ -108,12 +108,11 @@ impl IndexEntry {
     }
 
     /// Why this Cabin cannot read what a lockfile pins: `version`, or its
-    /// revision with `checksum`.  `None` also when it is not listed; for a
-    /// revision of an unreadable version, ask [`UnreadableVersion::revisions`].
+    /// revision with `checksum`.  `None` also when it is not listed.
     ///
     /// All it decides is which map to look in.  Verus has no model of maps
     /// keyed by a `semver` version; the resolver tests
-    /// `an_unreadable_pin_is_kept_until_a_requirement_rules_it_out` and
+    /// `an_unreadable_pin_moves_only_by_an_update` and
     /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
     /// cover one each.
     #[must_use]
@@ -185,9 +184,6 @@ pub struct UnreadableVersion {
     /// carries its own `resolution`: the version as it was when that
     /// revision was the current one.  Only for a lockfile that pins one.
     pub superseded: Vec<VersionMetadata>,
-    /// The ids of the packaging revisions this Cabin can tell it has, each
-    /// the start of its archive's digest.
-    pub revisions: Vec<String>,
     /// Whether it is yanked, so not offered to a new selection anyway.
     pub yanked: bool,
 }

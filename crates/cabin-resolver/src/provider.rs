@@ -264,29 +264,17 @@ impl<'a> Provider<'a> {
     /// What the lockfile pins of `entry`, when this Cabin cannot read it.
     ///
     /// Such a pin stays the candidate to keep, with dependencies unknown
-    /// and so none required.  A solution that keeps it fails the run
-    /// ([`crate::resolve_packages`]), and one whose requirements rule it
-    /// out moves it, as any other pin.  Leaving it out would instead move
-    /// it, or what requires it, for no reason but this Cabin.
+    /// and so none required.  A solution that still has its package fails
+    /// the run ([`crate::resolve_packages`]).  Leaving it out would let
+    /// the solver move what requires it instead, for no reason but this
+    /// Cabin.
     ///
     /// Verus has no model of the version-keyed maps it is looked up in;
-    /// `an_unreadable_pin_is_kept_until_a_requirement_rules_it_out`
-    /// covers it.
+    /// `an_unreadable_pin_moves_only_by_an_update` covers it.
     fn unreadable_pin(&self, entry: &IndexEntry) -> Option<&Version> {
         let pin = self.locked.get(&entry.name)?;
         entry.unreadable_pin(&pin.version, pin.checksum.as_ref())?;
         Some(&pin.version)
-    }
-
-    /// The versions of `entry` whose metadata describes what this run
-    /// would take: when it cannot read the pinned revision, that of the
-    /// version's current one does not.
-    fn readable<'e>(
-        &self,
-        entry: &'e IndexEntry,
-    ) -> impl Iterator<Item = (&'e Version, &'e VersionMetadata)> {
-        let pin = self.unreadable_pin(entry);
-        entry.versions.iter().filter(move |(v, _)| pin != Some(*v))
     }
 
     fn is_local(&self, name: &PackageName) -> bool {
@@ -317,12 +305,11 @@ impl<'a> Provider<'a> {
             .get(name)
             .or_else(|| self.index.package(name))
             .map_or(0, |entry| {
-                let readable = self
-                    .readable(entry)
-                    .filter(|(v, meta)| range.contains(v) && declares(meta, feature));
-                // An unreadable pin waits its turn as a readable one does.
-                let pin = self.unreadable_pin(entry).filter(|pin| range.contains(pin));
-                readable.count() + usize::from(pin.is_some())
+                entry
+                    .versions
+                    .iter()
+                    .filter(|(v, meta)| range.contains(v) && declares(meta, feature))
+                    .count()
             })
     }
 
@@ -346,7 +333,9 @@ impl<'a> Provider<'a> {
             entry => entry?,
         };
         Ok(entry.is_some_and(|entry| {
-            self.readable(entry)
+            entry
+                .versions
+                .iter()
                 .any(|(v, meta)| range.contains(v) && !meta.features.default.is_empty())
         }))
     }
@@ -510,8 +499,8 @@ impl<'a> Provider<'a> {
         let entry = self
             .entry(name)?
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
-        // Nobody knows what it depends on.  `resolve_packages` refuses a
-        // solution that keeps it, so no lockfile is written without that.
+        // Nobody knows what it depends on.  `resolve_packages` refuses the
+        // solution, so no lockfile is written without that.
         if self.unreadable_pin(entry) == Some(version) {
             if feature.is_some() {
                 self.require_range(&mut deps, Node::Package(name), candidate.exact())?;
