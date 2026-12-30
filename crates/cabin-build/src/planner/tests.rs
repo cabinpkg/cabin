@@ -3458,6 +3458,53 @@ fn ordinary_target_cannot_link_dev_dependency_edge() {
 }
 
 #[test]
+fn ordinary_target_cannot_link_dev_dependency_through_tests_or_examples() {
+    let tc = toolchain_with_cc();
+    for (kind, reference) in [
+        (TargetKind::Test, "gtestish"),
+        (TargetKind::Example, "gtestish:gtestish"),
+    ] {
+        let mut graph = dev_dep_graph(kind, reference, true);
+        graph.packages[1].package.targets.extend([
+            target("suite", TargetKind::Test, &["suite.cc"], &["consumer"]),
+            target("program", TargetKind::Executable, &["main.c"], &["suite"]),
+            target("outer", TargetKind::Test, &["outer.c"], &["program"]),
+        ]);
+        let plan_of = |graph: &PackageGraph, names: &[&str]| {
+            let mut req = plan_request(graph, &tc, "/abs/build");
+            req.selected = Some(
+                names
+                    .iter()
+                    .map(|n| ManifestTargetSelector::parse(n))
+                    .collect(),
+            );
+            plan(&req)
+        };
+        let links = |bg: &BuildGraph, name: &str| {
+            bg.actions.iter().any(|action| {
+                matches!(action, BuildAction::Link(link) if link.output.ends_with(name)
+                    && link.inputs.iter().any(|input| input.ends_with("libgtestish.a")))
+            })
+        };
+
+        assert!(links(&plan_of(&graph, &["suite"]).unwrap(), "suite"));
+        // The last selection reaches `program` through a test alone.
+        for names in [&["suite", "program"][..], &["program", "suite"], &["outer"]] {
+            assert_matches!(plan_of(&graph, names),
+                Err(BuildError::DevDependencyNotActive { dep, package })
+                    if dep == "gtestish" && package == "app");
+        }
+
+        // A regular dependency links into both.
+        let mut normal = graph.packages[1].deps[0].clone();
+        normal.kind = cabin_core::DependencyKind::Normal;
+        graph.packages[1].deps.push(normal);
+        let bg = plan_of(&graph, &["suite", "program"]).unwrap();
+        assert!(links(&bg, "suite") && links(&bg, "program"));
+    }
+}
+
+#[test]
 fn dev_dependency_without_activated_edge_diagnoses() {
     // The declaration exists but no edge was materialized - the
     // ordinary `cabin build` policy.  The failure must name the
@@ -10574,6 +10621,17 @@ fn disabled_optional_dependency_leaves_other_lookups_alone() {
     assert_matches!(
         &error,
         BuildError::OptionalDependencyNotEnabled { .. },
+        "{error}"
+    );
+    // Nor may a program link it through the test.
+    let program = target("program", TargetKind::Executable, &["src/main.c"], &["app"]);
+    graph.packages[1].package.targets.push(program);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector::parse("program")]);
+    let error = plan(&req).unwrap_err();
+    assert_matches!(
+        &error,
+        BuildError::OptionalDependencyNotEnabled { consumer, .. } if consumer == "app:app",
         "{error}"
     );
 
