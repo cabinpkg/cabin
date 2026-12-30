@@ -269,8 +269,12 @@ impl<'a> Provider<'a> {
     /// the solver move what requires it instead, for no reason but this
     /// Cabin.
     ///
-    /// Verus has no model of the version-keyed maps it is looked up in;
-    /// `an_unreadable_pin_moves_only_by_an_update` covers it.
+    /// Verus has no model of the version-keyed maps it is looked up in, nor
+    /// of the `PubGrub` ranges and constraints of its two callers;
+    /// `an_unreadable_pin_moves_only_by_an_update` covers that
+    /// `choose_version` keeps it, and
+    /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
+    /// that `package_constraints` requires nothing for it.
     fn unreadable_pin(&self, entry: &IndexEntry) -> Option<&Version> {
         let pin = self.locked.get(&entry.name)?;
         entry.unreadable_pin(&pin.version, pin.checksum.as_ref())?;
@@ -807,7 +811,9 @@ pub(crate) fn without_rejected_prereleases(
     // One hole `[first, last]` for each run of rejected pre-releases
     // that are neighbors among the published versions, the unreadable
     // ones included, which a lockfile can pin.  The unpublished ones a
-    // hole also covers do not matter.
+    // hole also covers do not matter.  Verus has no model of `PubGrub`
+    // ranges; `a_solution_without_an_unreadable_version_is_never_silent`
+    // covers an unreadable neighbor.
     let published: BTreeSet<&Version> = entry.published().map(|(v, _)| v).collect();
     let mut holes: Vec<(&Version, &Version)> = Vec::new();
     let mut in_run = false;

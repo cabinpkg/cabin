@@ -68,9 +68,10 @@ impl IndexEntry {
     /// The published version that `rank`, given each and whether it is
     /// yanked, puts first.  `rank` rules a version out with `None`.
     ///
-    /// All it decides is which version ranks higher, by the order of
-    /// `semver`, which Verus has no model of; the CLI test
-    /// `a_version_left_out_as_unreadable_is_reported` covers it.
+    /// All it and the ranks of its two callers decide is which version is
+    /// higher, by the order of `semver`, which Verus has no model of; the
+    /// CLI tests `info_shows_the_newest_release_or_the_named_version` and
+    /// `a_version_left_out_as_unreadable_is_reported` cover it.
     fn choose(
         &self,
         rank: impl Fn(&semver::Version, bool) -> Option<(bool, semver::Version)>,

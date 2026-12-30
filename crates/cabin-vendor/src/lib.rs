@@ -840,7 +840,10 @@ fn rewrite_vendored_revision(
         .and_then(|rev| rev.shift_remove("resolution"))
     {
         // The other version-level fields describe the current revision,
-        // and may be ones only a later Cabin reads.
+        // and may be ones only a later Cabin reads.  Verus has no model of
+        // JSON values;
+        // `rewrite_makes_the_vendored_revisions_resolution_the_versions`
+        // covers what is kept.
         obj.retain(|field, _| field == "yanked" || RESOLUTION_FIELDS.contains(&field.as_str()));
         // The loader takes a `yanked` it cannot read for a yank.
         if let Some(yanked) = obj.get_mut("yanked")

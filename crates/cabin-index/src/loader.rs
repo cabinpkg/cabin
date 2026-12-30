@@ -352,6 +352,9 @@ pub fn parse_package_entry(
             schema: raw.schema,
             source: context,
         };
+        // What `serde` and the rules of an entry refuse decides here, which
+        // Verus has no model of;
+        // `an_unreadable_version_leaves_the_others_as_they_are` covers it.
         match entry.parse(raw_ver) {
             Ok(meta) => {
                 versions.insert(version, meta);

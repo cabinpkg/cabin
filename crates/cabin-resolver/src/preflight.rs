@@ -142,6 +142,12 @@ fn validate_locked_root_dependency(
 /// cannot read would do, `NoMatchingVersion` if every version is out of
 /// range, `AllMatchingVersionsYanked` if every matching version is
 /// yanked and none is pinned.
+///
+/// The contract of [`selectable`] holds what is decided of one version.
+/// Which versions match is for `semver`, over maps keyed by its versions,
+/// and Verus has no model of either;
+/// `a_root_requirement_without_a_candidate_says_why` covers that and which
+/// error comes first, and `a_yank_leaves_a_locked_version_in_place` the pin.
 fn check_root_candidates(
     root_name: &PackageName,
     name: &PackageName,

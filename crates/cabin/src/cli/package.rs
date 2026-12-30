@@ -784,7 +784,9 @@ fn publish_batch_to_remote_registry(
         // The PL3 baseline is the registry's own view of the already-
         // published versions; a package the registry does not know
         // yet simply has an empty baseline (first publish).
-        // An unreadable version could be that baseline.
+        // An unreadable version could be that baseline, so any refuses
+        // the publish.  Verus has no model of maps keyed by `semver`;
+        // `an_unreadable_published_version_stops_the_publish` covers it.
         let mut published: Vec<_> = match index.fetch_package(&staged.name) {
             Ok(entry) => {
                 if let Some((version, unreadable)) = entry.unreadable.last_key_value() {

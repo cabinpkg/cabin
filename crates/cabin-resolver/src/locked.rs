@@ -66,6 +66,12 @@ pub(crate) fn check_locked_pin_listed(
     check_locked_revision(name, locked, locked_metadata(name, locked, entry)?)
 }
 
+/// The metadata of what `locked` pins, or why there is none.  An
+/// unreadable pin is told apart from a missing one first.
+///
+/// Verus has no model of the version-keyed maps this looks into;
+/// `needing_an_unreadable_version_fails_with_the_reason` and
+/// `prefer_locked_fails_on_a_pin_the_index_no_longer_lists` cover it.
 fn locked_metadata<'a>(
     name: &PackageName,
     locked: &LockedVersion,
