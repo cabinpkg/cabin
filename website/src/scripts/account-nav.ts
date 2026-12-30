@@ -6,40 +6,25 @@
 import { browserFetch, sharedAuth, signOut } from "../lib/account.ts";
 import { loadAvatar } from "../lib/avatar.ts";
 
-function wireMenu(nav: HTMLElement): void {
-    const button = nav.querySelector("[data-account-menu-button]");
-    const menu = nav.querySelector("#account-menu");
-    if (
-        !(button instanceof HTMLButtonElement) ||
-        !(menu instanceof HTMLElement)
-    ) {
-        return;
-    }
-    const setOpen = (open: boolean) => {
-        menu.hidden = !open;
-        button.setAttribute("aria-expanded", String(open));
-    };
-    button.addEventListener("click", () => {
-        setOpen(button.getAttribute("aria-expanded") !== "true");
-    });
+// A native disclosure stays open until its own button closes it; a menu also
+// closes on Escape and when the reader goes elsewhere.
+function closeLikeMenu(menu: HTMLDetailsElement): void {
     const closeOutside = (event: Event) => {
-        if (
-            !menu.hidden &&
-            event.target instanceof Node &&
-            !nav.contains(event.target)
-        ) {
-            setOpen(false);
+        if (event.target instanceof Node && !menu.contains(event.target)) {
+            menu.open = false;
         }
     };
     document.addEventListener("click", closeOutside);
     document.addEventListener("focusin", closeOutside);
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !menu.hidden) {
-            setOpen(false);
-            button.focus();
+        if (event.key === "Escape" && menu.open) {
+            menu.open = false;
+            menu.querySelector("summary")?.focus();
         }
     });
+}
 
+function wireSignOut(nav: HTMLElement): void {
     const signout = nav.querySelector("[data-account-signout]");
     if (signout instanceof HTMLButtonElement) {
         signout.addEventListener("click", async () => {
@@ -59,6 +44,9 @@ function wireMenu(nav: HTMLElement): void {
 
 const nav = document.querySelector("[data-account-nav]");
 if (nav instanceof HTMLElement) {
+    for (const menu of nav.querySelectorAll("details")) {
+        closeLikeMenu(menu);
+    }
     sharedAuth().then((auth) => {
         if (auth.state !== "signed-in") {
             return;
@@ -83,6 +71,6 @@ if (nav instanceof HTMLElement) {
                 section.hidden = false;
             }
         }
-        wireMenu(nav);
+        wireSignOut(nav);
     });
 }

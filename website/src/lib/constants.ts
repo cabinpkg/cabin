@@ -30,12 +30,20 @@ export const EXTERNAL_URLS = {
 } as const;
 
 export const NAV_LINKS = {
+    install: {
+        label: "Install",
+        href: INSTALL_DOC_URL,
+    },
     docs: {
         label: "Docs",
         href: DOCS_URL,
     },
+    packages: {
+        label: "Packages",
+        href: `${SEARCH_PATH}/`,
+    },
     github: {
-        label: "GitHub Repository",
+        label: "GitHub",
         href: EXTERNAL_URLS.githubOrg,
     },
 } as const;

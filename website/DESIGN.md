@@ -97,6 +97,7 @@ Prefer the native element. A primitive exists where the site repeats itself.
 | a self-contained object in a list | `Card`; not for a page section                             |
 | a literal line to copy            | `CodeBlock`                                                |
 | something to open and close       | `<details>`, or a button with `aria-expanded`              |
+| a menu or panel over the page     | `popoverClass`, with `menu-item` for its entries           |
 
 Badge tones: `success` for verified, `warning` for something that still works
 but needs attention (yanked), `danger` for something that failed (rejected),
@@ -107,6 +108,11 @@ stage of the registry. An error message uses the `danger` colors and
 Every control has a visible hover, focus, selected and disabled state. The focus
 ring is global: do not remove an outline without putting a visible one in its
 place.
+
+The search field names what it searches, and a query never moves from packages to
+documentation or back without the reader choosing it. A link that starts a
+sign-in comes after the visible text that says who can sign in
+(`SIGNIN_RESTRICTION`), never with that text only on hover.
 
 States of a page or list are different messages, each with a next step:
 
@@ -125,8 +131,13 @@ States of a page or list are different messages, each with a next step:
 - Long package names, versions, checksums and URLs wrap (`wrap-anywhere`). Code
   and tables scroll inside their own frame. Never hide overflow to fix a page
   that is too wide.
-- The header is sticky. Change its height together with `scroll-padding-top`, so
-  that a linked heading stays visible under it.
+- `container-shell` gives the header, every page and the footer the same edges.
+  Text that needs less width is narrowed inside it (`max-w-[72ch]`), so that the
+  left edge stays the same from page to page.
+- The header sticks only in a window that is wide and high enough for it, and
+  scrolls away with the page otherwise. `--header-height` is what it covers: use
+  it for whatever sticks under the header. `scroll-padding-top` follows it, so a
+  linked heading is never covered.
 
 ## Copy
 
