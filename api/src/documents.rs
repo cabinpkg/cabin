@@ -270,6 +270,26 @@ const DISPLAY_FIELDS: [&str; 7] = [
 /// requests of an instance share its 128 MB.
 pub const MAX_CATALOG_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Bound the rendered object as well as its inputs. Each cold catalog
+/// read or search buffers and parses the whole object. The original
+/// search projection parsed 9 MiB with 12 MiB of
+/// `WebAssembly` memory and 35 ms under V8.
+pub const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Check before replacing the last good catalog and before buffering a GET.
+///
+/// # Errors
+///
+/// An empty object is not a catalog, even when there are no packages.
+pub fn check_catalog_bytes(bytes: u64) -> Result<(), String> {
+    if bytes == 0 || bytes > MAX_CATALOG_BYTES {
+        return Err(format!(
+            "the catalog has {bytes} bytes, expected 1 to {MAX_CATALOG_BYTES}"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the catalog can be composed from `bytes` of metadata.
 ///
 /// # Errors
@@ -296,9 +316,8 @@ pub fn check_catalog_size(bytes: u64) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// When a stored version is not `SemVer` or a stored entry is not a JSON
-/// object - internal invariant breaks (publish validated both) the
-/// caller reports as a 500.
+/// When a stored version is not `SemVer`, a stored entry is not a JSON
+/// object, or the result exceeds the readers' limit.
 pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
     // Ordered ahead of composing, so each entry is written where it goes.
     let mut packages: BTreeMap<String, Vec<(semver::Version, &CatalogRow)>> = BTreeMap::new();
@@ -332,6 +351,7 @@ pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
         document.push_str("]}");
     }
     document.push_str("]}");
+    check_catalog_bytes(document.len() as u64)?;
     Ok(document)
 }
 
@@ -365,17 +385,15 @@ fn catalog_entry(name: &str, row: &CatalogRow) -> Result<Map<String, Value>, Str
     Ok(entry)
 }
 
-/// The catalog's synthetic edge-cache identity; like
-/// [`package_cache_url`], no route serves it.
-pub const CATALOG_CACHE_URL: &str = "https://registry.cabinpkg.com/__cache/catalog.json";
+/// Keep published bytes separate from older deployments' cached D1
+/// renderings, which can include unpublished changes.
+pub const CATALOG_CACHE_URL: &str = "https://registry.cabinpkg.com/__cache/published-catalog.json";
 
 /// The package documents' and the catalog's edge-cache TTL, and how long
 /// an instance answers searches before it reads the catalog again, unless
 /// the `PACKAGE_CACHE_TTL_SECS` env var overrides it (0 disables both;
-/// the smoke test pins 0 to observe verdicts and yanks immediately).
-/// The Cache API is per colo and nothing purges it, so this bounds how
-/// long a colo can keep serving a document that predates a yank or
-/// verdict.
+/// the smoke test pins 0). The Cache API is per colo and nothing purges
+/// it. For the catalog this delay comes on top of publication lag.
 pub const PACKAGE_CACHE_TTL_SECS: u64 = 60;
 
 /// The synthetic edge-cache identity of `/packages/<scope>/<name>.json`,
@@ -846,6 +864,17 @@ mod tests {
         assert_eq!(check_catalog_size(MAX_CATALOG_METADATA_BYTES), Ok(()));
         let err = check_catalog_size(MAX_CATALOG_METADATA_BYTES + 1).unwrap_err();
         assert!(err.contains("8388609 bytes"), "err: {err}");
+    }
+
+    #[test]
+    fn publication_rejects_a_catalog_larger_than_the_read_limit() {
+        assert!(check_catalog_bytes(0).is_err());
+        assert_eq!(check_catalog_bytes(MAX_CATALOG_BYTES), Ok(()));
+        let len = usize::try_from(MAX_CATALOG_BYTES).unwrap() - 32;
+        let entry = format!(r#"{{"description":"{}"}}"#, "x".repeat(len));
+        assert!(check_catalog_size(entry.len() as u64).is_ok());
+        let row = catalog_row("acme", "demo", "1.0.0", REV_A, &entry);
+        assert!(catalog_json(&[row]).unwrap_err().contains("bytes"));
     }
 
     #[test]

@@ -14,12 +14,12 @@ use crate::error;
 use crate::governor::{Consume, Decision, OpPool};
 use crate::governor_client::{self, Gate};
 use crate::routes::{Route, match_route};
-use crate::{breaker, publication, quota, sql, telemetry, upload, verify};
+use crate::{breaker, publication, quota, search, sql, telemetry, upload, verify};
 
 use super::{
-    Authn, CountRecord, authenticate, error_response, governor_refusal_response, has_verify_scope,
-    js_int, json_response, non_negative, now_epoch_ms, private_alpha_response, read_gate,
-    registry_unauthorized, service_mode, web_origin,
+    Authn, authenticate, error_response, governor_refusal_response, has_verify_scope, js_int,
+    json_response, now_epoch_ms, private_alpha_response, read_gate, registry_unauthorized,
+    service_mode, web_origin,
 };
 
 #[derive(Deserialize)]
@@ -107,7 +107,8 @@ pub(super) async fn handle_registry(
         match route {
             Route::Config => json_response(&documents::config_json(&web_origin(env)?))?,
             Route::Catalog => {
-                cached_document(env, documents::CATALOG_CACHE_URL, catalog_response(&db)).await?
+                let client_ip = req.headers().get("cf-connecting-ip")?;
+                catalog_response(env, auth.as_ref(), client_ip.as_deref()).await?
             }
             Route::Package { scope, name } => {
                 let cache_url = documents::package_cache_url(scope, name);
@@ -145,18 +146,13 @@ pub(super) async fn handle_registry(
     Ok((response, auth.map(|auth| auth.token_id)))
 }
 
-/// A composed read document ([`package_response`],
-/// [`catalog_response`]) through the edge cache under `cache_url`. No
-/// caller input beyond the route's validated components reaches the
-/// composition, so one entry serves every admitted reader (the caller
-/// calls this only past the admission check), and a hit reads no
-/// rows; `compose` runs only on a miss. Fills are not coalesced, so
-/// concurrent misses each read the rows. Cache errors read as misses,
-/// as for archives.
+/// After admission, the document depends only on validated route
+/// components. A hit avoids the package queries or catalog read.
+/// Concurrent misses each pay for a fill, as on a cache error.
 async fn cached_document(
     env: &Env,
     cache_url: &str,
-    compose: impl Future<Output = worker::Result<Response>>,
+    load: impl Future<Output = worker::Result<Response>>,
 ) -> worker::Result<Response> {
     let ttl_secs = package_cache_ttl_secs(env);
     let cache = worker::Cache::default();
@@ -165,7 +161,7 @@ async fn cached_document(
     {
         return thaw_cached(cached);
     }
-    let mut response = compose.await?;
+    let mut response = load.await?;
     if let Some(cache_control) = documents::package_cache_control(response.status_code(), ttl_secs)
     {
         let mut for_cache = response.cloned()?;
@@ -252,33 +248,54 @@ pub(super) fn package_document(
     documents::package_json(scope, name, &rows, &revisions)
 }
 
-/// `GET /catalog.json`: [`documents::catalog_json`] over every
-/// verified, non-yanked version's current revision, so it shows exactly
-/// what the package documents serve as resolvable.
-pub(super) async fn catalog_response(db: &D1Database) -> worker::Result<Response> {
-    check_catalog_size(db).await?;
-    let rows: Vec<documents::CatalogRow> =
-        db.prepare(sql::CATALOG_VERSIONS).all().await?.results()?;
-    let body = documents::catalog_json(&rows);
-    drop(rows);
-    match body {
-        Ok(body) => json_response(&body),
-        Err(detail) => {
-            console_error!("catalog: {detail}");
-            error_response(500, error::INTERNAL)
+/// The last published catalog, also the website build's input. Only the
+/// publish pass may scan the corpus, even before its first success.
+pub(super) async fn catalog_response(
+    env: &Env,
+    auth: Option<&AuthContext>,
+    client_ip: Option<&str>,
+) -> worker::Result<Response> {
+    cached_document(env, documents::CATALOG_CACHE_URL, async {
+        if let Some(refusal) = charge_read(env, auth, client_ip).await? {
+            return Ok(refusal);
         }
-    }
+        let bytes = match stored_catalog(env).await {
+            Ok((bytes, _)) => bytes,
+            Err(err) => {
+                console_error!("catalog: {err}");
+                return error_response(503, "the package catalog is unavailable");
+            }
+        };
+        let mut response = Response::from_bytes(bytes)?;
+        response
+            .headers_mut()
+            .set("content-type", "application/json")?;
+        Ok(response)
+    })
+    .await
 }
 
-/// Fails when the catalog would take too much memory to compose
-/// ([`documents::check_catalog_size`]).
-pub(super) async fn check_catalog_size(db: &D1Database) -> worker::Result<()> {
-    let bytes: CountRecord = db
-        .prepare(sql::CATALOG_METADATA_BYTES)
-        .first(None)
+/// Both callers charge one ordinary read before this GET. Check the
+/// same object's size before buffering it, never a separate HEAD that
+/// might have seen a different generation. Require a readable search
+/// projection before caching or requesting a website build. The site
+/// validates its own fields against the same bytes it hashes.
+pub(super) async fn stored_catalog(env: &Env) -> worker::Result<(Vec<u8>, Vec<search::Package>)> {
+    let catalog = env
+        .bucket("INDEX")?
+        .get(publication::CATALOG_KEY)
+        .execute()
         .await?
-        .ok_or_else(|| worker::Error::RustError("empty SUM(...) result".to_owned()))?;
-    documents::check_catalog_size(non_negative(bytes.n)).map_err(worker::Error::RustError)
+        .ok_or_else(|| worker::Error::RustError("the stored catalog is missing".to_owned()))?;
+    documents::check_catalog_bytes(catalog.size()).map_err(worker::Error::RustError)?;
+    let bytes = catalog
+        .body()
+        .ok_or_else(|| worker::Error::RustError("the stored catalog has no body".to_owned()))?
+        .bytes()
+        .await?;
+    let packages = search::packages(&bytes)
+        .map_err(|_| worker::Error::RustError("the stored catalog is invalid".to_owned()))?;
+    Ok((bytes, packages))
 }
 
 /// The synthetic edge-cache identity for immutable verified archives:

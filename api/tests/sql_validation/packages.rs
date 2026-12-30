@@ -338,8 +338,11 @@ fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
     let mut statement = conn
         .prepare(sql::CATALOG_VERSIONS)
         .expect("prepare catalog");
+    let generation: i64 = conn
+        .query_row(sql::CATALOG_GENERATION, [], |row| row.get(0))
+        .expect("catalog generation");
     let mut rows: Vec<String> = statement
-        .query_map([], |row| {
+        .query_map([generation], |row| {
             Ok(format!(
                 "{}/{}@{} {}",
                 row.get::<_, String>(0)?,
@@ -354,7 +357,7 @@ fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
     rows.sort();
     // The size asked for ahead of the rows is theirs.
     let sizes: i64 = statement
-        .query_map([], |row| {
+        .query_map([generation], |row| {
             Ok(i64::try_from(row.get::<_, String>(4)?.len()).expect("a length"))
         })
         .expect("run catalog")
@@ -372,6 +375,14 @@ fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
             "gabime/spdlog@1.14.0 c07",
         ]
     );
+    // A new generation must never buffer the rows against the old size.
+    conn.execute(
+        "UPDATE meta SET value = value + 1 WHERE key = 'catalog_generation'",
+        [],
+    )
+    .expect("concurrent change");
+    assert!(!statement.exists([generation]).expect("obsolete generation"));
+    assert!(statement.exists([generation + 1]).expect("new generation"));
 }
 
 /// The statement's work does not grow with the keys a stored map

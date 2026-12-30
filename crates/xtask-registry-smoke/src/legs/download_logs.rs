@@ -10,11 +10,10 @@ use anyhow::{Context as _, Result, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Map, Value, json};
-use xtask_registry_admin::{output, wrangler};
 
 use crate::context::{Base, Smoke};
 use crate::legs::finale::BREAKER_CRON;
-use crate::servers::{d1, d1_rows, stored_object};
+use crate::servers::{d1, d1_rows, put_object, stored_object};
 use crate::step;
 
 /// The host of `ARCHIVES_ORIGIN` in the run's `.dev.vars`.
@@ -282,19 +281,7 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
 /// Puts `bytes` into local R2's `DOWNLOAD_LOGS` bucket (`wrangler.jsonc`)
 /// under `key`, through a file in `work`.
 fn put(work: &Path, key: &str, bytes: &[u8]) -> Result<()> {
-    let file = work.join("download-log.gz");
-    std::fs::write(&file, bytes).with_context(|| format!("write {}", file.display()))?;
-    let file = file.to_str().context("the work directory is not UTF-8")?;
-    output(&mut wrangler(&[
-        "r2",
-        "object",
-        "put",
-        &format!("registry-download-logs/{key}"),
-        "--file",
-        file,
-        "--local",
-    ]))?;
-    Ok(())
+    put_object(&format!("registry-download-logs/{key}"), work, bytes)
 }
 
 fn text(row: Option<&Map<String, Value>>, column: &str) -> Result<String> {

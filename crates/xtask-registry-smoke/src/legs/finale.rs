@@ -1051,8 +1051,10 @@ fn cached_downloads(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> 
 /// private-alpha 401 answers them before the governor is asked, so
 /// they neither spend nor learn about the exhausted pool.
 fn uncached_refusal(smoke: &mut Smoke, artifact: &str) -> Result<()> {
-    step("an uncached verified download and a search are refused with the budget envelope");
+    step("uncached downloads, catalog reads and searches get the budget envelope");
     smoke.check(artifact, &[503])?;
+    smoke.expect_body("registry_over_budget")?;
+    smoke.check("/catalog.json", &[503])?;
     smoke.expect_body("registry_over_budget")?;
     smoke.wcheck("/api/v1/packages?q=withdep", &[503])?;
     smoke.expect_body("registry_over_budget")?;

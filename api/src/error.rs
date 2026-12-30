@@ -215,7 +215,7 @@ mod tests {
         );
         assert_eq!(
             envelope_with_code(breaker::OVER_BUDGET_READS_DETAIL, breaker::OVER_BUDGET_CODE),
-            r#"{"errors":[{"detail":"registry downloads are temporarily disabled: the registry's read budget is exhausted","code":"registry_over_budget"}]}"#
+            r#"{"errors":[{"detail":"the registry's read budget temporarily prevents this request","code":"registry_over_budget"}]}"#
         );
     }
 }

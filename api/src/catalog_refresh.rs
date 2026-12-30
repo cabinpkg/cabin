@@ -2,8 +2,9 @@
 //! (`docs/remote-registry.md`, "The catalog"). The website's deploy build
 //! reads `/catalog.json` anonymously and publishes what it rendered at
 //! `<WEB_ORIGIN>/catalog-provenance.json`; the breaker cron compares that
-//! record with the registry's current answer every pass and, on a mismatch,
-//! triggers the website's deploy hook.
+//! record with the published catalog a build can read. A private-alpha
+//! refusal is renderable. A failed read has no target and must not spend
+//! one of the retries.
 
 use serde::Deserialize;
 

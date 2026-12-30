@@ -169,6 +169,17 @@ pub(crate) fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>
         .with_context(|| format!("read {}", out.display()))
 }
 
+/// Stores fixture bytes in local R2, through a file in `work`.
+pub(crate) fn put_object(object: &str, work: &Path, bytes: &[u8]) -> Result<()> {
+    let file = work.join("fixture-object");
+    fs::write(&file, bytes).with_context(|| format!("write {}", file.display()))?;
+    let file = file.to_str().context("the work directory is not UTF-8")?;
+    output(&mut wrangler(&[
+        "r2", "object", "put", object, "--file", file, "--local",
+    ]))?;
+    Ok(())
+}
+
 /// Deletes one upload's archive from local R2: [`delete_object`].
 pub(crate) fn delete_upload(upload_id: &str, work: &Path) -> Result<()> {
     delete_object(&upload_object(upload_id), work)

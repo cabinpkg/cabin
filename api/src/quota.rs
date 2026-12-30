@@ -45,10 +45,9 @@ pub struct ClassQuotas {
     pub publish_burst: f64,
     /// Publish token bucket: refill rate in tokens per minute.
     pub publish_refill_per_minute: f64,
-    /// Governor fairness cap: R2-charged artifact reads (cache misses),
-    /// and search's reads of the catalog, per user per UTC day. Cache
-    /// hits are free and uncounted; the cap only bounds how fast one
-    /// user can drain the shared read pool, never grants allowance.
+    /// Daily UTC cap per caller for R2 reads of artifacts and the catalog,
+    /// including search. Hits cost nothing. The cap limits how fast one
+    /// caller can drain the shared pool and grants no allowance.
     pub artifact_reads_per_day: u64,
     /// Governor fairness cap: source-viewer ranged reads per user per
     /// UTC day (every one is an R2 read; the viewer path is uncached).

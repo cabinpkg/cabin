@@ -173,10 +173,9 @@ pub fn stall_alert(
 /// generation its document was rendered at.
 pub const GENERATION: &str = "generation";
 
-/// Whether an INDEX object recording `held` is the document rendered
-/// at `generation` or a later rendering of it. An object without a
-/// generation was not written here and is replaced like an earlier
-/// rendering.
+/// Whether INDEX records this generation or a later one. An object
+/// without a generation is replaced like an earlier rendering. The
+/// catalog's bytes must also agree before completing a change.
 #[must_use]
 pub fn holds_document(held: Option<&str>, generation: i64) -> bool {
     held.and_then(|held| held.parse::<i64>().ok())

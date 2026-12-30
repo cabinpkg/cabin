@@ -26,13 +26,6 @@ pub const INVALID_LIMIT: &str = "the limit query parameter must be a number from
 pub const CATALOG_UNAVAILABLE: &str =
     "search is unavailable: the registry has no usable package catalog right now";
 
-/// The largest catalog search reads. Every request that finds no copy
-/// in its instance holds the whole document, in the memory all requests
-/// of the instance share. Parsing 9 MiB took 12 MiB of `WebAssembly`
-/// memory and 35 ms under V8, the half MiB of 1,200 packages 1 MiB and
-/// 8 ms.
-pub const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Query {
     text: String,

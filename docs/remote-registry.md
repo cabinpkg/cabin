@@ -416,17 +416,16 @@ from the current one.  It stays downloadable unless the registry
 [blocks the archive](package-index.md#sparse-http-index).  A block can prevent a download
 even while the index still lists the revision.
 
-The hosted registry serves `/packages/<scope>/<name>.json` - including the `404` for an unknown
-package - and [`/catalog.json`](#the-catalog) from a per-location edge cache that keeps each answer
-for 60 seconds and is never purged, so a verdict or a yank can take about a minute to reach every
-reader.
+The hosted registry caches each package document, including the `404` for an unknown package,
+at each edge location for 60 seconds. A verdict or a yank can take about a minute to reach
+every reader of that document.
 
 ### The catalog
 
 `GET /catalog.json` on the hosted registry is the website's package catalog, not part of the client
-protocol: no `cabin` command reads it.  It lists every package, in every scope, that has a served,
-non-yanked version, and exactly those versions - what the package documents serve as resolvable -
-each at its current revision:
+protocol.  No `cabin` command reads it directly.  Each publication lists the packages with
+served, non-yanked versions and exactly those versions at their then-current revisions.
+Each entry has this shape.
 
 ```json
 {"schema":1,"packages":[{"name":"<scope>/<name>","latest":"1.3.1","versions":[
@@ -442,12 +441,21 @@ packaging `revision` and, when its stored index entry has them, that entry's `de
 of its `upstream` block and its [catalog fields](manifest.md#catalog-fields); nothing else of the entry.  The route is admitted like the package documents: during the private alpha an
 anonymous request gets the uniform private-alpha `401`.
 
+Every 15 minutes the registry publishes any changes to the catalog used by this route and
+[search](#search).  Each edge location may keep the previous answer for another 60 seconds.
+If publication fails, both can keep showing the last published catalog, including versions
+yanked since.  Use the package document for resolution.
+
+Before the first publication or without a readable copy, an admitted reader gets `503`
+without a code.  A published catalog with no packages answers `200` with an empty `packages`
+array.  A cache miss draws on the same read allowances as an archive download.
+
 The website's package pages show this route as an anonymous reader sees it, so during the
 private alpha they list no packages, and they change only when the website is rebuilt.  The
 hosted registry can rebuild the website itself when the route's answer changes, checking every 15
-minutes.  While that is enabled and the rebuilds succeed, the pages trail the registry by about one
-such interval plus a website build plus the route's 60-second edge cache; this is an estimate, not
-a deadline.  `https://cabinpkg.com/catalog-provenance.json` records which catalog the deployed
+minutes.  A check that sees a cached answer can defer a rebuild until the next interval.
+The deployed pages can stay older if a build or a refresh fails.
+`https://cabinpkg.com/catalog-provenance.json` records which catalog the deployed
 pages show: its `state` (`available` or `unavailable`) and, when available, the SHA-256 of the
 catalog bytes.
 
@@ -1334,7 +1342,7 @@ registry serves to others.
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
 | `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side storage reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks or of invitations is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
-| `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads and [searches](#search) refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives, and searches of a catalog copy the registry still holds, can keep serving through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none.  A search without any good catalog also answers `503`, with neither the header nor a code. |
+| `503` | The hosted registry can refuse a read or a write independently to stay within its infrastructure budget. When the allowance for fresh storage reads runs out, archive downloads, [catalog](#the-catalog) reads and [searches](#search) can still use cached copies. An operator read pause stops even cached reads by ordinary callers. The verifier can still fetch artifacts. Budget refusals carry `Retry-After` (seconds) and the code `registry_over_budget`. A catalog read or search without any good catalog also answers `503`, with neither the header nor a code. |
 
 ## Error envelope
 
@@ -1357,7 +1365,7 @@ before.  The defined codes:
 | `code` | Status | Meaning |
 | --- | --- | --- |
 | `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
-| `read_rate_limited` | `429` | The caller's daily allowance of registry-side storage reads, by archive downloads and [searches](#search), is spent; `Retry-After` reaches the next UTC day.  Cached downloads, and searches of a catalog copy the registry still holds, are unaffected. |
+| `read_rate_limited` | `429` | The caller has spent a daily storage read allowance. Ordinary archive downloads through the registry share one with [catalog](#the-catalog) reads and [searches](#search). Verifier downloads of pending uploads and signed-in source reads each have a separate allowance. `Retry-After` reaches the next UTC day. Cached answers are unaffected. |
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |
