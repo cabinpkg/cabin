@@ -649,6 +649,83 @@ fn package_rejects_output_dir_equal_to_package_root() {
     );
 }
 
+/// The archive goes where the OS takes `--output-dir`: `..` after a
+/// symlink is the parent of the symlink's target.
+#[cfg(unix)]
+#[test]
+fn output_dir_parents_resolve_through_symlinks() {
+    for command in [&["package"][..], &["publish", "--dry-run", "--no-verify"]] {
+        let dir = TempDir::new().unwrap();
+        let package = dir.child("pkg");
+        package
+            .child("cabin.toml")
+            .write_str(
+                r#"[package]
+name = "acme/tiny"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.tiny]
+type = "library"
+sources = ["src/one.c", "src/two.cc"]
+"#,
+            )
+            .unwrap();
+        package.child("src/one.c").touch().unwrap();
+        package.child("src/two.cc").touch().unwrap();
+        package.child("custom/kept").touch().unwrap();
+        dir.child("other/sub").create_dir_all().unwrap();
+        let link = |target: &str, name: &str| {
+            std::os::unix::fs::symlink(target, dir.path().join(name)).unwrap();
+        };
+        link("pkg/src", "inside");
+        link("other/sub", "outside");
+        link("new/../pkg", "dangling");
+        let run = |output: &str| {
+            cabin()
+                .current_dir(package.path())
+                .args(command)
+                .args(["--output-dir", output])
+                .assert()
+        };
+
+        for (output, refusal) in [
+            ("../inside/..", "equalsthepackagesourceroot"),
+            ("../inside/../new/..", "equalsthepackagesourceroot"),
+            ("cabin.toml/..", "failedtoaccess"),
+            ("cabin.toml/out", "failedtoaccess"),
+            // Creating `new` would complete the link.
+            ("../new/../dangling", "failedtoaccess"),
+            ("../new/../dangling/custom", "failedtoaccess"),
+        ] {
+            let stderr = stderr_with_wrapping_joined(&run(output).failure());
+            assert!(stderr.contains(refusal), "{output}: {stderr}");
+        }
+        dir.child("new").assert(predicate::path::missing());
+        package.child("new").assert(predicate::path::missing());
+        package
+            .child("acme-tiny-1.0.0.zip")
+            .assert(predicate::path::missing());
+
+        // With `..` dropping the link's name, the first would be `custom`
+        // beside the package and the second `pkg/custom`.
+        for (output, written, in_package) in [
+            ("../inside/../custom", "pkg/custom", true),
+            ("../outside/../pkg/custom", "other/pkg/custom", false),
+        ] {
+            run(output).success();
+            let archive = dir.path().join(written).join("acme-tiny-1.0.0.zip");
+            let entries = read_archive_entries(&archive);
+            assert!(entries.contains("src/one.c") && entries.contains("src/two.cc"));
+            assert_eq!(entries.contains("custom/kept"), !in_package, "{entries:?}");
+            fs::remove_dir_all(archive.parent().unwrap()).unwrap();
+            package.child("custom/kept").touch().unwrap();
+        }
+    }
+}
+
 #[test]
 fn package_is_byte_deterministic_across_runs() {
     // Identical packages in separate roots.  Each output dir lies
