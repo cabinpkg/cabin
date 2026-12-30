@@ -4274,6 +4274,30 @@ fn package_upstream_copy_fill_reads_both_toml_spellings() {
     assert_eq!(inline.upstream, table.upstream);
 }
 
+/// See [`cabin_core::table`].  Each array fits the fields as they are
+/// declared today, so only the rule itself refuses it.
+#[test]
+fn an_array_is_no_table() {
+    let package = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nc-standard = \"c11\"\n";
+    for table in [
+        r#"workspace = [["1.0.0"]]"#,
+        r#"workspace.package = ["1.0.0"]"#,
+        r#"build = ["ccache"]"#,
+        r#"toolchain = ["gcc"]"#,
+        "standard-header-shadowing = [[]]",
+        r#"profile.dev = ["release"]"#,
+        r#"patch."acme/fmt" = ["../fmt"]"#,
+        r#"target.demo = ["library", ["main.c"], [], [], [], [], [], "c11", "c++17", "c11", "c++17", true, "demo", {}, "off", false, true]"#,
+        "target.'cfg(os = \"linux\")' = [{}]",
+        "target.'cfg(os = \"linux\")'.toolchain = [\"gcc\"]",
+    ] {
+        let err = parse_project_err(&format!("{table}\n{package}")).to_string();
+        assert!(err.contains("invalid type: sequence"), "{table}: {err}");
+    }
+    let err = parse_project_err(r#"package = ["demo", "0.1.0"]"#).to_string();
+    assert!(err.contains("invalid type: sequence"), "{err}");
+}
+
 /// `[package.upstream]` and each copy step are tables: an array would
 /// be read positionally, and an older Cabin, which knows other fields,
 /// would read it differently (ignoring `fill`, or taking `empty-files`

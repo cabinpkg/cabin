@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
+use cabin_core::table::{Table, optional_table, table};
 use camino::Utf8PathBuf;
 
 use serde::Deserialize;
@@ -19,7 +20,7 @@ use vstd::prelude::verus_verify;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawManifest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) package: Option<RawPackage>,
     /// `[target.<NAME>]` buildable targets and `[target.'cfg(...)']`
     /// conditional tables share this key space.  Kept as a
@@ -41,7 +42,7 @@ pub(crate) struct RawManifest {
     /// machine (the build context) instead of linked into this one.
     #[serde(default, rename = "build-dependencies")]
     pub(crate) build_dependencies: BTreeMap<String, RawDependency>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) workspace: Option<RawWorkspace>,
     /// `[features]`.  The `default` key, when present, is the
     /// list of features enabled when the user does not pass
@@ -59,23 +60,23 @@ pub(crate) struct RawManifest {
     /// `[profile.<name>]` tables; the workspace loader rejects them on
     /// member and path-dependency manifests so a single workspace key
     /// cannot mean different things in different members.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) profile: Option<RawProfileTable>,
     /// `[build]` - workspace-root compiler execution settings.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) build: Option<RawBuild>,
     /// `[toolchain]` - explicit C/C++ tool selection.  Honored
     /// only on the workspace root manifest; rejected on member
     /// manifests so a single build invocation cannot silently use
     /// different compilers in different packages.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) toolchain: Option<RawToolchain>,
     /// `[patch]` - local patch / override declarations.
     /// Workspace-root only - the workspace loader rejects
     /// patches on member manifests.  Patches are local
     /// development policy and never enter published metadata.
     #[serde(default)]
-    pub(crate) patch: BTreeMap<String, RawPatch>,
+    pub(crate) patch: BTreeMap<String, Table<RawPatch>>,
     /// `[system-provided]`, which Cabin no longer reads.  Named so
     /// that a manifest still carrying it is refused with the error
     /// that says what replaced it, whatever the table holds.
@@ -85,7 +86,11 @@ pub(crate) struct RawManifest {
     /// root manifest and ignored elsewhere, so only the consumer may
     /// let a registry package replace standard headers, never the
     /// package's own metadata.
-    #[serde(default, rename = "standard-header-shadowing")]
+    #[serde(
+        default,
+        rename = "standard-header-shadowing",
+        deserialize_with = "optional_table"
+    )]
     pub(crate) standard_header_shadowing: Option<RawStandardHeaderShadowing>,
 }
 
@@ -152,7 +157,7 @@ pub(crate) struct RawProfileTable {
     /// validate inheritance chains and merge against the base
     /// flags above.
     #[serde(flatten)]
-    pub(crate) variants: BTreeMap<String, RawProfile>,
+    pub(crate) variants: BTreeMap<String, Table<RawProfile>>,
 }
 
 /// Conditional general or named `[target.'cfg(...)'.profile...]`
@@ -259,7 +264,7 @@ pub(crate) struct RawPackage {
     /// `[package.upstream]` - optional machine-verifiable upstream
     /// provenance.  Validated into a typed
     /// `cabin_core::UpstreamProvenance` by the parser.
-    #[serde(default, deserialize_with = "upstream_table")]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) upstream: Option<RawUpstream>,
     /// SPDX license expression, validated into a
     /// `cabin_core::LicenseExpression` by the parser.
@@ -316,47 +321,6 @@ pub(crate) struct RawUpstreamCopy {
     pub(crate) to: String,
     #[serde(default)]
     pub(crate) fill: Option<std::collections::BTreeMap<String, cabin_core::upstream::FillValue>>,
-}
-
-/// A value read from a table only.  A derived struct reader would also
-/// take an array positionally, and a Cabin with other fields reads that
-/// array differently (an older one ignores a `fill` or `copy` element
-/// that this one reads), so the two would silently build other trees.
-struct Table<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Table<T> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct TableVisitor<T>(std::marker::PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for TableVisitor<T> {
-            type Value = T;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a table")
-            }
-
-            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                T::deserialize(MapAccessDeserializer::new(map))
-            }
-        }
-
-        deserializer
-            .deserialize_map(TableVisitor(std::marker::PhantomData))
-            .map(Table)
-    }
-}
-
-fn upstream_table<'de, D>(deserializer: D) -> Result<Option<RawUpstream>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Table::deserialize(deserializer).map(|table| Some(table.0))
 }
 
 fn copy_tables<'de, D>(deserializer: D) -> Result<Vec<RawUpstreamCopy>, D::Error>
@@ -761,7 +725,7 @@ pub(crate) struct RawWorkspacePackage {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawWorkspace {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table")]
     pub(crate) package: RawWorkspacePackage,
     #[serde(default)]
     pub(crate) members: Vec<String>,

@@ -35,6 +35,7 @@ pub mod registry;
 pub mod source_language;
 pub mod source_replacement;
 pub mod standard_compatibility;
+pub mod table;
 pub mod term_color;
 pub mod term_text;
 pub mod term_verbosity;
