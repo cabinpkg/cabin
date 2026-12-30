@@ -80,7 +80,7 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
                     y: String(HEIGHT - height),
                     width: "2",
                     height: String(height),
-                    class: "fill-accent group-hover:fill-accent-strong",
+                    class: "fill-accent group-hover:fill-accent-strong forced-colors:fill-[CanvasText]",
                 }),
             );
             svg.append(column);
@@ -102,7 +102,7 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
                 x2: String(SLOTS * 3),
                 y2: String(HEIGHT + 0.5),
                 "vector-effect": "non-scaling-stroke",
-                class: "stroke-line",
+                class: "stroke-line forced-colors:stroke-[CanvasText]",
             }),
         );
         plot.append(svg);

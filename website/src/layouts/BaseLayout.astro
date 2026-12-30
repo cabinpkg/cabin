@@ -3,6 +3,7 @@ import cabinFont from "@fontsource-variable/cabin/files/cabin-latin-wght-normal.
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "../lib/constants";
+import themeScript from "../scripts/theme.js?url";
 import "../styles/global.css";
 
 interface Props {
@@ -29,7 +30,7 @@ const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, SITE_URL);
 ---
 
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -38,7 +39,20 @@ const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, SITE_URL);
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <link rel="manifest" href="/site.webmanifest" />
         <meta name="description" content={description} />
-        <meta name="theme-color" content="#10151b" />
+        {/* The canvas color of each theme, for the browser's own bars. */}
+        <meta
+            name="theme-color"
+            content="#f7f9fb"
+            media="(prefers-color-scheme: light)"
+            data-scheme="light"
+        />
+        <meta
+            name="theme-color"
+            content="#10151b"
+            media="(prefers-color-scheme: dark)"
+            data-scheme="dark"
+        />
+        <script is:inline src={themeScript}></script>
         {/* Found only through the style sheet, it would arrive after the first
             paint, and the text would move. */}
         <link rel="preload" href={cabinFont} as="font" type="font/woff2" crossorigin />

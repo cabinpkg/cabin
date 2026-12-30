@@ -214,7 +214,7 @@ test.describe("signed in", () => {
 
         const button = page.locator("[data-account-menu-button]");
         const menu = page.locator("#account-menu");
-        await button.click();
+        await button.press("Enter");
         await expect(menu).toBeVisible();
         await page.keyboard.press("Tab");
         await expect(button).not.toBeFocused();

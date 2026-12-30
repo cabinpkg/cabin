@@ -17,25 +17,6 @@ const proxyToProduction = {
     changeOrigin: true,
 };
 
-// Of the Nord colors that the docs use, the comment color and this blue have
-// less than the 4.5:1 contrast of WCAG 1.4.3 on the code surface. The
-// replacements are tokens of global.css.  They are a property, not a constant
-// in the function: Astro keeps rendered Markdown until the serialized config
-// changes, and that leaves function bodies out.
-const readableColors = {
-    name: "readable-colors",
-    colors: {
-        "#616E88": "var(--color-ink-muted)",
-        "#5E81AC": "var(--color-accent)",
-    } as Record<string, string>,
-    tokens(lines: { color?: string }[][]) {
-        for (const token of lines.flat()) {
-            token.color =
-                readableColors.colors[token.color ?? ""] ?? token.color;
-        }
-    },
-};
-
 export default defineConfig({
     site: SITE_URL,
     output: "static",
@@ -54,12 +35,8 @@ export default defineConfig({
     // both satisfy the strict CSP (script-src 'self', connect-src 'self').
     prefetch: { prefetchAll: true },
     markdown: {
-        // Cool terminal palette for code blocks, on the site's own surface
-        // (pinned in global.css).
-        shikiConfig: {
-            theme: "nord",
-            transformers: [readableColors],
-        },
+        // The token colors are in global.css, for both themes.
+        shikiConfig: { theme: "css-variables" },
         // The unified (remark/rehype) pipeline from `@astrojs/markdown-remark`
         // (GFM, Shiki, heading IDs) plus: a remark step mapping the docs'
         // relative `*.md` cross-links to `/docs/<slug>/`, and rehype steps

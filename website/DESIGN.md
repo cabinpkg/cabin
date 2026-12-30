@@ -22,7 +22,7 @@ live in the code, so read them there:
 5. **It works without the extras.** Static HTML carries the content. Scripts
    improve it and never hold a way in hostage.
 
-The identity is _Steel & Blueprint_: cool night surfaces, steel blue for
+The identity is _Steel & Blueprint_: cool surfaces, dark or light, steel blue for
 everything interactive, pine for success, the Cabin mark, and hairlines instead
 of boxes where a rule is enough.
 
@@ -45,6 +45,13 @@ names. Those are switched off and produce no style.
 | `on-accent`                    | text on a filled control                                            |
 | `link`                         | links, and the selected item of a list                              |
 | `success`, `warning`, `danger` | status, always beside a word that says the same                     |
+
+Every color is written once, as `light-dark(light, dark)`, and the `color-scheme`
+of the page picks the value. Without a choice of the reader that is the system's
+scheme, also without scripts. [`src/scripts/theme.js`](src/scripts/theme.js)
+applies a choice before the first paint. So a new color needs both values, an
+image needs to work on both surfaces, and the colors of code are tokens like all
+others.
 
 A name that is not a link is `ink`, not `link`. For a status, tint the
 background and edge with the same color (`bg-warning/10 border-warning/35`).
@@ -172,6 +179,8 @@ the rest by hand:
 - targets are at least 24 by 24 pixels, and main actions on a phone 44 high
 - nothing important exists only on hover or in a `title`
 - the page reflows at 320 pixels and at 200% zoom
+- a larger default font size in the browser enlarges everything and breaks
+  nothing, so sizes are in `rem`
 - changes that the reader did not cause by moving focus are announced
 
 ## Review checklist
@@ -181,7 +190,8 @@ the rest by hand:
 - [ ] Empty, failed, loading and long content were looked at, not only the good
       case.
 - [ ] The page works without scripts, and script-only controls stay hidden.
-- [ ] Screenshots before and after were compared at phone and desktop width.
+- [ ] Screenshots before and after were compared at phone and desktop width, in
+      both themes.
 - [ ] Keyboard, focus, contrast and zoom were checked as above.
 
 ## References

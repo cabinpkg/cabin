@@ -23,30 +23,33 @@
 
     --color-*: initial;
 
+    /* Each color is `light-dark(light, dark)`, resolved by the `color-scheme`
+       of the page (see html below). */
+
     /* Surfaces: the page, a panel or field on it, and a chip or hovered row. */
-    --color-canvas: #10151b;
-    --color-surface: #171e26;
-    --color-surface-raised: #202935;
+    --color-canvas: light-dark(#f7f9fb, #10151b);
+    --color-surface: light-dark(#ffffff, #171e26);
+    --color-surface-raised: light-dark(#e8eef4, #202935);
 
     /* A hairline between areas, and the 3:1 edge of a control. */
-    --color-line: #2b3644;
-    --color-line-strong: #697c94;
+    --color-line: light-dark(#d2dbe5, #2b3644);
+    --color-line-strong: light-dark(#74859a, #697c94);
 
     /* Text: headings and values, long prose, and supporting text. */
-    --color-ink: #e9edf2;
-    --color-ink-soft: #c3cdd9;
-    --color-ink-muted: #a2b0c0;
+    --color-ink: light-dark(#15202b, #e9edf2);
+    --color-ink-soft: light-dark(#2d3b4a, #c3cdd9);
+    --color-ink-muted: light-dark(#4c5d70, #a2b0c0);
 
     /* Steel: filled controls, focus and selection, and links. */
-    --color-accent: #5f9fd4;
-    --color-accent-strong: #8fc1e9;
-    --color-on-accent: #0b1521;
-    --color-link: #8fc1e9;
+    --color-accent: light-dark(#2a6aa1, #5f9fd4);
+    --color-accent-strong: light-dark(#1c5180, #8fc1e9);
+    --color-on-accent: light-dark(#ffffff, #0b1521);
+    --color-link: light-dark(#1d5d95, #8fc1e9);
 
     /* Status.  Always next to a word that says the same. */
-    --color-success: #98c18b;
-    --color-warning: #e3b565;
-    --color-danger: #f2998f;
+    --color-success: light-dark(#2d6a35, #98c18b);
+    --color-warning: light-dark(#855000, #e3b565);
+    --color-danger: light-dark(#b0271f, #f2998f);
 
     /* Type roles.  The three largest shrink with the viewport. */
     --text-*: initial;
@@ -76,21 +79,39 @@
 
     /* Only what floats above the page casts a shadow. */
     --shadow-*: initial;
-    --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.5);
+    --shadow-popover: 0 8px 24px
+        light-dark(rgb(21 32 43 / 0.18), rgb(0 0 0 / 0.5));
 }
 
 html {
-    font-size: 16px;
     /* How much of the window the header covers. */
     --header-height: 0rem;
     scroll-padding-top: calc(var(--header-height) + 1.5rem);
+    color-scheme: light dark;
+}
+/* The reader's own choice (src/scripts/theme.js). */
+html[data-theme="light"] {
+    color-scheme: light;
+}
+html[data-theme="dark"] {
     color-scheme: dark;
+}
+/* Paper is white, and browsers leave the backgrounds out. */
+@media print {
+    html,
+    html[data-theme] {
+        color-scheme: light;
+    }
+}
+/* The control works only when that script has run. */
+html:not([data-theme]) [data-theme-menu] {
+    display: none;
 }
 
 /* The header sticks where there is room for it.  On a narrow window it has two
    rows, and on a low one even a single row takes too much, and the page could
    not scroll to the end of what the header opens. */
-@media (width >= 48rem) and (height >= 30rem) {
+@media screen and (width >= 48rem) and (height >= 30rem) {
     html {
         --header-height: 4rem;
     }
@@ -288,6 +309,10 @@ body {
     color: var(--color-ink);
 }
 
+/* Drawn where the system replaces the colors. */
+.page-link-current:not(:focus-visible) {
+    outline: 2px solid transparent;
+}
 .page-link-current {
     border-color: var(--color-accent);
     background: var(--color-accent);
@@ -386,6 +411,26 @@ body {
     .copy-button {
         display: none;
     }
+    .page-link-current {
+        background: none;
+        color: var(--color-ink);
+    }
+    .site-header details {
+        display: none;
+    }
+    /* Nobody can scroll to the end of a line.  Small enough for nearly every
+       line to fit, because a break takes columns and diagrams apart; and a sheet
+       does not grow with the reader's font size. */
+    pre {
+        break-inside: avoid;
+        font-size: 8pt;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+    /* A block that moves to the next page takes its heading along. */
+    :is(h1, h2, h3, h4) {
+        break-after: avoid;
+    }
 }
 /* How else to get the text, above the button: the text stands below it.  Only
    the message lies over the header, not the button. */
@@ -433,6 +478,12 @@ body {
 .rail-link:hover {
     color: var(--color-ink);
 }
+/* The system would draw the clear edges, too. */
+@media (forced-colors: active) {
+    .rail-link:not([aria-current]) {
+        border-color: Canvas;
+    }
+}
 
 /* Docs: highlight the searched terms when arriving from a search result
    (src/scripts/docs.ts). The Custom Highlight API path and the <mark> fallback
@@ -449,21 +500,21 @@ body {
 
 /* The typography plugin's colors, in this site's roles. */
 .prose {
-    --tw-prose-invert-body: var(--color-ink-soft);
-    --tw-prose-invert-headings: var(--color-ink);
-    --tw-prose-invert-links: var(--color-link);
-    --tw-prose-invert-lead: var(--color-ink-muted);
-    --tw-prose-invert-bold: var(--color-ink);
-    --tw-prose-invert-counters: var(--color-ink-muted);
-    --tw-prose-invert-bullets: var(--color-line-strong);
-    --tw-prose-invert-hr: var(--color-line);
-    --tw-prose-invert-quotes: var(--color-ink-muted);
-    --tw-prose-invert-quote-borders: var(--color-line-strong);
-    --tw-prose-invert-captions: var(--color-ink-muted);
-    --tw-prose-invert-code: var(--color-ink);
-    --tw-prose-invert-pre-bg: var(--color-surface);
-    --tw-prose-invert-th-borders: var(--color-line-strong);
-    --tw-prose-invert-td-borders: var(--color-line);
+    --tw-prose-body: var(--color-ink-soft);
+    --tw-prose-headings: var(--color-ink);
+    --tw-prose-links: var(--color-link);
+    --tw-prose-lead: var(--color-ink-muted);
+    --tw-prose-bold: var(--color-ink);
+    --tw-prose-counters: var(--color-ink-muted);
+    --tw-prose-bullets: var(--color-line-strong);
+    --tw-prose-hr: var(--color-line);
+    --tw-prose-quotes: var(--color-ink-muted);
+    --tw-prose-quote-borders: var(--color-line-strong);
+    --tw-prose-captions: var(--color-ink-muted);
+    --tw-prose-code: var(--color-ink);
+    --tw-prose-pre-bg: var(--color-surface);
+    --tw-prose-th-borders: var(--color-line-strong);
+    --tw-prose-td-borders: var(--color-line);
 
     /* Use local fonts throughout docs and policy text. A late webfont swap can
        reflow a long document and move a linked heading out of view. */
@@ -545,11 +596,19 @@ body {
     padding-inline-end: 0;
 }
 
-/* Shiki inlines its theme background on each <pre>; pin it to the surface
-   scale so docs code blocks sit on the same surface as other panels. */
+/* Syntax colors: Shiki's `css-variables` theme names them on every token. */
 .prose pre {
-    /* biome-ignore lint/complexity/noImportantStyles: overrides Shiki's inline element style */
-    background-color: var(--color-surface) !important;
+    --astro-code-background: var(--color-surface);
+    --astro-code-foreground: var(--color-ink);
+    --astro-code-token-comment: var(--color-ink-muted);
+    --astro-code-token-punctuation: var(--color-ink-soft);
+    --astro-code-token-keyword: light-dark(#1c5180, #81a1c1);
+    --astro-code-token-function: light-dark(#0b5f6b, #88c0d0);
+    --astro-code-token-string: light-dark(#3a6420, #a3be8c);
+    --astro-code-token-string-expression: light-dark(#3a6420, #a3be8c);
+    --astro-code-token-constant: light-dark(#7a3f74, #c9a4c3);
+    --astro-code-token-parameter: light-dark(#7a4a00, #e3b565);
+    --astro-code-token-link: var(--color-link);
 }
 
 /* A bar above each code block names its language and holds the Copy button,
@@ -603,7 +662,7 @@ body {
 .prose pre {
     overflow-x: auto;
 }
-@media (max-width: 1023px) {
+@media screen and (width < 64rem) {
     .prose table {
         display: block;
         overflow-x: auto;

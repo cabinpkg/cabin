@@ -21,7 +21,7 @@ export const buttonBaseClass =
     "inline-flex items-center justify-center gap-2 rounded-sm text-ui font-semibold transition-colors";
 export const buttonVariantClasses = {
     primary:
-        "border border-transparent bg-accent px-5 py-3 text-on-accent hover:bg-accent-strong",
+        "border border-transparent bg-accent px-5 py-3 text-on-accent hover:bg-accent-strong print:border-line-strong print:bg-transparent print:text-ink",
     secondary:
         "border border-line-strong px-5 py-3 text-ink hover:border-accent",
     ghost: "border border-transparent px-3 py-2 text-ink-muted hover:border-line hover:bg-surface-raised hover:text-ink",
