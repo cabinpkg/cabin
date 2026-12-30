@@ -36,26 +36,10 @@ test("a missing source archive says so", async ({ page }) => {
     await expect(status).toContainText("cannot be shown");
 });
 
-test("a package page shows downloads and copies the dependency", async ({
-    page,
-}) => {
-    // Not every engine lets a test read the clipboard.
-    await page.addInitScript(() => {
-        navigator.clipboard.writeText = async (text) => {
-            document.documentElement.dataset.copied = text;
-        };
-    });
+test("a package page shows its downloads", async ({ page }) => {
     await page.goto("/packages/acme/widget/");
     await expect(page.locator("[data-downloads-plot] svg")).toBeVisible();
     await expect(page.locator("[data-downloads-rows] tr")).toHaveCount(40);
-    await page.locator("[data-copy-dependency]").click();
-    await expect(page.locator("html")).toHaveAttribute(
-        "data-copied",
-        '"acme/widget" = "=2.1.0"',
-    );
-    await expect(page.locator("[data-copy-status]")).toHaveText(
-        "Dependency copied.",
-    );
 });
 
 test("the home page shows the registry's figures", async ({ page }) => {

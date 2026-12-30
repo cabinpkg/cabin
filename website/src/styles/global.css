@@ -231,31 +231,47 @@ body {
 /* Docs: a small "#" affordance appended to each heading (rehype-autolink-
    headings, behavior:"append"). Only this anchor is the copy target;
    src/scripts/docs.ts copies the deep link on click. */
+/* The padding makes the target large enough beside the smallest heading. */
 .heading-anchor {
-    margin-left: 0.3ch;
-    color: var(--color-accent);
+    display: inline-block;
+    /* Large enough to hit with every font. */
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    padding-inline: 0.5rem;
+    color: var(--color-ink-muted);
+    text-align: center;
     text-decoration: none;
     font-weight: 400;
-    opacity: 0;
-    transition: opacity 120ms ease;
 }
-.prose :is(h1, h2, h3, h4, h5, h6):hover .heading-anchor,
-.heading-anchor:focus-visible,
-.heading-anchor-copied {
-    opacity: 1;
+/* Kept out of the way until wanted, where a pointer can hover. */
+@media (hover: hover) {
+    .heading-anchor {
+        opacity: 0;
+        transition: opacity 120ms ease;
+    }
+    .prose :is(h1, h2, h3, h4, h5, h6):hover .heading-anchor,
+    .heading-anchor:focus-visible,
+    .heading-anchor:is([data-copied], [data-copy-failed]) {
+        opacity: 1;
+    }
 }
 .heading-anchor:hover {
+    color: var(--color-link);
     text-decoration: none;
 }
+/* As wide with every character, so that the heading never wraps anew. */
 .heading-anchor::after {
     content: "#";
+    display: inline-block;
+    width: 1ch;
 }
-.heading-anchor-copied::after {
-    content: "Link copied";
-    font-size: 0.6em;
-    font-weight: 600;
+.heading-anchor[data-copied]::after {
+    content: "✓";
     color: var(--color-success);
-    vertical-align: middle;
+}
+.heading-anchor[data-copy-failed]::after {
+    content: "✗";
+    color: var(--color-danger);
 }
 
 /* Docs: smooth-scroll in-page jumps (on-this-page TOC, fragment links),
@@ -266,44 +282,59 @@ body {
     }
 }
 
-/* Docs: per-code-block "Copy" button (added by src/scripts/docs.ts). The
-   wrapper holds the button outside the scrolling <pre> so it stays anchored. */
-.code-block {
+/* One look for every "Copy" button (src/lib/copy.ts).  The width fits every
+   label it can show, so that nothing beside it moves. */
+.copy-button {
     position: relative;
-}
-/* Room for the button, so that every line can be scrolled clear of it. */
-.code-block > pre {
-    padding-inline-end: 5rem;
-}
-.code-copy {
-    position: absolute;
-    top: 0.5rem;
-    right: 0.5rem;
-    padding: 0.25rem 0.6rem;
+    min-width: 5rem;
+    min-height: 2rem;
     border: 1px solid var(--color-line-strong);
     border-radius: 0.25rem;
+    padding-inline: 0.75rem;
     background: var(--color-surface);
-    color: var(--color-ink-muted);
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    font-weight: 500;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-ui);
+    font-weight: 600;
     cursor: pointer;
-    opacity: 0;
-    transition: opacity 120ms ease;
+    transition:
+        border-color 160ms ease,
+        background-color 160ms ease;
 }
-.code-block:hover .code-copy,
-.code-copy:focus-visible {
-    opacity: 1;
+.copy-button:hover {
+    border-color: var(--color-accent);
+    background: var(--color-surface-raised);
 }
-/* Touch devices have no hover, so keep the button in view. */
-@media (hover: none) {
-    .code-copy {
-        opacity: 1;
+@media (pointer: coarse) {
+    .copy-button {
+        min-height: 2.75rem;
     }
 }
-.code-copy-done {
-    border-color: var(--color-success);
-    color: var(--color-success);
+@media print {
+    .copy-button {
+        display: none;
+    }
+}
+/* How else to get the text, above the button: the text stands below it.  Only
+   the message lies over the header, not the button. */
+.copy-button[data-copy-failed]::after {
+    content: attr(data-copy-failed);
+    position: absolute;
+    z-index: 60;
+    inset-block-end: calc(100% + 0.5rem);
+    inset-inline-end: 0;
+    width: max-content;
+    max-width: min(16rem, 100vw - 4rem);
+    border: 1px solid var(--color-danger);
+    border-radius: 0.25rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-weight: 400;
+    line-height: 1.4;
+    text-align: start;
+    box-shadow: var(--shadow-popover);
+    pointer-events: none;
 }
 
 /* Docs: active on-page TOC entry (set by src/scripts/docs.ts). */
@@ -361,6 +392,53 @@ body {
 .prose pre {
     /* biome-ignore lint/complexity/noImportantStyles: overrides Shiki's inline element style */
     background-color: var(--color-surface) !important;
+}
+
+/* A bar above each code block names its language and holds the Copy button,
+   which would otherwise cover code.  src/scripts/docs.ts fills it; its room is
+   reserved here, so that nothing moves when it does. */
+@media (scripting: enabled) {
+    .prose pre {
+        --code-bar: 2.75rem;
+        padding-block-start: calc(var(--code-bar) + 0.75rem);
+    }
+}
+.code-block {
+    --code-bar: 2.75rem;
+    position: relative;
+}
+/* For a browser that does not know the scripting query. */
+.code-block > pre {
+    padding-block-start: calc(var(--code-bar) + 0.75rem);
+}
+/* The heading above a block already leaves the space between them; the wrapper
+   must not bring the margin of the block back. */
+:is(h2, h3, h4, hr) + .code-block > pre {
+    margin-block-start: 0;
+}
+.code-block::before {
+    content: attr(data-language);
+    position: absolute;
+    inset-inline: 1px;
+    inset-block-start: 1px;
+    height: var(--code-bar);
+    border-block-end: 1px solid var(--color-line);
+    padding-inline: 1rem;
+    color: var(--color-ink-muted);
+    font-family: var(--local-mono);
+    font-size: var(--text-caption);
+    line-height: var(--code-bar);
+}
+.code-block > .copy-button {
+    position: absolute;
+    inset-block-start: 0.4375rem;
+    inset-inline-end: 0.5rem;
+}
+@media (pointer: coarse) {
+    .prose pre,
+    .code-block {
+        --code-bar: 3.25rem;
+    }
 }
 
 /* Docs: keep wide code and tables from breaking the layout on small screens. */

@@ -1,7 +1,6 @@
 ---
 import type { PackageRecord } from "../../lib/packages";
 import Icon from "../Icon.astro";
-import Button from "../ui/Button.astro";
 import Card from "../ui/Card.astro";
 import CodeBlock from "../ui/CodeBlock.astro";
 
@@ -16,25 +15,26 @@ const requirement = `"${pack.name}" = "=${pack.version}"`;
 ---
 
 <Card class="p-4 sm:p-6">
-    <div class="mb-3 flex flex-wrap items-center gap-2">
+    <div class="mb-3 flex min-h-8 flex-wrap items-center gap-2 pointer-coarse:min-h-11">
         <Icon name="download" class="hidden h-5 w-5 text-accent sm:block" />
         <h2 class="text-subheading">Add to project</h2>
-        <Button
-            variant="ghost"
-            class="ml-auto"
-            ariaLabel="Copy dependency"
-            data-copy-dependency
+        <button
+            type="button"
+            class="copy-button ml-auto"
+            aria-label="Copy dependency"
+            data-copy-from="dependency-line"
+            data-copy-name="Dependency"
             hidden
-        >Copy</Button>
+        >Copy</button>
     </div>
     <p class="mb-3 leading-7 text-ink-muted">
         Add this line under <code class="text-ink">[dependencies]</code> in{" "}
         <code class="text-ink">cabin.toml</code>.
     </p>
-    <div data-dependency-line>
+    <div id="dependency-line" data-dependency-line>
         <CodeBlock code={requirement} class="select-all whitespace-pre-wrap wrap-anywhere" />
     </div>
-    <p role="status" data-copy-status class="mt-2 text-ui text-ink"></p>
+    <p role="status" class="sr-only" data-copy-status></p>
 </Card>
 
-<script src="../../scripts/copy-dependency.ts"></script>
+<script src="../../scripts/copy-buttons.ts"></script>
