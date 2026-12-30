@@ -72,17 +72,16 @@ fn run_executes_default_binary_and_forwards_trailing_args() {
         .get_output()
         .clone();
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("ARG 1 --version"), "got: {stdout}");
-    assert!(stdout.contains("ARG 2 second"), "got: {stdout}");
-    assert!(stdout.contains("PKG demo"), "got: {stdout}");
-    assert!(stdout.contains("PROFILE dev"), "got: {stdout}");
-    assert!(
-        stdout.contains("ABSENT CABIN_REGISTRY_TOKEN"),
-        "got: {stdout}"
-    );
-    assert!(
-        stdout.contains("ABSENT ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        "got: {stdout}"
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "ARG 1 --version",
+            "ARG 2 second",
+            "PKG demo",
+            "PROFILE dev",
+            "ABSENT CABIN_REGISTRY_TOKEN",
+            "ABSENT ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        ]
     );
 }
 
