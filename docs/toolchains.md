@@ -37,10 +37,11 @@ driver per source language.  The build planner classifies each source file by it
 (`.c` and Objective-C `.m` take the C driver; `.cc` / `.cpp` / `.cxx` / `.c++` / `.C` and
 Objective-C++ `.mm` take the C++ driver) and dispatches each compile through the matching driver.
 
-A C-only build needs no C++ compiler.  A compiler slot left to the defaults may stay empty:
-resolution fails when neither compiler resolves (`no usable C or C++ compiler found on PATH`), while
-an explicitly selected compiler and the archiver must resolve as before.  A target that compiles a
-source whose compiler did not resolve fails planning with an error naming the target and the
+A C-only build needs no C++ compiler.  If you have none and use Cabin 0.18.0, [set `CXX` to the C
+compiler](installation.md#runtime-requirements).  A compiler slot left to the defaults may stay
+empty: resolution fails when neither compiler resolves
+(`no usable C or C++ compiler found on PATH`), while an explicitly selected compiler and the
+archiver must resolve as before.  A target that compiles a source whose compiler did not resolve fails planning with an error naming the target and the
 source.  Every compiler that does resolve is still probed, and under `--target` checked against the
 target, even when no compile uses it.  The **lead** compiler is the C++ compiler, or the C compiler when no
 C++ compiler resolves.

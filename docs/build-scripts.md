@@ -4,7 +4,7 @@ A package can carry a **build script**: a program Cabin builds and runs before i
 package, to generate headers and sources, to compute preprocessor definitions, or to take a library
 from an SDK on the machine instead of building it.  The script is the file `build.c` or `build.cpp`
 in the package's root, beside `cabin.toml`.  No manifest key declares it; the file is the
-declaration.
+declaration.  Cabin 0.18.0 has no build scripts and ignores the file.
 
 ```c
 // build.c

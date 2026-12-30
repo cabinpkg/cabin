@@ -6,6 +6,10 @@ whose [build script](build-scripts.md#supplying-a-library) finds the library, by
 `pkg-config` or by reading a directory it is pointed at, and reports it to Cabin in place of a
 library built from sources.
 
+Cabin 0.18.0 has no build scripts.  With that release, set the
+[`system` key](#the-removed-system-key) on a dependency entry instead, as [its
+documentation](https://github.com/cabinpkg/cabin/blob/0.18.0/docs/system-dependencies.md) describes.
+
 ## Using a system library
 
 Depend on a package that supplies the library, as on any other package, and name its target in
@@ -188,7 +192,7 @@ consumer.
 
 ## The removed `system` key
 
-Cabin used to read `system = true` on a dependency entry, and asked pkg-config for a module of the
+Cabin 0.18.0 reads `system = true` on a dependency entry, and asks pkg-config for a module of the
 entry's name:
 
 ```toml
@@ -196,7 +200,7 @@ entry's name:
 zlib = { version = ">=1.2", system = true }
 ```
 
-It no longer does.  A dependency entry that sets `system`, to either value, is an error
+Current Cabin does not.  A dependency entry that sets `system`, to either value, is an error
 (`cabin::manifest::system_dependency_removed`): read past, the entry would name a package of the
 registry.  Replace the entry with a dependency on a package that supplies the library, such as the
 `zlib-sys` package [above](#writing-a-package-for-a-system-library), and add that package to the
