@@ -97,7 +97,10 @@ privately by the operators.
   apply puts all of it back to the HCL, so a dashboard edit that no
   pull request carried is undone. The exception is the Logpush job's
   destination: the provider does not read it back, so a dashboard
-  change to it alone does not make an apply correct it.
+  change to it alone does not make an apply correct it. The addresses in
+  `banned_ips` come from the operators' password manager, not from Git:
+  that copy is where one is added or removed. A plan hides them, so
+  compare the lists in the saved plan's JSON before an apply.
 - The wrangler files (`wrangler.jsonc`, `../website/wrangler.jsonc`),
   through the deploys: everything about the two Workers, their routes,
   custom domains and Cron Triggers included. A deploy does not reliably

@@ -1,23 +1,35 @@
-# Edited only here: an apply puts the list back to this one, so an address
-# added in the dashboard disappears with the next apply.
+variable "banned_ips" {
+  description = "Addresses and networks the zone blocks, as a JSON list, set through TF_VAR_banned_ips and never in Git."
+  type        = list(string)
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition     = length(var.banned_ips) > 0
+    error_message = "banned_ips must name an address; an empty list would unblock all of them."
+  }
+
+  validation {
+    condition     = length(distinct(var.banned_ips)) == length(var.banned_ips)
+    error_message = "banned_ips must name each address once."
+  }
+
+  validation {
+    condition = can([
+      for ip in var.banned_ips :
+      cidrhost(strcontains(ip, "/") ? ip : "${ip}/${strcontains(ip, ":") ? 128 : 32}", 0)
+    ])
+    error_message = "banned_ips must hold only IP addresses and CIDR ranges."
+  }
+}
+
+# An apply puts the list back to the variable, so an address added in the
+# dashboard disappears with the next apply.
 resource "cloudflare_list" "banned_ips" {
   account_id = local.account_id
   name       = "banned_ips"
   kind       = "ip"
-  items = [for ip in [
-    "20.226.43.61",
-    "34.76.33.44",
-    "35.247.192.50",
-    "45.138.12.6",
-    "46.101.100.145",
-    "93.123.109.247",
-    "108.181.190.197",
-    "136.69.235.33",
-    "136.70.212.196",
-    "141.95.145.207",
-    "157.230.120.237",
-    "195.178.110.159",
-  ] : { ip = ip }]
+  items      = [for ip in var.banned_ips : { ip = ip }]
 }
 
 # The zone's whole custom-rules phase, in evaluation order. The hex refs are
