@@ -956,16 +956,14 @@ mod tests {
     /// resolved against, which an unreadable version does not hide.
     #[test]
     fn an_unreadable_pin_the_index_dropped_never_moves() {
-        let digest = |digit: &str| digit.repeat(64);
-        let pinned = cabin_core::Checksum::parse(&format!("sha256:{}", digest("a"))).unwrap();
+        let pinned = cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64))).unwrap();
         let resolve_with = |listed: &[&str], roots: Vec<(&str, &str)>| {
             let two =
                 |name, one, two| entry(name, vec![("1.0.0", one, false), ("2.0.0", two, false)]);
             let mut fmt = two("fmt", vec![], vec![]);
             hide(&mut fmt, &["2.0.0"]);
             let unreadable = fmt.unreadable.values_mut().next().unwrap();
-            let ids = listed.iter().map(|digit| digest(digit)[..16].to_owned());
-            unreadable.revisions = ids.collect();
+            unreadable.revisions = listed.iter().map(|digit| digit.repeat(16)).collect();
             let spdlog = two("spdlog", vec![("fmt", "^1")], vec![("fmt", "^2")]);
             let index = build_index(vec![fmt, spdlog]);
             let pins = vec![("spdlog", "2.0.0"), ("fmt", "2.0.0")];
@@ -978,6 +976,7 @@ mod tests {
         for (listed, roots) in [
             (vec![], direct.clone()),
             (vec!["b"], direct.clone()),
+            (vec![""], direct.clone()),
             (vec!["b"], vec![("spdlog", ">=1")]),
             (vec!["b"], vec![("spdlog", "^1")]),
         ] {

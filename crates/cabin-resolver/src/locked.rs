@@ -9,8 +9,6 @@
 use cabin_core::PackageName;
 use cabin_index::{IndexEntry, VersionMetadata};
 use vstd::prelude::*;
-#[cfg(verus_only)]
-use vstd::utf8::encode_utf8;
 
 use crate::error::ResolveError;
 use crate::input::LockedVersion;
@@ -27,26 +25,6 @@ pub(crate) fn selectable(readable: bool, yanked: bool, pinned: bool) -> (selecta
         !pinned ==> selectable == (readable && !yanked),
 {
     pinned || (readable && !yanked)
-}
-
-/// Whether one of the revision `ids` is the start of an archive's
-/// `digest`, and so names that archive.
-fn lists(ids: &[String], digest: &str) -> (yes: bool)
-    ensures
-        yes == exists|i: int|
-            0 <= i < ids.len() && encode_utf8(#[trigger] ids[i]@).is_prefix_of(encode_utf8(digest@)),
-{
-    for id in seen: ids
-        invariant
-            forall|j: int|
-                0 <= j < seen.index() ==> !encode_utf8(#[trigger] ids[j]@).is_prefix_of(encode_utf8(digest@)),
-    {
-        let id: &str = id;
-        if digest.as_bytes().starts_with(id.as_bytes()) {
-            return true;
-        }
-    }
-    false
 }
 
 } // verus!
@@ -97,9 +75,10 @@ pub(crate) fn is_unreadable_but_listed(locked: &LockedVersion, entry: &IndexEntr
     let checksum = locked.checksum.as_ref();
     let unreadable = entry.unreadable.get(&locked.version);
     entry.unreadable_pin(&locked.version, checksum).is_some()
-        && unreadable
-            .zip(checksum)
-            .is_none_or(|(version, checksum)| lists(&version.revisions, checksum.hex()))
+        && unreadable.zip(checksum).is_none_or(|(version, checksum)| {
+            let mut ids = version.revisions.iter();
+            ids.any(|id| id == checksum.revision_id())
+        })
 }
 
 fn locked_metadata<'a>(
