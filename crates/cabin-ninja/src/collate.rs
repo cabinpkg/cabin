@@ -2000,14 +2000,30 @@ mod tests {
     #[test]
     fn a_gcc_request_writes_a_mapper_file() {
         let dir = TempDir::new().unwrap();
-        let mut action = target(&dir, "t", &[("m.cppm", Some("m"), &[])], &[]);
+        let mut action = target(
+            &dir,
+            "t",
+            &[
+                ("m.cppm", Some("m"), &[]),
+                ("main.cc", None, &["a.h", "m", "z.h"]),
+            ],
+            &[],
+        );
         action.format = ModuleFormat::Gcc;
         let interface = action.format.interface_path(&action.units[0].output);
         action.units[0].interface = Some(interface.clone());
+        action.units[1].headers = vec![
+            ("z.h".into(), "first.gcm".into()),
+            ("a.h".into(), "second.gcm".into()),
+        ];
         collate(&dir, &action).unwrap();
         assert_eq!(
             std::fs::read_to_string(&action.units[0].map).unwrap(),
             format!("m {interface}\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&action.units[1].map).unwrap(),
+            format!("z.h first.gcm\na.h second.gcm\nm {interface}\n")
         );
     }
 
