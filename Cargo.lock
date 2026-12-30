@@ -742,6 +742,7 @@ dependencies = [
  "cabinpkg-package",
  "crc32fast",
  "flate2",
+ "predicates",
  "serde",
  "serde_json",
  "tar",

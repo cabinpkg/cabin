@@ -1559,17 +1559,51 @@ mod binary {
             .stdout("{\"verdict\":\"rejected\",\"reasons\":[\"invalid_path (colon)\"]}\n");
     }
 
-    #[test]
-    fn operational_failures_exit_two_with_no_verdict() {
-        let dir = TempDir::new().unwrap();
-        let (_, pending) = benign(&dir);
-        let entry = write_entry(&dir, &pending);
-        verifier()
-            .arg(dir.child("missing.zip").path())
-            .arg(&entry)
-            .assert()
+    fn operational_failure(cmd: &mut Command, diagnostic: &str) {
+        cmd.assert()
             .code(2)
-            .stdout("");
+            .stdout("")
+            .stderr(predicates::str::starts_with(format!(
+                "cabin-registry-verify: {diagnostic}"
+            )));
+    }
+
+    #[test]
+    fn unreadable_inputs_leave_the_version_pending() {
+        let dir = TempDir::new().unwrap();
+        let (archive, pending) = benign(&dir);
+        let entry = write_entry(&dir, &pending);
+        let missing = dir.child("missing.zip");
+        operational_failure(
+            verifier().arg(missing.path()).arg(&entry),
+            &format!("failed to read {}:", missing.display()),
+        );
+        let missing = dir.child("missing.json");
+        operational_failure(
+            verifier().arg(&archive).arg(missing.path()),
+            &format!("failed to read {}:", missing.display()),
+        );
+    }
+
+    #[test]
+    fn malformed_listing_entries_leave_the_version_pending() {
+        let dir = TempDir::new().unwrap();
+        let (archive, mut pending) = benign(&dir);
+        let entry = dir.child("entry.json");
+        entry.write_str("{").unwrap();
+        operational_failure(
+            verifier().arg(&archive).arg(entry.path()),
+            &format!("failed to parse {}:", entry.display()),
+        );
+
+        for value in [serde_json::Value::Null, serde_json::json!([])] {
+            pending.metadata = value;
+            let entry = write_entry(&dir, &pending);
+            operational_failure(
+                verifier().arg(&archive).arg(&entry),
+                "the canonical metadata is not the shape the registry stores: missing metadata object",
+            );
+        }
     }
 
     #[test]
@@ -1594,13 +1628,10 @@ mod binary {
         let dir = TempDir::new().unwrap();
         let (archive, pending) = benign(&dir);
         let entry = write_entry(&dir, &pending);
-        verifier()
-            .arg(&archive)
-            .arg(&entry)
-            .arg("stray")
-            .assert()
-            .code(2)
-            .stdout("");
+        operational_failure(
+            verifier().arg(&archive).arg(&entry).arg("stray"),
+            "usage: cabin-registry-verify ",
+        );
     }
 
     #[test]
@@ -1608,13 +1639,13 @@ mod binary {
         let dir = TempDir::new().unwrap();
         let (archive, pending) = benign(&dir);
         let entry = write_entry(&dir, &pending);
-        verifier()
-            .env("VERIFY_RATIO_CAP", "banana")
-            .arg(&archive)
-            .arg(&entry)
-            .assert()
-            .code(2)
-            .stdout("");
+        operational_failure(
+            verifier()
+                .env("VERIFY_RATIO_CAP", "banana")
+                .arg(&archive)
+                .arg(&entry),
+            "invalid VERIFY_RATIO_CAP value ",
+        );
     }
 }
 
