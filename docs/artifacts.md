@@ -1,11 +1,8 @@
 # Source Artifacts
 
-Cabin source-artifact fetching takes a resolved package set plus an index that points at source
-archives.  It verifies SHA-256 checksums, copies archives into a checksum-addressed cache, safely
-extracts them, validates the extracted manifests, and feeds the result into the build planner.
-
-Local indexes provide a filesystem path, and the sparse HTTP client streams the archive into the
-same verifier and extractor.
+Cabin downloads the source archive of each registry package once, checks its SHA-256, and keeps the
+archive and its extracted files in a cache.  This page describes the archives, the cache, and `cabin
+fetch`, which fills the cache without building.
 
 ## Source archive format
 
@@ -36,8 +33,8 @@ Rules:
 - archives whose root is a single top-level directory are **not** supported - `cabin.toml` must sit
   at the very top.
 
-Any deviation produces a clear error such as `source archive for `fmt 10.2.1` does not contain
-cabin.toml at its root` or `source archive for `fmt 10.2.1` contains package `fmt 10.1.0``.
+Anything else is an error, such as `source archive for `fmt 10.2.1` does not contain cabin.toml at
+its root` or `source archive for `fmt 10.2.1` contains package `fmt 10.1.0``.
 
 ## Index reference
 
@@ -59,9 +56,8 @@ version carries a `source` block alongside its `checksum`:
 | `path` | non-empty string | Filesystem path to a file inside the index root.  Relative paths resolve against the directory containing the `<package>.json` index file. |
 
 `checksum` is the `sha256:<hex>` digest of that revision's archive bytes, and its leading 16 hex
-characters are the revision id.  A version `cabin fetch` or `cabin build` is asked to materialize
-must carry at least one revision; resolver-only fixtures may omit the axis entirely.  Which revision
-is fetched comes from the lockfile's pin, falling back to the version's current one.
+characters are the revision id.  A version needs at least one revision before Cabin can fetch or
+build it.  Cabin fetches the revision that the lockfile pins, else the version's current one.
 
 ## Recipes
 
@@ -102,8 +98,7 @@ vendor directory ([`vendoring-offline.md`](vendoring-offline.md#what-cabin-vendo
 
 ## Cache layout
 
-Cabin uses a user-global checksum-addressed cache by default (`~/.cache/cabin/` on a Unix-like
-system; see the precedence chain below):
+All projects of a user share one cache, by default `~/.cache/cabin/` on a Unix-like system:
 
 ```
 <cache>/
@@ -155,13 +150,7 @@ The cache directory is `--cache-dir <path>`, else `CABIN_CACHE_DIR`, else
 verbatim, or the platform user cache directory with a `cabin` suffix
 ([`environment-variables.md`](environment-variables.md#read-side-variables)).
 
-Cabin's cache home fallback is XDG-native: Cargo's `$CARGO_HOME` model is not used.  Standard XDG
-environment variables follow the XDG spec - empty or relative `XDG_CACHE_HOME` is treated as unset
-and the `$HOME/.cache` fallback applies.
-
-The default on a Unix-like system with no overrides is `~/.cache/cabin/`.  The cache is shared
-across projects on the same machine - content is checksum-addressed, so identical downloads
-materialize at the same on-disk path regardless of which project triggered them.
+An empty or relative `XDG_CACHE_HOME` counts as unset.
 
 Cabin creates, reads, and writes no cache entry through a symlink below the cache directory, in
 any cache, your own included: the `sha256` directories, each archive and source tree, and its `.ok`
@@ -194,63 +183,42 @@ cabin fetch --frozen --manifest-path app/cabin.toml --index-path index
 ```
 
 `cabin build --index-path <path>` accepts the same `--cache-dir`, `--locked`, and `--frozen` flags.
-With versioned dependencies the build path runs the same fetch pipeline, then plans and runs a
-unified build over local and registry packages.  See [`lockfile.md`](lockfile.md) for the `--locked`
-/ `--frozen` contract.
+It fetches in the same way before it builds.  See [`lockfile.md`](lockfile.md) for the `--locked` /
+`--frozen` contract.
 
 ## HTTP artifact downloads
 
 `cabin fetch` and `cabin build` use the same artifact cache with `--index-url <url>`.
-When an archive needs downloading, Cabin checks both its location and its contents.
-
-1. The HTTP index loader resolves each version's `source.path` into an absolute URL and rejects the
-   result unless it stays on the same origin as the package metadata URL and contains no `userinfo`
-   credentials.  A registry that declares `dl` then serves that path from its `dl` host
+1. Cabin resolves each version's `source.path` into an absolute URL and rejects it unless it stays
+   on the same origin as the package metadata URL and contains no `userinfo` credentials.  A
+   registry that declares `dl` then serves that path from its `dl` host
    ([`package-index.md`](package-index.md#sparse-http-index)).
-2. Cabin requests an archive only when the cache lacks it.  The response is
-   written to a staging file beside `<cache>/archives/sha256/<hex>.zip` while its SHA-256 is
-   computed, so memory use does not grow with the archive, and the file is renamed into place
-   only when the digest matches.  A download that is cut off, exceeds 64 MiB, or does not hash to
-   the indexed checksum is an error and leaves nothing in the cache but the download's lock file.  Extraction into
-   `<cache>/sources/sha256/<hex>/` then follows the local path.
-
-An archive whose SHA-256 is already present in the artifact cache is verified and reused; it is
-neither read again from a local source path nor requested again over HTTP.
+2. Cabin requests an archive only when the cache lacks it.  A download that is cut off, exceeds 64
+   MiB, or does not hash to the indexed checksum is an error and leaves nothing in the cache but the
+   download's lock file.  Extraction into `<cache>/sources/sha256/<hex>/` then follows the local
+   path.
 
 ## Checksum verification
 
-Cabin always hashes the archive bytes it reads:
+Cabin hashes every archive it reads, from the cache, a local index or the network, and compares it
+with the expected `sha256` digest.  An archive enters the cache only when they match; otherwise the
+run fails with `checksum mismatch for ...: the archive does not hash to sha256:...`.  For a recipe's
+upstream archive the code is `cabin::artifact::upstream_checksum_mismatch`, but when a
+[mirror](config.md#upstream) serves the wrong bytes, Cabin warns and asks the next source.
 
-- on a cache hit, the cached archive is hashed and compared against the expected `sha256` digest
-  before being reused;
-- on a cache miss (and not `--frozen`), the source archive is copied into a randomly named staging
-  file beside `<hex>.zip` while being hashed, and renamed into place only when the bytes match the
-  expected digest.  The staging file belongs to that one run alone, so a concurrent run populating the
-  same entry from a different source cannot alter the bytes that were verified.  On a mismatch the
-  staging file is discarded and the run fails with `checksum mismatch for ...: the archive does not
-  hash to sha256:...`.
+A damaged archive in the cache is fetched again, or with `--frozen` counts as not cached.  Cabin
+reads a recipe's upstream archive only to assemble the source tree, for `cabin vendor`, and for
+`cabin publish --dry-run` with [`--fetch-first`](package-format.md#publish-verification): while the
+tree is intact, `cabin fetch` does not notice that the archive is damaged or gone.
 
-There is no way to skip checksum verification.
+There is no way to skip this check.
 
 ## Safe extraction
 
-Source archives are extracted with fail-closed rules, on the assumption that the archive is
-hostile.  The full contract - what is rejected, the named limits, and the atomicity guarantee - is
-[`package-format.md`](package-format.md#extraction-safety-contract).  In summary:
-
-- entries with absolute paths, `..` components, or destinations escaping the source directory are
-  rejected;
-- only `Regular` files and `Directory` entries are written to disk; symlinks, hard links, char/block
-  devices, fifos, sparse, and continuation entries are rejected with a clear error; GNU long-name,
-  GNU long-link, and pax extension records are read as part of the entry they describe, and pax
-  global headers are skipped;
-- duplicate destinations, over-long paths, entries conflicting with a parent directory, and headers
-  whose declared size disagrees with the archive's bytes are rejected;
-- decompressed bytes, entry count, path length, and buffered tar metadata are each capped, so a
-  decompression bomb cannot exhaust disk or memory;
-- symlinks are never followed; nothing is written outside the destination directory;
-- the tree is extracted into a sibling scratch directory and renamed into place only once it
-  extracts and validates, so a rejected archive leaves no partial source tree.
+Cabin treats every archive as hostile.  It refuses links and special files, paths that leave the
+target directory, duplicate files, and archives over its size and entry limits, and never leaves a
+partly extracted source tree.  Symlinks in the upstream archive of a [recipe](#recipes) are left out
+instead.  See the [extraction safety contract](package-format.md#extraction-safety-contract).
 
 Errors look like `refusing to extract unsafe archive entry `../escape.txt`` or `refusing to extract
 unsupported archive entry `evil``.
@@ -271,18 +239,10 @@ To prepare an offline build or test, [select the same packages and features](ven
 Add `--include-dev` for test and example dependencies. The JSON `packages` array lists the
 artifacts for this selection, including cache hits. The lockfile may also retain other pins.
 
-Behavior:
-
-1. Load manifest / workspace.
-2. Resolve versioned dependencies with the same lockfile-aware semantics as `cabin resolve`.
-3. Write or update `cabin.lock` unless `--locked` or `--frozen` forbids it.
-4. For each resolved registry package, build a fetch entry from the pinned revision's `source` and
-   `checksum` in the index.
-5. Verify checksums and copy archives into the cache.
-6. Safely extract sources into the cache and validate each extracted package's `cabin.toml`.
-7. Print the fetched packages.  `-v` also reports each archive's checksum match on stderr.
-
-`cabin build --index-path <path>` runs the same pipeline before planning the build.
+`cabin fetch` resolves dependencies as [`cabin resolve`](lockfile.md#cabin-resolve) does and updates
+`cabin.lock` unless `--locked` or `--frozen` forbids it.  It then downloads, checks and extracts
+what the cache lacks, and prints the packages.  `-v` also reports each archive's checksum match on
+stderr.
 
 ### `--frozen`
 

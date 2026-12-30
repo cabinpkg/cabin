@@ -1,6 +1,7 @@
 # Package Archive And Canonical Metadata
 
-`cabin package` and `cabin publish --dry-run` run the same staging pipeline:
+`cabin package` and `cabin publish --dry-run` write the same two files (with `--registry-dir`, the
+dry-run writes none):
 
 1. Validate the package's `cabin.toml`.
 2. Walk the source tree under the include / exclude policy.  A package that declares
@@ -12,20 +13,17 @@
 5. Generate the canonical per-version JSON metadata that a registry derives its index entry from.
 6. Write both files into `--output-dir` (default `dist/`).
 
-`cabin publish --dry-run` adds a "no registry was modified" report.  The dry-run path writes to
-**no registry**: nothing is uploaded, no registry mutation happens, and `cabin publish` without
-`--dry-run` exits with a clear error unless a local `--registry-dir` is provided or, behind
-`-Z remote-registry`, an HTTP index source is in effect
-([`remote-registry.md`](remote-registry.md)).
+`cabin publish --dry-run` also [builds the archive](#publish-verification).  Neither command changes
+a registry.  To publish, `cabin publish` needs a local `--registry-dir` or, behind `-Z
+remote-registry`, an HTTP index ([Remote registry protocol](remote-registry.md)).
 
 ## Source archive format
 
-Archives are zip files in the [strict zip archive profile](archive-format.md), conforming to the
-extractor contract:
+Archives are zip files in the [strict zip archive profile](archive-format.md):
 
 - the archive root contains a file named `cabin.toml`;
-- only regular files are emitted (directories are implied, never stored); symlinks, hard links, and
-  other non-file entries are rejected with a clear error;
+- only regular files are emitted (directories are implied, never stored); a symlink or special file
+  is an error, and a hard link is archived with the contents it has;
 - all entry paths are relative; a path containing `..`, an absolute path, one that would escape the
   package root, or a non-portable component (`\`, `:`, a control character, `< > " | ? *`, a
   trailing dot or space, a reserved Windows device name, or another name in the
@@ -34,21 +32,17 @@ extractor contract:
   [extraction](#extraction-safety-contract) applies: `cabin package` and `cabin publish` refuse a
   package past either.
 
-The default `<output-dir>/<stem>-<version>.zip` filename is conventional - the stem flattens a
-scoped name (`fmtlib/fmt` -> `fmtlib-fmt`) so the file stays self-identifying; the in-archive path
-layout is what registries and extractors care about.
+The default `<output-dir>/<stem>-<version>.zip` filename puts the scope into the stem (`fmtlib/fmt`
+becomes `fmtlib-fmt`).
 
 ## Extraction safety contract
 
-Cabin downloads registry archives, verifies their SHA-256 against the lockfile or index, and
-extracts them.  Extraction assumes the archive is **hostile**.  The trust model is bidirectional:
-the hosted registry inspects what it serves (see
-[`remote-registry.md`](remote-registry.md#the-verifiers-checks)), but a client also talks to
-third-party registries, local file registries, and — if a registry were ever compromised — to an
-attacker.  The rules below are the ones that *must* hold, because the client cannot assume a
-well-behaved registry.  They are not gated behind any `-Z` flag.
+Before Cabin extracts an archive, it checks the SHA-256 against the lockfile or index, and that of
+the upstream archive of a [recipe](artifacts.md#recipes) against the recipe's manifest.  It then
+treats the archive as **hostile**, whichever registry served it.  The hosted registry [inspects what
+it serves](remote-registry.md#the-verifiers-checks), but Cabin does not rely on that.
 
-An archive is refused, with a typed error naming the offending entry, when any entry:
+An archive is refused when any entry:
 
 | Rejected | Why |
 | --- | --- |
@@ -78,40 +72,26 @@ These rules refuse the common ambiguities; they do not promise that every tar to
 accepted archive into the same tree.  A tree rebuilt from an upstream archive is what Cabin reads,
 so a review of one inspects that tree rather than another tool's unpacking of the archive.
 
-One duplicate shape is deliberately *not* caught: two entries whose paths differ only by case
-(`foo.c` and `FOO.c`).  They are distinct files on a case-sensitive filesystem, and rejecting them
-would refuse archives that are legitimate on Linux; on a case-insensitive filesystem (the default
-on macOS and Windows) the second overwrites the first.  Both still land inside the extraction
-target, so this is a content-confusion hazard, not a containment one.  The upstream archive a
-package pins is extracted differently, because its tree is rebuilt on more than one host and has to
-come out the same on each: an entry whose path, or a directory above it, differs from an earlier
-entry's only by case or Unicode normalization (the paths are equal once case-folded, which also
-equates `ß` with `ss`, and normalized to NFC) is skipped, so the first spelling is the one extracted
-([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).
+Two entries whose paths differ only by case (`foo.c` and `FOO.c`) are both accepted, as the table
+says.  On a file system that ignores case, the default on macOS and Windows, the second overwrites
+the first.  The upstream archive that a package pins is extracted differently, because its tree has
+to come out the same on each host: an entry whose path, or a directory above it, differs from an
+earlier entry's only by case or Unicode normalization (the paths are equal once case-folded, which
+also equates `ß` with `ss`, and normalized to NFC) is skipped, so the first spelling is the one
+extracted ([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).
 
-The caps are enforced against the bytes actually decompressed, never the sizes an archive's headers
-claim.  The byte caps are a *consumer* contract: `cabin package` enforces the entry count, the directory count, and
-the path length and none of the others, so a pathological hand-built source tree (a 300 MiB file,
-or sources that compress a thousand times over) can produce an archive that this extractor — and
-the registry verifier — rejects.  What is guaranteed is that
-every archive produced from a *conventional* source tree passes with wide margin: a real C/C++
-package sits orders of magnitude below every limit.
+The caps count the bytes actually decompressed, not the sizes an archive's headers claim.  `cabin
+package` enforces the entry count, the directory count, and the path length, but none of the byte
+caps.  So an unusual source tree, with a 300 MiB file or sources that compress a thousand times
+over, can produce an archive that Cabin and the registry verifier then reject.
 
-Extraction is atomic within a run.  The tree is built in a sibling scratch directory reserved for the
-build and renamed into place only after it extracts and validates.  A rejected archive therefore leaves
-no partial source tree, no completion marker, and no scratch directory behind.  This is the
-guarantee that matters for the hostile-archive threat model, and it holds regardless of concurrency.
+A rejected archive leaves no partial source tree behind: Cabin extracts into a scratch directory and
+moves the tree into place only once it is complete and valid.
 
-Builds of one cache entry take turns, by threads of one process or by processes sharing the cache,
-and so do downloads of one archive: each holds a lock file beside the entry (`<entry>.lock`, left in
-place) while it builds or downloads, and one that waited takes the entry an earlier one completed
-instead of building or downloading it again.  On a file system
-without file locks only the builds of one process take turns; those of processes sharing the cache
-do not: each builds its own scratch tree, and one that finds the entry completed meanwhile takes it.
-Otherwise one wins the rename; the loser's rename fails, it discards its scratch, and it surfaces
-the error so its caller retries (finding the winner's now-complete entry on the retry).  A torn interleaving there can still leave
-a completion marker beside a directory another build was rebuilding or removing, which deleting the
-entry recovers; no hostile archive escapes through it.
+Runs that share a cache take turns on one archive or package, with a lock file beside the entry
+(`<entry>.lock`, left in place), and use what another run completed.  On a file system without file
+locks, separate processes do not wait for each other.  One of them may then fail; run it again.  In
+rare cases that leaves an entry marked as complete that is not; delete the entry.
 
 Zip archives - the registry package format, and some foundation-port upstreams - obey the same
 rules, including the header-size and duplicate checks and the whole-stream ratio cap above, which
@@ -125,23 +105,20 @@ A zip with a ZIP64 end record is refused: nothing within the entry and size caps
 So is one whose last end record is incomplete or does not directly follow its central directory;
 the last end-record signature in the file counts, one inside the archive comment included.
 
-The "whole decompressed stream" cap and the framing/metadata budget apply to the bytes the tar
-reader actually pulls.  A valid tar ends at its terminator, and the reader stops there, so content
-appended *after* the terminator is neither decompressed nor materialized — the client does not
-inspect it (the hosted verifier does, since it is checking archives it will serve). This is why the
-cap bounds real memory and disk regardless of any trailing bytes.
+Cabin and the hosted verifier read a tar up to its terminator, and neither decompress nor check
+content after that.
 
 ## Determinism
 
-The same logical input always produces byte-identical archives, on any platform: entries are
-sorted by path, and the timestamps, permission bits, and other bytes the archive profile leaves
-open are fixed, so the archive embeds nothing about when or where it was built.  The profile's
+The same version of Cabin, built with the same compression library, packs the same files into
+byte-identical archives on any platform: entries are sorted by path, and the timestamps, permission
+bits, and other bytes the archive profile leaves open are fixed, so the archive embeds nothing about
+when or where it was built.  The profile's
 [Determinism](archive-format.md#determinism) section lists every pinned field.
 
-`cabin package` re-running with identical input leaves the files as they are, because the on-disk
-artifact already matches what the current run would produce.  If the on-disk archive or metadata file
-has different bytes the run fails with `output file already exists with different bytes`; remove the
-file and re-run.
+`cabin package` leaves files that already hold what the run would write as they are.  If the on-disk
+archive or metadata file has different bytes the run fails with `output file already exists with
+different bytes`; remove both files and re-run.
 
 ## Include / exclude policy
 
@@ -152,7 +129,7 @@ exclusions.  An ignored, untracked input can stop packaging, as described below.
 | --- | --- |
 | `.git/`, `.hg/`, `.svn/` | VCS state. |
 | `.git` files | The marker of a submodule or linked worktree (also `git~1`, and any letter case). |
-| `.cabin/` | Package-local Cabin caches plus the typed `.cabin/config.toml` file (config patches and `[source-replacement]` declarations live here).  Local config is *user policy*, not package source spec, so it never enters published archives.  See [`config.md`](config.md) and [`patch-overrides.md`](patch-overrides.md). |
+| `.cabin/` | Package-local Cabin caches plus the typed `.cabin/config.toml` file (config patches and `[source-replacement]` declarations live here).  See [`config.md`](config.md) and [`patch-overrides.md`](patch-overrides.md). |
 | `build/` | Default `cabin build` output directory. |
 | `dist/` | Default `cabin package` output directory. |
 | `node_modules/` | Convention for JavaScript-style dependencies. |
@@ -197,11 +174,11 @@ warn and skip an unreadable ignore file, so Cabin stops if Git fails or writes t
 Check that Git is on `$PATH` and can read the index and ignore rules without warnings, or set
 `include`.  Files outside any checkout, explicit selections and recipes need no Git lookup.
 
-A `.cabinignore` file format is **not** part of the current local archive format.
+A `.cabinignore` file excludes nothing: Cabin archives it like any other file.
 
 ## Package validation
 
-Before archive bytes are written, the packager validates:
+Before it writes an archive, Cabin checks:
 
 - the manifest parses;
 - the selected package's manifest resolves to a file named `cabin.toml` and contains a `[package]`
@@ -258,7 +235,7 @@ member produces an archive byte-identical to a literal-declaring twin.  The rewr
 LF and writes a shared [standard alias](language-standards.md#accepted-values) as the standard it
 stands for (`c90` as `c89`).
 
-Symlink / hard-link / unsupported file-type errors are raised later, during archive enumeration:
+Errors about symlinks and unsupported file types are raised later, during archive enumeration:
 
 - `refusing to package symlink `<path>` because symlinks are not supported`
 - `refusing to package `<path>` because only regular files and directories are supported`
@@ -311,7 +288,7 @@ the upstream archive, which packaging never fetches, so they are checked where t
 | `features` *(optional)* | The package's `[features]` declarations.  Omitted from the JSON when no features are declared. |
 | `toolchain` *(optional)* | The workspace root's `[toolchain]` plus any `[target.'cfg(...)'.toolchain]` overrides, exactly as written in the manifest.  Environment- or CLI-derived selections are deliberately not written here.  Omitted when no `[toolchain]` table was declared.  See [`toolchains.md`](toolchains.md). |
 | `build` *(optional)* | The package's `[profile]` plus any general `[target.'cfg(...)'.profile]` and named `[target.'cfg(...)'.profile.<name>]` overrides.  Named entries carry an optional profile-name discriminator.  Omitted when empty. |
-| `compiler_wrapper` *(optional)* | The workspace root's `[build] compiler-wrapper` declaration, written as the typed compiler-wrapper request. Environment- or CLI-derived wrapper selections are deliberately not written here. Omitted when no wrapper was declared. See [`compiler-cache.md`](compiler-cache.md). |
+| `compiler_wrapper` *(optional)* | The `[build] compiler-wrapper` that the package's own manifest declares, written as the typed compiler-wrapper request. One from the workspace root of a member, from a config file, the environment or the command line is not written. Omitted when the manifest declares none. See [`compiler-cache.md`](compiler-cache.md). |
 | `links` *(optional)* | Declared per-target [`links`](manifest.md#links) claims, as a `{ "<target>": "<identity>" }` map sorted by target name.  A pure projection of the manifest so index consumers can run the post-resolution uniqueness check without downloading the archive.  Omitted when no target declares one. |
 | `upstream` *(optional)* | The manifest's `[package.upstream]` provenance declaration: `url` (in its normalized `url`-crate serialization - lowercased scheme and host), the upstream archive's algorithm-prefixed `checksum` (distinct from the document's own published-archive `checksum` below), `format`, optional `strip-prefix`, the `patches` list, the `empty-files` list, and the `copy` steps, each `from`, `to`, and a `fill` object with its keys sorted, omitted for a plain copy (`patches`, `empty-files`, and `copy` are each omitted when empty; `patches` then `empty-files` render between `strip-prefix` and `copy`: in the manifest, both plain keys must precede the `copy` tables).  What a [recipe](artifacts.md#recipes) is rebuilt from; the hosted registry's external verifier rebuilds it the same way ([`remote-registry.md`](remote-registry.md#the-verifiers-checks)).  Omitted when the manifest declares none. |
 | `license` *(optional)* | The manifest's [`license`](manifest.md#license) SPDX expression, exactly as written.  Omitted when the manifest declares none, which only local staging with `cabin package` allows: every publish requires it ([`manifest.md`](manifest.md#license)). |
@@ -323,9 +300,9 @@ the upstream archive, which packaging never fetches, so they are checked where t
 | `source.format` | Always `"zip"`. |
 | `source.path` | File-registry relative reference: `../archives/<name>/<name>-<version>-<revision>.zip` for a bare name, `../../archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip` for a scoped one (the index document nests one scope directory deeper, and the filename embeds the scope and the packaging revision).  Dry-run staging records this value for parity with the package-index `source` block.  It does not publish that path. |
 
-The metadata document is rendered with `serde_json::to_string_pretty` in struct-declaration order,
-dependencies sorted by name, and a trailing newline.  Repeated runs over the same input produce the
-same bytes.
+The file is indented by two spaces, with fields in a fixed order, dependencies sorted by name, and a
+final newline.  It records the archive's checksum, so the same input gives the same bytes only as
+far as [the archive's do](#determinism).
 
 ## CLI surface
 
@@ -366,24 +343,23 @@ dist/
 ```
 
 `<stem>` is the bare name, or `<scope>-<name>` for a scoped package - the two files always sit flat
-in the output directory.
+in the output directory.  Two names can have the same stem, as `a-b/c` and `a/b-c` do.  Pack such
+packages one at a time, each into its own `--output-dir`.
 
 `cabin publish --registry-dir` refuses a symlink at `packages/`, `archives/`, and every index and
 archive path below them that it reads or writes.  The registry directory may itself be one.
 
-Re-running with identical input is idempotent: if the on-disk file already matches the current run's
-bytes, the file is left alone and the run succeeds.  If the bytes differ, the run fails with `output
-file already exists with different bytes`; the user is expected to remove the file and re-run.
+[Determinism](#determinism) says what `cabin package` and `cabin publish --dry-run` do with files that
+are already there.
 
 ## File-Registry Publish
 
-File-registry publish runs on top of the same staging pipeline.  `cabin publish --registry-dir
-<path>` stages the same archive bytes and canonical metadata as `cabin package`, then writes the
-archive and an index entry derived from the metadata into a local file registry.  The registry layout is described in
-[`registry-design.md`](registry-design.md), and how a per-package index file differs from the
-canonical metadata in [`package-index.md`](package-index.md#relationship-to-cabin-package).
+`cabin publish --registry-dir <path>` builds the archive and metadata as above, then adds the
+archive and an index entry to a local file registry.  See [`registry-design.md`](registry-design.md)
+for the layout, and [`package-index.md`](package-index.md#relationship-to-cabin-package) for how an
+index file differs from the metadata.
 
-Behavioral notes specific to registry publish:
+Rules:
 
 - Registry packages are always scoped: the publish is rejected (before any lint or write) when the
   `[package]` name has no `<scope>/` prefix, with a diagnostic showing the `name = "..."` line to
@@ -394,61 +370,60 @@ Behavioral notes specific to registry publish:
 - [`[package.upstream]`](manifest.md#packageupstream) belongs to the `cabin-ports` scope: the
   publish is rejected at the same point when a package of another scope declares it.
   `cabin package` stages it.
-- `source.path` in the registry's package index file is the registry-relative reference described
-  above, regardless of what the dry-run metadata happened to carry.  The registry crate normalizes
-  this so static sparse-HTTP serving can read the same layout without rewriting.
 - The immutable unit is `(name, version, revision)`.  Republishing byte-identical bytes is a no-op
   onto the recorded revision; changed bytes for an already-published version require
   `--new-revision`.  A respin may change `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, or `links`;
   every superseded revision keeps resolving as it was published.  See
   [`package-index.md`](package-index.md#packaging-revisions).
-- Existing artifact bytes are never silently overwritten; if an artifact file is present without a
-  matching index entry, the publish run refuses.
+- Publishing never changes the bytes of a revision, but publishing the same bytes again replaces a
+  missing or damaged archive in the registry directory.  An archive file without a matching index
+  entry is an error.
 
 ## Publish verification
 
-Before `cabin publish` writes a registry entry, the files of a dry-run, or an upload, it builds
-every package of the invocation from the archive it staged, or tests it through its
-consumers ([below](#consumer-tests)), as it does every port.  The archive is extracted into a
-temporary directory outside the checkout and built there with the default target selection of
-`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
-packages of one invocation verify side by side, as many at once as the user's configuration sets
-[build jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) (one per CPU when it
-sets none), each in build directories of its own; each of their builds runs as many jobs as it
-would alone, but under a load limit of the CPU count, on Windows just under one more (Ninja's `-l`,
-tuned for Ninja 1.12 or later; on Windows an older Ninja seldom holds back).  Each build applies its
-own limit; Cabin sets no job limit shared by them all.  A package's consumer
-tests run one at a time.  With more than one at once, what each verification prints comes in one
-piece once it is done, and a failure whose diagnostic does not name its package is preceded by a
-line that does.  A failed build publishes nothing, of any package of the invocation.
+Before `cabin publish` changes a registry or writes its output files, it builds every package of the
+invocation from the archive it staged, or tests it [through its consumers](#consumer-tests), as it
+does every port.  It extracts the archive outside your checkout and builds the targets that `cabin
+build --package <name>` selects, so a file that the archive lacks fails the publish.  When one build
+fails, no package of the invocation is published.
 
-A dry-run starts no package after the first that fails, lets those under way finish, and fails
-with the first of them in the invocation's order, unless `--keep-going` is given; it then
-verifies the other packages, after the packages of the invocation they depend on.  A package is
-skipped when one of its dependencies names a package of the invocation that failed or was
-skipped, whatever version it would resolve to; optional and platform-specific dependencies count,
-dev-dependencies do not, and a published package in between is not looked through, so a package
-behind one is verified, and fails, instead.  It ends by listing each package that failed, with
-the code of its error (`no code` when there is none), and each that was skipped, and fails.
-Nothing is written, the `--record` file included, unless every package verified.
+Several packages are verified at once: as many as your [build
+jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) setting says, or one per CPU
+without it.  Each of their builds runs as many jobs as it would alone, but while the machine's load
+is above the CPU count, on Windows just under one more, it starts one only when it has none running
+(Ninja's `-l`, tuned for Ninja 1.12 or later; on Windows an older Ninja seldom holds back).  Cabin
+sets no job limit shared by them all.  A package's consumer tests run one at a time.  With more than
+one verification at once, the output of each comes in one piece.
 
-A [port](#consumer-tests) otherwise downloads the upstream archive it pins when its turn to be
-verified comes, so one that cannot be had may fail a long batch at its end.  With `--fetch-first`,
-a dry-run puts the upstream archive of every port of the invocation in the artifact cache the
-user's configuration names before it verifies any package, and the verifications then read that
-cache; a consumer package whose own `.cabin/config.toml` names another cache still downloads into
-it.  An archive the cache already holds is not downloaded.  Each other is downloaded as a build
-downloads it ([mirrors](config.md#upstream) first, then its URL, under the retries and limits of
-the [materialization pipeline](foundation-ports.md#materialization-pipeline)), once for the ports
-that declare the same URL, checksum, and format.  Ports that pin the same bytes at different URLs
-are downloaded separately, so with a cold cache and no mirror every declared URL is asked.  Up
-to eight archives download at once, four of them from one host, going by the hosts of the
-declared URLs.  A failed archive stops none of the others.  When any failed, nothing is
-verified: the dry-run reports each failure, lists every port whose archive failed with the code
-of its error, a line for each as `--keep-going` lists a package that failed, and fails.
-[Offline](environment-variables.md), an archive the cache lacks is such a failure, even where a
-build would find the tree it rebuilt from that archive still in the cache.  Packages the ports
-depend on in the registry are still fetched as their builds need them.
+After a failure, a dry-run starts no further package, lets those under way finish, and fails with
+the first failure in the order of the invocation.  With `--keep-going` it verifies the others too,
+each after the packages of the invocation it depends on.  When every package left depends on another
+one left, because some declare each other, as optional dependencies can, the first of them in the
+invocation goes next.  Cabin skips a package when a dependency, optional or platform-specific ones
+included but not a dev dependency, names a package that has already failed or been skipped.  It does
+not look through a published package in between, so a package behind one is verified, and may fail.
+At the end it lists each package that failed, with its error code (`no code` when there is none),
+and each that was skipped.  It writes none of its output files, the `--record` one included, unless
+every package passed.
+
+A [port](#consumer-tests) downloads the upstream archive it pins when its turn comes, so a missing
+one can fail a long batch at its end.  `--fetch-first` makes a dry-run download all of them before
+it verifies anything:
+
+- They go into the artifact cache of your configuration, and an archive the cache already holds is
+  not downloaded again.  A consumer package whose own `.cabin/config.toml` names another cache still
+  downloads into that one.
+- Each is downloaded [as for a build](foundation-ports.md#materialization-pipeline),
+  [mirrors](config.md#upstream) first, once for the ports that declare the same URL, checksum, and
+  format.  Ports that pin the same bytes at different URLs are downloaded separately.  Up to eight
+  download at once, and up to four of those whose URLs name one host, even when a mirror serves them
+  all.
+- When any fails, the others still finish, nothing is verified, and the dry-run lists each port
+  whose archive failed with the code of its error.  [Offline](environment-variables.md), an archive
+  the cache lacks is such a failure, even where the cache still has the tree rebuilt from it.
+- Packages that the ports depend on are still fetched as their builds need them.
+
+What the verification builds, and with which inputs:
 
 - No test target of the package is built or run, and dev-dependencies are not resolved.  With
   `--consumer-tests <path>`, a directory relative to that of each manifest, every package of the
@@ -531,11 +506,11 @@ sources and uploads only when the record lists each one with what it stages:
 
 The record must also come from the same version of Cabin and the same GitHub Actions run: the
 repository, commit and run id the runner sets (`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_RUN_ID`)
-must match, while a re-run's attempt number may differ.  Outside GitHub Actions, neither side may
-name a run.  Otherwise nothing is uploaded.  The record never changes the bytes uploaded, but the
-code verification runs could have written it, so it shows that verification passed only as far as
-the job that ran it is trusted.  Keep it outside the packages it lists, or in `dist/`, since a
-file added to a package changes its archive.
+must match, while a re-run's attempt number (`GITHUB_RUN_ATTEMPT`, which must be set as well) may
+differ.  Outside GitHub Actions, neither side may name a run.  Otherwise nothing is uploaded.  The
+record never changes the bytes uploaded, but the code verification runs could have written it, so it
+shows that verification passed only as far as the job that ran it is trusted.  Keep it outside the
+packages it lists, or in `dist/`, since a file added to a package changes its archive.
 
 The record also says what the verifying builds were, which an upload, building nothing, does not
 check: `host`, the operating system and architecture; and under each package's `built`, its
