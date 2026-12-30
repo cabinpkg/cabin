@@ -115,8 +115,8 @@ pub struct StagedPackage {
 ///
 /// # Errors
 /// Returns [`PackageError::OutputDirIsPackageRoot`] when `output_dir`
-/// resolves to the package root, and propagates every
-/// [`PackageError`] from validation
+/// resolves to the package root and [`PackageError::Io`] when it cannot
+/// be resolved, and propagates every [`PackageError`] from validation
 /// ([`validate::load_and_validate_with_project`]), source-tree
 /// enumeration ([`archive::collect_package_files`],
 /// [`archive::ensure_manifest_included`],
@@ -143,16 +143,12 @@ pub fn stage_with_project(
     workspace_dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<StagedPackage, PackageError> {
     let validated = validate::load_and_validate_with_project(manifest_path, project_override)?;
-    let staging_exclude = match output_dir {
-        Some(dir) => {
-            let normalized = resolve_for_walker_comparison(dir);
-            if normalized == validated.package_root {
-                return Err(PackageError::OutputDirIsPackageRoot { path: normalized });
-            }
-            Some(normalized)
-        }
-        None => None,
-    };
+    let staging_exclude = output_dir.map(existing_directory).transpose()?.flatten();
+    if let Some(path) = staging_exclude.as_ref()
+        && *path == validated.package_root
+    {
+        return Err(PackageError::OutputDirIsPackageRoot { path: path.clone() });
+    }
     let files = match &validated.package.upstream {
         Some(upstream) => {
             // The tree rebuilt from the recipe is cut to `include`,
@@ -358,60 +354,35 @@ fn resolve_manifest_substitute(
     Ok(Some(rewritten.into_bytes()))
 }
 
-/// Produce a `PathBuf` that compares equal to anything the staging
-/// walker emits under the canonicalized package root.
+/// The output directory `dir` without the `..` the OS would resolve
+/// through the file system.  Staging and writing both start from it, so
+/// that what one leaves out is what the other writes to.  Creating it
+/// makes no name that a `..` removes again, which could complete the
+/// target of a dangling symlink on the way.
 ///
-/// The walker descends from a canonicalized `package_root` and
-/// produces entries via `Path::join`, so a comparable path needs
-/// the same canonical form. `output_dir` may not exist yet (it is
-/// created by [`write_staged`] after staging completes), so
-/// `Path::canonicalize` would fail outright.  Walk up to the
-/// closest existing ancestor, canonicalize that, then reattach the
-/// unresolved tail - the walker can never enter that tail anyway,
-/// so leaving it lexical is fine.
-fn resolve_for_walker_comparison(path: &Path) -> PathBuf {
-    let normalized = lexically_normalize(path);
-    if let Ok(canonical) = normalized.canonicalize() {
-        return canonical;
-    }
-    let mut head = normalized.clone();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !head.exists() {
-        match (head.parent(), head.file_name()) {
-            (Some(parent), Some(name)) => {
-                tail.push(name.to_os_string());
-                head = parent.to_path_buf();
-            }
-            _ => return normalized,
-        }
-    }
-    let mut out = head.canonicalize().unwrap_or(head);
-    for piece in tail.into_iter().rev() {
-        out.push(piece);
-    }
-    out
+/// Outside Verus: what a path names is the file system's answer, which
+/// has no specification.  The CLI test
+/// `output_dir_parents_resolve_through_symlinks` covers it.
+fn resolved_output(dir: &Path) -> Result<PathBuf, PackageError> {
+    std::path::absolute(dir)
+        .and_then(|path| cabin_fs::resolve_dot_dots(&path))
+        .map_err(|source| PackageError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })
 }
 
-/// Collapse `.` and `..` components from `path` without touching
-/// the filesystem.  The CLI absolutises `--output-dir` against the
-/// process cwd, which can leave `.` segments or `..` traversals
-/// that would otherwise compare unequal to the walker's emitted
-/// paths.
-fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
-                out.push(component.as_os_str());
-            }
-            std::path::Component::Normal(name) => out.push(name),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-        }
+/// The directory `dir` names, spelled as the staging walker spells the
+/// entries below the canonicalized package root, or `None` when there
+/// is none yet: the walker cannot meet it then.  That includes a
+/// dangling symlink, which [`write_staged`] fails to create.
+fn existing_directory(dir: &Path) -> Result<Option<PathBuf>, PackageError> {
+    let path = resolved_output(dir)?;
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(PackageError::Io { path, source }),
     }
-    out
 }
 
 /// Write an already-staged package's archive and canonical metadata
@@ -430,13 +401,14 @@ pub fn write_staged(
     staged: &StagedPackage,
     output_dir: &Path,
 ) -> Result<PackagedArtifact, PackageError> {
+    let output_dir = resolved_output(output_dir)?;
     let archive_path = output_dir.join(archive_filename(&staged.name, &staged.version));
     let metadata_path = output_dir.join(metadata_filename(&staged.name, &staged.version));
 
     let metadata_bytes = metadata::render_canonical_json(&staged.metadata)?;
 
-    std::fs::create_dir_all(output_dir).map_err(|source| PackageError::Io {
-        path: output_dir.to_path_buf(),
+    std::fs::create_dir_all(&output_dir).map_err(|source| PackageError::Io {
+        path: output_dir,
         source,
     })?;
 
