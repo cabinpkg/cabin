@@ -138,10 +138,14 @@ check could pass an invalid source.  When a compile gets this flag, Cabin preven
 Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in a response file or the `CL`
 variable of `clang-cl`.
 
-Leave the flag out of a project with [precompiled headers](targets.md#precompiled-headers),
-[modules](targets.md#c-modules) or [header units](targets.md#header-units), even with one job.  A
-compiler can then read preprocessed text that has lost its macros or belongs to another source, so
-the build can fail or give a wrong program.
+With this flag, GCC and Clang (`clang-cl` with `/clang:-save-temps`) lose the macros of a header
+that they precompile, and may report nothing.  Cabin refuses a command that would precompile a
+[precompiled header](targets.md#precompiled-headers) that way.  Remove the flag, or pass `--no-pch`
+to a command that has it.
+
+Leave the flag out of a project with [modules](targets.md#c-modules) or
+[header units](targets.md#header-units), even with one job.  A compiler can then read preprocessed
+text that belongs to another source, so the build can fail or give a wrong program.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 

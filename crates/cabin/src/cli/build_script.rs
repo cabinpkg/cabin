@@ -86,6 +86,11 @@ pub(crate) fn run(
         .filter(|step| !step.is_empty());
     for step in steps {
         let context_graph = plan_build_context(prepared, context, scripts, &outputs[1])?;
+        // The step compiles nothing outside this graph, and a script can
+        // still change the target's: with a module it generates, GCC
+        // precompiles no header there.  Such a change to this graph is
+        // not waited for.
+        let precompiled = cabin_build::saved_temps::validate_precompiled_macros(&context_graph);
         // The plan builds each script and every executable one may run.
         let built = |package: usize, target: &str| {
             let package = prepared.graph.packages[package].package.name.as_str();
@@ -131,6 +136,7 @@ pub(crate) fn run(
             &target_standards,
             Some((context, context_standards)),
         );
+        let validation = validation.and_then(|()| Ok(precompiled?));
         // Keep compatibility diagnostics first. On success, the final
         // plan reports ignored edges once for the whole command.
         let violations = &graph.standard_compat_violations;

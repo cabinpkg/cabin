@@ -946,7 +946,8 @@ header refuses flags that force an include or manage a precompiled header themse
 header comes first: flags that start with `-include` or `-imacros`, `--include` and `--imacros`
 with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or `-FI`, `-Yc`, `-Yu`,
 `-Fp`).  Include such a header from the
-precompiled one instead.
+precompiled one instead.  GCC and Clang cannot precompile the header with
+[`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) either.
 
 Cabin precompiles the header once for each set of compile flags the target's sources of that
 language share; the flags a source's `instruction-sets` add are part of its set.
@@ -977,8 +978,8 @@ no compile reads at all is a warning, and nothing is precompiled for it.
 
 `cabin check` and `compile_commands.json` give each source the header itself (`-include`,
 `/FI`) rather than the precompiled form, which only the compiler that wrote it can read.  A check
-of a source that imports a module is the exception: it compiles with the precompiled form, as the
-build does.  Under `--no-pch` neither has a prefix.
+of a target that uses C++ modules is the exception: its C++ sources compile with the precompiled
+form, as the build does.  So does what a build script needs, which a check builds.  Under `--no-pch` neither has a prefix.
 
 With GCC, a build uses only precompiled headers that Cabin built: a hand-made `.gch` beside a header
 is not used.

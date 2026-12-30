@@ -31,6 +31,22 @@ sources = {sources:?}
     dir
 }
 
+/// `cabin` in `dir` with a compiler whose version is `version` and a
+/// Ninja that only writes its arguments to the file.
+#[cfg(unix)]
+fn planning(dir: &TempDir, version: &str) -> (Command, PathBuf) {
+    let compiler = fake_tool_with_output(dir.path(), "compiler", version, "", 0);
+    let record = dir.path().join("ninja.log");
+    let mut cabin = cabin();
+    cabin
+        .current_dir(dir.path())
+        .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
+        .env("CABIN_FAKE_NINJA_RECORD", &record)
+        .env("CC", &compiler)
+        .env("CXX", &compiler);
+    (cabin, record)
+}
+
 /// GCC takes names for those files from version 11 on.  Another compiler
 /// gets one job if two of its compiles would name them alike.
 #[cfg(unix)]
@@ -54,14 +70,8 @@ fn only_compiles_that_share_kept_files_run_one_at_a_time() {
         (clang, "build", "-I/x-save-temps/y", one_name, "-j4"),
     ] {
         let dir = project(sources);
-        let compiler = fake_tool_with_output(dir.path(), "compiler", version, "", 0);
-        let record = dir.path().join("ninja.log");
-        cabin()
-            .current_dir(dir.path())
-            .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
-            .env("CABIN_FAKE_NINJA_RECORD", &record)
-            .env("CC", &compiler)
-            .env("CXX", &compiler)
+        let (mut cabin, record) = planning(&dir, version);
+        cabin
             .env("CPPFLAGS", flag)
             .args([command, "-j", "4"])
             .assert()
@@ -77,6 +87,71 @@ fn only_compiles_that_share_kept_files_run_one_at_a_time() {
         let database = fs::read_to_string(output.join("compile_commands.json")).unwrap();
         assert!(!database.contains("-dumpbase"), "{case}");
     }
+}
+
+/// A header precompiled with the flag has lost its macros, and no
+/// compiler says so.  A check reads the header itself.
+#[cfg(unix)]
+#[test]
+fn no_header_is_precompiled_without_its_macros() {
+    let (gcc, clang) = ("g++ (GCC) 15.2.0", "clang version 21.1.8");
+    for (version, language, flag, args, refused) in [
+        (gcc, "c", "-save-temps", &["build"][..], true),
+        (gcc, "cxx", "-save-temps=obj", &["build"], true),
+        (clang, "c", "-save-temps=cwd", &["build"], true),
+        (clang, "cxx", "-save-temps", &["build"], true),
+        (clang, "cxx", "-save-temps", &["check"], false),
+        (clang, "cxx", "-save-temps", &["build", "--no-pch"], false),
+        (clang, "cxx", "-g", &["build"], false),
+    ] {
+        let dir = project(&["foo.c", "bar.cc"]);
+        let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+        let manifest = format!("{manifest}{language}-pch = \"prefix.h\"\n");
+        write(dir.path(), "cabin.toml", &manifest);
+        write(dir.path(), "prefix.h", "#define PREFIX\n");
+        let (mut cabin, record) = planning(&dir, version);
+        let assert = cabin.env("CPPFLAGS", flag).args(args).assert();
+        let case = format!("{args:?} of {language} with {version} and {flag}");
+        assert_eq!(assert.get_output().status.success(), !refused, "{case}");
+        // Nothing compiles, and Ninja finds no stamp to go by.
+        assert_eq!(record.exists(), !refused, "{case}");
+        if refused {
+            let named = predicate::str::contains(format!("with `{flag}`"));
+            assert.stderr(named.and(predicate::str::contains("prefix.h")));
+        }
+    }
+}
+
+/// A check builds the tools of a build script, and refuses such a header
+/// of theirs before it compiles the script.
+#[cfg(unix)]
+#[test]
+fn no_tool_of_a_build_script_is_compiled_without_its_macros() {
+    let dir = project(&["foo.c"]);
+    let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+    let manifest = format!("{manifest}\n[build-dependencies]\ntool = {{ path = \"tool\" }}\n");
+    write(dir.path(), "cabin.toml", &manifest);
+    write(dir.path(), "build.c", "int main(void) { return 0; }\n");
+    let tool = r#"[package]
+name = "tool"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.tool]
+type = "executable"
+sources = ["tool.c"]
+c-pch = "prefix.h"
+
+[profile]
+cflags = ["-save-temps"]
+"#;
+    write(dir.path(), "tool/cabin.toml", tool);
+    write(dir.path(), "tool/tool.c", "int main(void) { return 0; }\n");
+    write(dir.path(), "tool/prefix.h", "#define PREFIX\n");
+    let (mut cabin, record) = planning(&dir, "gcc (GCC) 15.2.0");
+    let refused = cabin.arg("check").assert().failure();
+    refused.stderr(predicate::str::contains("prefix.h"));
+    assert!(!record.exists());
 }
 
 /// Text of each kept file below `dir`.

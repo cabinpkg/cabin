@@ -7,6 +7,9 @@
 //! files from version 11 on, so each of its compiles gets its own.
 //! Other compilers have no such option, so a build runs one job at a
 //! time if two of their compiles would name the files alike.
+//!
+//! The text that a compiler keeps of a header has lost the macros the
+//! header defines, so no header is precompiled with this flag.
 
 use std::collections::HashSet;
 
@@ -14,42 +17,53 @@ use std::collections::HashSet;
 use cabin_core::language_standard::language_of;
 use cabin_core::{CompilerKind, SourceLanguage, ToolchainDetectionReport};
 use cabin_driver::{
-    BuildAction, CompileAction, CompileArguments, CompileMode, path_str, with_file_name,
+    BuildAction, CompileAction, CompileArguments, CompileMode, PchFormat, path_str, with_file_name,
 };
 #[cfg(verus_only)]
 use cabin_driver::{file_stem, lower::words, path_text, sibling};
+#[cfg(verus_only)]
+use camino::Utf8PathBuf;
 use vstd::prelude::verus;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::{std_specs::hash::hash_set_inv, utf8::encode_utf8};
 
-use crate::BuildGraph;
 use crate::trusted::fold;
 #[cfg(verus_only)]
 use crate::trusted::{borrowed, lowercase};
+use crate::{BuildError, BuildGraph};
 
 verus! {
 
 /// Whether `flag` is a spelling of `-save-temps`.  `clang-cl` takes it
-/// behind `/clang:`.
-pub open spec fn flag_saves_temps(flag: Seq<char>) -> bool {
+/// behind `/clang:` alone, and ignores the others with a warning.  GCC
+/// takes `--save-temps` from `--sa` on.
+pub open spec fn flag_saves_temps(flag: Seq<char>, clang_cl: bool) -> bool {
     let bytes = encode_utf8(flag);
-    ||| b"-save-temps"@.is_prefix_of(bytes)
-    ||| b"--save-temps"@.is_prefix_of(bytes)
-    ||| b"/clang:-save-temps"@.is_prefix_of(bytes)
-    ||| b"/clang:--save-temps"@.is_prefix_of(bytes)
-    ||| b"-clang:-save-temps"@.is_prefix_of(bytes)
-    ||| b"-clang:--save-temps"@.is_prefix_of(bytes)
+    if clang_cl {
+        ||| b"/clang:-save-temps"@.is_prefix_of(bytes)
+        ||| b"/clang:--save-temps"@.is_prefix_of(bytes)
+        ||| b"-clang:-save-temps"@.is_prefix_of(bytes)
+        ||| b"-clang:--save-temps"@.is_prefix_of(bytes)
+    } else {
+        ||| b"-save-temps"@.is_prefix_of(bytes)
+        ||| b"--save-temps"@.is_prefix_of(bytes)
+        ||| b"--sa"@.is_prefix_of(bytes) && bytes.is_prefix_of(b"--save-temps"@)
+    }
 }
 
-fn is_save_temps(flag: &str) -> (saves: bool)
-    ensures saves == flag_saves_temps(flag@),
+fn is_save_temps(flag: &str, clang_cl: bool) -> (saves: bool)
+    ensures saves == flag_saves_temps(flag@, clang_cl),
 {
     let flag = flag.as_bytes();
-    starts_with(flag, b"-save-temps") || starts_with(flag, b"--save-temps")
-        || starts_with(flag, b"/clang:-save-temps") || starts_with(flag, b"/clang:--save-temps")
-        || starts_with(flag, b"-clang:-save-temps") || starts_with(flag, b"-clang:--save-temps")
+    if clang_cl {
+        starts_with(flag, b"/clang:-save-temps") || starts_with(flag, b"/clang:--save-temps")
+            || starts_with(flag, b"-clang:-save-temps") || starts_with(flag, b"-clang:--save-temps")
+    } else {
+        starts_with(flag, b"-save-temps") || starts_with(flag, b"--save-temps")
+            || starts_with(flag, b"--sa") && starts_with(b"--save-temps", flag)
+    }
 }
 
 fn starts_with(bytes: &[u8], start: &[u8]) -> (starts: bool)
@@ -73,54 +87,119 @@ pub open spec fn flag_saves_beside(flag: Seq<char>) -> bool {
     flag == "-save-temps=obj"@ || flag == "--save-temps=obj"@
 }
 
-/// What the last spelling of `-save-temps` in `flags`, which is the one
-/// that counts, says to [`flag_saves_beside`].  `None` without one.
-pub open spec fn flags_save_beside(flags: Seq<String>) -> Option<bool>
+/// The last spelling of `-save-temps` in `flags`, which is the one that
+/// counts.
+pub open spec fn last_saving(flags: Seq<String>, clang_cl: bool) -> Option<Seq<char>>
     decreases flags.len(),
 {
     if flags.len() == 0 {
         None
-    } else if flag_saves_temps(flags.last()@) {
-        Some(flag_saves_beside(flags.last()@))
+    } else if flag_saves_temps(flags.last()@, clang_cl) {
+        Some(flags.last()@)
     } else {
-        flags_save_beside(flags.drop_last())
+        last_saving(flags.drop_last(), clang_cl)
     }
 }
 
-fn last_saves_beside(flags: &[String]) -> (beside: Option<bool>)
-    ensures beside == flags_save_beside(flags@),
+fn last_save_temps(flags: &[String], clang_cl: bool) -> (last: Option<&String>)
+    ensures last.deep_view() == last_saving(flags@, clang_cl),
 {
-    let mut beside = None;
+    let mut last = None;
     for flag in seen: flags
-        invariant beside == flags_save_beside(flags@.take(seen.index() as int)),
+        invariant last.deep_view() == last_saving(flags@.take(seen.index() as int), clang_cl),
     {
         assert(flags@.take(seen.index() + 1).drop_last() =~= flags@.take(seen.index() as int));
-        if is_save_temps(flag) {
-            beside = Some(flag.as_str() == "-save-temps=obj" || flag.as_str() == "--save-temps=obj");
+        if is_save_temps(flag, clang_cl) {
+            last = Some(flag);
         }
     }
     assert(flags@.take(flags@.len() as int) =~= flags@);
-    beside
+    last
 }
 
-/// [`flags_save_beside`] for the flags of `c` that Cabin does not write
+/// [`last_saving`] for the flags of `c` that Cabin does not write
 /// itself, in the order of its command.  A scan keeps no files.
-pub open spec fn saves_beside(c: CompileAction) -> Option<bool> {
-    match flags_save_beside(c.arguments.extra_flags@) {
+pub open spec fn saving_flag(c: CompileAction) -> Option<Seq<char>> {
+    match last_saving(c.arguments.extra_flags@, c.clang_cl) {
         _ if c.mode is Scan => None,
-        None => flags_save_beside(c.arguments.provider_flags@),
-        beside => beside,
+        None => last_saving(c.arguments.provider_flags@, c.clang_cl),
+        flag => flag,
+    }
+}
+
+fn save_temps_flag(c: &CompileAction) -> (flag: Option<&String>)
+    ensures flag.deep_view() == saving_flag(*c),
+{
+    match last_save_temps(&c.arguments.extra_flags, c.clang_cl) {
+        _ if matches!(c.mode, CompileMode::Scan { .. }) => None,
+        None => last_save_temps(&c.arguments.provider_flags, c.clang_cl),
+        flag => flag,
+    }
+}
+
+/// What the [`saving_flag`] of `c` says to [`flag_saves_beside`].
+pub open spec fn saves_beside(c: CompileAction) -> Option<bool> {
+    match saving_flag(c) {
+        Some(flag) => Some(flag_saves_beside(flag)),
+        None => None,
     }
 }
 
 fn compile_saves_beside(c: &CompileAction) -> (beside: Option<bool>)
     ensures beside == saves_beside(*c),
 {
-    match last_saves_beside(&c.arguments.extra_flags) {
-        _ if matches!(c.mode, CompileMode::Scan { .. }) => None,
-        None => last_saves_beside(&c.arguments.provider_flags),
-        beside => beside,
+    let flag = save_temps_flag(c)?;
+    Some(flag.as_str() == "-save-temps=obj" || flag.as_str() == "--save-temps=obj")
+}
+
+/// The header that `action` precompiles without the macros it defines,
+/// and the flag that is the reason: GCC and Clang then compile its
+/// preprocessed text, which has none.  `cl` ignores the flag.
+pub open spec fn loses_macros(action: BuildAction) -> Option<(Utf8PathBuf, Seq<char>)> {
+    match action {
+        BuildAction::Compile(c) => match (c.mode, saving_flag(c)) {
+            (CompileMode::Precompile(pch), Some(flag)) if pch.format != PchFormat::Msvc
+                || c.clang_cl => Some((pch.header, flag)),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+/// Refuse a graph that precompiles a header without its macros, which
+/// no compiler reports.
+///
+/// # Errors
+/// [`BuildError::PchSaveTemps`] for the first such header.
+pub fn validate_precompiled_macros(graph: &BuildGraph) -> (result: Result<(), BuildError>)
+    ensures
+        match result {
+            Ok(()) => forall|i: int| 0 <= i < graph.actions@.len()
+                ==> loses_macros(#[trigger] graph.actions@[i]) is None,
+            Err(error) => {
+                &&& error matches BuildError::PchSaveTemps { header, flag }
+                &&& exists|i: int| 0 <= i < graph.actions@.len()
+                    && loses_macros(#[trigger] graph.actions@[i]) == Some((header, flag@))
+                    && forall|j: int| 0 <= j < i ==> loses_macros(#[trigger] graph.actions@[j]) is None
+            },
+        },
+{
+    for action in seen: &graph.actions
+        invariant forall|i: int| 0 <= i < seen.index()
+            ==> loses_macros(#[trigger] graph.actions@[i]) is None,
+    {
+        let BuildAction::Compile(c) = action else { continue };
+        match (&c.mode, save_temps_flag(c)) {
+            (CompileMode::Precompile(pch), Some(flag)) if !matches!(pch.format, PchFormat::Msvc)
+                || c.clang_cl => {
+                return Err(
+                    BuildError::PchSaveTemps { header: pch.header.clone(), flag: flag.clone() },
+                );
+            },
+            _ => {},
+        }
+    }
+    Ok(())
 }
 
 /// Whether the compiler of `language` is a GCC with `-dumpbase-ext`.
