@@ -428,8 +428,8 @@ fn held_back_report(
         {
             continue;
         }
-        // The selected version is *itself* standard-incompatible
-        // because nothing in range satisfies the consumer: report its
+        // Shared dependencies can rule out a compatible version in
+        // range. If the selected version is incompatible, report its
         // own unmet requirement, with no compatible alternative to
         // name.
         let selected_advertised = index
@@ -2937,8 +2937,62 @@ mod tests {
         assert_eq!(out.held_back[0].newest, None);
         assert_eq!(
             out.held_back[0].message(),
-            "fmt v2.0.0 (requires interface c++20 or newer; no compatible version in range)"
+            "fmt v2.0.0 (requires interface c++20 or newer)"
         );
+    }
+
+    #[test]
+    fn a_shared_dependency_can_rule_out_a_compatible_version_in_range() {
+        let mut index = build_index(vec![
+            entry("c", vec![("1.0.0", vec![("d", "2")], false)]),
+            entry(
+                "b",
+                vec![
+                    ("1.0.0", vec![("d", "1")], false),
+                    ("2.0.0", vec![("d", "2")], false),
+                ],
+            ),
+            entry(
+                "d",
+                vec![("1.0.0", vec![], false), ("2.0.0", vec![], false)],
+            ),
+        ]);
+        for (consumer, compatible, incompatible, required) in [
+            (
+                ConsumerStandards {
+                    c: Some(CStandard::C11),
+                    cxx: None,
+                },
+                c_table(Requirement::Min(CStandard::C11)),
+                c_table(Requirement::Min(CStandard::C17)),
+                "c17",
+            ),
+            (
+                ConsumerStandards {
+                    c: None,
+                    cxx: Some(CxxStandard::Cxx17),
+                },
+                cxx_table(Requirement::Min(CxxStandard::Cxx17)),
+                cxx_table(Requirement::Min(CxxStandard::Cxx20)),
+                "c++20",
+            ),
+        ] {
+            set_standards(&mut index, "b", "1.0.0", compatible);
+            set_standards(&mut index, "b", "2.0.0", incompatible);
+            let mut input = make_input(vec![("b", "*")]);
+            input.consumer_standards = consumer;
+            let alone = resolve(&input, &index).unwrap();
+            assert_eq!(selected(&alone, "b").version, version("1.0.0"));
+            input.root_dependencies.insert(pkg_name("c"), req("*"));
+            let together = resolve(&input, &index).unwrap();
+            assert_eq!(selected(&together, "b").version, version("2.0.0"));
+            assert_eq!(selected(&together, "d").version, version("2.0.0"));
+            let notes: Vec<_> = together.held_back.iter().map(HeldBack::message).collect();
+            assert_eq!(
+                notes,
+                [format!("b v2.0.0 (requires interface {required} or newer)")]
+            );
+        }
     }
 
     /// A declared-compatible older version outranks an undeclared newer

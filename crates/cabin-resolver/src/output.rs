@@ -129,15 +129,14 @@ fn mismatch(tables: Option<Agreement>) -> (section: Option<&'static str>)
 /// - a newer version was passed over only because it is **undeclared**
 ///   and preference ranks a declared-compatible version above it
 ///   (`newest` = `Some`, `blocked_by` empty);
-/// - the selected version is **itself incompatible** because nothing in
-///   range satisfies the consumer (`newest` = `None`).
+/// - the selected version is **itself incompatible** (`newest` = `None`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldBack {
     pub name: PackageName,
     /// The version preference mode selected.
     pub selected: Version,
-    /// The newer in-range version passed over, or `None` when the
-    /// selected version is the newest and is itself incompatible.
+    /// The newer in-range version passed over, or `None` when reporting
+    /// the selected version's own unmet requirement.
     pub newest: Option<Version>,
     /// The blocking interface requirement(s), in a fixed C-before-C++
     /// order for deterministic output - of `newest` when it is
@@ -151,9 +150,8 @@ impl HeldBack {
     /// `foo v1.4.0 (available: v2.3.0, requires interface c++20 or
     /// newer)`; `foo v1.4.0 (available: v2.3.0, preferred as
     /// declared-compatible over the undeclared newer version)`; or
-    /// `foo v2.0.0 (requires interface c++20 or newer; no compatible
-    /// version in range)` when the selected version is itself
-    /// incompatible.
+    /// `foo v2.0.0 (requires interface c++20 or newer)` when the selected
+    /// version is itself incompatible.
     #[must_use]
     pub fn message(&self) -> String {
         let clauses = self
@@ -173,11 +171,7 @@ impl HeldBack {
                 self.name.as_str(),
                 self.selected,
             ),
-            (None, _) => format!(
-                "{} v{} ({clauses}; no compatible version in range)",
-                self.name.as_str(),
-                self.selected,
-            ),
+            (None, _) => format!("{} v{} ({clauses})", self.name.as_str(), self.selected),
         }
     }
 }

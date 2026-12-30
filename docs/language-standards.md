@@ -469,9 +469,11 @@ the minimum effective implementation standard declared across workspace member t
 candidate version's requirement is the intersection of every row of its index
 [`standards`](package-index.md#standard-metadata) table, so a stricter target the workspace never
 links can still hold a version back, and so can a language whose sources would not see the
-dependency.  A locked version that still satisfies the version requirement
-is kept regardless of standards.  When no version in range is compatible, the
-newest is selected and the report names its unmet requirement.
+dependency.  An eligible locked version takes priority over standard preferences.
+The chosen versions must also satisfy the rest of the dependency graph.  For example,
+another package can require a shared dependency at a version that rules out an otherwise
+compatible candidate.  If the resolver selects an incompatible version instead of retaining
+a lock, the report names the selected version's unmet requirement.
 Preference is an ordering heuristic, never a hard constraint - it never introduces a resolution
 failure `allow` would not also produce, and the always-on build-time enforcement (and the
 post-resolution check above) remain the correctness authority.
