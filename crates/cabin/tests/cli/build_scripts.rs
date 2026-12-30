@@ -1679,13 +1679,15 @@ fn builds_at_once_share_a_build_scripts_run() {
     write_app(dir.path(), &header_script("\"made\"", ""));
     let runs: usize = std::thread::scope(|scope| {
         let builds: Vec<_> = (0..2)
-            .map(|_| {
-                scope.spawn(|| printed(&cabin_in(dir.path(), &["build"]).assert().success()).1)
-            })
+            .map(|_| scope.spawn(|| printed(&cabin_in(dir.path(), &["build"]).assert().success())))
             .collect();
         builds
             .into_iter()
-            .map(|build| usize::from(build.join().unwrap().contains(RAN)))
+            .map(|build| {
+                let (stdout, stderr) = build.join().unwrap();
+                assert!(stdout.is_empty(), "{stdout}");
+                stderr.matches(RAN).count()
+            })
             .sum()
     });
     assert_eq!(runs, 1);
