@@ -91,7 +91,8 @@ pub struct BuildGraph {
     /// Where a declared precompiled header goes unread.
     pub pch_notes: Vec<PchNote>,
     /// For each name that the flags of an action give, a file and the
-    /// text to write there: what the planner found under the name.  It is
+    /// text to write there: what the planner found under the name.  A link
+    /// has one more, for the files in the directories it searches.  It is
     /// an input of every action whose flags give the name.  Ninja compares
     /// modification times only, so it would miss that a name leads to
     /// another, older file now, or to none.

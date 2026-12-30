@@ -11369,6 +11369,92 @@ fn a_stamp_does_not_describe_what_cabin_builds() {
     }
 }
 
+/// An archive that `ldflags` names gives the same command as one that is an
+/// input.  Only the stamp then tells Ninja that the last link was that of the
+/// other manifest and found another script.
+#[test]
+fn the_stamp_of_a_linker_search_belongs_to_the_link() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let tc = toolchain_with_cc();
+    let search = ["-L../first", "-L../second", "-Wl,-T,/layout.ld"].map(String::from);
+    let planned = |deps: &[&str], ldflags: Vec<String>| {
+        let parts = target("parts", TargetKind::Library, &["src/parts.c"], &[]);
+        let app = target("app", TargetKind::Executable, &["src/main.c"], deps);
+        let targets = vec![parts, app];
+        let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/app");
+        let flags = ResolvedProfileFlags {
+            ldflags,
+            ..Default::default()
+        };
+        let flags = HashMap::from([(0, flags)]);
+        let mut req = plan_request(&graph, &tc, dir.as_str());
+        req.build_flags = &flags;
+        plan(&req).unwrap()
+    };
+    let add = |file: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    };
+    let finds = |plan: &BuildGraph, file: &str| {
+        let mut files = link_of(plan, "app").flag_files.iter();
+        files.any(|found| found.ends_with(file))
+    };
+
+    add("second/layout.ld");
+    let input = planned(&["parts"], search.to_vec());
+    assert!(finds(&input, "second/layout.ld"));
+    add("first/layout.ld");
+    let archive = link_of(&input, "app").inputs.last().unwrap().to_string();
+    let flag = planned(&[], [vec![archive], search.to_vec()].concat());
+    assert!(finds(&flag, "first/layout.ld"));
+
+    let words = |plan| {
+        let link = link_of(plan, "app");
+        let inputs = link.inputs.iter().map(ToString::to_string);
+        inputs.chain(link.arguments.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(words(&input), words(&flag));
+    let mut before = input.flag_stamps.iter();
+    assert!(before.any(|(stamp, text)| flag.flag_stamps.get(stamp).is_some_and(|now| now != text)));
+}
+
+/// The linker of the first build finds the script through a directory that
+/// this build makes.  The next plan has to miss a script that is gone.
+#[test]
+fn a_linker_search_goes_through_a_directory_that_is_not_there_yet() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let flags = ResolvedProfileFlags {
+        ldflags: vec!["-L..".into(), "-Wl,-T,../layout.ld".into()],
+        ..Default::default()
+    };
+    let flags = HashMap::from([(0, flags)]);
+    let tc = toolchain_with_cc();
+    let planned = || {
+        let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+        req.build_flags = &flags;
+        plan(&req).unwrap()
+    };
+    std::fs::write(dir.join("layout.ld"), "").unwrap();
+    let first = planned();
+    std::fs::create_dir_all(dir.join("build/dev")).unwrap();
+    assert_eq!(planned().flag_stamps, first.flag_stamps);
+    std::fs::remove_file(dir.join("layout.ld")).unwrap();
+    let gone = planned();
+    let waits = &link_of(&gone, "app").flag_files;
+    assert!(
+        waits
+            .iter()
+            .any(|stamp| gone.flag_stamps[stamp] != first.flag_stamps[stamp])
+    );
+}
+
 /// Ninja reads no path that is not UTF-8, so only the stamp can tell that
 /// such a file changed.
 #[test]

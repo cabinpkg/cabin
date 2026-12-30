@@ -70,6 +70,9 @@ pub const READ: [&str; 53] = [
     "wholearchive",
 ];
 
+/// Options that name a directory for a linker to look in, like `-L`.
+pub const SEARCH: [&str; 2] = ["library-directory", "library-path"];
+
 /// Options whose next word names no file to read. Most write it, and a
 /// file that every run writes anew must not call for another run;
 /// `-install_name` names the installed copy of what the link makes.
@@ -207,6 +210,50 @@ pub open spec fn named(
         } else {
             before.push(text)
         }
+    }
+}
+
+/// Whether `word` is an option that takes its directory from a later word.
+/// `-l` is another one, so `-L` cannot be in a table.
+pub open spec fn takes_directory(word: Seq<char>) -> bool {
+    is_option(Dialect::GnuLike, word) && (word.len() == 2 && word[1] == 'L' || lists(
+        SEARCH@,
+        bare(word),
+    ))
+}
+
+/// Whether an option among `words` may take its directory from a later word.
+pub open spec fn awaits(words: Seq<Seq<char>>) -> bool
+    decreases words.len(),
+{
+    words.len() > 0 && (awaits(words.drop_last()) || takes_directory(words.last()))
+}
+
+/// The directory in which `word` may tell a linker to look. If one is
+/// `awaited`, that is any word that is no option: the drivers may move the
+/// words between an option and its operand.
+pub open spec fn directory(word: Seq<char>, awaited: bool) -> Seq<char> {
+    let end = upto(word, '=', '=');
+    if !is_option(Dialect::GnuLike, word) {
+        if awaited { word } else { seq![] }
+    } else if word.len() > 1 && word[1] == 'L' {
+        word.skip(2)
+    } else if end < word.len() && lists(SEARCH@, bare(word.take(end))) {
+        word.skip(end + 1)
+    } else {
+        seq![]
+    }
+}
+
+pub open spec fn directories(words: Seq<Seq<char>>) -> Seq<Seq<char>>
+    decreases words.len(),
+{
+    if words.len() == 0 {
+        seq![]
+    } else {
+        let before = directories(words.drop_last());
+        let dir = directory(words.last(), awaits(words.drop_last()));
+        if dir.len() == 0 { before } else { before.push(dir) }
     }
 }
 
@@ -352,11 +399,9 @@ fn operand_of<'a>(dialect: Dialect, word: &'a str, read: &[&str]) -> (text: &'a 
     }
 }
 
-fn name_all(
-    dialect: Dialect, flags: &[String], read: &[&str], written: &[&str],
-) -> (names: Vec<String>)
+fn pass_all(flags: &[String]) -> (texts: Vec<String>)
     ensures
-        words(names@) == named(dialect, all_passed(words(flags@)), read@, written@),
+        words(texts@) == all_passed(words(flags@)),
 {
     let mut texts: Vec<String> = Vec::new();
     for flag in iter: flags
@@ -383,6 +428,16 @@ fn name_all(
         }
     }
     assert(flags@.take(flags@.len() as int) =~= flags@);
+    texts
+}
+
+fn name_all(
+    dialect: Dialect, flags: &[String], read: &[&str], written: &[&str],
+) -> (names: Vec<String>)
+    ensures
+        words(names@) == named(dialect, all_passed(words(flags@)), read@, written@),
+{
+    let texts = pass_all(flags);
     let mut names: Vec<String> = Vec::new();
     let mut follows = false;
     for word in iter: &texts
@@ -425,6 +480,75 @@ pub fn flag_files(dialect: Dialect, flags: &[String]) -> (names: Vec<String>)
         words(names@) == named(dialect, all_passed(words(flags@)), READ@, WRITTEN@),
 {
     name_all(dialect, flags, &READ, &WRITTEN)
+}
+
+fn directory_of(word: &str, awaited: bool) -> (dir: &str)
+    ensures
+        dir@ == directory(word@, awaited),
+{
+    let len = word.unicode_len();
+    if !starts_option(Dialect::GnuLike, word) {
+        assert(word@[len as int..len as int] =~= seq![]);
+        return if awaited { word } else { word.substring_char(len, len) };
+    }
+    let end = find(word, '=', '=');
+    proof {
+        assert(word@[0..end as int] =~= word@.take(end as int));
+        assert(len >= 2 ==> word@[2..len as int] =~= word@.skip(2));
+        assert(end < len ==> word@[end + 1..len as int] =~= word@.skip(end + 1));
+        assert(word@[len as int..len as int] =~= seq![]);
+    }
+    if len > 1 && word.get_char(1) == 'L' {
+        word.substring_char(2, len)
+    } else if end < len && is_listed(&SEARCH, word.substring_char(0, end)) {
+        word.substring_char(end + 1, len)
+    } else {
+        word.substring_char(len, len)
+    }
+}
+
+/// The directories in which `flags` may tell a GNU linker to look for the
+/// scripts that they name, each spelled as in its flag. The linker takes the
+/// first script that is there. Which of these come first, and which are no
+/// directories, is its to say.
+#[must_use]
+pub fn search_dirs(dialect: Dialect, flags: &[String]) -> (dirs: Vec<String>)
+    ensures
+        words(dirs@) == match dialect {
+            Dialect::GnuLike => directories(all_passed(words(flags@))),
+            Dialect::Msvc => seq![],
+        },
+{
+    let mut dirs: Vec<String> = Vec::new();
+    assert(words(dirs@) =~= seq![]);
+    if matches!(dialect, Dialect::Msvc) {
+        return dirs;
+    }
+    let texts = pass_all(flags);
+    let mut awaited = false;
+    for word in iter: &texts
+        invariant
+            iter.seq() == texts@.map_values(|t: String| &t),
+            words(dirs@) == directories(words(texts@.take(iter.index()))),
+            awaited == awaits(words(texts@.take(iter.index()))),
+    {
+        proof {
+            let seen = words(texts@.take(iter.index() + 1));
+            assert(seen.drop_last() =~= words(texts@.take(iter.index())));
+            assert(seen.last() == word@);
+        }
+        let dir = directory_of(word.as_str(), awaited);
+        if dir.unicode_len() > 0 {
+            push(&mut dirs, dir);
+        }
+        awaited = awaited || starts_option(Dialect::GnuLike, word.as_str()) && (
+        word.as_str().unicode_len() == 2 && word.as_str().get_char(1) == 'L' || is_listed(
+            &SEARCH,
+            word.as_str(),
+        ));
+    }
+    assert(texts@.take(texts@.len() as int) =~= texts@);
+    dirs
 }
 
 } // verus!
@@ -500,5 +624,38 @@ mod tests {
             assert!(files(Dialect::GnuLike, flags).is_empty(), "{flags:?}");
         }
         assert!(files(Dialect::Msvc, &["/MAP:a.map", "/PDB:a.pdb"]).is_empty());
+    }
+
+    #[test]
+    fn a_linker_looks_in_the_directories_of_its_flags() {
+        let flags = [
+            "main.o",
+            "-Lone",
+            "-L",
+            "two",
+            "-Wl,-L,three,--library-path=four",
+            "-Xlinker",
+            "-L",
+            "-Xlinker",
+            "five",
+            "-lm",
+            "--library-directory=six",
+            "-Wl,--gc-sections",
+            // The compiler passes `-u main` on before both.
+            "-Wl,-L",
+            "-u",
+            "main",
+            "-Wl,seven",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            search_dirs(Dialect::GnuLike, &flags),
+            [
+                "one", "two", "three", "four", "five", "six", "main", "seven"
+            ]
+        );
+        assert!(search_dirs(Dialect::Msvc, &flags).is_empty());
+        let none = ["-l", "m", "-Wl,-rpath,lib"].map(str::to_owned);
+        assert!(search_dirs(Dialect::GnuLike, &none).is_empty());
     }
 }

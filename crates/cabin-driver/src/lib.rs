@@ -68,7 +68,7 @@ pub use action::{
 pub use clang_cl_link::garbled_by_clang_cl;
 pub use conflict::{OutputConflict, output_conflict};
 pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
-pub use flag_files::flag_files;
+pub use flag_files::{flag_files, search_dirs};
 pub use lower::{
     LoweredAction, LoweredActionKind, Unlowerable, compile_argv, lower, rescan_command,
 };

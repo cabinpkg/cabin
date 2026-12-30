@@ -1,26 +1,31 @@
 //! The files that the flags of an action name, as the planner finds them.
 //!
-//! Proven are which names flags give ([`names_in`]), that an action waits
-//! for the file of a name, if its path is UTF-8, and for the stamp of the
-//! name ([`waited_for`]), that its edge has what it waits for as inputs
-//! ([`cabin_driver::lower()`]), for which stamps `cabin-ninja` finds an
-//! action that waits (`read_files`), and when a stamp has the time and size
-//! of a file ([`needs_state`]).  Not proven is what connects them, such as
-//! that [`FlagFiles::of`] looks up every name, because
+//! Proven are which names flags give ([`names_in`]), that an action waits for
+//! the files found, and for the stamp of a name or a search also when there
+//! are none ([`waited_for`]), when a link has a search ([`searches`]), that
+//! its edge has what it waits for as inputs ([`cabin_driver::lower()`]), for
+//! which stamps `cabin-ninja` finds an action that waits (`read_files`), when
+//! a stamp has the time and size of a file ([`needs_state`]), and in which
+//! directories a linker may look for its files
+//! ([`cabin_driver::search_dirs`]).  Not proven is what connects them, such
+//! as that [`FlagFiles::of`] looks up every name, and that
+//! [`FlagFiles::of_link`] looks for each one, absolute names too, in every
+//! directory and leaves out only the files without a state, because
 //! `cabin_fs::resolve_dot_dots`, `cabin_fs::canonicalize_or_input`,
-//! `Path::metadata`, `Path::starts_with`, `Path::strip_prefix`,
-//! [`Checksum::of_bytes`] and `Debug` have no specification.  This assumes
-//! that two names in a plan differ in 16 digits of their digests, and that
+//! `str::trim_start_matches`, `Path::join`, `Path::metadata`, `Path::to_str`,
+//! `Path::starts_with`, `Path::strip_prefix`, [`Checksum::of_bytes`] and
+//! `Debug` have no specification.  This assumes that the names and the
+//! outputs of links in a plan differ in 16 digits of their digests, and that
 //! `Debug` tells two results of a lookup apart.  The tests of the planner
-//! that read `flag_stamps` and those of `cabin` in `cli/flag_files.rs`
-//! cover it.
+//! that read `flag_stamps` and those of `cabin` in `cli/flag_files.rs` cover
+//! it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cabin_core::Checksum;
-use cabin_driver::Dialect;
+use cabin_driver::{Dialect, LinkAction};
 #[cfg(verus_only)]
 use cabin_driver::{
     flag_files::{READ, WRITTEN, all_passed, named},
@@ -39,9 +44,14 @@ pub(super) struct FlagFiles<'a> {
     resolved_dir: PathBuf,
     /// By name, what an action waits for.  Most actions share their flags.
     found: HashMap<String, Vec<Utf8PathBuf>>,
+    /// By directories and names.
+    searched: HashMap<(Vec<String>, Vec<String>), Searched>,
     /// [`crate::BuildGraph::flag_stamps`].
     pub(super) stamps: BTreeMap<Utf8PathBuf, String>,
 }
+
+/// The files that a linker may take, and what a stamp says of them.
+type Searched = (Vec<Utf8PathBuf>, String);
 
 impl<'a> FlagFiles<'a> {
     pub(super) fn new(dialect: Dialect, profile_dir: &'a Utf8Path) -> Self {
@@ -50,6 +60,7 @@ impl<'a> FlagFiles<'a> {
             profile_dir,
             resolved_dir: cabin_fs::canonicalize_or_input(profile_dir),
             found: HashMap::new(),
+            searched: HashMap::new(),
             stamps: BTreeMap::new(),
         }
     }
@@ -69,19 +80,75 @@ impl<'a> FlagFiles<'a> {
             .collect()
     }
 
+    /// [`Self::of`] the flags of `link`, then the files that it may find in the
+    /// directories that they name, and one stamp that says which.
+    ///
+    /// That stamp is of the output, for the reason that [`Self::of`] gives: a
+    /// flag can name an archive that is an input in another manifest.
+    pub(super) fn of_link(&mut self, link: &LinkAction) -> Vec<Utf8PathBuf> {
+        let dirs = cabin_driver::search_dirs(self.dialect, &link.arguments);
+        let names = names_in(self.dialect, &link.arguments, &[]);
+        let found = names.iter().flat_map(|name| self.look_up(name.clone()));
+        let mut waited: Vec<_> = found.collect();
+        if !searches(&dirs, &names) {
+            return waited;
+        }
+        let lists = (dirs, names);
+        let (files, found) = if let Some(result) = self.searched.get(&lists) {
+            result.clone()
+        } else {
+            let result = self.search(&lists.0, &lists.1);
+            self.searched.insert(lists, result.clone());
+            result
+        };
+        let output = format!("{:?}", ("search", &link.output));
+        let stamp = flag_stamp(self.profile_dir, &Checksum::of_bytes(output.as_bytes()));
+        self.stamps
+            .insert(stamp.clone(), format!("{output}\n{found}\n"));
+        waited.extend(waited_for(files, stamp));
+        waited
+    }
+
+    /// Looks for `names` in `dirs`.  A file that the linker does not read
+    /// links again without need.  One that a target builds does not count: the
+    /// link itself could write it, and a fresh build lacks it.
+    fn search(&self, dirs: &[String], names: &[String]) -> Searched {
+        let (mut files, mut found) = (Vec::new(), Vec::new());
+        for dir in dirs {
+            let Some(place) = self.resolve(dir) else {
+                continue;
+            };
+            for name in names {
+                // An absolute name is looked for below `place` too.
+                let path = place.join(name.trim_start_matches(std::path::is_separator));
+                let path = cabin_fs::resolve_dot_dots(&path).ok();
+                let file = path.as_deref().and_then(|path| self.file(path));
+                if file.as_ref().is_some_and(|file| file.state.is_some()) {
+                    files.extend(path.clone().and_then(|path| path.try_into().ok()));
+                    found.push((dir, name, path, file));
+                }
+            }
+        }
+        (files, format!("{found:#?}"))
+    }
+
+    /// Where `name` leads, on Unix without `..`, which Ninja would drop without
+    /// looking at the file system.  The profile directory may not exist yet.
+    fn resolve(&self, name: &str) -> Option<PathBuf> {
+        cabin_fs::resolve_dot_dots(self.profile_dir.join(name).as_std_path()).ok()
+    }
+
     fn look_up(&mut self, name: String) -> Vec<Utf8PathBuf> {
         if let Some(files) = self.found.get(&name) {
             return files.clone();
         }
-        // On Unix without `..`, which Ninja would drop without looking at the
-        // file system.  The profile directory may not exist yet.
-        let path = cabin_fs::resolve_dot_dots(self.profile_dir.join(&name).as_std_path()).ok();
+        let path = self.resolve(&name);
         let file = path.as_deref().and_then(|path| self.file(path));
         // Ninja reads no other path.
         let utf8 = path.as_deref().and_then(Path::to_str);
         let input = file.as_ref().and(utf8).map(Utf8PathBuf::from);
         let stamp = flag_stamp(self.profile_dir, &Checksum::of_bytes(name.as_bytes()));
-        let files = waited_for(input, stamp.clone());
+        let files = waited_for(input.into_iter().collect(), stamp.clone());
         let text = format!("{:#?}\n", (&name, &path, &file));
         self.stamps.insert(stamp, text);
         self.found.insert(name, files.clone());
@@ -162,21 +229,24 @@ fn needs_state(input: bool, in_packages: [bool; 2], of_script: bool) -> (needed:
     !(input && (in_packages[0] || in_packages[1]) && !of_script)
 }
 
-/// What an action waits for whose flags give a name: the `file` there, if
-/// there is one, and the `stamp` of the name.
-fn waited_for(file: Option<Utf8PathBuf>, stamp: Utf8PathBuf) -> (files: Vec<Utf8PathBuf>)
+/// Whether a linker has `names` to look for in `dirs`.  Then it has a stamp,
+/// whatever it finds.
+fn searches(dirs: &[String], names: &[String]) -> (searches: bool)
     ensures
-        files@ == match file {
-            Some(file) => seq![file, stamp],
-            None => seq![stamp],
-        },
+        searches == (dirs@.len() > 0 && names@.len() > 0),
 {
-    let mut files = Vec::new();
-    if let Some(file) = file {
-        files.push(file);
-    }
-    files.push(stamp);
-    files
+    !dirs.is_empty() && !names.is_empty()
+}
+
+/// What an action waits for: the `files` that a name or a search finds, and
+/// the `stamp` of it also when there are none, since one can come.
+fn waited_for(files: Vec<Utf8PathBuf>, stamp: Utf8PathBuf) -> (waited: Vec<Utf8PathBuf>)
+    ensures
+        waited@ == files@.push(stamp),
+{
+    let mut waited = files;
+    waited.push(stamp);
+    waited
 }
 
 } // verus!

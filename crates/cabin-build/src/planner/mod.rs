@@ -532,7 +532,7 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
                 let arguments = &compile.arguments;
                 compile.flag_files = files.of(&arguments.provider_flags, &arguments.extra_flags);
             }
-            BuildAction::Link(link) => link.flag_files = files.of(&link.arguments, &[]),
+            BuildAction::Link(link) => link.flag_files = files.of_link(link),
             _ => {}
         }
     }

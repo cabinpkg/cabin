@@ -246,8 +246,8 @@ pkg-config z zlib >=1.2.11
 - A module's name keeps its upstream spelling (`glib-2.0`, `SDL2`): ASCII letters, digits, `_`,
   `-`, and `.`, not starting with `.` or `-`.  It is not the path of a `.pc` file.
 - Cabin asks on every build, whether or not the script runs again, so a module that is gone or
-  answers other flags is seen at once.  A library that changes behind the same flags links
-  nothing again.
+  answers other flags is seen at once.  A change to a library that only `-l` finds does not by
+  itself link anything again.
 - With `CABIN_TARGET_DIALECT=msvc` a `pkg-config` line is refused: the flags pkg-config reports
   are a GNU toolchain's.  Report `include-dir` and `link-file` lines there.
 - In a `--target` build, pkg-config has to
