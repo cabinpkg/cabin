@@ -251,6 +251,8 @@ landlock: https://github.com/rust-lang/rust/blob/1.77.2/library/std/src/sys/pal/
 lazy_static: Copyright 2016 lazy-static.rs Developers
 lazy_static: [![License](https://img.shields.io/crates/l/lazy_static.svg)](https://github.com/rust-lang-nursery/lazy-static.rs#license)
 libc: (https://github.com/openbsd/src/blob/HEAD/sys/sys/resource.h)
+libc: <https://android.googlesource.com/platform/bionic/+/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/fs.h>
+libc: <https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/fsverity.h?id=07c99001312cbf90a357d4877a358f796eede65b>
 libc: <https://github.com/NetBSD/src/blob/master/include/utmp.h>
 libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/file.h>
 libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/ipc.h>
@@ -258,6 +260,7 @@ libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/socket.h>
 libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/statvfs.h>
 libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/time.h>
 libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/types.h>
+libc: <https://github.com/NetBSD/src/tree/trunk/sys/sys/mman.h>
 libc: <https://github.com/NetBSD/src/tree/trunk/sys/sys/timex.h>
 libc: <https://github.com/NetBSD/src/tree/trunk/sys/timex.h>
 libc: <https://github.com/apple-oss-distributions/Libc/blob/main/include/signal.h>
@@ -289,13 +292,20 @@ libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/elf_common.h>
 libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/file.h>
 libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/ioccom.h>
 libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/socket.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/netinet/if_ether.h>
 libc: <https://github.com/openbsd/src/blob/master/sys/sys/ipc.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/sys/sched.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/sys/select.h>
 libc: <https://github.com/openbsd/src/blob/master/sys/sys/sensors.h>
 libc: <https://github.com/openbsd/src/blob/master/sys/sys/sysctl.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/uvm/uvmexp.h>
 libc: <https://github.com/sailfishos-mirror/glibc/blob/master/posix/unistd.h>
 libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/nptl/pthread.h>
 libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/unix/sysv/linux/bits/types/siginfo_t.h>
 libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/unix/sysv/linux/net/route.h>
+libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/unix/sysv/linux/sys/mount.h>
+libc: <https://github.com/torvalds/linux/blob/3389648819829299517a8d482fda213fd7166a2c/include/uapi/linux/fs.h>
+libc: <https://github.com/torvalds/linux/blob/3389648819829299517a8d482fda213fd7166a2c/include/uapi/linux/mmc/ioctl.h>
 libc: Following definitions are based on NuttX 13.0.0. See https://github.com/apache/nuttx/tree/releases/13.0 for more details.
 libc: From https://cs.opensource.google/fuchsia/fuchsia/+/main:zircon/third_party/ulib/musl/include/bits/signal.h;l=20-21;drc=0827b18ab9540c46f8037f407d17ea15a79e9ba7
 libc: Header file: <https://github.com/HelenOS/helenos/tree/master/abi/include/abi/errno.h>
@@ -574,7 +584,7 @@ rustix: <https://github.com/illumos/illumos-gate/blob/fb2cb638e5604b214d8ea8d4f0
 rustix: <https://github.com/rust-lang/rust/blob/a00f8ba7fcac1b27341679c51bf5a3271fa82df3/library/std/src/sys/common/small_c_string.rs>
 rustix: <https://nxr.netbsd.org/xref/src/sys/sys/timerfd.h#44>
 rustix: All code in this subtree is derived from the standard library and licensed
-rustix: Copied from https://github.com/rust-lang/libc/blob/008f905256d27eb5dd416d0976678ee6c2855554/src/types.rs
+rustix: Copied from <https://github.com/rust-lang/libc/blob/008f905256d27eb5dd416d0976678ee6c2855554/src/types.rs>
 rustix: Implementation derived from `weak` in Rust's
 rustix: Taken from <https://github.com/rust-lang/rust/blob/a00f8ba7fcac1b27341679c51bf5a3271fa82df3/library/std/src/sys/common/small_c_string.rs>
 rustix: Taken from `MaybeUninit`'s debug implementation
