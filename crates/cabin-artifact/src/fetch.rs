@@ -1078,9 +1078,13 @@ version = "{version}"
 
     #[test]
     fn a_remote_archive_is_opened_only_when_the_cache_lacks_it() {
+        use std::sync::atomic::Ordering;
+
         let dir = TempDir::new().unwrap();
         let archive = dir.child("served/fmt.zip");
-        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let manifest = manifest("fmt", "10.2.1");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest), ("a.h", "")]);
+        let bytes = fs::read(archive.path()).unwrap();
         let cache = cache_root(dir.path());
         let opened = Arc::default();
         let plan = FetchPlan {
@@ -1088,7 +1092,7 @@ version = "{version}"
                 name: pkg("fmt"),
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: remote(&fs::read(archive.path()).unwrap(), None, &opened),
+                source: remote(&bytes, None, &opened),
                 upstream: None,
             }],
         };
@@ -1097,7 +1101,32 @@ version = "{version}"
         assert!(first.packages[0].source_dir.join("cabin.toml").is_file());
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
 
-        assert_eq!(opened.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(opened.load(Ordering::Relaxed), 1);
+
+        // A valid ZIP of the same length and an intact extracted tree
+        // still cannot substitute for the pinned archive.
+        let cached = &first.packages[0].archive_path;
+        let other = dir.child("other.zip");
+        write_archive(&other, &[("cabin.toml", &manifest), ("b.h", "")]);
+        let replaced = fs::read(other.path()).unwrap();
+        assert_eq!(replaced.len(), bytes.len());
+        fs::write(cached, &replaced).unwrap();
+        let frozen = FetchOptions {
+            frozen: true,
+            ..FetchOptions::default()
+        };
+        assert_matches!(
+            fetch(&plan, &cache, frozen),
+            Err(ArtifactError::FrozenCacheMiss { name, version })
+                if name == "fmt" && version == "10.2.1"
+        );
+        assert_eq!(opened.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::read(cached).unwrap(), replaced);
+
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert_eq!(fs::read(cached).unwrap(), bytes);
+        fetch(&plan, &cache, frozen).unwrap();
+        assert_eq!(opened.load(Ordering::Relaxed), 2);
     }
 
     /// A download that dies part-way is an error naming the package,
