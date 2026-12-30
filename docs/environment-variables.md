@@ -1,8 +1,8 @@
 # Environment variables
 
-This page lists the environment variables that Cabin reads, and those it sets for the programs that
-`cabin run` and `cabin test` start.  The page on toolchains describes [`CC`, `CXX` and
-`AR`](toolchains.md#environment-variables), and
+This page lists the `CABIN_*` variables and the compiler flag variables that Cabin reads, and those
+it sets for the programs that `cabin run` and `cabin test` start.  The page on toolchains describes
+[`CC`, `CXX` and `AR`](toolchains.md#environment-variables), and
 [`SDKROOT`](toolchains.md#building-for-another-platform).  `NINJA` names the Ninja executable to use
 ([Runtime Requirements](installation.md#runtime-requirements)).  In GitHub Actions, a [verification
 record](package-format.md#verification-records) also needs variables that the runner sets.

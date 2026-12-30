@@ -97,8 +97,8 @@ lacks the dependencies gated to other platforms; `--locked` reports it out of da
 unlocked resolution adds them.  See [`target-dependencies.md`](target-dependencies.md).
 
 Cabin refuses a lockfile with an unknown key, `source` or `kind`, two `[[package]]` entries for one
-name, or an invalid version or checksum.  To get a valid one, move the file away and [regenerate
-it](#updating-omitted-pins).
+name, or an invalid version or checksum.  To get a valid one, restore the committed file, or move it
+away and [regenerate it](#updating-omitted-pins).
 
 The same command, with the same selection, configuration, manifests and index and starting from the
 same lockfile, always writes the same bytes.  An existing file is replaced only once the new one is
@@ -126,7 +126,9 @@ replacement-kind = "index-path"
 provenance = "user-config"
 ```
 
-Without any, the arrays are absent.  `--no-patches` empties both for one run.
+Without any, the arrays are absent.  A run with `--no-patches` records neither.  If patches or
+source replacements are configured and that run writes the lockfile, `--locked` without the flag
+fails until you refresh the file.
 
 With `--locked`, recorded arrays that differ from the active ones are an error (`--locked cannot be
 used because active patch / source-replacement policy differs from <lockfile>`).  Every command that
@@ -238,8 +240,12 @@ lockfile the same way.
 Reads `cabin.lock` and requires it to be current:
 
 - fails if the lockfile does not exist;
-- fails if a package is missing from it, if a locked version no longer meets a requirement, or if
-  the index lists revisions of it, but none with the locked checksum;
+- fails if a package is missing from it, if a locked version no longer meets a requirement or is no
+  longer in the index, or if the index lists revisions of it, but none with the locked checksum;
+- fails if the lockfile that the run would write without the flag differs in any other way: for
+  example, because nothing needs a listed package any more (a run that leaves something out [keeps
+  such entries](#cabin-resolve)), or because features that are selected together for the first time
+  add a dependency between two listed packages;
 - never writes the lockfile.
 
 With no versioned dependency left to resolve, it compares only the
@@ -349,11 +355,10 @@ When several requirements name one package:
   that some local package requires by version, as `helper = "1"`, and a [fork](patch-overrides.md)
   that a registry package depends on.
 - In a registry package, a pre-release that only an optional dependency asks for is not admitted for
-  a required one.  The same holds in a local package whose required dependencies the resolver must
-  check separately: when a registry dependency reaches a [fork](patch-overrides.md), or when a path
-  and a version requirement on one unpatched local package are active together.  In the second case,
-  it can also hold for a dependency that a feature enables, if the version requirement requests that
-  feature.  A feature that only the path requests has no such effect.
+  a required one.  The same holds in the local packages that must admit the pre-release themselves.
+  Whether a local package that only a feature enables is one of them can depend on what requests the
+  feature.  A pre-release that every requirement on the package asks for is never held back by these
+  rules.
 - For a [local patch](patch-overrides.md#patch-validation), each active version requirement of a
   local package must admit the fork's version on its own.
 - A path dependency supplies its exact version, which can admit a pre-release for a version
@@ -367,8 +372,9 @@ When the requirements or the lockfile rule out every version, the error has the 
 `cabin::resolver::error`.  It explains which requirements conflict, or what in the lockfile no
 longer fits, and says what to do.  A lockfile that is invalid, or that Cabin cannot read or write,
 has the code `cabin::lockfile::error`.  Some errors have no code: `--locked` with a lockfile that is
-missing, stale or made with other patches, and in most cases a [fork](patch-overrides.md) whose
-version does not meet the requirement of a local package.
+missing or was made with other patches; `cabin resolve --locked` with one that it reports as stale;
+a registry package that needs a local package without a [`[patch]`](patch-overrides.md) entry for
+it; and in most cases a fork whose version does not meet the requirement of a local package.
 
 Pre-releases that a requirement rejects split its version range.  A resolution stops with an error
 when the dependency edges and requested features of one solve would hold more than 1,000,000 such
@@ -377,6 +383,6 @@ extra intervals.
 ## Limitations
 
 There is no `cabin generate-lockfile` command.  `cabin resolve` writes the lockfile, and `cabin
-test` adds the dev dependencies.  Both leave it alone when no versioned dependency is left to
-resolve, for example because patches supply them all;
-[`patch-overrides.md`](patch-overrides.md#lockfile-behavior) says how to refresh it then.
+test` adds the dev dependencies.  When no versioned dependency is left to resolve, for example
+because patches supply them all, only `cabin update` changes an existing lockfile: see
+[`patch-overrides.md`](patch-overrides.md#lockfile-behavior).

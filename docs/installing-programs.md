@@ -232,9 +232,8 @@ What the files do not say:
 - An upper bound on the standard (`interface-cxx-standard = { max = ... }`) is not written.
 - Whether another library needs a framework that this one names in `weak-frameworks`.  Apple's linker
   takes the framework as weak for the whole link if one of them does.
-- A define, `link-libs` name, or framework name that holds `$`, `\`, `[`, `]`, `#`, or a control
-  character, or ends in a space, stops the installation, since the two files cannot both hold it
-  as data.
+- A define that holds `$`, `\`, `[`, `]` or `#`, or ends in a space, stops the installation, since
+  the two files cannot both hold it as data.
 - Defines and link names that would make a line of a pkg-config file longer than 32 KiB stop the
   installation, since pkg-config does not read such a line as one.
 - When two packages name the same library in `link-libs`, `Libs` can hold it twice, since a linker

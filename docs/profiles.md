@@ -254,8 +254,8 @@ link-libs = ["pthread", "dl", "m"]
 
 ### `frameworks`
 
-`frameworks` is an array of **bare Apple framework names** - e.g.  `["CoreFoundation", "Security"]`
-- that the declaring package's objects require.  It follows the same rules as `link-libs`, and
+`frameworks` is an array of **bare Apple framework names** that the declaring package's objects
+require, such as `["CoreFoundation", "Security"]`.  It follows the same rules as `link-libs`, and
 reaches the linker as `-framework <name>` after the system libraries.  Only Apple platforms (`os =
 "macos"` or `"ios"`) have frameworks; links for any other platform ignore the list.  A condition
 still states the intent:
@@ -353,7 +353,7 @@ Only the workspace root's `cabin.toml` may define `[profile.<name>]` tables.  In
 dependency they are an error: `profile tables may only appear in the workspace root manifest`.  In a
 dependency from a registry they have no effect.  Flags in the root's tables reach every package in
 the build, registry dependencies included, so keep warnings-as-errors and other strict flags out of
-them.  Leave the tables out of a library that you publish: they are for the package or workspace at
+them.  Leave the tables out of a package that you publish: they are for the package or workspace at
 the root of a build.
 
 `[profile]`, `[target.'cfg(...)'.profile]`, and `[target.'cfg(...)'.profile.<name>]` belong to a

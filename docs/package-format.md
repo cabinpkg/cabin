@@ -116,9 +116,9 @@ bits, and other bytes the archive profile leaves open are fixed, so the archive 
 when or where it was built.  The profile's
 [Determinism](archive-format.md#determinism) section lists every pinned field.
 
-`cabin package` leaves files that already hold what the run would write as they are.  If the on-disk
-archive or metadata file has different bytes the run fails with `output file already exists with
-different bytes`; remove both files and re-run.
+`cabin package` and `cabin publish --dry-run` leave files that already hold what the run would write
+as they are.  If the on-disk archive or metadata file has different bytes the run fails with `output
+file already exists with different bytes`; remove both files and re-run.
 
 ## Include / exclude policy
 
@@ -140,8 +140,9 @@ exclusions.  An ignored, untracked input can stop packaging, as described below.
 | `cabin.lock` | Generated lockfile. |
 | `credentials.toml` | Cabin registry bearer credentials. This filename is matched case-insensitively and excluded anywhere in the tree, including when `CABIN_CONFIG_HOME` points inside a package root. |
 
-Cabin matches directory names anywhere in the tree.  It skips the `.git` marker in a nested
-checkout.  The checkout’s source files are still candidates for the archive.
+Cabin matches directory names anywhere in the tree.  A symlink with an excluded name, such as `dist`
+or `compile_commands.json`, is not skipped: it is refused like any other.  Cabin skips the `.git`
+marker in a nested checkout.  The checkout’s source files are still candidates for the archive.
 
 A manifest can narrow the walk with [`[package] include`](manifest.md#package): the archive then
 holds the root `cabin.toml`, the root [build script](build-scripts.md) (`build.c` or `build.cpp`)
@@ -189,8 +190,8 @@ Before it writes an archive, Cabin checks:
   `cabin publish` (including `--dry-run`) rejects them with a diagnostic showing the `name = "..."`
   line to change;
 - no declared dependency uses `path = "..."`, itself or through `{ workspace = true }`.  Path
-  dependencies are not publishable and produce `cannot package path dependency `foo`; path
-  dependencies are not publishable`;
+  dependencies are not publishable and produce ``cannot package path dependency `foo`; path
+  dependencies are not publishable``;
 - when the package is itself a workspace root, no `[workspace.dependencies]` path leads outside the
   package, whether or not the package uses the entry: the archived `cabin.toml` keeps that table;
 - no declared dependency uses `{ workspace = true }` without workspace context.  A workspace member
@@ -205,10 +206,10 @@ Before it writes an archive, Cabin checks:
 - no `[package]` field uses `{ workspace = true }` without workspace context.  With workspace
   context, the inherited value is baked into the canonical metadata and the marker-bearing fields in
   the archived `cabin.toml` are rewritten to their resolved literals (see
-  [`language-standards.md`](language-standards.md) and
-  [Workspace package fields](workspaces.md#workspace-package-fields)).  For a package outside any
-  workspace, a marker-bearing manifest errors with `` `cxx-standard` uses workspace = true, but
-  package metadata was generated without workspace resolution``;
+  [`language-standards.md`](language-standards.md) and [Workspace package
+  fields](workspaces.md#workspace-package-fields)).  For a package outside any workspace, a
+  marker-bearing manifest errors with `` `cxx-standard` uses workspace = true, but package metadata
+  was generated without workspace resolution ``;
 - target source paths stay inside the package root (lexically - `..` walking is rejected).  Target
   `include-dirs` are held to the same rule earlier, when the manifest loads, so every consumer of a
   published package gets it too and not only its publisher.
@@ -237,8 +238,8 @@ stands for (`c90` as `c89`).
 
 Errors about symlinks and unsupported file types are raised later, during archive enumeration:
 
-- `refusing to package symlink `<path>` because symlinks are not supported`
-- `refusing to package `<path>` because only regular files and directories are supported`
+- ``refusing to package symlink `<path>`: symlinks in package archives are not supported``
+- ``refusing to package `<path>` because only regular files and directories are supported``
 
 If the archive enumeration yields no `cabin.toml` at the root the run fails with `package archive
 would not contain cabin.toml`.  Every target source must be a file the enumeration collected, so a
@@ -287,7 +288,7 @@ the upstream archive, which packaging never fetches, so they are checked where t
 | `target` *(optional, per-entry)* | Canonical inner-expression form of a `cfg(...)` predicate copied from `[target.'cfg(...)'.<kind>]`.  Present on entries declared under a target table; absent otherwise.  The wrapping `cfg(...)` is implicit.  See [`target-dependencies.md`](target-dependencies.md). |
 | `features` *(optional)* | The package's `[features]` declarations.  Omitted from the JSON when no features are declared. |
 | `profiles` *(optional)* | The `[profile.<name>]` tables that the package's own manifest declares.  They have [no effect in a dependency](profiles.md#workspace-scope).  Omitted when empty. |
-| `toolchain` *(optional)* | The `[toolchain]` that the package's own manifest declares, plus any `[target.'cfg(...)'.toolchain]` overrides, exactly as written.  Environment- or CLI-derived selections are deliberately not written here.  Omitted when no `[toolchain]` table was declared.  See [`toolchains.md`](toolchains.md). |
+| `toolchain` *(optional)* | The `[toolchain]` that the package's own manifest declares, plus any `[target.'cfg(...)'.toolchain]` overrides, not evaluated.  Environment- or CLI-derived selections are deliberately not written here.  Omitted when the manifest declares neither.  See [`toolchains.md`](toolchains.md). |
 | `build` *(optional)* | The package's `[profile]` plus any general `[target.'cfg(...)'.profile]` and named `[target.'cfg(...)'.profile.<name>]` overrides.  Named entries carry an optional profile-name discriminator.  Omitted when empty. |
 | `compiler_wrapper` *(optional)* | The `[build] compiler-wrapper` that the package's own manifest declares, written as the typed compiler-wrapper request. One from the workspace root of a member, from a config file, the environment or the command line is not written. Omitted when the manifest declares none. See [`compiler-cache.md`](compiler-cache.md). |
 | `links` *(optional)* | Declared per-target [`links`](manifest.md#links) claims, as a `{ "<target>": "<identity>" }` map sorted by target name.  A pure projection of the manifest so index consumers can run the post-resolution uniqueness check without downloading the archive.  Omitted when no target declares one. |
@@ -316,7 +317,8 @@ cabin package \
 
 Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, default `--format` is
 `human`.  A default `dist` that is a symlink is refused; to write through one, name it with
-`--output-dir`.
+`--output-dir`.  Packaging still refuses a link that it finds in the package directory, [even one
+named `dist`](#include--exclude-policy): remove the link, and name the directory that it points to.
 
 ```sh
 cabin publish --dry-run \
@@ -378,7 +380,7 @@ Rules:
   [`package-index.md`](package-index.md#packaging-revisions).
 - Publishing never changes the bytes of a revision, but publishing the same bytes again replaces a
   missing or damaged archive in the registry directory.  An archive file without a matching index
-  entry is an error.
+  entry is an error: remove the file and publish again.
 
 ## Publish verification
 
@@ -390,11 +392,11 @@ fails, no package of the invocation is published.
 
 Several packages are verified at once: as many as your [build
 jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) setting says, or one per CPU
-without it.  Each of their builds runs as many jobs as it would alone, but while the machine's load
-is above the CPU count, on Windows just under one more, it starts one only when it has none running
-(Ninja's `-l`, tuned for Ninja 1.12 or later; on Windows an older Ninja seldom holds back).  Cabin
-sets no job limit shared by them all.  A package's consumer tests run one at a time.  With more than
-one verification at once, the output of each comes in one piece.
+without it.  Each of their builds may run as many jobs as it would alone.  Ninja starts fewer when
+the machine is busy, except on Windows before version 1.12, but Cabin sets no job limit shared by
+them all: if that is too much for the machine, set fewer build jobs, with `CABIN_BUILD_JOBS` or in
+your user configuration.  A package's consumer tests run one at a time.  With more than one
+verification at once, the output of each comes in one piece.
 
 After a failure, a dry-run starts no further package, lets those under way finish, and fails with
 the first failure in the order of the invocation.  With `--keep-going` it verifies the others too,

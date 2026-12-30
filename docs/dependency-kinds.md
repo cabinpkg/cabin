@@ -180,9 +180,9 @@ Cabin reports an error naming the dependency, the package, and the section.
 
 | Command | Dependencies it uses |
 | --- | --- |
-| `cabin build`, `check`, `run` | Normal and build.  Also dev with `--test <name>`, `--example <name>`, `--tests`, `--examples` or `--all-targets`, where the command has the flag. |
+| `cabin build`, `check`, `run` | Normal and build.  Also dev with `--test <name>`, `--example <name>`, `--tests`, `--examples` or `--all-targets`, where the command has the flag (Cabin 0.18.0 has none of them). |
 | `cabin test` | Normal, build and dev.  With `--allow-no-tests` and without `--test`, it resolves none if the selected packages declare no test target. |
-| `cabin tidy` | Normal and dev, because it reads test and example sources.  Registry packages among them [do not work](tidy.md#versioned-dependencies).  It builds no build dependencies, because it runs no [build script](tidy.md), so what one generates is missing.  The directory of a local one must exist all the same. |
+| `cabin tidy` | Normal and dev, because it reads test and example sources.  Registry packages among them [do not work](tidy.md#versioned-dependencies).  It builds no build dependencies, because it runs no [build script](tidy.md), so what one generates is missing.  The directory of a local one must exist all the same.  Cabin 0.18.0 fails when a test links a dev dependency. |
 | `cabin resolve`, `cabin update` | Normal and build. |
 | `cabin fetch`, `cabin vendor` | Normal and build.  Also dev with [`--include-dev`](vendoring-offline.md#selection), which Cabin 0.18.0 lacks. |
 | `cabin metadata` | Lists all three, each with its `dependency_kind`: normal, then dev, then build, and by name within a kind. |
@@ -199,13 +199,8 @@ cabin add --dev cabin-ports/googletest@^1.17
 
 `cabin add` writes to `[dependencies]`, or with `--dev` or `--build` to the section for that kind.
 `--platform 'cfg(...)'` picks the table for the [platforms that match](target-dependencies.md).
-Except with `--build`, it then reminds you to name the dependency in a target's `deps`.
-
-Cabin 0.18.0 can do less.  There, `cabin add` and `cabin remove` take one name and have no
-`--build`, `--platform` or `--dry-run`, and `cabin add` needs a requirement or `--path` and has no
-`--optional`, `--no-optional`, `--default-features`, `--index-path` or `--index-url`.  It replaces
-an existing entry whole, so its features and other fields are lost, and `cabin remove` leaves the
-name in `[features]` and in the `deps` of your targets.
+Except with `--build`, it then reminds you to name the dependency in a target's `deps`.  [Cabin
+0.18.0 can do less](#cabin-add-and-cabin-remove-in-0180).
 
 - `--features <names>`, for one dependency at a time, and `--no-default-features` set those fields.
   `--default-features` turns the defaults on again: it removes `default-features`, or writes `true`
@@ -270,10 +265,24 @@ dependencies.  A removal that would change the order even so is refused.
 `cabin add` and `cabin remove` keep the formatting and comments of everything they do not remove,
 except the spacing inside a `{ ... }` entry that they update, and the line endings (LF in a file
 that mixes LF and CRLF).  In a dependency table written as `{ ... }` over several lines, `cabin
-remove` can also replace the comment at the end of the line above the entry with that of the deleted
-entry.  Both commands change nothing when they cannot add or find one of the names, and `--dry-run`
-reports the change without writing it.  The [manifest size limit](manifest.md#validation) applies to
-the result, also in a dry run.
+remove` can also delete the comment at the end of the line above the entry, or put that of the
+deleted entry in its place.  Both commands change nothing when they cannot add or find one of the
+names, and `--dry-run` reports the change without writing it.  The [manifest size
+limit](manifest.md#validation) applies to the result, also in a dry run.
+
+### `cabin add` and `cabin remove` in 0.18.0
+
+In Cabin 0.18.0:
+
+- Both commands take one name and have no `--build`, `--platform` or `--dry-run`.  In a workspace
+  they need `--package`, except with the `--manifest-path` of a member, which refuses it.  They
+  change every line ending to LF.
+- `cabin add` needs a requirement or `--path`, which is relative to the manifest, and has no
+  `--optional`, `--no-optional`, `--default-features`, `--index-path` or `--index-url`.  It does not
+  check the names in `--features`.
+- `cabin add` replaces an existing entry whole, so its features and other fields are lost.
+- `cabin remove` leaves the name in `[features]` and in the `deps` of your targets.  When it empties
+  a table, it also deletes the comments above the table, even after an empty line.
 
 ## Package and index metadata
 

@@ -61,7 +61,8 @@ variables that override their keys.
 `workspace-config`, `package-config`, `explicit-config` or `builtin-default`) so you can see where
 each one comes from.  For the compilers, the archiver and the compiler wrapper, `config` has what
 the config files set, and `toolchain` has what Cabin uses and its `source`
-([Precedence](toolchains.md#precedence)).
+([Precedence](toolchains.md#precedence)).  A wrapper that Cabin cannot find is `null` there, with a
+warning.
 
 ## Schema
 
@@ -225,11 +226,11 @@ identical to Cargo's `resolver.incompatible-rust-versions`**.
 | ------------------------ | ------ | ----------------------------------------------------------- |
 | `incompatible-standards` | string | `fallback` (default) or `allow`. Any other value is rejected at parse time. |
 
-- `fallback` prefers candidate versions whose declared interface standards the workspace
-  satisfies, ranks a declared-incompatible version last, and never filters - so it never
-  introduces a resolution failure `allow` would not also produce.  When it selects an older
-  version than `allow` would for a standard reason, `cabin update` / `cabin resolve` report it (see
-  [`language-standards.md`](language-standards.md#version-selection)).
+- `fallback` prefers candidate versions whose declared interface standards the workspace satisfies,
+  ranks a declared-incompatible version last, and never filters.  A command can still fail where it
+  succeeds with `allow`, when the older version has a problem that the newer one does not have.
+  When it selects an older version than `allow` would for a standard reason, `cabin update` / `cabin
+  resolve` report it (see [`language-standards.md`](language-standards.md#version-selection)).
 - `allow` makes selection a pure function of semver constraints; standards influence only the
   post-resolution enforcement.  The strict / deterministic mode - lockfiles never move when a
   workspace standard changes.
@@ -372,10 +373,8 @@ Persistent defaults for the C/C++ tool selection from [`toolchains.md`](toolchai
 | `cxx` | string | Same shape as `cc`, for the C++ compiler driver.                   |
 | `ar`  | string | Same shape as `cc`, for the static-library archiver.               |
 
-Per-tool precedence: `--cc` / `--cxx` / `--ar` - > `CC` / `CXX` / `AR` env - > `[toolchain]` config
-- > workspace-root manifest `[target.'cfg(...)'.toolchain]` overlays - > workspace-root manifest
-`[toolchain]` - > the tool beside the compiler chosen for the other language, then Cabin's
-documented fallback list.
+[Precedence](toolchains.md#precedence) lists what else can choose each tool: flags and environment
+variables win over this table, and it wins over the manifest.
 
 ### `[runner]`
 

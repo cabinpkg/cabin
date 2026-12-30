@@ -33,8 +33,8 @@ Rules:
 - archives whose root is a single top-level directory are **not** supported - `cabin.toml` must sit
   at the very top.
 
-Anything else is an error, such as `source archive for `fmt 10.2.1` does not contain cabin.toml at
-its root` or `source archive for `fmt 10.2.1` contains package `fmt 10.1.0``.
+Anything else is an error, such as ``source archive for `fmt 10.2.1` does not contain cabin.toml at
+its root`` or `` source archive for `fmt 10.2.1` contains package `fmt 10.1.0` ``.
 
 ## Index reference
 
@@ -221,8 +221,8 @@ target directory, duplicate files, and archives over its size and entry limits, 
 partly extracted source tree.  Symlinks in the upstream archive of a [recipe](#recipes) are left out
 instead.  See the [extraction safety contract](package-format.md#extraction-safety-contract).
 
-Errors look like `refusing to extract unsafe archive entry `../escape.txt`` or `refusing to extract
-unsupported archive entry `evil``.
+Errors look like `` refusing to extract unsafe archive entry `../escape.txt` `` or `` refusing to
+extract unsupported archive entry `evil` ``.
 
 ## `cabin fetch`
 
@@ -249,8 +249,8 @@ stderr.
 
 `--frozen` does not write the lockfile and does not populate the artifact cache.  Already-cached,
 already-extracted artifacts may be reused.  If a required archive or source tree is not already
-cached, the run fails with `cannot fetch artifact for `fmt 10.2.1` because --frozen was specified
-and the artifact is not cached`.
+cached, the run fails with ``cannot fetch artifact for `fmt 10.2.1` because --frozen was specified
+and the artifact is not cached``.
 
 With an HTTP index, `--frozen` reads the
 [copy that an earlier run saved](package-index.md#offline-and-frozen-runs), as `--offline` does.
