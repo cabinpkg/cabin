@@ -6,6 +6,7 @@ use cabin_build::BuildGraph;
 use cabin_build::layout::EMPTY_HEADER;
 use cabin_driver::{
     BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse,
+    garbled_by_clang_cl,
 };
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
@@ -57,7 +58,8 @@ pub const DEPFILE_DEPS_PREFIX: &str = "cabin-depfile:";
 /// Inline limit for archives, links and, on Windows, direct `cl.exe`
 /// compiles. Windows' `CreateProcess` takes at most 32,767 characters.
 /// On Linux Ninja's `/bin/sh -c <command>` cannot exec a single argument
-/// over 128 KiB. Both limits keep room for the `cabin recreate` wrapper. Other
+/// over 128 KiB. Both limits keep room for the `cabin recreate` wrapper, and
+/// the one for Windows also for what [`garbled_by_clang_cl`] names. Other
 /// hosts cap only the total argument size, and the `ar` of macOS and
 /// the BSDs reads no response files, so commands there stay inline.
 const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
@@ -93,7 +95,8 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// Propagates rendering failures from [`render_build_ninja`]
 /// ([`NinjaError::PathHasNewline`], [`NinjaError::EmptyPath`],
 /// [`NinjaError::DyndepPathHasPipe`], [`NinjaError::ValueHasNewline`],
-/// [`NinjaError::UnquotableArgument`], or [`NinjaError::Unlowerable`]),
+/// [`NinjaError::UnquotableArgument`],
+/// [`NinjaError::UnlinkableByClangCl`], or [`NinjaError::Unlowerable`]),
 /// and returns [`NinjaError::Io`] when a write fails: of `path` (for
 /// example, when the parent directory is missing), of a directory or
 /// file written for a precompiled header or header units, or of the
@@ -220,8 +223,9 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 /// [`NinjaError::ValueHasNewline`] when a binding's value contains a
 /// newline, carriage return, or NUL,
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
-/// shell-quoted, and [`NinjaError::Unlowerable`] when the graph's
-/// dialect has no command line for one of its compiles.
+/// shell-quoted, [`NinjaError::UnlinkableByClangCl`] when `clang-cl`
+/// cannot hand a long link on, and [`NinjaError::Unlowerable`] when the
+/// graph's dialect has no command line for one of its compiles.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn render_build_ninja(
     graph: &BuildGraph,
@@ -235,6 +239,13 @@ fn render_with_inline_limit(
     check_stamp_runner: &Path,
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
+    for action in &graph.actions {
+        if let Some(argument) =
+            garbled_by_clang_cl(graph.dialect, action, cfg!(windows), inline_limit)?
+        {
+            return Err(NinjaError::UnlinkableByClangCl(argument));
+        }
+    }
     let quoted = command_line(&[check_stamp_runner.to_string_lossy().into_owned()])?;
     write_file(
         graph,
@@ -1981,6 +1992,7 @@ mod tests {
     fn link_action() -> BuildAction {
         BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/g++"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/hello"),
@@ -3466,6 +3478,7 @@ build lib: cxx_archive
         });
         let link = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("C:/VC/cl.exe"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/b/$app.exe"),
@@ -3510,6 +3523,19 @@ build lib: cxx_archive
         for line in expected {
             assert!(body.contains(line), "{body}");
         }
+    }
+
+    #[test]
+    fn a_link_that_clang_cl_would_garble_is_refused_on_windows() {
+        let BuildAction::Link(mut link) = link_action() else {
+            unreachable!("link_action builds a link");
+        };
+        link.clang_cl = true;
+        link.inputs = vec!["C:/b/\u{4e0a}.obj".into()];
+        let graph = msvc_graph_with(vec![BuildAction::Link(link)]);
+        let render = |limit| render_with_inline_limit(&graph, Path::new("cabin"), limit);
+        assert_eq!(render(0).is_err(), cfg!(windows));
+        render(1000).unwrap();
     }
 
     #[test]

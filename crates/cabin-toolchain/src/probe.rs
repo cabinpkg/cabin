@@ -308,6 +308,7 @@ fn probe_in(
     let executable = dir.join("probe.exe");
     let link = BuildAction::Link(LinkAction {
         linker: toolchain.compiler.to_owned(),
+        clang_cl: toolchain.clang_cl,
         target: toolchain.target.map(str::to_owned),
         sysroot: toolchain.sysroot.cloned(),
         output: executable.clone(),

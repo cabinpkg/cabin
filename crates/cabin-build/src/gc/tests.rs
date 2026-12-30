@@ -1260,6 +1260,7 @@ fn plan_products_lists_every_product_and_depfile() {
             }),
             BuildAction::Link(LinkAction {
                 linker: "cc".into(),
+                clang_cl: false,
                 target: None,
                 sysroot: None,
                 output: "/b/app".into(),

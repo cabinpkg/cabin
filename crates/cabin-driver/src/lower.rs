@@ -4873,6 +4873,7 @@ mod tests {
         });
         let link = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/clang++"),
+            clang_cl: false,
             target,
             sysroot: sysroot.clone(),
             output: Utf8PathBuf::from("/abs/build/app"),
@@ -4908,6 +4909,7 @@ mod tests {
         let link = |output: &str, produces: LinkOutput, rpath: &[&str]| {
             BuildAction::Link(LinkAction {
                 linker: Utf8PathBuf::from("cc"),
+                clang_cl: false,
                 target: None,
                 sysroot: None,
                 output: Utf8PathBuf::from(output),
@@ -5021,6 +5023,7 @@ mod tests {
     fn a_link_searches_more_than_the_run_path_it_records() {
         let program = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("cc"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/b/app"),
@@ -5343,6 +5346,7 @@ mod tests {
     fn gnu_link_lowers_to_driver_inputs_ldflags_output() {
         let action = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/g++"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/app"),
@@ -5920,6 +5924,7 @@ mod tests {
     fn msvc_link_lowers_to_cl_fe_with_link_options() {
         let action = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("cl.exe"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),
@@ -5958,6 +5963,7 @@ mod tests {
     fn msvc_link_names_the_console_subsystem_without_ldflags() {
         let action = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("cl.exe"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),
@@ -5991,6 +5997,7 @@ mod tests {
     fn gnu_link_lowers_link_libs_after_archives() {
         let action = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/cc"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/app"),
@@ -6034,6 +6041,7 @@ mod tests {
     fn msvc_link_lowers_link_libs_as_dot_lib_inputs() {
         let action = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("cl.exe"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),

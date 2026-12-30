@@ -797,6 +797,8 @@ pub struct LinkAction {
     /// Link-driver executable (the C or C++ compiler, chosen per
     /// target by the planner).
     pub linker: Utf8PathBuf,
+    /// Whether [`Self::linker`] is `clang-cl`.
+    pub clang_cl: bool,
     /// Platform triple a Clang-family driver builds for, spelled
     /// `--target=<triple>` right after the driver; `None` keeps the
     /// driver's default.  Set only on the GNU/Clang dialect.
