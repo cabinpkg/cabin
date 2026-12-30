@@ -47,6 +47,7 @@ use cabin_fs::write_atomic;
 use cabin_registry_file::{FileRegistry, REGISTRY_CONFIG_FILENAME, RegistryConfig};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Filename of the deterministic vendor-summary file written
 /// alongside the file-registry layout.  It records the
@@ -54,8 +55,27 @@ use thiserror::Error;
 /// after a failed one also what is left to write or remove.
 pub(crate) const VENDOR_SUMMARY_FILENAME: &str = "cabin-vendor.json";
 
+verus! {
+
 /// Schema version of [`VendorSummary`].
-pub(crate) const VENDOR_SUMMARY_SCHEMA: u32 = 1;
+const VENDOR_SUMMARY_SCHEMA: u32 = 1;
+
+/// The `entries` of a summary of `schema` that a run may act on: none
+/// when the schema is not this Cabin's, which may give them another
+/// meaning.
+fn understood<T>(schema: u32, entries: Vec<T>) -> (understood: Vec<T>)
+    ensures
+        schema == VENDOR_SUMMARY_SCHEMA ==> understood == entries,
+        schema != VENDOR_SUMMARY_SCHEMA ==> understood@.len() == 0,
+{
+    if schema == VENDOR_SUMMARY_SCHEMA {
+        entries
+    } else {
+        Vec::new()
+    }
+}
+
+} // verus!
 
 /// One package version to write into the vendor directory.
 ///
@@ -461,9 +481,6 @@ fn summary_entries(registry: &FileRegistry, plan: &VendorPlan) -> Vec<VendorSumm
 ///
 /// The summary comes with the checkout, so each path is built from its
 /// parsed name, version, and checksum, never from its `source`.
-///
-/// Outside Verus: `serde_json` decides what is readable, and a contract
-/// for the schema would only repeat the comparison.
 fn dropped_since_last_run(
     vendor_dir: &Path,
     registry: &FileRegistry,
@@ -484,10 +501,10 @@ fn dropped_since_last_run(
     let previous = fs::read(&path)
         .ok()
         .and_then(|body| serde_json::from_slice::<VendorSummary>(&body).ok())
-        .filter(|summary| summary.schema == VENDOR_SUMMARY_SCHEMA);
+        .map(|summary| understood(summary.schema, summary.entries));
     Ok(previous
         .into_iter()
-        .flat_map(|summary| summary.entries)
+        .flatten()
         .filter_map(|entry| {
             let name = PackageName::new(entry.name.clone()).ok()?;
             let version = semver::Version::parse(&entry.version).ok()?;
