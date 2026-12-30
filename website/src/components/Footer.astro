@@ -1,73 +1,55 @@
 ---
-import BrandIcon from "./BrandIcon.astro";
-import Icon from "./Icon.astro";
-import { EXTERNAL_URLS, NAV_LINKS, POLICIES_PATH } from "../lib/constants";
-import Button from "./ui/Button.astro";
+import {
+    EXTERNAL_URLS,
+    NAV_LINKS,
+    POLICIES_PATH,
+    SITE_DESCRIPTION,
+} from "../lib/constants";
 
 const year = new Date().getFullYear();
+const links = [
+    NAV_LINKS.install,
+    { ...NAV_LINKS.docs, label: "Documentation" },
+    NAV_LINKS.github,
+    { href: POLICIES_PATH, label: "Usage Policy" },
+];
 ---
 
-<footer class="border-t border-line">
-    <div class="container-shell py-16">
-        <div class="flex flex-col items-center gap-8 text-center">
-            <div class="flex flex-col items-center gap-4">
-                <div class="flex items-center gap-1.5">
-                    <img
-                        src="/mark-steel.svg"
-                        alt=""
-                        width="44"
-                        height="44"
-                        class="h-10 w-10"
-                    />
-                    <h2
-                        class="translate-y-[0.05em] text-heading text-ink"
-                    >
-                        Cabin
-                    </h2>
-                </div>
-                <p class="max-w-md leading-7 text-ink-muted">
-                    C/C++ package manager and build system, inspired by
-                    Cargo.
-                </p>
-            </div>
-
-            <div class="flex flex-wrap justify-center gap-3 sm:hidden">
-                <Button href={NAV_LINKS.docs.href} variant="ghost">
-                    <Icon name="book" class="h-4 w-4" />
-                    Documentation
-                </Button>
-                <Button
-                    href={NAV_LINKS.github.href}
-                    external
-                    variant="ghost"
-                >
-                    <BrandIcon name="github" class="h-4 w-4 shrink-0" />
-                    GitHub
-                </Button>
-            </div>
-
-            <div class="h-px w-72 max-w-full bg-line"></div>
-
-            <div class="space-y-3">
-                <p class="text-caption text-ink-muted">
-                    <a
-                        href={POLICIES_PATH}
-                        class="font-semibold text-link transition hover:text-ink"
-                    >
-                        Usage Policy
-                    </a>
-                </p>
-                <p class="text-caption text-ink-muted">
+<footer class="mt-auto border-t border-line text-ui text-ink-muted">
+    <div
+        class="container-shell flex flex-col gap-x-12 gap-y-4 py-8 lg:flex-row lg:items-center lg:justify-between"
+    >
+        <div class="flex items-center gap-3">
+            <img src="/mark-steel.svg" alt="" width="32" height="32" class="h-8 w-8 shrink-0" />
+            <p>
+                {SITE_DESCRIPTION}.
+                <span class="block">
                     © 2018-{year}{" "}
                     <a
                         href={EXTERNAL_URLS.author}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="font-semibold text-link transition hover:text-ink"
+                        class="text-link underline underline-offset-4 hover:text-ink"
                     >
                         Ken Matsui</a>. All rights reserved.
-                </p>
-            </div>
+                </span>
+            </p>
         </div>
+        <ul class="flex flex-wrap gap-x-6">
+            {
+                links.map(({ href, label }) => (
+                    <li>
+                        <a
+                            href={href}
+                            target={href.startsWith("/") ? undefined : "_blank"}
+                            rel={href.startsWith("/") ? undefined : "noopener noreferrer"}
+                            class="inline-flex min-h-11 items-center underline-offset-4 hover:text-ink hover:underline"
+                        >
+                            {label}
+                        </a>
+                    </li>
+                ))
+            }
+        </ul>
     </div>
 </footer>

@@ -1,4 +1,5 @@
 ---
+import cabinFont from "@fontsource-variable/cabin/files/cabin-latin-wght-normal.woff2?url";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "../lib/constants";
@@ -19,7 +20,7 @@ const {
     description = SITE_DESCRIPTION,
     canonicalPath,
     contentClass = "",
-    searchMode = "packages",
+    searchMode,
     typeahead = true,
 } = Astro.props;
 
@@ -38,6 +39,9 @@ const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, SITE_URL);
         <link rel="manifest" href="/site.webmanifest" />
         <meta name="description" content={description} />
         <meta name="theme-color" content="#10151b" />
+        {/* Found only through the style sheet, it would arrive after the first
+            paint, and the text would move. */}
+        <link rel="preload" href={cabinFont} as="font" type="font/woff2" crossorigin />
         <link rel="canonical" href={canonicalUrl.toString()} />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content={SITE_NAME} />
@@ -49,7 +53,7 @@ const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, SITE_URL);
         <meta name="twitter:description" content={description} />
         <title>{pageTitle}</title>
     </head>
-    <body>
+    <body class="flex flex-col">
         <a
             href="#main-content"
             class="sr-only rounded-sm bg-surface-raised px-4 py-2 font-semibold text-link focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[100]"

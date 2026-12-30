@@ -119,18 +119,79 @@ test("a search field has a visible edge", async ({ page }) => {
     expect(contrast).toBeGreaterThanOrEqual(3);
 });
 
-test("a docs link leaves its heading below the sticky header", async ({
-    page,
-}) => {
-    await page.setViewportSize(PHONE);
-    await page.goto("/docs/manifest/");
-    const id = await page.locator(".docs-prose h2").nth(3).getAttribute("id");
-    await page.goto(`/docs/manifest/#${id}`);
-    const heading = page.locator(`[id="${id}"]`);
-    await expect(heading).toBeInViewport();
-    const header = await page.locator("header").first().boundingBox();
-    const top = (await heading.boundingBox())?.y ?? 0;
-    expect(top).toBeGreaterThanOrEqual((header?.height ?? 0) - 1);
+for (const [name, viewport] of Object.entries({ WIDE, PHONE })) {
+    test(`a docs link shows its heading, ${name}`, async ({ page }) => {
+        await page.setViewportSize(viewport);
+        await page.goto("/docs/manifest/");
+        const id = await page
+            .locator(".docs-prose h2")
+            .nth(3)
+            .getAttribute("id");
+        await page.goto(`/docs/manifest/#${id}`);
+        const heading = page.locator(`[id="${id}"]`);
+        await expect(heading).toBeInViewport();
+        // Nothing, such as the sticky header, lies on top of it.
+        const covered = await heading.evaluate((node) => {
+            const { left, top } = node.getBoundingClientRect();
+            return !node.contains(document.elementFromPoint(left + 1, top + 1));
+        });
+        expect(covered).toBe(false);
+    });
+}
+
+test.describe("the header on a phone", () => {
+    for (const [name, use] of Object.entries({
+        "signed out": {},
+        "signed in": { registry: "member" as const },
+        "without a catalog": {
+            baseURL: process.env.SITE_UNAVAILABLE,
+            registry: "refused" as const,
+        },
+    })) {
+        test.describe(name, () => {
+            test.use(use);
+            test("keeps the ways on in one row", async ({ page }) => {
+                await page.goto("/", { waitUntil: "networkidle" });
+                // Until the web font arrives the text is wider.  A second row
+                // would then make the page jump.
+                await page.evaluate(() =>
+                    document.documentElement.style.setProperty(
+                        "--font-sans",
+                        "var(--local-sans)",
+                    ),
+                );
+                const nav = page.locator("header nav");
+                const docs = nav.getByRole("link", { name: "Docs" });
+                await expect(docs).toBeVisible();
+                const middle = async (item: typeof docs) => {
+                    const box = await item.boundingBox();
+                    return box ? Math.round(box.y + box.height / 2) : -1;
+                };
+                const account = nav.locator("summary:visible");
+                for (const width of [320, 360, 383, 384, 430]) {
+                    await page.setViewportSize({ width, height: 640 });
+                    expect(await middle(account), `${width}px`).toBe(
+                        await middle(docs),
+                    );
+                }
+            });
+        });
+    }
+});
+
+test.describe("sign-in", () => {
+    test.use({ hasTouch: true, registry: "refused" });
+    test("says who can sign in first", async ({ page }) => {
+        await page.setViewportSize(PHONE);
+        await page.goto("/");
+        const github = page.locator('header a[href^="/api/auth/"]');
+        await expect(github).toBeHidden();
+        await page.locator("header summary:visible").tap();
+        await expect(github).toBeVisible();
+        await expect(
+            page.locator("header").getByText(/cannot sign in/),
+        ).toBeInViewport();
+    });
 });
 
 test("a wide docs table scrolls from the keyboard and stays a table", async ({
@@ -174,10 +235,54 @@ test.describe("without JavaScript", () => {
         });
     }
 
+    test("no sign-in is offered to pages that need scripts", async ({
+        page,
+    }) => {
+        await page.goto("/");
+        await expect(page.locator("header summary")).toHaveCount(2);
+        await expect(page.locator("header summary:visible")).toHaveCount(0);
+    });
+
     test("the header search still submits", async ({ page }) => {
         await page.goto("/");
         await page.locator("#site-search").fill("zlib");
         await page.locator("#site-search").press("Enter");
         await expect(page).toHaveURL("/search/?q=zlib");
     });
+});
+
+test.describe("without a catalog", () => {
+    test.use({ baseURL: process.env.SITE_UNAVAILABLE, registry: "refused" });
+
+    test("the header leads to the docs only", async ({ page }) => {
+        await page.setViewportSize({ width: 320, height: 640 });
+        // Longer than a phone is wide, and without a place to break.
+        const query = "compile_commands.json-".repeat(4);
+        for (const path of ["/", "/search/"]) {
+            await page.goto(path, { waitUntil: "networkidle" });
+            await expect(
+                page.locator("header").getByRole("link", { name: "Packages" }),
+            ).toHaveCount(0);
+            await page.locator("#site-search").fill(query);
+            await page.keyboard.press("Enter");
+            await expect(page).toHaveURL(
+                /\/docs\/search\/?\?q=compile_commands/,
+            );
+            await expect(page.locator("#docs-search-title")).toContainText(
+                query,
+            );
+            expect(
+                await page.evaluate(() => document.documentElement.scrollWidth),
+            ).toBe(320);
+        }
+    });
+});
+
+test("the sign-in link can be reached in a low window", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 200 });
+    await page.goto("/");
+    await page.locator("header summary:visible").click();
+    const link = page.getByRole("link", { name: "Sign in with GitHub" });
+    await link.focus();
+    await expect(link).toBeInViewport({ ratio: 1 });
 });

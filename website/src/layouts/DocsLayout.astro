@@ -28,9 +28,9 @@ const editUrl = docEditUrl(id);
 
 <BaseLayout title={title} canonicalPath={docPath(slug)} searchMode="docs">
     <div
-        class="mx-auto grid w-full max-w-screen-2xl gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:py-10 xl:grid-cols-[15rem_minmax(0,1fr)_14rem]"
+        class="container-shell grid gap-8 py-8 lg:grid-cols-[15rem_minmax(0,1fr)] lg:py-10 xl:grid-cols-[15rem_minmax(0,1fr)_14rem]"
     >
-        <div class="lg:sticky lg:top-[86px] lg:self-start">
+        <div class="lg:sticky lg:top-[calc(var(--header-height)+1.5rem)] lg:self-start">
             <details
                 class="rounded-sm border border-line-strong bg-surface lg:hidden"
             >
@@ -65,7 +65,7 @@ const editUrl = docEditUrl(id);
             </div>
 
             <div
-                class="prose prose-invert docs-prose max-w-none prose-headings:scroll-mt-24 prose-a:underline-offset-4 prose-a:hover:text-ink prose-pre:rounded-md prose-pre:border prose-pre:border-line prose-img:rounded-md"
+                class="prose prose-invert docs-prose max-w-none prose-a:underline-offset-4 prose-a:hover:text-ink prose-pre:rounded-md prose-pre:border prose-pre:border-line prose-img:rounded-md"
             >
                 <slot />
             </div>
@@ -109,7 +109,7 @@ const editUrl = docEditUrl(id);
             toc.length > 0 && (
                 <aside
                     aria-label="On this page"
-                    class="hidden xl:sticky xl:top-[86px] xl:block xl:self-start"
+                    class="hidden xl:sticky xl:top-[calc(var(--header-height)+1.5rem)] xl:block xl:self-start"
                 >
                     <p class="pb-2 font-mono text-caption font-medium uppercase tracking-wider text-ink-muted">
                         On this page

@@ -81,15 +81,22 @@
 
 html {
     font-size: 16px;
-    overflow-x: hidden;
-    scroll-padding-top: 4.5rem;
+    /* How much of the window the header covers. */
+    --header-height: 0rem;
+    scroll-padding-top: calc(var(--header-height) + 1.5rem);
     color-scheme: dark;
 }
 
-/* Below md, search occupies a second row in the sticky header. */
-@media (width < 48rem) {
+/* The header sticks where there is room for it.  On a narrow window it has two
+   rows, and on a low one even a single row takes too much, and the page could
+   not scroll to the end of what the header opens. */
+@media (width >= 48rem) and (height >= 30rem) {
     html {
-        scroll-padding-top: 7rem;
+        --header-height: 4rem;
+    }
+    .site-header {
+        position: sticky;
+        top: 0;
     }
 }
 
@@ -105,18 +112,65 @@ body {
     box-sizing: border-box;
 }
 
-:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 3px;
+/* In the base layer, so that a field whose frame shows the focus can turn the
+   ring of the input inside it off. */
+@layer base {
+    :focus-visible {
+        outline: 2px solid var(--color-accent);
+        outline-offset: 3px;
+    }
 }
 
 @layer components {
     .container-shell {
         width: 100%;
-        max-width: 76rem;
+        max-width: 90rem;
         margin-inline: auto;
-        padding-inline: 1.5rem;
+        padding-inline: 1rem;
         overflow-wrap: break-word;
+    }
+    @media (width >= 40rem) {
+        .container-shell {
+            padding-inline: 1.5rem;
+        }
+    }
+
+    .nav-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+        padding-inline: 0.5rem;
+        color: var(--color-ink-muted);
+        font-size: var(--text-ui);
+        font-weight: 600;
+        transition: color 160ms ease;
+    }
+    .nav-link:hover {
+        color: var(--color-ink);
+    }
+    .nav-link[aria-current] {
+        color: var(--color-ink);
+        /* Safari before 26.2 knows no thickness in the shorthand. */
+        text-decoration-line: underline;
+        text-decoration-color: var(--color-accent);
+        text-decoration-thickness: 2px;
+        text-underline-offset: 0.5rem;
+    }
+
+    .menu-item {
+        display: block;
+        width: 100%;
+        padding: 0.75rem 1rem;
+        color: var(--color-ink-muted);
+        font-size: var(--text-ui);
+        text-align: start;
+        transition:
+            color 160ms ease,
+            background-color 160ms ease;
+    }
+    .menu-item:hover {
+        background: var(--color-surface-raised);
+        color: var(--color-ink);
     }
 }
 

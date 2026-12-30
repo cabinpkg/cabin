@@ -8,6 +8,10 @@ export const surfaceClass = "border border-line bg-surface";
 export const interactiveSurfaceClass =
     "transition-colors hover:border-accent/60 hover:bg-surface-raised";
 
+// What opens below its trigger and floats above the page.
+export const popoverClass =
+    "absolute top-full z-40 mt-2 rounded-sm border border-line-strong bg-surface py-2 shadow-popover";
+
 export const buttonBaseClass =
     "inline-flex items-center justify-center gap-2 rounded-sm text-ui font-semibold transition-colors";
 export const buttonVariantClasses = {

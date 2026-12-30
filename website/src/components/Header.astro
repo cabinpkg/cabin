@@ -10,122 +10,192 @@ import {
     SIGNIN_GITHUB_REASON,
     SIGNIN_RESTRICTION,
 } from "../lib/constants";
-import Badge from "./ui/Badge.astro";
+import { getCatalog } from "../lib/packages";
+import {
+    buttonBaseClass,
+    buttonVariantClasses,
+    joinClasses,
+    popoverClass,
+} from "../lib/classes";
 import Button from "./ui/Button.astro";
 
 interface Props {
     // Which index the header search box queries.  Pages under /docs render with
-    // `searchMode="docs"`; everything else searches packages.
+    // `searchMode="docs"`; elsewhere the box searches packages, or the docs
+    // while the registry publishes no catalog to search.
     searchMode?: "packages" | "docs";
     // Results pages (/search, /docs/search) own the input through their own
     // script and pass `typeahead={false}` so the header typeahead stands down.
     typeahead?: boolean;
 }
 
-const { searchMode = "packages", typeahead = true } = Astro.props;
+const hasCatalog = getCatalog().provenance.state === "available";
+const { searchMode = hasCatalog ? "packages" : "docs", typeahead = true } =
+    Astro.props;
 
-const isDocs = searchMode === "docs";
-const searchAction = isDocs ? DOCS_SEARCH_PATH : SEARCH_PATH;
-const searchPlaceholder = isDocs ? "Search docs..." : "Search packages...";
-const searchLabel = isDocs ? "Search documentation" : "Search packages";
+const search =
+    searchMode === "docs"
+        ? {
+              action: DOCS_SEARCH_PATH,
+              scope: "Docs",
+              placeholder: "Command, key or topic",
+          }
+        : {
+              action: SEARCH_PATH,
+              scope: "Packages",
+              placeholder: "Name or keyword",
+          };
+
+const path = Astro.url.pathname;
+const inInstall = path.startsWith(NAV_LINKS.install.href);
+const links = [
+    {
+        ...NAV_LINKS.install,
+        current: inInstall,
+        // Narrow phones have room for two links beside the controls.
+        class: hasCatalog ? "max-[24rem]:hidden" : "",
+    },
+    {
+        ...NAV_LINKS.docs,
+        current: !inInstall && path.startsWith(NAV_LINKS.docs.href),
+        class: "",
+    },
+    {
+        ...NAV_LINKS.packages,
+        current: /^\/(search|packages)\//.test(path),
+        class: "",
+    },
+].slice(0, hasCatalog ? 3 : 2);
+
+const toggleClass = joinClasses(
+    buttonBaseClass,
+    buttonVariantClasses.ghost,
+    "min-h-11 cursor-pointer list-none px-2! md:min-h-10 [&::-webkit-details-marker]:hidden",
+);
 ---
 
-<header class="sticky top-0 z-50 border-b border-line bg-canvas">
+<header class="site-header z-50 border-b border-line bg-canvas">
     <nav
-        class="mx-auto flex w-full max-w-screen-2xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 sm:px-6 md:h-[70px] md:flex-nowrap md:py-0"
+        class="container-shell flex flex-wrap items-center gap-x-1 gap-y-1 pb-3 pt-1 md:h-16 md:flex-nowrap md:gap-x-2 md:py-0"
         aria-label="Main navigation"
     >
-        <a href="/" class="shrink-0" aria-label="Cabin home">
+        <a
+            href="/"
+            class="mr-1 flex min-h-11 shrink-0 items-center md:mr-4"
+            aria-label="Cabin home"
+        >
             <Logo />
         </a>
 
+        {
+            links.map((link) => (
+                <a
+                    href={link.href}
+                    aria-current={
+                        link.current
+                            ? path === link.href
+                                ? "page"
+                                : "true"
+                            : undefined
+                    }
+                    class={joinClasses("nav-link", link.class)}
+                >
+                    {link.label}
+                </a>
+            ))
+        }
+
         <form
-            action={searchAction}
+            action={search.action}
             method="get"
             role="search"
-            class="order-last w-full min-w-0 md:order-none md:flex-1 lg:px-6"
+            class="order-last w-full min-w-0 md:order-none md:ml-auto md:w-auto md:max-w-xl md:flex-1 md:pl-4"
             data-search-mode={searchMode}
             data-typeahead={typeahead ? "on" : "off"}
         >
-            <label class="sr-only" for="site-search">{searchLabel}</label>
             <div class="relative">
                 <div
-                    class="flex h-10 items-center gap-2 rounded-sm border border-line-strong bg-surface px-3.5 transition-colors focus-within:border-accent"
+                    class="flex h-11 items-center rounded-sm border border-line-strong bg-surface focus-within:border-accent focus-within:outline-2 focus-within:outline-accent md:h-10"
+                    data-search-field
                 >
-                    <Icon
-                        name="search"
-                        class="h-4 w-4 shrink-0 text-ink-muted"
-                    />
+                    <label
+                        for="site-search"
+                        class="flex h-full shrink-0 items-center gap-2 border-r border-line px-3 text-ui text-ink-muted"
+                    >
+                        <Icon name="search" class="h-4 w-4" />
+                        <span class="sr-only">Search</span>
+                        {search.scope}
+                    </label>
                     <input
                         id="site-search"
                         name="q"
                         type="search"
-                        placeholder={searchPlaceholder}
-                        class="w-full min-w-0 bg-transparent text-body text-ink placeholder:text-ink-muted focus:outline-none"
+                        placeholder={search.placeholder}
+                        class="h-full w-full min-w-0 bg-transparent px-3 text-body text-ink outline-none placeholder:text-ink-muted md:text-ui"
                     />
                 </div>
                 <ul
                     id="site-search-suggestions"
                     role="listbox"
+                    aria-label="Suggestions"
                     hidden
-                    class="absolute inset-x-0 top-full z-40 mt-2 max-h-[min(20rem,50dvh)] overflow-y-auto rounded-sm border border-line-strong bg-surface py-2 shadow-popover"
+                    class={joinClasses(
+                        popoverClass,
+                        "inset-x-0 max-h-[min(24rem,50dvh)] overflow-y-auto",
+                    )}
                 >
                 </ul>
             </div>
         </form>
 
-        <div class="ml-auto hidden items-center gap-2 sm:flex md:ml-0">
-            <Button href={NAV_LINKS.docs.href} variant="ghost">
-                <Icon name="book" class="h-4 w-4" />
-                {NAV_LINKS.docs.label}
-            </Button>
-            <Button
-                href={NAV_LINKS.github.href}
-                external
-                variant="ghost"
-                iconOnly
-                ariaLabel={NAV_LINKS.github.label}
-            >
-                <BrandIcon name="github" class="h-5 w-5 shrink-0" />
-            </Button>
-        </div>
+        <Button
+            href={NAV_LINKS.github.href}
+            external
+            variant="ghost"
+            iconOnly
+            ariaLabel={NAV_LINKS.github.label}
+            class="max-lg:hidden"
+        >
+            <BrandIcon name="github" class="h-5 w-5 shrink-0" />
+        </Button>
 
         {/* The static default is signed-out; account-nav.ts swaps in the
-            signed-in link when the session probe says so, and leaves this
-            untouched without JS or with the registry unreachable. */}
-        <div class="ml-auto flex shrink-0 items-center sm:ml-0" data-account-nav>
-            <span data-account-signed-out>
-                {/* prefetch opt-out: the sign-in link is the Worker's
-                    stateful OAuth route (mints the state cookie), never a
-                    static page. */}
-                <Button
-                    href={ACCOUNT_URLS.signIn}
-                    variant="ghost"
-                    title={`${SIGNIN_GITHUB_REASON} ${SIGNIN_RESTRICTION}`}
-                    data-astro-prefetch="false"
-                >
+            account menu when the session probe says so, and leaves this
+            untouched with the registry unreachable. The account pages need
+            scripts, so without them there is no sign-in to offer. */}
+        <div class="-mr-2 ml-auto flex shrink-0 items-center md:ml-0 noscript:hidden" data-account-nav>
+            <details class="relative" data-account-signed-out>
+                <summary class={toggleClass}>
                     Sign in
-                    <Badge tone="muted" title="Private alpha">
-                        {/* aria-label is prohibited on a generic span, so the
-                            spoken name comes from an sr-only twin instead. */}
-                        <span aria-hidden="true">private α</span>
-                        <span class="sr-only">private alpha</span>
-                    </Badge>
-                </Button>
-            </span>
-            {/* Signed-in: a disclosure button opening the account menu
-                (account-nav.ts wires toggle, outside-click, and Escape). */}
-            <span class="relative" data-account-signed-in hidden>
-                <Button
-                    type="button"
-                    variant="ghost"
-                    aria-expanded="false"
-                    aria-controls="account-menu"
-                    data-account-menu-button
+                    <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-muted max-sm:hidden" />
+                </summary>
+                <div
+                    class={joinClasses(
+                        popoverClass,
+                        "right-0 w-80 max-w-[calc(100vw-2rem)] space-y-3 px-4 py-4 text-ui text-ink-soft",
+                    )}
                 >
+                    <p class="font-semibold text-ink">{SIGNIN_RESTRICTION}</p>
+                    <p>{SIGNIN_GITHUB_REASON}</p>
+                    {/* prefetch opt-out: the sign-in link is the Worker's
+                        stateful OAuth route (mints the state cookie), never a
+                        static page. */}
+                    <Button
+                        href={ACCOUNT_URLS.signIn}
+                        variant="secondary"
+                        class="w-full"
+                        data-astro-prefetch="false"
+                    >
+                        <BrandIcon name="github" class="h-4 w-4 shrink-0" />
+                        Sign in with GitHub
+                    </Button>
+                </div>
+            </details>
+            <details class="relative" data-account-signed-in hidden>
+                <summary class={toggleClass} data-account-menu-button>
                     {/* Fixed-size wrapper so swapping the fallback icon
                         for the loaded avatar never shifts the layout. */}
-                    <span class="flex h-6 w-6 items-center justify-center">
+                    <span class="flex h-6 w-6 shrink-0 items-center justify-center">
                         <span data-avatar-fallback>
                             <Icon name="user" class="h-4 w-4" />
                         </span>
@@ -137,37 +207,25 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                             hidden
                         />
                     </span>
-                    <span class="max-w-32 truncate lg:max-w-48" data-account-login></span>
-                    <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-muted" />
-                </Button>
+                    <span class="sr-only">Account</span>
+                    <span
+                        class="truncate max-lg:sr-only lg:max-w-48"
+                        data-account-login
+                    ></span>
+                    <Icon name="chevron-down" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                </summary>
                 <div
                     id="account-menu"
-                    class="absolute right-0 top-full z-40 mt-2 w-44 rounded-sm border border-line-strong bg-surface py-2 shadow-popover"
-                    hidden
+                    class={joinClasses(popoverClass, "right-0 w-48")}
                 >
-                    {
-                        [
-                            { label: "Dashboard", href: ACCOUNT_URLS.dashboard },
-                            { label: "Profile", href: ACCOUNT_URLS.profile },
-                        ].map((item) => (
-                            <a
-                                href={item.href}
-                                class="block px-4 py-2 text-ui text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
-                            >
-                                {item.label}
-                            </a>
-                        ))
-                    }
-                    <div class="mx-4 my-2 h-px bg-line"></div>
-                    <button
-                        type="button"
-                        class="block w-full px-4 py-2 text-left text-ui text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
-                        data-account-signout
-                    >
+                    <a href={ACCOUNT_URLS.dashboard} class="menu-item">Dashboard</a>
+                    <a href={ACCOUNT_URLS.profile} class="menu-item">Profile</a>
+                    <div class="my-2 h-px bg-line"></div>
+                    <button type="button" class="menu-item" data-account-signout>
                         Sign out
                     </button>
                 </div>
-            </span>
+            </details>
         </div>
     </nav>
     <script src="../scripts/header-typeahead.ts"></script>
