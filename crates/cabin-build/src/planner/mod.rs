@@ -1519,7 +1519,14 @@ fn emit_actions(
                     if headers.is_empty() {
                         return Ok(None);
                     }
-                    header_units::header_map(output, rows, format)
+                    // A plan before a build script ran can have other rows.
+                    // In one file, each plan would replace those of the other,
+                    // and Ninja would repeat the compile.  Equal digests do
+                    // no more than that.  That the digest is that of the rows
+                    // is not proven: `of_bytes` and `Debug` have no
+                    // specification.
+                    let digest = cabin_core::Checksum::of_bytes(format!("{rows:?}").as_bytes());
+                    header_units::header_map(output, &digest, rows, format)
                         .map(|map| Some(Box::new(map)))
                         .map_err(refused)
                 };

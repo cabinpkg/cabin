@@ -2,7 +2,7 @@
 //! when given the PCMs. The declared edges must also precede the scan.
 
 use cabin_core::model::{HeaderRoot, header_path};
-use cabin_core::{CompilerIdentity, CompilerKind, CxxStandard, LanguageStandard};
+use cabin_core::{Checksum, CompilerIdentity, CompilerKind, CxxStandard, LanguageStandard};
 use cabin_driver::{
     BuildAction, CompileAction, CompileArguments, CompileMode, HeaderMap, ModuleFormat, path_str,
 };
@@ -14,6 +14,8 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
+#[cfg(verus_only)]
+use vstd::utf8::{encode_utf8, encode_utf8_concat};
 
 use crate::trusted::path_from;
 
@@ -79,7 +81,7 @@ pub(super) fn directory(
         .expect("the compiler identity and arguments are JSON values and strings");
     root.join(crate::layout::OBJECT_DIR)
         .join("+header-units")
-        .join(cabin_core::Checksum::of_bytes(&bytes).hex())
+        .join(Checksum::of_bytes(&bytes).hex())
 }
 
 /// The path or paths by which GCC can ask for the unit of a header,
@@ -181,16 +183,19 @@ fn unreadable(format: ModuleFormat, path: &str) -> (found: bool)
 }
 
 /// The map of a compile that writes `output` and reads or writes the units
-/// in `rows`. [`inputs`] has checked the paths of those units. MSVC takes
-/// the map as a response file, whose name it does not split.
+/// in `rows`. Its file has the name of `output` with 7 digits of `digest`,
+/// that of `rows`; more would lengthen the path, which Ninja limits on
+/// Windows. [`inputs`] has checked the paths of those units. MSVC takes the
+/// map as a response file, whose name it does not split.
 pub(super) fn header_map(
-    output: &Utf8PathBuf, rows: Vec<(Utf8PathBuf, Utf8PathBuf)>, format: ModuleFormat,
+    output: &Utf8PathBuf, digest: &Checksum, rows: Vec<(Utf8PathBuf, Utf8PathBuf)>, format: ModuleFormat,
 ) -> (result: Result<HeaderMap, Utf8PathBuf>)
     ensures
         match result {
             Ok(map) => {
                 &&& map.rows == rows
-                &&& path_text(map.file) == path_text(*output) + ".headers"@
+                &&& encode_utf8(path_text(map.file)) == encode_utf8(path_text(*output) + "."@)
+                    + encode_utf8(digest.spelling()).skip(7).take(7)
                 &&& format is Gcc ==> readable(format, path_text(map.file))
                 &&& forall|r: int| 0 <= r < rows@.len()
                     ==> readable(format, path_text(#[trigger] rows@[r].0))
@@ -198,7 +203,11 @@ pub(super) fn header_map(
             Err(_) => true,
         },
 {
-    let file = super::lowering::side_path(output, ".headers");
+    let digits = crate::layout::digits(digest, 7);
+    let file = super::lowering::side_path(&super::lowering::side_path(output, "."), digits);
+    proof {
+        encode_utf8_concat(path_text(*output) + "."@, digits@);
+    }
     if matches!(format, ModuleFormat::Gcc) && unreadable(format, path_str(&file)) {
         return Err(file);
     }

@@ -9628,7 +9628,7 @@ fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
     let headers = |source: &str| {
         let compile = compile_for(&planned, source);
         let map = compile.header_map.as_ref().unwrap();
-        assert_eq!(map.file, format!("{}.headers", compile.object));
+        assert!(map.file.as_str().starts_with(compile.object.as_str()));
         let row = |(header, unit): &(Utf8PathBuf, Utf8PathBuf)| {
             let name = header.strip_prefix("/abs/proj").unwrap().to_string();
             assert!(unit.ends_with(format!("{name}.gcm")), "{unit}");
@@ -9648,6 +9648,14 @@ fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
     for dir in ["/abs/my build", "/abs/build?"] {
         assert_matches!(build(&app, dir), Err(BuildError::HeaderUnitPath { path, .. }) if path.starts_with(dir));
     }
+
+    // Ninja would compile again if each of two plans replaced the other's map.
+    let file = |plan: &BuildGraph| {
+        let compile = compile_for(plan, "a.cc");
+        compile.header_map.as_ref().unwrap().file.clone()
+    };
+    app.header_units.insert("a.cc".into(), vec!["one.h".into()]);
+    assert_ne!(file(&build(&app, "/abs/build").unwrap()), file(&planned));
 }
 
 #[test]
@@ -11735,6 +11743,16 @@ fn the_stamp_of_a_linker_search_belongs_to_the_link() {
     assert_eq!(words(&input), words(&flag));
     let mut before = input.flag_stamps.iter();
     assert!(before.any(|(stamp, text)| flag.flag_stamps.get(stamp).is_some_and(|now| now != text)));
+
+    // What a build script adds leaves the stamp of the plan before it alone.
+    let more = planned(&["parts"], [&["-L../more".into()][..], &search].concat());
+    let stamp_of = |plan: &BuildGraph| {
+        let stamp = link_of(plan, "app").flag_files.last().unwrap().clone();
+        assert!(plan.flag_stamps.contains_key(&stamp), "{stamp}");
+        stamp
+    };
+    assert_eq!(link_of(&more, "app").output, link_of(&input, "app").output);
+    assert_ne!(stamp_of(&more), stamp_of(&input));
 }
 
 /// The linker of the first build finds the script through a directory that

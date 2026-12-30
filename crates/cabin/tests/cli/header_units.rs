@@ -337,8 +337,8 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
                 } else if let Some(map) = word.strip_prefix("-fmodule-mapper=") {
                     let map = fs::read_to_string(map).unwrap();
                     units.extend(map.lines().map(|row| row.split_once(' ').unwrap().1.into()));
-                } else if msvc && word.ends_with(".headers") {
-                    let map = fs::read_to_string(word.strip_prefix('@').unwrap()).unwrap();
+                } else if msvc && let Some(map) = word.strip_prefix('@') {
+                    let map = fs::read_to_string(map).unwrap();
                     let row =
                         |row: &str| row.trim_end_matches('"').split_once('=').unwrap().1.into();
                     units.extend(map.lines().map(row));
@@ -680,6 +680,99 @@ fn generated_unit_precedes_named_module_scan() {
     }
     for driver in drivers {
         generated_unit_and_named_module(&driver);
+    }
+}
+
+/// The plan that builds a script lacks what this script and later ones will
+/// report.
+#[test]
+fn units_that_build_scripts_make_are_built_once() {
+    require_cxx_build_tools();
+    for driver in compilers().into_iter().filter(|driver| is_gcc(driver)) {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "tool/cabin.toml",
+            r#"[package]
+name = "tool"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.tool]
+type = "library"
+sources = ["tool.cc"]
+
+[target.tool.header-units]
+"tool.cc" = ["@out/made.h"]
+"#,
+        );
+        write(
+            dir,
+            "tool/build.cpp",
+            r##"#include <cstdlib>
+#include <fstream>
+#include <string>
+int main() {
+    std::string out = std::getenv("CABIN_OUT_DIR");
+    std::ofstream(out + "/made.h") << "#define MADE 41\n";
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "include-dir tool " << out << "\n";
+}
+"##,
+        );
+        write(
+            dir,
+            "tool/tool.cc",
+            r#"import "made.h";
+int tool() { return MADE; }
+"#,
+        );
+        write(
+            dir,
+            "cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[build-dependencies]
+tool = { path = "tool" }
+
+[target.app]
+type = "executable"
+sources = ["app.cc"]
+
+[target.app.header-units]
+"app.cc" = ["@out/made.h"]
+"#,
+        );
+        write(
+            dir,
+            "build.cpp",
+            r##"#include <cstdlib>
+#include <fstream>
+#include <string>
+int tool();
+int main() {
+    std::string out = std::getenv("CABIN_OUT_DIR");
+    std::ofstream(out + "/made.h") << "#define MADE " << tool() + 1 << "\n";
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "include-dir app " << out << "\n";
+}
+"##,
+        );
+        write(
+            dir,
+            "app.cc",
+            r#"#include <cstdio>
+import "made.h";
+int main() { std::printf("%d\n", MADE); }
+"#,
+        );
+        prints(dir, &driver, &["run"], "42");
+        // Once for each script, then for the program.
+        run(dir, &driver, &["-v", "build"])
+            .success()
+            .stderr(predicate::str::contains("ninja: no work to do.").count(3));
     }
 }
 

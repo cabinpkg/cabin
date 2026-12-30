@@ -15,17 +15,17 @@
 //! `str::trim_start_matches`, `Path::join`, `Path::metadata`, `Path::to_str`,
 //! `Path::starts_with`, `Path::strip_prefix`, [`Checksum::of_bytes`] and
 //! `Debug` have no specification.  This assumes that the names and the
-//! outputs of links in a plan differ in 16 digits of their digests, and that
-//! `Debug` tells two results of a lookup apart.  The tests of the planner
-//! that read `flag_stamps` and those of `cabin` in `cli/flag_files.rs` cover
-//! it.
+//! commands of links in a plan differ in 16 digits of their digests, and that
+//! `Debug` tells two results of a lookup and two commands apart.  The tests of
+//! the planner that read `flag_stamps` and those of `cabin` in
+//! `cli/flag_files.rs` cover it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cabin_core::Checksum;
-use cabin_driver::{Dialect, LinkAction};
+use cabin_driver::{BuildAction, Dialect, LinkAction};
 #[cfg(verus_only)]
 use cabin_driver::{
     flag_files::{READ, WRITTEN, all_passed, named},
@@ -83,8 +83,12 @@ impl<'a> FlagFiles<'a> {
     /// [`Self::of`] the flags of `link`, then the files that it may find in the
     /// directories that they name, and one stamp that says which.
     ///
-    /// That stamp is of the output, for the reason that [`Self::of`] gives: a
-    /// flag can name an archive that is an input in another manifest.
+    /// That stamp is of the command, for the reason that [`Self::of`] gives: a
+    /// flag can name an archive that is an input in another manifest.  Ninja
+    /// links again anyway if the last link that succeeded had another command.
+    /// An earlier plan, before a build script reported its flags, can have
+    /// another command for the same output, so a stamp of the output would
+    /// change back and forth and repeat the link in every build.
     pub(super) fn of_link(&mut self, link: &LinkAction) -> Vec<Utf8PathBuf> {
         let dirs = cabin_driver::search_dirs(self.dialect, &link.arguments);
         let names = names_in(self.dialect, &link.arguments, &[]);
@@ -101,10 +105,12 @@ impl<'a> FlagFiles<'a> {
             self.searched.insert(lists, result.clone());
             result
         };
-        let output = format!("{:?}", ("search", &link.output));
-        let stamp = flag_stamp(self.profile_dir, &Checksum::of_bytes(output.as_bytes()));
+        let action = BuildAction::Link(link.clone());
+        let command = cabin_driver::lower(self.dialect, &action).map(|edge| edge.command);
+        let command = format!("{:?}", ("search", command));
+        let stamp = flag_stamp(self.profile_dir, &Checksum::of_bytes(command.as_bytes()));
         self.stamps
-            .insert(stamp.clone(), format!("{output}\n{found}\n"));
+            .insert(stamp.clone(), format!("{}\n{found}\n", link.output));
         waited.extend(waited_for(files, stamp));
         waited
     }
