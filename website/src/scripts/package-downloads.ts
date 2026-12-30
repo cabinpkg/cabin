@@ -42,10 +42,18 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
         const rows = chart.querySelector("[data-downloads-rows]");
         const first = chart.querySelector("[data-downloads-first]");
         const last = chart.querySelector("[data-downloads-last]");
-        if (days.length === 0 || !plot || !rows || !first || !last) {
+        const summary = chart.querySelector("[data-downloads-summary]");
+        if (
+            days.length === 0 ||
+            !plot ||
+            !rows ||
+            !first ||
+            !last ||
+            !summary
+        ) {
             return;
         }
-        const peak = Math.max(1, ...days.map((entry) => entry.downloads));
+        const peak = Math.max(...days.map((entry) => entry.downloads));
         const svg = element("svg", {
             viewBox: `0 0 ${SLOTS * 3} ${HEIGHT + 1}`,
             preserveAspectRatio: "none",
@@ -56,7 +64,7 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
             const column = element("g", { class: "group" });
             const title = element("title", {});
             title.textContent = `${day}: ${formatCount(downloads)}`;
-            const height = (downloads / peak) * HEIGHT;
+            const height = (downloads / Math.max(1, peak)) * HEIGHT;
             column.append(
                 title,
                 // The whole slot is the hover target, so a quiet day has one too.
@@ -98,12 +106,15 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
             }),
         );
         plot.append(svg);
-        // The left edge is the first counted day only once the chart is full.
-        if (days.length > 1) {
-            first.textContent =
-                offset > 0 ? `since ${days[0].day}` : days[0].day;
-        }
         last.textContent = days[days.length - 1].day;
+        first.textContent = new Date(
+            Date.parse(last.textContent) - (SLOTS - 1) * 86_400_000,
+        )
+            .toISOString()
+            .slice(0, 10);
+        summary.textContent =
+            `At most ${formatCount(peak)} on one day.` +
+            (offset > 0 ? ` Counted since ${days[0].day}.` : "");
         chart.hidden = false;
     });
 }

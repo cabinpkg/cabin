@@ -131,6 +131,7 @@ async function fetchSpan(start: number, length: number): Promise<SliceResult> {
 interface FileView {
     notice: string | null;
     content: string | null;
+    failed?: boolean;
 }
 
 function renderFileView(root: HTMLElement, view: FileView): void {
@@ -138,6 +139,7 @@ function renderFileView(root: HTMLElement, view: FileView): void {
     if (notice instanceof HTMLElement) {
         notice.hidden = view.notice === null;
         notice.textContent = view.notice ?? "";
+        notice.toggleAttribute("data-failed", view.failed === true);
     }
     const pre = root.querySelector("[data-source-pre]");
     if (pre instanceof HTMLElement) {
@@ -147,6 +149,8 @@ function renderFileView(root: HTMLElement, view: FileView): void {
     if (content instanceof HTMLElement) {
         content.textContent = view.content ?? "";
     }
+    // The offset of a long line would hide the short ones of the next file.
+    pre?.scrollTo(0, 0);
 }
 
 // Serializes file loads: a click while an earlier file still streams
@@ -165,14 +169,13 @@ async function viewFile(root: HTMLElement, entry: ArchiveEntry): Promise<void> {
             renderFileView(root, view);
         }
     };
+    const fail = (notice: string) =>
+        finish({ notice, content: null, failed: true });
     if (
         (entry.method !== 0 && entry.method !== 8) ||
         (entry.method === 0 && entry.csize !== entry.usize)
     ) {
-        finish({
-            notice: "This entry is outside the archive profile.",
-            content: null,
-        });
+        fail("This entry is outside the archive profile.");
         return;
     }
     // Stored entries are their own content, so only the displayed
@@ -184,32 +187,26 @@ async function viewFile(root: HTMLElement, entry: ArchiveEntry): Promise<void> {
         const wanted = Math.min(entry.csize, MAX_DISPLAY_BYTES + 1);
         const result = await fetchSpan(entry.dataStart, wanted);
         if (!result.ok) {
-            finish({ notice: fileLoadNotice(result.status), content: null });
+            fail(fileLoadNotice(result.status));
             return;
         }
         bytes = result.slice.bytes;
     } else {
         const result = await fetchSpan(entry.dataStart, entry.csize);
         if (!result.ok) {
-            finish({ notice: fileLoadNotice(result.status), content: null });
+            fail(fileLoadNotice(result.status));
             return;
         }
         try {
             bytes = await inflatePrefix(result.slice.bytes, MAX_DISPLAY_BYTES);
         } catch {
-            finish({
-                notice: "This entry's compressed data does not decompress.",
-                content: null,
-            });
+            fail("This entry's compressed data does not decompress.");
             return;
         }
     }
 
     if (!matchesEntry(entry, bytes)) {
-        finish({
-            notice: "This entry's data disagrees with its declared size or checksum.",
-            content: null,
-        });
+        fail("This entry's data disagrees with its declared size or checksum.");
         return;
     }
     if (bytes.length === 0) {
@@ -343,10 +340,24 @@ async function openArchive(root: HTMLElement): Promise<OpenFailure | null> {
 
     let selected: HTMLButtonElement | null = null;
     const select = (entry: ArchiveEntry, button: HTMLButtonElement) => {
+        const file = root.querySelector("[data-source-file]");
+        if (selected && file) {
+            // Low in the window, there is no room to read the file.
+            const low =
+                file.getBoundingClientRect().top > window.innerHeight / 2;
+            file.scrollIntoView({
+                behavior: "instant",
+                block: low ? "start" : "nearest",
+            });
+            if (button.matches(":focus-visible")) {
+                button.scrollIntoView({
+                    behavior: "instant",
+                    block: "nearest",
+                });
+            }
+        }
         selected?.removeAttribute("aria-current");
-        selected?.classList.remove("text-link");
         button.setAttribute("aria-current", "true");
-        button.classList.add("text-link");
         selected = button;
         void viewFile(root, entry);
     };
@@ -385,21 +396,19 @@ if (publicViewer instanceof HTMLElement) {
         url: publicViewer.dataset.sourceArchive ?? "",
         credentials: "omit",
     };
-    const status = document.querySelector("[data-source-status]");
-    const say = (text: string | null) => {
-        if (status instanceof HTMLElement) {
-            status.hidden = text === null;
-            status.textContent = text ?? "";
-        }
-    };
-    say("Loading…");
+    const retry = document.querySelector("[data-source-retry]");
+    setText(document.body, "[data-source-status]", "Loading…");
     void openArchive(publicViewer).then((failure) => {
         publicViewer.hidden = failure !== null;
-        say(
-            failure === null
-                ? null
-                : `The files cannot be shown: ${openFailureMessage(failure)}.`,
-        );
+        if (retry instanceof HTMLElement) retry.hidden = failure === null;
+        setText(document.body, "[data-source-status]", "");
+        if (failure !== null) {
+            setText(
+                document.body,
+                "[data-source-failure]",
+                `The files cannot be shown: ${openFailureMessage(failure)}.`,
+            );
+        }
     });
 } else {
     bootAccountShell(async (shell) => {

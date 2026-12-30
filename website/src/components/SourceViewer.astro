@@ -5,21 +5,25 @@
 // the registry's static archive host.
 ---
 
-<div class="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+<div class="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)] lg:gap-x-10">
+    {/* On phones the tree scrolls by itself, so that the file stays in view. */}
     <nav
         aria-label="Archive files"
-        class="text-ui md:max-h-[70vh] md:overflow-y-auto"
+        class="max-h-64 overflow-y-auto rounded-md border border-line p-2 text-ui md:sticky md:top-[calc(var(--header-height)+1.5rem)] md:max-h-[calc(100dvh-var(--header-height)-3rem)] md:self-start md:-m-2 md:rounded-none md:border-0"
         data-source-tree
     >
     </nav>
-    <section>
-        <div class="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
-            <code id="source-file" class="font-mono text-ui" data-source-file></code>
-            <span class="text-caption text-ink-muted" data-source-file-size></span>
+    <section class="min-w-0 self-start rounded-md border border-line bg-surface">
+        {/* The focus stays in the tree, so this says which file is shown. */}
+        <div role="status">
+            <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-line px-4 py-3 wrap-anywhere">
+                <code id="source-file" class="font-mono text-ui font-semibold" data-source-file></code>
+                <span class="text-ui text-ink-muted" data-source-file-size></span>
+            </div>
+            <p class="px-4 py-3 text-ui text-ink-soft data-failed:text-danger" data-source-notice hidden></p>
         </div>
-        <p class="mb-2 text-ui text-ink-muted" data-source-notice hidden></p>
         <pre
-            class="overflow-x-auto rounded-md border border-line bg-surface p-4 text-ui leading-relaxed"
+            class="overflow-x-auto p-4 font-mono text-ui leading-relaxed"
             role="region"
             aria-labelledby="source-file"
             tabindex="0"
@@ -31,13 +35,13 @@
 <template id="source-dir-template">
     <details class="@container" open>
         <summary
-            class="cursor-pointer select-none py-0.5 font-mono text-ink-muted"
+            class="cursor-pointer select-none py-1 font-mono text-ink-muted hover:text-ink pointer-coarse:py-3"
             data-slot="name"
         >
         </summary>
         {/* Cap indentation once deeper folders would crowd out file names. */}
         <div
-            class="border-line @min-[10rem]:ml-2 @min-[10rem]:border-l @min-[10rem]:pl-2"
+            class="border-line @min-[10rem]:ml-1.5 @min-[10rem]:border-l @min-[10rem]:pl-2"
             data-slot="children"
         ></div>
     </details>
@@ -45,7 +49,7 @@
 <template id="source-file-template">
     <button
         type="button"
-        class="block w-full wrap-anywhere rounded-sm px-1 py-0.5 text-left font-mono text-ink hover:text-link"
+        class="block w-full cursor-pointer wrap-anywhere border-l-3 border-transparent px-2 py-1 text-left font-mono text-ink-soft hover:bg-surface-raised hover:text-ink aria-[current=true]:border-accent aria-[current=true]:bg-surface-raised aria-[current=true]:text-link pointer-coarse:py-3"
         data-slot="file"
     >
     </button>

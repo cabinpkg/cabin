@@ -4,7 +4,9 @@
 // static archive host, with no session and no credentials. Generated
 // from the catalog like the package pages, so it exists exactly for the
 // versions the registry serves.
+import Icon from "../../../../../components/Icon.astro";
 import SourceViewer from "../../../../../components/SourceViewer.astro";
+import Button from "../../../../../components/ui/Button.astro";
 import BaseLayout from "../../../../../layouts/BaseLayout.astro";
 import {
     getPackageArchiveUrl,
@@ -29,23 +31,55 @@ const { pack } = Astro.props;
     title={`${pack.name} (v${pack.version}) files`}
     description={`The published files of Cabin package ${pack.name} v${pack.version}`}
     canonicalPath={getPackageSourceHref(pack.name, pack.version)}
-    contentClass="container-shell max-w-6xl py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
     <header class="mb-6">
-        <h1 class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
-            <a
-                href={getPackageVersionHref(pack.name, pack.version)}
-                class="font-mono text-subheading text-link hover:text-ink"
-                >{pack.name}</a
-            >
-            <code class="font-mono text-ui text-ink-muted">v{pack.version}</code>
+        <h1 class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-title wrap-anywhere">
+            Files of {pack.name}
+            <span class="font-mono text-body font-normal tracking-normal text-ink-muted">
+                v{pack.version}
+            </span>
         </h1>
-        <p class="mt-1 text-caption text-ink-muted">
-            The published archive's files. Invisible and
+        <p class="mt-3 max-w-[72ch] text-ink-soft">
+            {
+                pack.upstream && (
+                    <>
+                        These files are the recipe of a port. The library itself
+                        is in its{" "}
+                        <a
+                            href={pack.upstream.archiveUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="text-link underline underline-offset-4 hover:text-ink"
+                            >upstream archive</a
+                        >.{" "}
+                    </>
+                )
+            }
+            Read from the published archive. Invisible and
             direction-changing characters are written out as code points.
         </p>
+        <p class="flex flex-wrap gap-x-5 text-ui">
+            <a
+                href={getPackageVersionHref(pack.name, pack.version)}
+                class="inline-flex min-h-11 items-center text-link underline underline-offset-4 hover:text-ink"
+                >Package page</a
+            >
+            <a
+                href={getPackageArchiveUrl(pack)}
+                class="inline-flex min-h-11 items-center gap-1.5 text-link underline underline-offset-4 hover:text-ink"
+            >
+                <Icon name="download" class="h-4 w-4" />Package ZIP</a
+            >
+        </p>
     </header>
-    <p class="text-ui text-ink-muted" aria-live="polite" data-source-status hidden>
+    <p class="text-ink-soft" role="status" data-source-status></p>
+    <p class="text-danger" role="alert" data-source-failure></p>
+    <p class="mt-4" data-source-retry hidden>
+        <Button
+            href={getPackageSourceHref(pack.name, pack.version)}
+            variant="secondary">Try again</Button
+        >
     </p>
     {/* Hidden until source.ts has read the archive's directory. */}
     <div data-source-archive={getPackageArchiveUrl(pack)} hidden>
@@ -55,8 +89,8 @@ const { pack } = Astro.props;
         build's HTML compression drops whitespace-only text nodes at
         text/element boundaries, fusing the words around them. */}
     <noscript>
-        <div class="mt-6 rounded-md border border-line bg-surface px-6 py-5">
-            <p class="text-ink-muted">
+        <div class="max-w-[72ch] border-t border-line pt-6">
+            <p class="text-ink-soft">
                 Browsing these files requires JavaScript. To fetch your
                 project's dependencies, run <code class="font-mono text-ui">cabin fetch</code>.
                 The same version can have several packaging revisions.

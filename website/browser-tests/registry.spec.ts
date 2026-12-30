@@ -21,7 +21,10 @@ async function browse(page: Page) {
     await open("logo.bin");
     await expect(notice).toContainText("binary");
     await open("empty.txt");
-    await expect(notice).toContainText("empty");
+    // The focus stays in the tree, so a screen reader has to be told.
+    await expect(
+        page.getByRole("status").filter({ hasText: "This file is empty." }),
+    ).toBeVisible();
 }
 
 test("a package's source opens from the static host", async ({ page }) => {
@@ -29,11 +32,117 @@ test("a package's source opens from the static host", async ({ page }) => {
     await browse(page);
 });
 
+test("the next file starts in view after reading a long one", async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.goto("/packages/acme/widget/2.1.0/source/");
+    await expect(page.locator("[data-source-content]")).toBeVisible();
+    await page.evaluate(() => {
+        const content = document.querySelector("[data-source-content]");
+        if (content) content.textContent = "line\n".repeat(500);
+        window.scrollTo(0, document.body.scrollHeight);
+    });
+    await page.locator("[data-source-tree] button").last().focus();
+    await page
+        .locator("[data-source-tree] button", { hasText: "empty.txt" })
+        .press("Enter");
+    await expect(page.locator("[data-source-file]")).toHaveText("empty.txt");
+    await expect(page.locator("[data-source-file]")).toBeInViewport({
+        ratio: 1,
+    });
+    await expect(page.locator("[data-source-notice]")).toBeInViewport();
+});
+
+test("choosing a file by keyboard keeps the focus in view", async ({
+    page,
+}) => {
+    // A laptop's window at 200% zoom.
+    await page.setViewportSize({ width: 683, height: 384 });
+    await page.goto("/packages/acme/widget/2.1.0/source/");
+    const file = page
+        .locator("[data-source-tree] button")
+        .filter({ hasText: "widget.h" });
+    await file.press("Enter");
+    await expect(page.locator("[data-source-content]")).toContainText(
+        "#pragma once",
+    );
+    await expect(file).toBeFocused();
+    await expect(file).toBeInViewport({ ratio: 1 });
+});
+
+test("a file that fails to load looks like an error", async ({ page }) => {
+    await page.goto("/packages/acme/widget/2.1.0/source/");
+    await expect(page.locator("[data-source-content]")).toBeVisible();
+    await page.route("https://static.cabinpkg.com/**", (route) =>
+        route.abort(),
+    );
+    await page
+        .locator("[data-source-tree] button")
+        .filter({ hasText: "widget.h" })
+        .click();
+    const notice = page.getByText("could not be read");
+    const color = (element: Element) => getComputedStyle(element).color;
+    await expect(notice).toBeVisible();
+    expect(await notice.evaluate(color)).toBe(
+        await page.locator("[data-source-failure]").evaluate(color),
+    );
+});
+
+test("a port's archive is called its recipe", async ({ page }) => {
+    await page.goto("/packages/cabin-ports/zlib/");
+    await expect(page.getByText("Port recipe", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Browse files" }).click();
+    await expect(page.locator("main header")).toContainText("recipe of a port");
+
+    await page.goto("/packages/acme/widget/");
+    await expect(page.getByText("Port recipe")).toHaveCount(0);
+    await page.getByRole("link", { name: "Browse files" }).click();
+    await expect(page.locator("main header")).not.toContainText("port");
+});
+
+test.describe("on a phone", () => {
+    test.use({ hasTouch: true, viewport: { width: 360, height: 640 } });
+    test("each source link has its own room for a finger", async ({ page }) => {
+        await page.goto("/packages/acme/widget/");
+        for (const name of ["Browse files", "Package ZIP"]) {
+            const link = page.getByRole("link", { name });
+            await link.scrollIntoViewIfNeeded();
+            const { height, hit } = await link.evaluate((node) => {
+                const { left, top, bottom, height } =
+                    node.getBoundingClientRect();
+                const at = (y: number) =>
+                    node.contains(document.elementFromPoint(left + 24, y));
+                return { height, hit: at(top + 1) && at(bottom - 1) };
+            });
+            expect(height).toBeGreaterThanOrEqual(43.9);
+            expect(hit, name).toBe(true);
+        }
+    });
+
+    test("a tap on a file brings its text into view", async ({ page }) => {
+        await page.setViewportSize({ width: 360, height: 560 });
+        await page.goto("/packages/acme/widget/2.1.0/source/");
+        const files = page.locator("[data-source-tree] button");
+        const text = page.locator("[data-source-content]");
+        await files.filter({ hasText: "widget.h" }).tap();
+        await expect(text).toContainText("#pragma once");
+        await expect(text).toBeInViewport({ ratio: 1 });
+
+        const pane = page.locator("[data-source-pre]");
+        await pane.evaluate((node) => {
+            node.style.width = "5rem";
+            node.scrollLeft = 20;
+        });
+        await files.filter({ hasText: "README.md" }).tap();
+        await expect(text).toContainText("Café");
+        expect(await pane.evaluate((node) => node.scrollLeft)).toBe(0);
+    });
+});
+
 test("a missing source archive says so", async ({ page }) => {
     await page.goto("/packages/acme/widget/1.0.0/source/");
-    const status = page.locator("[data-source-status]");
-    await expect(status).toBeVisible();
-    await expect(status).toContainText("cannot be shown");
+    await expect(page.getByRole("alert")).toContainText("cannot be shown");
 });
 
 test("a package page shows its downloads", async ({ page }) => {

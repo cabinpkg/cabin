@@ -1,7 +1,5 @@
 ---
 import type { PackageRecord } from "../../lib/packages";
-import Icon from "../Icon.astro";
-import Card from "../ui/Card.astro";
 import CodeBlock from "../ui/CodeBlock.astro";
 
 interface Props {
@@ -14,9 +12,8 @@ const { package: pack } = Astro.props;
 const requirement = `"${pack.name}" = "=${pack.version}"`;
 ---
 
-<Card class="p-4 sm:p-6">
-    <div class="mb-3 flex min-h-8 flex-wrap items-center gap-2 pointer-coarse:min-h-11">
-        <Icon name="download" class="hidden h-5 w-5 text-accent sm:block" />
+<section class="self-start rounded-md border border-line bg-surface p-4 sm:p-6">
+    <div class="mb-2 flex min-h-8 flex-wrap items-center gap-2 pointer-coarse:min-h-11">
         <h2 class="text-subheading">Add to project</h2>
         <button
             type="button"
@@ -27,7 +24,7 @@ const requirement = `"${pack.name}" = "=${pack.version}"`;
             hidden
         >Copy</button>
     </div>
-    <p class="mb-3 leading-7 text-ink-muted">
+    <p class="mb-3 text-ink-soft">
         Add this line under <code class="text-ink">[dependencies]</code> in{" "}
         <code class="text-ink">cabin.toml</code>.
     </p>
@@ -35,6 +32,6 @@ const requirement = `"${pack.name}" = "=${pack.version}"`;
         <CodeBlock code={requirement} class="select-all" />
     </div>
     <p role="status" class="sr-only" data-copy-status></p>
-</Card>
+</section>
 
 <script src="../../scripts/copy-buttons.ts"></script>
