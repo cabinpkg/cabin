@@ -104,8 +104,9 @@ update both the registry configuration and the package files.
 
 These changes let Cabin read the index.  Check the archives too.  A full source archive
 declaring `[package.upstream]` now fails fetch because only a [recipe](artifacts.md#recipes)
-may declare it.  `cabin vendor` requires `[package] license` in the archived manifest,
-which 0.18.0 did not support. For either failure, obtain a compatible packaging revision.
+may declare it, and so does an archived manifest whose `cfg(feature = "...")` tests a feature it does
+not declare.  `cabin vendor` requires `[package] license` in the archived manifest,
+which 0.18.0 did not support. For any of these failures, obtain a compatible packaging revision.
 For dependencies the update selects, run
 [`cabin update --offline --index-path ./index`](lockfile.md#packaging-revisions)
 against the updated local index. For other dependencies, follow the steps for

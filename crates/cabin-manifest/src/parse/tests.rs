@@ -3364,6 +3364,9 @@ fn feature_cfg_on_profile_table_is_accepted() {
             name = "app"
             version = "0.1.0"
 
+            [features]
+            single-threaded = []
+
             [target.'cfg(feature = "single-threaded")'.profile]
             defines = ["SQLITE_THREADSAFE=0"]
         "#;
@@ -3375,6 +3378,42 @@ fn feature_cfg_on_profile_table_is_accepted() {
         conditional[0].flags.defines,
         vec!["SQLITE_THREADSAFE=0".to_owned()]
     );
+}
+
+/// A test of an undeclared feature is always false, so it is a mistake
+/// wherever it stands.  `default` is on unless it is turned off.
+#[test]
+fn a_condition_can_test_declared_features_only() {
+    let manifest = |condition: &str| {
+        format!(
+            r#"
+            [package]
+            name = "app"
+            version = "0.1.0"
+
+            [features]
+            simd = []
+
+            [target.'cfg(arch = "x86_64")'.profile]
+            defines = ["FIRST"]
+
+            [target.'cfg({condition})'.profile]
+            defines = ["SIMD"]
+        "#
+        )
+    };
+    parse_project(&manifest(r#"not(feature = "default")"#));
+    for undeclared in [
+        r#"feature = "smid""#,
+        r#"not(feature = "smid")"#,
+        r#"any(os = "linux", all(feature = "simd", feature = "smid"))"#,
+    ] {
+        assert_matches!(
+            parse_project_err(&manifest(undeclared)),
+            ManifestError::UndeclaredFeatureCondition { condition, feature }
+                if condition == undeclared && feature == "smid"
+        );
+    }
 }
 
 #[test]

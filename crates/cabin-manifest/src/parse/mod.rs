@@ -713,6 +713,18 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     let dep_models = collect_dependency_models(dependency_tables, &conditional_targets)?;
 
     let features = features_from_raw(raw_features);
+    // The decision is `Condition::undeclared_feature`'s.  Verus does not
+    // reach the walk over the parsed tables and the lookup, which
+    // `a_condition_can_test_declared_features_only` covers.
+    let listed = |name: &str| features.features.contains_key(name);
+    for cond_target in &conditional_targets {
+        if let Some(feature) = cond_target.condition.undeclared_feature(&listed) {
+            return Err(ManifestError::UndeclaredFeatureCondition {
+                condition: cond_target.condition.to_string(),
+                feature: feature.to_owned(),
+            });
+        }
+    }
 
     // `[target.'cfg(...)'.profile]` base flags and
     // `[target.'cfg(...)'.profile.<name>]` overlays.

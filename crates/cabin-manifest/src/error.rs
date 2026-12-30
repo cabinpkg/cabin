@@ -236,6 +236,11 @@ pub enum ManifestError {
     },
 
     #[error(
+        "`[target.'cfg({condition})']` tests the feature {feature:?}, which this package's `[features]` table does not declare"
+    )]
+    UndeclaredFeatureCondition { condition: String, feature: String },
+
+    #[error(
         "compiler conditions (`cfg(cc = ...)`, `cfg(cxx = ...)`, and their `_version` forms) in `[target.{condition:?}]` may only gate a `.profile` flag table, not the `{table}` table; compiler identity is detected from the resolved toolchain, which is not available when dependencies or the toolchain itself are selected"
     )]
     CompilerConditionNotAllowedHere {

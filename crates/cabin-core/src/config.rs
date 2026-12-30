@@ -26,11 +26,15 @@ use crate::language_standard::LanguageStandardsSummary;
 use crate::profile::ResolvedProfile;
 use crate::toolchain::ResolvedToolchain;
 
+verus! {
+
 /// The reserved feature group name.  The list of names mapped to this
 /// key in `[features]` is the package's "default" feature set: the
 /// features Cabin enables when the user does not pass
 /// `--no-default-features`.
 pub const DEFAULT_FEATURE_KEY: &str = "default";
+
+} // verus!
 
 /// `[features]` declarations for a package.
 ///

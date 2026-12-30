@@ -43,6 +43,8 @@ use vstd::std_specs::btree::btree_set_inv;
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
+use crate::config::DEFAULT_FEATURE_KEY;
+
 /// Typed AST for a `cfg(...)` target condition.
 ///
 /// The wire format matches the manifest text: a key/value
@@ -200,6 +202,39 @@ pub open spec fn mentions(condition: Condition, feature: bool) -> bool
             0 <= i < items@.len() && mentions(#[trigger] items@[i], feature),
         Condition::Any(items) => exists|i: int|
             0 <= i < items@.len() && mentions(#[trigger] items@[i], feature),
+    }
+}
+
+/// `listed` accepts the name of every feature `condition` tests, apart
+/// from `default`, which every package has.
+#[verifier::prophetic]
+pub open spec fn tests_declared<F: Fn(&str) -> bool>(condition: Condition, listed: F) -> bool
+    decreases condition,
+{
+    match condition {
+        Condition::Feature(name) => name@ == DEFAULT_FEATURE_KEY@ || exists|text: &str|
+            text@ == name@ && #[trigger] listed.ensures((text,), true),
+        Condition::Not(inner) => tests_declared(*inner, listed),
+        Condition::All(items) => forall|i: int|
+            0 <= i < items@.len() ==> tests_declared(#[trigger] items@[i], listed),
+        Condition::Any(items) => forall|i: int|
+            0 <= i < items@.len() ==> tests_declared(#[trigger] items@[i], listed),
+        _ => true,
+    }
+}
+
+/// `condition` tests the feature `name` somewhere.
+pub open spec fn tests(condition: Condition, name: Seq<char>) -> bool
+    decreases condition,
+{
+    match condition {
+        Condition::Feature(feature) => feature@ == name,
+        Condition::Not(inner) => tests(*inner, name),
+        Condition::All(items) => exists|i: int|
+            0 <= i < items@.len() && tests(#[trigger] items@[i], name),
+        Condition::Any(items) => exists|i: int|
+            0 <= i < items@.len() && tests(#[trigger] items@[i], name),
+        _ => false,
     }
 }
 
@@ -526,6 +561,48 @@ impl Condition {
                 false
             }
             Condition::Not(inner) => inner.references_feature(),
+        }
+    }
+
+    /// A feature this condition tests and the package does not declare,
+    /// wherever it stands: negated or beside a test that decides alone
+    /// it is as much a mistake.  `listed` says whether the `[features]`
+    /// table has a name, and has to answer for every one.
+    #[verifier::loop_isolation(false)]
+    pub fn undeclared_feature<F: Fn(&str) -> bool>(&self, listed: &F) -> (found: Option<&str>)
+        requires
+            forall|name: &str| listed.requires((name,)),
+        ensures
+            match found {
+                None => tests_declared(*self, *listed),
+                Some(name) => {
+                    &&& tests(*self, name@)
+                    &&& name@ != DEFAULT_FEATURE_KEY@
+                    &&& listed.ensures((name,), false)
+                },
+            },
+        decreases self,
+    {
+        match self {
+            Condition::Feature(name) => {
+                let name = name.as_str();
+                if name == DEFAULT_FEATURE_KEY || listed(name) { None } else { Some(name) }
+            }
+            Condition::KeyValue { .. }
+            | Condition::CompilerFamily { .. }
+            | Condition::CompilerVersionReq { .. } => None,
+            Condition::All(items) | Condition::Any(items) => {
+                for item in iter: items
+                    invariant
+                        forall|j: int| 0 <= j < iter.index() ==> tests_declared(#[trigger] items@[j], *listed),
+                {
+                    if let Some(name) = item.undeclared_feature(listed) {
+                        return Some(name);
+                    }
+                }
+                None
+            }
+            Condition::Not(inner) => inner.undeclared_feature(listed),
         }
     }
 

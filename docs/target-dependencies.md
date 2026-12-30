@@ -142,9 +142,11 @@ Those seven are the **platform** keys.  Five additional keys are recognized for 
 
 `feature = "<name>"` evaluates against the package's resolved [features](features.md) rather than
 the platform, so it can be combined with platform keys - `cfg(all(feature = "simd", arch =
-"x86_64"))` - to gate, say, an AVX translation unit's defines.  There is no `cfg(feature = ...)` to
-C/C++ `#if` bridge: a feature condition gates Cabin's own build-flag layers (`defines`, `cflags`,
-`link-libs`, ...), and you map a feature to the library's own macro explicitly, e.g.
+"x86_64"))` - to gate, say, an AVX translation unit's defines.  The package has to declare the
+feature: a name that is neither in its `[features]` table nor `default` is rejected at manifest parse
+time.  There is no `cfg(feature = ...)` to C/C++ `#if` bridge: a feature condition gates Cabin's own
+build-flag layers (`defines`, `cflags`, `link-libs`, ...), and you map a feature to the library's own
+macro explicitly, e.g.
 `[target.'cfg(feature = "single-threaded")'.profile] defines = ["SQLITE_THREADSAFE=0"]`.
 
 **`feature` is accepted on flag tables only** - i.e. inside `[target.'cfg(...)'.profile]`.  A
