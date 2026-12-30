@@ -313,7 +313,8 @@ linked to a build script's file through one.
 
 With `--path`, the `cabin.lock` next to the package's `cabin.toml`, or next to its workspace
 root's for a workspace member, is read and never written.  The versions it names are used where
-they still satisfy the manifest; the rest are resolved as if there were no lockfile.
+they still satisfy the manifest; the rest are resolved as if there were no lockfile.  A pin that the
+index no longer lists, or that Cabin cannot read, is [an error](lockfile.md#packaging-revisions).
 
 A registry package's archive holds no lockfile, so the versions of its dependencies are resolved at
 each installation, and `--locked` is for `--path` only.

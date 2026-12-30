@@ -189,7 +189,9 @@ revision id is its digest's first 16 hex characters.
   with. Verify the source before adopting any other bytes. See
   [updating omitted pins](#updating-omitted-pins) for dependencies outside an update.
 - On an ordinary run a listed pin moves only when a requirement or a requested feature
-  in the resolved graph rules it out. `--locked` refuses every move.
+  in the resolved graph rules it out. One that Cabin
+  [cannot read](package-index.md#unreadable-versions) does not move even then: a run that needs the
+  package fails. `--locked` refuses every move.
 - `--locked`, `--frozen`, `--offline`, and a vendored index all select the pinned revision
   exactly, including a revision that has since been superseded.  If the registry blocks that
   archive and you have no local copy, the download fails.  Cabin keeps the pin.
@@ -216,10 +218,10 @@ pins](#updating-omitted-pins) require a compatible version in the manifest.
 ### `cabin resolve`
 
 Default mode.  Reads `cabin.lock` if it exists.  Resolves with the locked versions as preferences
-(newest compatible if the locked version no longer satisfies; a locked version the
-index no longer lists fails, see [packaging revisions](#packaging-revisions)).  Writes the new lockfile if it
-differs from the existing one.  In a workspace, a run that selects only some members rewrites the
-entries its closure resolves and keeps every other entry verbatim.
+(newest compatible if the locked version no longer satisfies; a locked version that the index no
+longer lists, or that Cabin cannot read, fails, see [packaging revisions](#packaging-revisions)).
+Writes the new lockfile if it differs from the existing one.  In a workspace, a run that selects
+only some members rewrites the entries its closure resolves and keeps every other entry verbatim.
 
 A run over the whole workspace keeps the other entries too when another run may need them, so that a
 build does not drop what `cabin test` locked for itself.  That is so when it leaves out a locked
@@ -304,11 +306,13 @@ If a new requirement or feature rules out a pin, repeat the affected test or fea
 without `--locked` or `--frozen`. The resolver can choose another version. If the version stays
 the same, it keeps the pinned revision.
 
-To refresh a still-compatible version or change a revision that `cabin update` never selects,
-first verify the index and the intended source change. Move `cabin.lock` out of the project
-and keep it for comparison. Regenerate it by running the commands you use, including tests
-and feature builds, without `--locked` or `--frozen`. **Every pin can change.** Compare the
-entire lockfile with the saved copy and repeat each selection with `--locked` before committing it.
+Regenerate the lockfile to refresh a still-compatible version or change a revision that `cabin
+update` never selects, or to replace such a pin that Cabin [cannot
+read](package-index.md#unreadable-versions). First verify the index and the intended source change.
+Move `cabin.lock` out of the project and keep it for comparison. Then run the commands you use,
+including tests and feature builds, without `--locked` or `--frozen`. **Every pin can change.**
+Compare the entire lockfile with the saved copy and repeat each selection with `--locked` before
+committing it.
 
 ### `cabin update --package <name>`
 

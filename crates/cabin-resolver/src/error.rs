@@ -100,7 +100,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "the version may use a feature of a later Cabin: update Cabin, or select another version. `cabin update` moves one that `cabin.lock` pins if it selects the package. If the latest Cabin cannot read the entry either, report it to the registry"
+            "the version may use a feature of a later Cabin: update Cabin, or select another version. For one that `cabin.lock` pins, use `cabin update` if it selects the package or regenerate the lockfile. If the latest Cabin cannot read the entry either, report it to the registry"
         )
     )]
     UnreadableVersion {

@@ -108,7 +108,8 @@ impl IndexEntry {
     }
 
     /// Why this Cabin cannot read what a lockfile pins: `version`, or its
-    /// revision with `checksum`.  `None` also when it is not listed.
+    /// revision with `checksum`.  `None` also when it is not listed, except
+    /// that no revision is looked up in a version that is itself unreadable.
     ///
     /// All it decides is which map to look in.  Verus has no model of maps
     /// keyed by a `semver` version; the resolver tests

@@ -415,9 +415,9 @@ does not know:
   When resolution selects versions anew, a warning on stderr names, for each package it read whose
   version the lockfile did not keep, the newest such version that is not yanked, unless the one
   selected is newer.  It does not mean that Cabin would otherwise have selected that version.
-- A lockfile's pin on the version stays, and the run fails with the reason and leaves `cabin.lock` as
-  it was, even when a requirement rules the version out.  `cabin update` moves the pin if it
-  [selects the package](lockfile.md#updating-omitted-pins).
+- When a lockfile pins the version, a run that needs the package fails with the reason and leaves
+  `cabin.lock` as it was, even if a requirement rules the version out.  To move the pin, use `cabin
+  update` if it selects the package or [regenerate the lockfile](lockfile.md#updating-omitted-pins).
 - A run fails when no solution goes without the version.  Update Cabin, or require another version.
 
 A superseded [packaging revision](#packaging-revisions) is held to the rules by itself.  An
