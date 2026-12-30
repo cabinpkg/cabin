@@ -144,8 +144,9 @@ operators' private notes.
 - A Worker change whose bindings need a new resource merges only after
   the apply that creates it. A new zone route in `wrangler.jsonc`, or a
   website path that machine clients fetch, needs its exclusion from the
-  website challenge (`rules/challenge-website-traffic.txt`) applied first;
-  until then it answers `403` with `cf-mitigated: challenge`.
+  website challenge (`../infra/core/rules/challenge-website-traffic.txt`)
+  applied first; until then it answers `403` with
+  `cf-mitigated: challenge`.
 
 ### Deploys and migrations
 

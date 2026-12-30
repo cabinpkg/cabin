@@ -10,10 +10,14 @@ and not (
     }
     or (
       http.request.method in {"GET" "HEAD"}
-      and http.request.uri.path in {
-        "/policies"
-        "/policies/"
-        "/.well-known/security.txt"
-      }
+      and (
+        starts_with(http.request.uri.path, "/_astro/")
+        or http.request.uri.path in {
+          "/policies"
+          "/policies/"
+          "/.well-known/security.txt"
+          "/mark-steel.svg"
+        }
+      )
     )
 )

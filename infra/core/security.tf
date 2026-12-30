@@ -75,7 +75,10 @@ resource "cloudflare_ruleset" "custom_rules" {
       # BIMI logo mailbox providers fetch and the notices the assets link to.
       # Nor may a reader without scripts who looks for the rules or a contact:
       # the policies, at the address the links use and the one it redirects to,
-      # and security.txt. crates/xtask-registry-guard/tests/waf.rs runs it.
+      # and security.txt. A page that opens without the check earns no pass for
+      # the files behind it, so the site's build output (/_astro/) and its logo
+      # open too.
+      # crates/xtask-registry-guard/tests/waf.rs runs it.
       ref         = "93574d4e3c424ff191967725ac92dfc4"
       description = "challenge-website-traffic"
       action      = "managed_challenge"
