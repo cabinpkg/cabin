@@ -106,7 +106,7 @@ pushed recording inputs, so the image goes in a later commit.
    the example or `crates/xtask-demo` trigger the `demo` job in
    `.github/workflows/website.yml`. To record another release, set
    `CABIN_RELEASE` in that job, check the new tag's terminal settings and
-   update the link above.
+   update the link above and the release named in `src/pages/index.astro`.
    The job verifies the Linux release archive with `gh attestation verify`,
    runs `cargo demo-check` without network access and records with
    `cargo demo-record`. Both checks require successful commands and
