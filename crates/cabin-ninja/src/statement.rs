@@ -655,6 +655,26 @@ proof fn lemma_read_order_only(action: LoweredAction, rest: Seq<char>)
     }
 }
 
+/// A list reads as its mark and the paths `front` spells.
+proof fn lemma_read_marked_list(
+    mark: Seq<char>,
+    front: Seq<char>,
+    end: Seq<char>,
+    separator: Token,
+    paths: Seq<Seq<Unit>>,
+)
+    requires
+        token(mark + (front + end)) == Some((separator, mark.len())),
+        read_paths(front + end) == Some((paths, front.len())),
+    ensures
+        read_list(mark + (front + end), separator) == Some((paths, mark.len() + front.len())),
+        (mark + (front + end)).skip((mark.len() + front.len()) as int) =~= end,
+{
+    hide(read_paths);
+    hide(token);
+    assert((mark + (front + end)).skip(mark.len() as int) =~= front + end);
+}
+
 /// The implicit list reads as the toolchain stamp and the implicit
 /// inputs.
 proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
@@ -684,6 +704,9 @@ proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
     hide(spellable);
     hide(spaced);
     hide(from_order_only);
+    hide(read_list);
+    hide(pieces);
+    hide(all_spellable);
     let stamp = TOOLCHAIN_STAMP@;
     let implicit = texts(action.implicit_inputs@);
     let pad = order_only_pad(action);
@@ -699,8 +722,13 @@ proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
     }
     lemma_token_pipe(tail);
     lemma_read_paths(stamp, implicit, pad, end);
-    assert(from_pipe(action, rest).skip(2) =~= tail);
-    assert(tail.skip(tail.len() - end.len()) =~= end);
+    lemma_read_marked_list(
+        seq!['|', ' '],
+        stamp + spaced(implicit) + pad,
+        end,
+        Token::Pipe,
+        seq![units(stamp, true)] + pieces(implicit),
+    );
 }
 
 /// The explicit list reads as the inputs.
