@@ -76,12 +76,12 @@ const toggleClass = joinClasses(
 
 <header class="site-header z-50 border-b border-line bg-canvas">
     <nav
-        class="container-shell flex flex-wrap items-center gap-x-1 gap-y-1 pb-3 pt-1 [reading-flow:flex-visual] md:min-h-16 md:justify-end md:gap-x-2 md:py-1"
+        class="container-shell flex flex-wrap items-center gap-y-1 pb-3 pt-1 [reading-flow:flex-visual] md:min-h-16 md:justify-end md:gap-x-2 md:py-1"
         aria-label="Main navigation"
     >
         <a
             href="/"
-            class="mr-1 flex min-h-11 shrink-0 items-center md:mr-4"
+            class="flex min-h-11 shrink-0 items-center md:mr-4"
             aria-label="Cabin home"
         >
             <Logo />
@@ -162,9 +162,9 @@ const toggleClass = joinClasses(
 
         {/* Kept together at the right edge, from which their panels hang on a
             phone, so that neither panel leaves the window with large text. */}
-        <div class="relative -mr-2 ml-auto flex shrink-0 items-center gap-x-1 md:ml-0 md:gap-x-2">
+        <div class="relative -mr-2 ml-auto flex shrink-0 items-center md:ml-0 md:gap-x-2">
             <details class="md:relative" data-theme-menu>
-                <summary class={joinClasses(toggleClass, "min-w-11 md:min-w-10")}>
+                <summary class={joinClasses(toggleClass, "min-w-10")}>
                     <Icon name="contrast" class="h-5 w-5" />
                     <span class="sr-only">Theme</span>
                 </summary>
