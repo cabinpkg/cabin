@@ -84,11 +84,11 @@ Local feature resolution is deterministic and needs no network access.  Requesti
 package does not declare is an error, and so is an entry of a feature that names an unknown feature
 of the same package.  Whether a `dep:<name>` or `<dep>/<feature>` entry fits the dependency is
 checked when a command enables its feature: the dependency must exist, be optional for `dep:`, and
-declare the feature that the entry requests.  `cabin metadata` and `cabin tree` skip the last two for
-a dependency that the platform does not use.  For a registry dependency, the last one is part of
-[choosing its version](#registry-packages).  `cabin publish` checks the entries of features that
-nothing enables too, except for whether the dependency declares the requested feature; see the
-[publish rules](package-format.md#file-registry-publish).
+declare the feature that the entry requests.  Commands that only describe the project, such as `cabin
+metadata`, skip the last two for a dependency that the platform does not use.  For a registry
+dependency, the last one is part of [choosing its version](#registry-packages).  `cabin publish`
+checks the entries of features that nothing enables too, except for whether the dependency declares
+the requested feature; see the [publish rules](package-format.md#file-registry-publish).
 
 Effects on commands:
 
