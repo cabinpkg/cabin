@@ -2115,11 +2115,14 @@ mod tests {
     #[test]
     fn conflict_diagnostic_includes_packages_and_explanation() {
         let index = build_index(vec![
-            entry("a", vec![("1.0.0", vec![], false)]),
-            entry("b", vec![("1.0.0", vec![("a", ">=2, <3")], false)]),
+            entry(
+                "codec",
+                vec![("1.0.0", vec![], false), ("2.0.0", vec![], false)],
+            ),
+            entry("viewer", vec![("1.0.0", vec![("codec", ">=2, <3")], false)]),
         ]);
         let err = resolve(
-            &make_input(vec![("a", ">=1, <2"), ("b", ">=1, <2")]),
+            &make_input(vec![("codec", ">=1, <2"), ("viewer", ">=1, <2")]),
             &index,
         )
         .unwrap_err();
@@ -2129,12 +2132,8 @@ mod tests {
             "expected diagnostic code in: {rendered}"
         );
         assert!(
-            rendered.contains('a') && rendered.contains('b'),
-            "expected both packages in: {rendered}"
-        );
-        assert!(
-            rendered.contains(">=2") || rendered.contains(">= 2"),
-            "expected the conflicting version requirement in: {rendered}"
+            rendered.contains("viewer") && rendered.contains("depends on codec >=2"),
+            "expected the conflicting dependency and requirement in: {rendered}"
         );
         // Collapsed: the unused "no versions" branches are gone.
         assert!(
