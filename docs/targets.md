@@ -1,17 +1,10 @@
 # Targets
 
-A *target* is one buildable unit declared inside a Cabin package.  A package may declare any number
-of targets; each target has a `[target.<name>]` table with at least a `type` and usually a `sources`
-list.  Header-only libraries are the main exception.
+A *target* is one thing that a package builds: a library, a program, a test or an example.  A
+package may declare any number of them, each in a `[target.<name>]` table.
 
-This document covers the target kinds Cabin supports today, when each one is built, and where their
-outputs land.
-
-Target kinds describe **artifact role only**.  They do not encode a source-language contract: a
-single target may freely mix C and C++ sources.  The compile driver is selected per source file
-based on its extension, and the link driver is selected from the direct and transitive
-source-language closure.  If you want to keep a target C-only, rely on review, convention, or
-external linting.  Cabin accepts C++ sources in any target kind, including `executable`.
+The kind of a target does not limit its language: one target may mix C and C++ sources.  Cabin does
+not check that a target stays C-only.
 
 ## Supported target kinds
 
@@ -20,19 +13,19 @@ external linting.  Cabin accepts C++ sources in any target kind, including `exec
 | `library`        | static archive (`.a`)               | yes                              | no                  |
 | `shared-library` | [shared library](#shared-libraries) | yes                              | no                  |
 | `plugin`         | [plugin](#plugins)                  | yes                              | no                  |
-| `header-only`    | none                                | yes, graph/interface only        | no                  |
+| `header-only`    | none                                | nothing to build                 | no                  |
 | `executable`     | linked executable                   | yes                              | no                  |
 | `test`           | linked executable                   | no, only when explicit           | yes                 |
 | `example`        | linked executable                   | no, only when explicit           | no                  |
 
-`header-only` libraries declare `include-dirs` instead of `sources`; declaring `sources` on a
-`header-only` target is rejected at manifest-load time.  The other kinds all carry a `sources` list
-of `.c`, `.m`, `.mm` and/or C++ source files, optionally with [assembly sources](#assembly-sources).
+`header-only` libraries declare `include-dirs` instead of `sources`: a source file in a
+`header-only` target is an error.  The other kinds list C, C++, `.m`, `.mm` and
+[assembly](#assembly-sources) files in `sources`, and a [build script](build-scripts.md) can add
+more.
 
 ### C/C++ source languages
 
-Cabin treats C/C++ as related but distinct source languages.  Every source file is classified by its
-filename extension:
+The extension of a source file decides its language:
 
 | Extension                                   | Language                                    |
 | ------------------------------------------- | ------------------------------------------- |
@@ -42,19 +35,14 @@ filename extension:
 | `.mm`                                       | Objective-C++                               |
 | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`   | C++, declaring a [module](#c-modules)       |
 
-The planner then:
-
-- compiles `.c` and `.m` sources with the **C compiler driver** (`cc` / `clang` / `gcc`) and the
-  target's effective C standard (required; see [Language standards](language-standards.md));
-- compiles C++ and `.mm` sources with the **C++ compiler driver** (`c++` / `clang++` / `g++`) and
-  the target's effective C++ standard (required);
-- chooses the **link driver** by walking the target's own objects plus the objects of every static
-  library its link takes (see [What gets linked](#what-gets-linked) for where a shared library ends
-  that walk): if any object came from a C++ source, or none came from a C or C++ source
-  (assembly only), link with the C++ driver (the C driver when no C++ compiler resolves);
-  otherwise link with the C driver.  Pure-C executables
-  therefore stay off the C++ runtime; mixed targets inherit the C++ runtime as required.
-  An Objective-C object counts as a C one, and an Objective-C++ object as a C++ one.
+- `.c` and `.m` sources compile with the **C compiler** (`cc`, `clang`, `gcc`) as the target's C
+  standard, which is required (see [Language standards](language-standards.md)).
+- C++ and `.mm` sources compile with the **C++ compiler** (`c++`, `clang++`, `g++`) as the target's
+  C++ standard, also required.
+- The C++ compiler links a target when its own objects or those of a static library in the link (see
+  [What gets linked](#what-gets-linked)) include one from C++ or Objective-C++.  Otherwise the C
+  compiler links it, so a pure C program does not need the C++ runtime.  A link with assembly
+  objects alone uses the C++ compiler if there is one.
 
 List Objective-C and Objective-C++ sources explicitly: the file discovery of `cabin fmt` and
 `cabin tidy` skips `.m` and `.mm`, which other files use too.  They need a GCC or Clang driver that
@@ -89,8 +77,8 @@ that `-fno-objc-arc` in `cflags` or `cxxflags` overrides the setting.  GCC rejec
 does Clang off Apple's platforms unless its flags select a runtime that supports the feature, such as
 `-fobjc-runtime=gnustep-2.0`.
 
-Sources whose extension is not recognized produce an explicit `unrecognized extension` build error
-so a misnamed file never silently picks the wrong compiler.
+Any extension that is neither in the table above nor under [Assembly sources](#assembly-sources) is
+an `unrecognized extension` error.
 
 ### C++ modules
 
@@ -316,11 +304,6 @@ cannot assemble is a build error.  `cabin check` skips assembly sources, and `co
 C++ translation units.  `ml64` reports no included files, so editing a file a MASM source pulls in
 with `INCLUDE` does not re-assemble it; the GNU driver tracks `#include`s like a C compile.
 
-There is no `language = "c"` / `language = "cpp"` switch on a package or target.  Per-target build
-behavior is decided by per-source classification (`.c` / `.m` -> C, `.cc` / `.cpp` / `.cxx` /
-`.mm` -> C++) plus the target kind.  The *standard* each language compiles with is declared separately via `c-standard`
-/ `cxx-standard` (package or target level); see [Language standards](language-standards.md).
-
 ## Shared libraries
 
 A `shared-library` target links its objects into a shared library, which other targets link and
@@ -492,8 +475,7 @@ Not supported yet:
 
 ## Manifest syntax
 
-Every target is a `[target.<name>]` table.  The `type` field selects the kind; the rest of the
-fields apply to all kinds.
+Every target is a `[target.<name>]` table, and its `type` selects the kind:
 
 ```toml
 [target.demo]
@@ -512,67 +494,23 @@ sources = ["examples/hello.cc"]
 deps = ["demo"]
 ```
 
-Common fields:
+The reference lists [every field](manifest.md#targetname), and what [an entry of
+`deps`](manifest.md#target-dependencies) can name.  For the fields that need more explanation, see
+the sections below.
 
-- `sources`: source files relative to the package root.
-- `include-dirs`: public include directories, relative to the package root.  Absolute paths and
-  `..` traversal are rejected when the manifest loads: a package must not aim its consumers'
-  include search outside itself.  Consumers of this target inherit them through `deps`, and
-  their consumers only through public edges; see [Edge visibility](manifest.md#edge-visibility).
-  When the providing package is third-party code (an extracted registry package or a foundation
-  port), consumers compile with the inherited dirs marked as *system* search paths (`-isystem` /
-  MSVC `/external:I`) so warnings inside dependency headers do not fail a strict warning profile;
-  see [System include directories](toolchains.md#system-include-directories).
-- `defines`: preprocessor defines applied to this target's compile actions only.
-- `interface-defines`: preprocessor defines applied to the compiles of this target's consumers,
-  with the same reach as `include-dirs` (`library` / `shared-library` / `header-only` only).
-- `deps`: explicit references to the linked targets:
-  - same-package by bare name: `deps = ["lib"]`;
-  - cross-package by bare package name: `deps = ["cabin-ports/zlib"]` resolves to the
-    `cabin-ports/zlib` package's sole `library`, `shared-library` or `header-only` target, whatever it is named -
-    `cabin-ports/zlib:z` when `z` is the only one;
-  - qualified `package:target`: `deps = ["fmt:fmt"]` - the only spelling for a non-library
-    dependency target (`deps = ["foo:opt"]`) and for a library the bare name does not mean.
-
-  A bare name resolves to a local target first, then as the dependency shorthand.
-  [Target dependencies](manifest.md#target-dependencies) says which library it means when the
-  dependency has several, and when it is an error.
-
-  `[dependencies]` only makes a package available; declaring it does not add it to any target's
-  dependency graph, and an optional one is available only where a feature
-  [enables it](features.md#targets-that-use-an-optional-dependency).  When a target's compile
-  fails on a missing header, or its link fails, the build names the package's declared
-  dependencies that the target does not list in a `help:` note.
-
-  Any of these references may be wrapped in the table form `{ name = "fmt", public = true }` to
-  declare the edge **public** - meaning this target's public headers include headers of that
-  dependency.  String entries are private edges: the dependency's include dirs and interface
-  defines reach this target's compiles but not its consumers'.  Linking ignores visibility, except
-  past a shared library; see [Edge visibility](manifest.md#edge-visibility).
-- `required-features`: package features that must all be enabled for this target to be built or
-  used; see [Feature-gated targets](features.md#feature-gated-targets).  Entries must name features
-  declared in this package's `[features]` table.
-- `links`: the native-library identity a `library` or `shared-library` target claims
-  (`links = "z"`).  Cabin checks [uniqueness](manifest.md#links) separately for the program and
-  its build tools.
-- `instruction-sets`: x86 instruction sets one of the target's C or C++ sources may use beyond the
-  platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
-- `fp-contract`: `"off"` keeps the target's own C and C++ compiles from fusing floating-point
-  operations; see [Floating-point contraction](#floating-point-contraction).
-- `float-store`: `true` has GCC keep the target's own floating-point variables in memory, free of x87
-  excess precision, when the target `arch` is `x86`; see [Excess precision](#excess-precision).
-- `strict-aliasing`: `false` tells the compiler that the target's own C, C++, Objective-C and
-  Objective-C++ sources access objects through pointers of unrelated types; see
-  [Strict aliasing](#strict-aliasing).
-- `wrapv`: `true` makes signed integers wrap around when they overflow in the target's own C and
-  Objective-C sources; see [Signed overflow](#signed-overflow).
-- `objc-arc`: `true` compiles the target's own Objective-C and Objective-C++ sources with automatic
-  reference counting; see [C/C++ source languages](#cc-source-languages).
-- [`header-units`](#header-units) lists the headers each C++ source or header imports.
-- `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
-  precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
-- `import-std` enables the toolchain's [`std` and `std.compat` modules](#importing-the-standard-library)
-  for this target's C++ sources.
+- `[dependencies]` only makes a package available.  A target uses it when its `deps` names it, and
+  an optional one only where a feature [enables
+  it](features.md#targets-that-use-an-optional-dependency).  When a compile fails on a missing
+  header, or a link fails, a `help:` note names the dependencies of this build that the target does
+  not list.
+- A target that names a library in `deps` compiles with its `include-dirs` and `interface-defines`,
+  or, when a build script supplies the library as
+  [`external`](build-scripts.md#supplying-a-library), with what that script reports instead.  Its
+  own consumers do so only if the entry says `public = true` (see [Edge
+  visibility](manifest.md#edge-visibility)).
+- The include directories of a package from a registry reach other packages as *system* directories,
+  so that warnings in its headers do not fail a strict build (see [System include
+  directories](toolchains.md#system-include-directories)).
 
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
@@ -608,9 +546,9 @@ the platform keys (`os`, `arch`, `family`, `env`, `abi`, `endian`, `target`; see
 not depend on its features or the detected compiler.  A table that names an unknown target, or a
 `header-only` one, is a manifest error.
 
-Only the build selects by platform.  Everything else treats every conditional list as declared:
-`cabin package` archives the files, the registry verifier requires them, and the language-standard
-checks count them.  A manifest therefore loads, packages, and verifies identically on every host.
+Only the build selects by platform.  `cabin package` archives the files of every list, the registry
+verifier requires them, and the language-standard checks count them, on every platform.  A
+[recipe](artifacts.md#recipes) takes them from its upstream archive instead.
 
 ### Platform-conditional interface defines
 
@@ -999,74 +937,52 @@ which Cabin leaves to you.
 
 ## Default-build vs. explicit selection
 
-`cabin build` enumerates every `library`, `shared-library`, `plugin`, `header-only`, and `executable` target in the selected
-packages.  A target whose [`required-features`](features.md#feature-gated-targets) are not all
-enabled is skipped by this enumeration (a note-worthy exception: when *every* default-buildable
-target is gated off, the build fails with an error naming the missing features instead of silently
-building nothing).  Naming a gated target explicitly - through a `deps` entry or a flag such as
-`cabin test --test` or `cabin run --bin` - is always a hard error that spells out the missing
-features.
+Without a flag that selects targets, `cabin build` and `cabin check` take every target of the
+selected packages except tests and examples.  These flags select others and combine, and those that
+take a name can be repeated:
 
-Header-only targets participate in dependency/interface propagation but emit no compile,
-archive, or link action.  Dev-only kinds (`test`, `example`) are excluded from the default
-enumeration; they reach the build graph in three ways:
+| Flag | Selects |
+| --- | --- |
+| `--lib <NAME>` | that `library`, `shared-library`, `plugin`, or `header-only` target |
+| `--bin <NAME>`, `--test <NAME>`, `--example <NAME>` | that `executable`, `test`, or `example` target |
+| `--bins`, `--tests`, `--examples` | every target of the kind |
+| `--all-targets` | every target; Cabin then ignores the flags above and does not check their names |
 
-- `cabin test` selects every `test` target in the selected packages, or only the named ones when
-  `--test <NAME>` is given, builds the chosen test executables, and runs them;
-- `cabin build` and `cabin check` take the ones `--test <NAME>` and `--example <NAME>` name, or
-  every one with `--tests`, `--examples`, or `--all-targets`, and `cabin run --example <NAME>` builds
-  and runs one example;
-- any `test` or `example` target may appear in another target's `target.<X>.deps`, in which case it
-  is pulled into the build closure as a transitive dependency.
-
-`cabin build` and `cabin check` build every default-buildable target of the selected packages, or
-only the targets that `--lib <NAME>`, `--bin <NAME>`, `--test <NAME>`, and `--example <NAME>` name;
-each flag may be repeated, and they combine.  `--lib` names a `library`, `shared-library`, `plugin`, or
-`header-only` target.  A name is looked up in the selected packages (`--package` / `--workspace` /
-`--exclude`), every package declaring it builds it, and a name that no selected package declares
-with that kind is an error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
-[`testing.md`](testing.md)).
-
-`--bins`, `--tests`, and `--examples` on `cabin build` and `cabin check` select every `executable`,
-`test`, or `example` target of the selected packages.  They combine with each other and with the
-flags that name targets.  A target whose `required-features` are off is skipped unless a flag names
-it.  The command fails when the flags leave no target.
-
-`--all-targets` on `cabin build` and `cabin check` selects every target of the selected packages,
-tests and examples included, and takes precedence over the flags above.  It selects no
-further packages: combine it with `--workspace` for every member.  It enables no features either,
-though the dev dependencies it activates can request some, as under `cabin test`.  A target whose
-`required-features` are off is still skipped, and when that leaves no target, the command fails and
-names the missing features.  Tests are built, not run.
-
-This keeps `cabin build` predictable: a package can ship tests and examples without forcing every
-consumer's CI to build them.
+- Cabin looks for a name in the [selected packages](workspaces.md#package-selection-flags) and takes
+  it from every one that has a target of that name and the flag's kind.  If none has, that is an
+  error.
+- `--all-targets` selects no more packages (combine it with `--workspace` for every member) and
+  enables no features, though the dev dependencies it activates can request some, as under `cabin
+  test`.
+- A target whose [`required-features`](features.md#feature-gated-targets) are not all enabled is
+  skipped.  Naming it, with a flag or in the `deps` of another target, is an error, and so is a
+  selection that leaves no target.
+- To get the program of a `test` or `example` target, select that target.  Naming it in the `deps`
+  of another is not enough.
+- `cabin build` does not run the tests: `cabin test` builds and runs them, all or those that `--test
+  <NAME>` names (see [`testing.md`](testing.md)).  `cabin run --example <NAME>` builds and runs one
+  example.
 
 ## Output paths
 
-Cabin lays test / example executables out the same way as ordinary `executable` targets:
+Programs, tests and examples are written to:
 
 ```
 <build-dir>/<profile>/packages/<pkg>/<target>
 ```
 
+For Windows, the name ends in `.exe`.
+
 `<build-dir>` defaults to `build/` in the workspace root, or beside the manifest of a package loaded
-without a workspace; `<profile>` is the resolved profile name (`dev` by default,
-`release` for `--release`, or any custom profile declared in `[profile.<name>]`).  A `--target
-<triple>` build puts the same tree under `<build-dir>/.targets/<triple>/`.
+without a workspace; `<profile>` is the name of the [profile](profiles.md), `dev` by default.  A
+`--target <triple>` build puts the same tree under `<build-dir>/.targets/<triple>/`.
 
-Every command that writes, reads, or skips the build directory (`build`, `check`, `run`, `test`,
-`clean`, `fmt`, `tidy`) resolves it the same way: a relative `--build-dir` or `CABIN_BUILD_DIR`
-against the current directory, and a relative `[paths] build-dir` against its config file's
-directory.  On Linux and macOS, a `<build-dir>` spelled with `..` is
-then resolved through its last `..` to a physical path, following symlinks, without creating
-anything: Ninja removes `..` without consulting the filesystem, so a spelling such as `link/../build`, where `link` is a symlink, would otherwise name
-one directory to Ninja and another to the compiler.  Windows removes `..` the same way Ninja does.
+Cabin resolves a relative `--build-dir` or `CABIN_BUILD_DIR` against the current directory, and a
+relative `[paths] build-dir` against the directory of its config file.  On Linux and macOS, `..` in
+the path follows symlinks; on Windows it does not.
 
-Two targets with the same `<target>` name in the same package would collide here; a package
-cannot declare two target names that are equal or differ only in letter case, so this is a static
-guarantee.  A build also refuses any other pair of outputs that would share a path, before it
-writes anything (see [target names](manifest.md#targetname)).
+A build refuses two outputs that would share a path, before it writes either (see [target
+names](manifest.md#targetname)).
 
 ## Dependency-kind policy summary
 
@@ -1075,29 +991,24 @@ writes anything (see [target names](manifest.md#targetname)).
 | `[dependencies]`     | included      | included     |
 | `[dev-dependencies]`   | declaration-only | included for selected packages |
 
-`cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges, and so do
-`cabin tidy` and a `cabin build`, `cabin check`, or `cabin run` that selects a test or an example.
-The activation never propagates: a transitive dep's own dev-deps stay declaration-only.  Any other `cabin build`
-ignores all dev-deps, so ordinary builds are unaffected.
+`cabin tidy` includes dev dependencies as `cabin test` does, and so does a `cabin build`, `cabin
+check`, or `cabin run` that selects a test or an example.  The dev dependencies of a dependency are
+not included, unless it is a selected package too.
 
 ## Packaging behavior
 
-`cabin package` includes every declared source file in the deterministic source archive, including
-`test` and `example` sources.  Consumers of the published package keep the right to rebuild them
-locally.
+`cabin package` archives the sources that every target lists, tests and examples included, so that
+whoever gets the package can build them.  It does not run build scripts: if you set
+[`include`](manifest.md#package), list the files that they read too.  The archive of a
+[recipe](artifacts.md#recipes) has none: Cabin gets them from the upstream archive.
 
-The published canonical metadata records package-level surfaces such as dependencies, features,
-profiles, toolchain/build settings, checksum, and source location.  It does not contain a target
-list; target declarations remain in the archived `cabin.toml` and are visible to local tooling
-through `cabin metadata`.  The two per-target exceptions are the derived
-[`standards` table](package-index.md#standard-metadata) and the declared
-[`links` claims](package-index.md#links-metadata), which index consumers must read without
-downloading the archive.
+The package metadata and the index do not list the targets; the archived `cabin.toml` does.  They
+hold only the [`standards` table](package-index.md#standard-metadata) and the [`links`
+claims](package-index.md#links-metadata) of the targets, which Cabin needs before it downloads the
+archive.
 
 ## Limitations
 
-The test surface is intentionally small:
-
-- no test discovery inside binaries (no GoogleTest / Catch2 / doctest output parsing);
-- JUnit reports (`cabin test --junit`) list each test executable as one test case;
-- no automatic `tests/` / `examples/` discovery.
+- Cabin does not look inside test programs: one `test` target is one test, in JUnit reports (`cabin
+  test --junit <path>`) too.
+- Cabin does not find targets in `tests/` or `examples/` by itself.
