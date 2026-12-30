@@ -1,44 +1,30 @@
 # `cabin new` and `cabin init`
 
-`cabin new` and `cabin init` generate a single-package project.  In an empty directory both
-generate identical files for the same name and options: a `cabin.toml`, a `src/` tree and a
-`.gitignore`.  Libraries also get public headers unless you use `--modules`.  `cabin init` can
-[take a program that is already there](#binary-scaffold-default) instead of a new one.
+Both commands create a package: a `cabin.toml`, a first source file in `src/`, a `.gitignore` and,
+for a library without `--modules`, a public header.  `cabin init` can also [use the program you
+have](#binary-scaffold-default).
 
-- `cabin new <path>` creates a new directory at `<path>` and fills it with the scaffold.  `<path>`
-  must not already exist.
-- `cabin init` initializes the current directory.  The directory may already contain user files; the
-  scaffold never overwrites them.
+- `cabin new <path>` creates the directory `<path>`, which must not exist yet.  Its parent must.
+- `cabin init` uses the current directory.  It never overwrites a file, and refuses a directory that
+  already has a `cabin.toml`.
 
-The default is a **C++17 binary** (an `executable` target). Pass `--lib` for a library.
-Cabin rejects `--bin --lib` and `--c --modules` before creating any directories or files.
-
-## C17 scaffolds (`--c`)
-
-On `main`, use `--c` with either command. Cabin 0.18.0 lacks this option.
-
-```sh
-cabin new --c hello
-cd hello
-cabin run
-```
-
-The executable uses `src/main.c`. For a library, run `cabin init --c --lib --name quick-math`
-in an existing directory. It creates `include/quick-math/quick-math.h` and `src/quick-math.c`.
-Include `<quick-math/quick-math.h>` from C or C++ to call `cabin_add_quick_math(1, 2)`.
-Both templates set `c-standard = "c17"`. Neither requires a C++ compiler.
+The default is a C++17 program.  Pass `--lib` for a library, `--c` for C17, or `--modules` for C++20
+modules.  Cabin 0.18.0 lacks `--c` and `--modules`, and its `cabin init` uses no existing program
+but `src/main.cc`.
 
 ## Binary scaffold (default)
 
+`cabin new hello` creates
+
 ```
-<dest>/
+hello/
   cabin.toml
   src/
     main.cc
   .gitignore
 ```
 
-The manifest declares a single `executable` target named after the package:
+with one `executable` target, named after the package:
 
 ```toml
 [package]
@@ -51,7 +37,7 @@ type = "executable"
 sources = ["src/main.cc"]
 ```
 
-`src/main.cc` is a minimal `int main` that prints a greeting and returns zero.
+`src/main.cc` prints a greeting.  To run it, enter `hello/` and run `cabin run`.
 
 When the directory already has a program, `cabin init` leaves it unchanged and lists it in `sources`
 instead.  It takes the first of `main.cc`, `main.cpp`, `main.cxx` and `main.c` that is in `src/`, or
@@ -62,18 +48,20 @@ and C++.
 
 ## Library scaffold (`--lib`)
 
+`cabin new --lib greeter` creates
+
 ```
-<dest>/
+greeter/
   cabin.toml
   include/
-    <package>/
-      <package>.hpp
+    greeter/
+      greeter.hpp
   src/
-    <package>.cc
+    greeter.cc
   .gitignore
 ```
 
-The manifest declares a single `library` target with a public `include/` directory:
+with one `library` target:
 
 ```toml
 [package]
@@ -87,16 +75,28 @@ sources = ["src/greeter.cc"]
 include-dirs = ["include"]
 ```
 
-The generated header (`include/<package>/<package>.hpp`) and the implementation source
-(`src/<package>.cc`) define a minimal `add(int, int)` function inside a namespace derived from the
-package name.  Hyphens in the package name are mapped to underscores when forming the C++ namespace
-identifier (so `hello-world` becomes `namespace hello_world`), and a run of underscores collapses to
-one.  A name starting with a digit gains a `lib_` prefix (`9lives` becomes `namespace lib_9lives`),
-and a C++ keyword gains a trailing underscore (`class` becomes `namespace class_`), as does `main`,
-which a program that includes the header defines as a function; the on-disk file paths keep the
-original package name.
+The header and the source define `add(int, int)` in a namespace named after the package.  A target
+that depends on the library includes `<greeter/greeter.hpp>`.  [Add a
+dependency](index.md#add-a-dependency) shows how.
 
-Existing header / source files at those paths are preserved unchanged.
+Where the package name is no C++ identifier, the namespace differs from it: `hello-world` becomes
+`hello_world` (a run of underscores becomes one), `9lives` becomes `lib_9lives`, and a C++ keyword
+or `main` gets a trailing underscore, such as `class_`.  File names keep the package name.
+
+## C17 scaffolds (`--c`)
+
+```sh
+cabin new --c hello
+cd hello
+cabin run
+```
+
+The program is `src/main.c`.  For a library, `cabin new --c --lib quick-math` creates
+`include/quick-math/quick-math.h` and `src/quick-math.c`; include `<quick-math/quick-math.h>` from C
+or C++ to call `cabin_add_quick_math(1, 2)`.
+
+Both manifests set `c-standard = "c17"`, and neither needs a C++ compiler.  `--c` cannot be combined
+with `--modules`.
 
 ## Module scaffolds (`--modules`)
 
@@ -116,60 +116,36 @@ hello/                             greeter/
   .gitignore
 ```
 
-- A binary's `src/main.cc` imports the module and exits with whether its `add(int, int)` adds; the
-  `executable` target lists both sources.  The program includes no header, so that a package may
-  be named as something a header declares (`log`, `time`): a source that includes that header
-  beside the namespace does not compile.
-- A library is the module alone: its `library` target lists `src/<package>.cppm` and has no
-  `include/` tree, since a target that depends on it imports the module instead of including a
-  header.
+- A program's `src/main.cc` imports the module, calls its `add(int, int)` and returns 0 when the sum
+  is right.  It includes no header, because a package may have the name of something that a header
+  declares (`log`, `time`), and a source with both does not compile.
+- A library is the module alone, without `include/`: a target that depends on it imports the module.
 
-Building a module needs a toolchain from the
-[table of those that build them](targets.md#c-modules); with another, such as Apple Clang,
-`cabin build` stops with the reason before it compiles anything.
+Not every compiler can build modules, Apple Clang for example: see the [table of
+toolchains](targets.md#c-modules).  With another one, `cabin build` stops with the reason before it
+compiles anything.
 
 ## `.gitignore`
 
-Both `cabin new` and `cabin init` create a `.gitignore` at the destination when one does not already
-exist.  An existing `.gitignore` is preserved verbatim - Cabin never appends to it or rewrites it.
-
-The generated file ignores Cabin's default build-output directories:
+The generated `.gitignore` ignores Cabin's default output directories:
 
 ```
 /build/
 /dist/
 ```
 
-`cabin.lock` is intentionally **not** ignored.  Cabin recommends committing the lockfile so
-collaborators and CI converge on the same resolution; see [`lockfile.md`](lockfile.md).
+`cabin init` leaves an existing `.gitignore` as it is, so add the two lines yourself.  The first
+build with a registry dependency writes a [`cabin.lock`](lockfile.md).  Commit it, so that everyone
+and CI build with the same versions.
 
 ## Package name
 
-Package names follow the [package-name grammar](manifest.md#package): `[a-z0-9][a-z0-9_-]*`.
-`cabin new` and `cabin init` scaffold a bare name and no license; add a `<scope>/` to
-`[package].name` and a [`license`](manifest.md#license) before publishing.
+Without `--name`, the package is named after the directory, in lower case: `cabin new Boa` creates
+the directory `Boa` with the package `boa`.  When that is no [valid package
+name](manifest.md#package), or is a Windows device name such as `con`, the package is named
+`cabin-package`.
 
-When `--name` is omitted, the package name is derived from the final path component, lowercased
-(`cabin new path/to/hello-world` produces `hello-world`; `cabin new Boa` creates the directory
-`Boa` with the package `boa`); this is the only place Cabin lowercases a package name.  If the
-lowercased component is not a valid bare package name, Cabin falls back to `cabin-package`.
-This includes Windows device names such as `con`, even on other platforms.
+`--name <name>` sets another name, without a scope.  It must be valid as you write it: lower-case
+ASCII letters, digits, `_` and `-`, beginning with a letter or a digit, and no Windows device name.
 
-Pass `--name <name>` to override the derived name.  The override is used verbatim: `--name Boa` is
-rejected with a suggestion of `boa`, as is any other name outside the grammar.
-
-## Errors
-
-`cabin new` and `cabin init` produce actionable diagnostics for:
-
-- `--bin` used together with `--lib`;
-- `--c` used together with `--modules`;
-- an invalid or scoped `--name` (the message names the grammar and suggests the lowercase spelling
-  when that alone would make it valid);
-- a destination that already exists (for `cabin new` - the message suggests `cabin init` for that
-  case);
-- a parent directory that does not exist (for `cabin new`);
-- a pre-existing `cabin.toml` (rejected; nothing is overwritten).
-
-When validation fails, `cabin new` removes the destination directory it created so a partially
-scaffolded layout does not survive a validation error.
+To publish the package, add a `<scope>/` to its name and a [`license`](manifest.md#license) first.

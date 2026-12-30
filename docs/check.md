@@ -1,9 +1,10 @@
 # Checking for errors with `cabin check`
 
-`cabin check` catches C and C++ compile errors without linking the selected targets.  It uses
-the toolchain, profile, include paths, defines, and per-package flags of
-[`cabin build`](index.md#quickstart).  Most sources need only a syntax check.  Cabin can still
-produce object files for C++ modules and build tools that generate inputs for the check.
+`cabin check` catches C and C++ compile errors without linking the selected targets.  It uses the
+toolchain, profile, include paths, defines, and per-package flags of [`cabin
+build`](targets.md#default-build-vs-explicit-selection).  Most sources need only a syntax check.
+Cabin can still produce object files for C++ modules and build tools that generate inputs for the
+check.
 
 A check is **incremental and parallel**.  Ninja normally skips unchanged translation units and
 re-checks those that include an edited header.  If a compiler wrapper omits a dependency file or
