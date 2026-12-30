@@ -4,6 +4,7 @@ import SearchStatus from "../components/SearchStatus.astro";
 import Button from "../components/ui/Button.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { DOCS_SEARCH_PATH, INSTALL_DOC_URL, REGISTRY_PRIVATE_ALPHA } from "../lib/constants";
+import { joinClasses, resultsClass } from "../lib/classes";
 import { getCatalog, getPackageSearchIndex } from "../lib/packages";
 import { browsePackages, getSearchCountLabel, getSearchTitle } from "../lib/search";
 
@@ -13,31 +14,35 @@ const initialPagination = browsePackages(packages);
 ---
 
 <BaseLayout
-    title={available ? "All packages" : "Packages"}
+    title={available ? getSearchTitle("") : "Packages"}
     canonicalPath="/search"
-    contentClass="container-shell py-8 md:py-12"
+    contentClass={joinClasses("container-shell py-8 md:py-12", available && resultsClass)}
     searchMode={available ? "packages" : "docs"}
     typeahead={!available}
 >
-    <header class="mb-8 max-w-[72ch] wrap-anywhere">
-        <h1 id="search-title" tabindex="-1" class="text-title">
-            {available ? getSearchTitle("") : "Packages"}
-        </h1>
-        {
-            available ? (
-                <SearchStatus
-                    id="result-count"
-                    other={{ href: DOCS_SEARCH_PATH, label: "Search the docs instead" }}
-                >
-                    {getSearchCountLabel(initialPagination, "")}
-                </SearchStatus>
-            ) : (
+    {
+        available ? (
+            <SearchStatus
+                title="Packages"
+                countId="result-count"
+                other={
+                    // Without a list, no script adds the query to the link.
+                    packages.length > 0
+                        ? { href: DOCS_SEARCH_PATH, label: "Search docs" }
+                        : undefined
+                }
+            >
+                {getSearchCountLabel(initialPagination, "")}
+            </SearchStatus>
+        ) : (
+            <header class="mb-8 max-w-[72ch]">
+                <h1 class="text-title">Packages</h1>
                 <p id="catalog-unavailable" class="mt-4 text-lead text-ink-soft">
                     {REGISTRY_PRIVATE_ALPHA}
                 </p>
-            )
-        }
-    </header>
+            </header>
+        )
+    }
 
     {packages.length > 0 ? (
         <SearchResults

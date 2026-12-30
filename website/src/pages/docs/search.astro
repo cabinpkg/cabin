@@ -3,12 +3,12 @@ import { getCollection } from "astro:content";
 import SearchStatus from "../../components/SearchStatus.astro";
 import Button from "../../components/ui/Button.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
+import { joinClasses, resultsClass } from "../../lib/classes";
 import { DOCS_SEARCH_PATH, SEARCH_PATH } from "../../lib/constants";
 import { buildDocsSearchItems } from "../../lib/docsContent";
 import {
     getDocsEmptySearchMessage,
     getDocsSearchCountLabel,
-    getDocsSearchTitle,
 } from "../../lib/docsSearch";
 import { getCatalog } from "../../lib/packages";
 
@@ -21,19 +21,17 @@ const items = buildDocsSearchItems(await getCollection("docs"));
 <BaseLayout
     title="Documentation"
     canonicalPath="/docs/search"
-    contentClass="container-shell py-8 md:py-12"
+    contentClass={joinClasses("container-shell py-8 md:py-12", resultsClass)}
     searchMode="docs"
     typeahead={false}
 >
-    <header class="mb-8 max-w-[72ch] wrap-anywhere">
-        <h1 id="docs-search-title" class="text-title">{getDocsSearchTitle("")}</h1>
-        <SearchStatus
-            id="docs-result-count"
-            other={hasCatalog ? { href: SEARCH_PATH, label: "Search packages instead" } : undefined}
-        >
-            {getDocsSearchCountLabel(items.length, items.length, "")}
-        </SearchStatus>
-    </header>
+    <SearchStatus
+        title="Docs"
+        countId="docs-result-count"
+        other={hasCatalog ? { href: SEARCH_PATH, label: "Search packages" } : undefined}
+    >
+        {getDocsSearchCountLabel(items.length, items.length, "")}
+    </SearchStatus>
 
     <section id="docs-empty-state" class:list={[items.length > 0 && "hidden"]}>
         <p id="docs-empty-message" class="text-ink-soft">

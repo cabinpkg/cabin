@@ -21,6 +21,7 @@ import {
 import type { PackageListItem } from "../lib/types";
 import { markTerms } from "./mark-terms";
 import { linkOtherSearch } from "./other-search";
+import { showResultsFromStart } from "./results-start";
 import { showSearchFailure } from "./search-failure";
 
 const INPUT_DEBOUNCE_MS = 200;
@@ -80,9 +81,7 @@ fetchPackageIndex()
             (results?.querySelector("details[open]") &&
                 currentSearch() === state)
         ) {
-            if (count)
-                count.textContent =
-                    "Browse all packages below or submit a search.";
+            if (count) count.textContent = "Submit to filter.";
         } else {
             applyState(currentSearch());
         }
@@ -134,12 +133,14 @@ function handlePaginationClick(event: MouseEvent) {
 }
 
 function applyState(next: SearchState) {
-    if (next !== state) {
+    const isNew = next !== state;
+    if (isNew) {
         state = next;
         history.replaceState(null, "", createSearchUrl(state));
     }
     updateTitle(state.query);
     renderSearch();
+    showResultsFromStart(results, isNew);
 }
 
 function renderSearch() {
@@ -163,11 +164,7 @@ function renderSearch() {
 }
 
 function updateTitle(query: string) {
-    const nextTitle = getSearchTitle(query);
-    if (title) {
-        title.textContent = nextTitle;
-    }
-    document.title = `${nextTitle} | ${SITE_NAME}`;
+    document.title = `${getSearchTitle(query)} | ${SITE_NAME}`;
 }
 
 function createResult(pack: PackageListItem, terms: string[]): Node {

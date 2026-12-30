@@ -128,12 +128,12 @@ export function getDocsSearchCountLabel(
         return "No documentation is published yet.";
     }
     if (query === "") {
-        return `${total} documentation ${pages(total)}`;
+        return `${total} ${pages(total)}`;
     }
     if (shown === 0) {
         return `No documentation matches "${query}".`;
     }
-    return `Showing ${shown} of ${total} ${pages(total)} for "${query}"`;
+    return `${shown} of ${total} ${pages(total)}`;
 }
 
 export function getDocsEmptySearchMessage(query: string): string {

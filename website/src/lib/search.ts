@@ -119,5 +119,5 @@ export function getSearchCountLabel(
             : `${pagination.total} packages`;
     }
 
-    return `Showing ${pagination.first}–${pagination.last} of ${pagination.total} packages`;
+    return `${pagination.first}–${pagination.last} of ${pagination.total} packages`;
 }

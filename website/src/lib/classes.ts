@@ -8,6 +8,11 @@ export function joinClasses(...classes: ClassValue[]): string {
 export const popoverClass =
     "absolute top-full z-40 mt-2 rounded-sm border border-line-strong bg-surface py-2 shadow-popover";
 
+// A page of search results.  The footer starts below the first screen, so that
+// it does not jump into view, under a finger, when few results replace the
+// list that was there while the index loaded.  See also results-start.ts.
+export const resultsClass = "min-h-[calc(100svh-4rem)]";
+
 // Navigation beside a long page: it stays in view and scrolls by itself.
 export const railClass =
     "sticky top-[calc(var(--header-height)+2rem)] max-h-[calc(100dvh-8rem)] overflow-y-auto";

@@ -313,8 +313,9 @@ test.describe("without a catalog", () => {
 
     test("the header leads to the docs only", async ({ page }) => {
         await page.setViewportSize({ width: 320, height: 640 });
-        // Longer than a phone is wide, and without a place to break.
-        const query = "compile_commands.json-".repeat(4);
+        // Longer than a phone is wide, without a place to break, and without a
+        // match, so that the page repeats it.
+        const query = "zzqqxx_".repeat(12);
         for (const path of ["/", "/search/"]) {
             await page.goto(path, { waitUntil: "networkidle" });
             await expect(
@@ -322,11 +323,9 @@ test.describe("without a catalog", () => {
             ).toHaveCount(0);
             await page.locator("#site-search").fill(query);
             await page.keyboard.press("Enter");
-            await expect(page).toHaveURL(
-                /\/docs\/search\/?\?q=compile_commands/,
-            );
-            await expect(page.locator("#docs-search-title")).toContainText(
-                query,
+            await expect(page).toHaveURL(/\/docs\/search\/?\?q=zzqqxx/);
+            await expect(page.getByRole("status")).toHaveText(
+                `No documentation matches "${query}".`,
             );
             expect(
                 await page.evaluate(() => document.documentElement.scrollWidth),
