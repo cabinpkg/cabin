@@ -1,11 +1,8 @@
 # Testing with `cabin test`
 
-`cabin test` is a small wrapper around the existing build pipeline: it builds the selected `test`
-targets, runs each linked executable in deterministic order, and reports a summary.
-
-It is intentionally not a testing framework.  It does no test- case discovery inside binaries and
-parses no framework-specific output.  The unit of execution is the entire test executable - its exit
-status decides pass / fail.
+`cabin test` builds the selected `test` targets, runs each executable, and prints a summary.  A test
+is one whole executable, and its exit status decides whether it passes.  Cabin has no test framework
+of its own and does not look at the cases inside an executable.  Use any framework, or none.
 
 ## Declaring a test target
 

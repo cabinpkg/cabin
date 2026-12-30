@@ -1,8 +1,8 @@
 # Features
 
-Cabin features are public, additive, named-boolean capabilities the user (or a downstream consumer)
-selects at build time.  Features may imply other features and may enable optional dependencies on
-the same package.  They are declared in the `[features]` table of `cabin.toml`.
+A feature is a named option of a package.  The user of the package turns it on for a build, and
+turning one on never turns another off.  A feature can enable other features and optional
+dependencies.  Features are declared in the `[features]` table of `cabin.toml`.
 
 ## Manifest syntax
 
@@ -26,8 +26,6 @@ Feature names are:
 - ASCII letters, digits, `_`, `-`;
 - no whitespace, `/`, `.`, or `:`.
 
-This keeps ordinary feature identifiers separate from the feature-entry syntax described below.
-
 ### Rules
 
 - The reserved `default` key holds the list of features enabled when the user does not pass
@@ -41,23 +39,19 @@ This keeps ordinary feature identifiers separate from the feature-entry syntax d
  - `"dependency_name/feature_name"` - requests a feature on a Cabin package dependency.  If the
    dependency is optional this form also enables it.  The split is on the *last* `/` (feature names
    never contain one), so `"fmtlib/fmt/json"` requests feature `json` of the scoped dependency
-   `fmtlib/fmt` and the legacy `"fmt/json"` keeps its meaning.
+   `fmtlib/fmt` and `"fmt/json"` the feature `json` of the unscoped `fmt`.
 - An entry naming a build dependency reaches the copy built for the build machine; see
   [build dependencies](dependency-kinds.md#build-dependencies).
-- Local feature references must point at another declared feature in the same package.  Unknown
-  local references are rejected with a clear error.
-- Cycles between local features are rejected with a clear `feature definitions contain a cycle: a ->
-  b -> a` error.
-- Declaring a normal feature called `default` is rejected (the key is reserved for the default
-  group).
-- Feature entries may only use ASCII letters, digits, `_`, `-`, `.`, plus the leading `dep:`
-  prefix, the scope separator inside a scoped dependency name, and the `/` before a feature name.
-  Anything else is rejected with a clear error.
+- Local feature references must point at another declared feature in the same package.  An unknown
+  one is an error.
+- Cycles between local features are an error: `feature definitions contain a cycle: a -> b -> a`.
+- Feature entries may only use ASCII letters, digits, `_`, `-`, `.`, plus the leading `dep:` prefix,
+  the scope separator inside a scoped dependency name, and the `/` before a feature name.  Anything
+  else is an error.
 
 ## Optional dependencies and the feature resolver
 
-Features can also turn Cabin package dependencies on and off, and can request features on dependency
-packages that are present.  This layers cleanly on top of the dependency-kind model:
+A feature can turn on optional dependencies and request features of a dependency:
 
 ```toml
 [dependencies]
@@ -86,9 +80,11 @@ Feature resolution starts from the selected packages and the CLI feature flags a
 - enabled optional dependencies per package;
 - per-edge feature requests applied to the depended-on package.
 
-Local feature resolution is deterministic and needs no network access.  When resolving active
-requests, Cabin reports unknown features and `dep:` on non-optional dependencies with stable
-error messages.
+Local feature resolution is deterministic and needs no network access.  Requesting a feature that a
+package does not declare is an error, and so is an entry of a feature that names an unknown feature
+of the same package.  Whether a `dep:<name>` or `<dep>/<feature>` entry fits the dependency is
+checked only when a command enables its feature: the dependency must exist, be optional for `dep:`,
+and declare the feature that the entry requests.
 
 Effects on commands:
 
@@ -103,8 +99,8 @@ Effects on commands:
   fails instead; see
   [Targets that use an optional dependency](#targets-that-use-an-optional-dependency).
 - **`cabin package`** preserves `optional`, `features`, and `default-features` per dependency in the
-  canonical metadata document.  Bare entries without overrides serialize as plain
-  version-requirement strings so older readers stay happy.
+  canonical metadata document.  An entry with none of them, and without a platform condition, is
+  written as a plain version requirement.
 
 ### Targets that use an optional dependency
 
@@ -253,7 +249,7 @@ Default behavior:
 - CLI selections apply to the selected root / primary packages.  Dependency feature requests
   declared on edges are then resolved additively through the graph.
 
-Errors are validated up-front and reported with a clear message:
+An unknown feature stops the command before it builds:
 
 ```
 $ cabin build --features missing
@@ -262,9 +258,8 @@ unknown feature "missing" for package "demo"
 
 ## `cabin metadata`
 
-`cabin metadata --format json` includes a per-package `features` block (omitted when empty so older
-consumers see the same JSON shape they always have) and a resolved `configuration` block whenever
-the package declared features:
+`cabin metadata --format json` includes a per-package `features` block (omitted when empty) and a
+resolved `configuration` block whenever the package declared features:
 
 ```json
 {
@@ -287,11 +282,9 @@ describes.
 
 `cabin package` writes feature declarations into the `<name>-<version>.json` document next to the
 archive.  `cabin publish --registry-dir <path>` carries them through the registry's per-package
-index file.  The local and sparse HTTP index readers both read the optional `features` field of
-every version entry, and older registry entries that omit the field continue to load.
+index file.  An index entry without a `features` field declares no features.
 
-The lockfile records resolved registry versions only; per-build-configuration state lives in the
-run-time fingerprint and is not persisted to `cabin.lock`.
+`cabin.lock` does not record the selected features.
 
 ## Registry packages
 

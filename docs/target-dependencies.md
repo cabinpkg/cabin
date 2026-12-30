@@ -1,20 +1,13 @@
 # Target / platform-specific dependencies
 
-Cabin supports declaring a dependency only for a particular platform via
-`[target.'cfg(...)'.<kind>]` tables in `cabin.toml`.  The shape mirrors Cargo's syntax so the
-manifest stays familiar, but the supported predicates and evaluation context are pinned down to a
-small, deterministic set.
-
-This document is the canonical specification.  The behavior described here is what the manifest
-parser, the workspace loader, the resolver, the feature resolver, the fetch / build pipeline, the
-canonical package metadata, the local and sparse-HTTP index loaders, and the `cabin metadata` JSON
-view all agree on.
+A `[target.'cfg(...)'.<kind>]` table in `cabin.toml` declares dependencies for some platforms only.
+The tables look like Cargo's, with [Cabin's own keys](#supported-cfg-grammar).  The same tables also
+set tools, flags, sources and interface defines by platform.
 
 ## Manifest syntax
 
-A target-conditional dependency table is a TOML table whose key is the literal string `target`
-followed by a TOML key that is a quoted `cfg(...)` expression.  The dependency-kind sub-tables
-inside are the same dependency kinds:
+The key after `target` is a quoted `cfg(...)` expression, and the table under it is one of the
+[dependency kinds](dependency-kinds.md):
 
 ```toml
 [target.'cfg(os = "linux")'.dependencies]
@@ -34,8 +27,7 @@ A package declares a dependency name once per kind (`dependencies`, `dev-depende
 `build-dependencies`), counting the unconditional table and every conditional one.  A second
 declaration is rejected as a duplicate, even when the two predicates can never hold together.
 
-The same `[target.'cfg(...)']` machinery also applies to the `[toolchain]` and `[profile]` tables
-introduced for explicit toolchain selection and conditional build flags:
+`[toolchain]` and `[profile]` tables can have a condition too:
 
 ```toml
 [target.'cfg(os = "linux")'.toolchain]
@@ -53,13 +45,12 @@ A `[target.'cfg(...)'.sources]` table adds sources to a named target on matching
 `[target.'cfg(...)'.interface-defines]` table adds a library's interface defines on matching
 platforms; see [Platform-conditional interface defines](targets.md#platform-conditional-interface-defines).
 
-Conditional `[toolchain]` tables follow the same workspace-root- only rule as the unconditional
-`[toolchain]` table.  Conditional profile flag tables are per-package, like the rest of
-`[profile]`.  `[target.'cfg(...)'.profile]` applies to every selected profile when the predicate
-matches.  `[target.'cfg(...)'.profile.<name>]` additionally requires the selected profile's
-resolved inheritance chain to contain `<name>`; it is a flag overlay and does not define a
-selectable profile.  Full protocol in [`profiles.md`](profiles.md) and
-[`toolchains.md`](toolchains.md).
+Conditional `[toolchain]` tables follow the same workspace-root-only rule as the unconditional
+`[toolchain]` table.  Conditional profile flag tables are per-package, like the rest of `[profile]`.
+`[target.'cfg(...)'.profile]` applies to every selected profile when the predicate matches.
+`[target.'cfg(...)'.profile.<name>]` additionally requires the selected profile's resolved
+inheritance chain to contain `<name>`; it is a flag overlay and does not define a selectable
+profile.  See [Build profiles](profiles.md) and [Toolchains](toolchains.md).
 
 An entry of a conditional dependency table may take its requirement or local path, and shared
 features, from the workspace with `{ workspace = true }`, as an unconditional one does.  The
@@ -91,29 +82,31 @@ A predicate is one of:
   required; empty `any()` is rejected);
 - `not(<expr>)` - exactly one nested predicate, negated.
 
-Expressions nest at most 32 levels deep, counting the innermost predicate as one level - so
-`os = "linux"` is one level and `not(os = "linux")` is two.  `all(...)` and `any(...)` have no limit
-of their own on sibling predicates, but a manifest's size and the condition text its tables repeat
-are [limited](manifest.md#validation).  Real predicates nest two or
-three levels; the cap exists so that a hostile manifest key or registry
-index entry cannot exhaust the parser's stack.  A deeper expression is
-rejected at parse time with an error naming the cap.
+Expressions nest at most 32 levels deep, counting the innermost predicate as one level - so `os =
+"linux"` is one level and `not(os = "linux")` is two.  `all(...)` and `any(...)` have no limit of
+their own on sibling predicates, but a manifest's size and the condition text its tables repeat are
+[limited](manifest.md#validation).  A deeper expression is an error.
 
 Keys are bare identifiers; values are double-quoted strings.  Unknown keys, unquoted values, missing
-parentheses, and wrong arity in `not(...)` are rejected at parse time with a clear error that names
-the offending input.
+parentheses, and more or less than one predicate in `not(...)` are [errors](#errors).
 
 The supported keys are fixed:
 
 | Key      | Source                                                         | Examples                              |
 | -------- | -------------------------------------------------------------- | ------------------------------------- |
-| `os`     | `std::env::consts::OS`                                         | `"linux"`, `"macos"`, `"windows"`     |
-| `arch`   | `std::env::consts::ARCH`                                       | `"x86_64"`, `"aarch64"`               |
-| `family` | `std::env::consts::FAMILY`                                     | `"unix"`, `"windows"`                 |
+| `os`     | the operating system                                           | `"linux"`, `"macos"`, `"windows"`     |
+| `arch`   | the processor architecture                                     | `"x86_64"`, `"aarch64"`               |
+| `family` | the operating system's family                                  | `"unix"`, `"windows"`                 |
 | `env`    | mapped from the host OS (`"unknown"` for an unsupported OS)    | `"gnu"`, `"apple"`, `"msvc"`, `"unknown"` |
 | `abi`    | always `"unknown"` (the host ABI is not detected today)        | `"unknown"`                           |
 | `endian` | the byte order Cabin itself runs with                          | `"big"`, `"little"`                   |
 | `target` | constructed as `arch-family-os` (not a standard target triple) | `"x86_64-unix-linux"`, `"aarch64-unix-macos"` |
+
+`os`, `arch` and `family` are spelled as in Rust's
+[`std::env::consts`](https://doc.rust-lang.org/std/env/consts/), such as `freebsd`, `x86`, `arm` and
+`riscv64`.  Cabin compares these values as written, so a misspelled one is not an error and just
+does not match.  `cabin metadata --target <triple>` shows the values for a platform, under
+`target_platform`.
 
 The table describes the build machine.  Under `--target <triple>` the seven values come from the
 triple instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as
@@ -149,11 +142,8 @@ C/C++ `#if` bridge: a feature condition gates Cabin's own build-flag layers (`de
 
 **`feature` is accepted on flag tables only** - i.e. inside `[target.'cfg(...)'.profile]`.  A
 `cfg(...)` that references `feature` is **rejected** when it gates a `dependencies`,
-`dev-dependencies`, `toolchain`, `sources`, or `interface-defines` table, because feature
-resolution itself walks the dependency graph: a feature-gated dependency would be circular, the
-dependency/toolchain evaluation paths run before features are known, and a target's sources and
-interface defines must not depend on its features.  Use `[features]` with `dep:<name>` /
-`<dep>/<feature>` entries to gate optional dependencies on features instead.
+`dev-dependencies`, `toolchain`, `sources`, or `interface-defines` table. Use `[features]` with
+`dep:<name>` / `<dep>/<feature>` entries to gate optional dependencies on features instead.
 
 ### Compiler conditions
 
@@ -188,9 +178,6 @@ detected, the toolchain case would be circular, and a target's sources and inter
 not depend on the detected compiler. Compiler-wrapper selection is unconditional manifest build configuration under
 `[build]`; there is no target-conditional wrapper form.
 
-Adding more keys requires a spec-level decision because it widens the public manifest grammar and
-the canonical metadata schema.
-
 `profile` is not a `cfg(...)` key.  Profile selection remains a separate build-configuration axis;
 use `[target.'cfg(...)'.profile.<name>]` to combine a target predicate with a selected-profile
 constraint.  Dependencies and toolchain selection remain profile-independent.
@@ -198,14 +185,13 @@ constraint.  Dependencies and toolchain selection remain profile-independent.
 ## Evaluation context
 
 Cabin evaluates predicates against the platform a command builds for: the build machine, or the
-platform `--target <triple>` names (see
-[Building for another platform](toolchains.md#building-for-another-platform)).  The evaluation
-context is deterministic for a given machine and flags and is reported back to the user under
-`target_platform` in `cabin metadata` so dependency filtering is auditable.  The flag-table-only
-keys read two further inputs: `feature` reads the owning package's resolved feature set, and the
-compiler keys read the resolved toolchain's detection report (the same one `cabin metadata` shows
-under `toolchain.detected`); a build dependency's under `--target` read the build machine's
-toolchain, whose detection report `cabin metadata` does not show.
+platform `--target <triple>` names (see [Building for another
+platform](toolchains.md#building-for-another-platform)).  The platform is the same for a given
+machine and flags, and `cabin metadata` shows it under `target_platform`.  The flag-table-only keys
+read two further inputs: `feature` reads the owning package's resolved feature set, and the compiler
+keys read the resolved toolchain's detection report (the same one `cabin metadata` shows under
+`toolchain.detected`); a build dependency's under `--target` read the build machine's toolchain,
+whose detection report `cabin metadata` does not show.
 
 A package built as a [build dependency](dependency-kinds.md#build-dependencies) runs on the build
 machine, so its own predicates - dependencies, sources, interface defines, and flag tables -
@@ -256,16 +242,11 @@ The predicate is kept, so the JSON view still reports it as `target` plus an `ac
 
 ## Round-trip through publishing
 
-`cabin package` and `cabin publish` carry the predicate through the canonical
-[`PackageMetadata`](package-format.md) document under a `target` field on each dependency table
-entry.  An index carries the field on each dependency it records (see
-[Package and index metadata](dependency-kinds.md#package-and-index-metadata)), and the local-file
-plus sparse-HTTP index loaders read it back.  Older metadata that omits `target` continues to load -
-the field is optional in every schema.
-
-The on-disk encoding of a `Condition` is its canonical inner-expression form (`os = "linux"`,
-`all(os = "linux", arch = "x86_64")`, ...).  The wrapping `cfg(...)` is implicit because the field
-name already carries that meaning in the schema.
+`cabin package` and `cabin publish` keep the condition of a dependency in the `target` field of its
+entry in the [package metadata](package-format.md), and an index keeps it for each dependency it
+records (see [Package and index metadata](dependency-kinds.md#package-and-index-metadata)).  The
+field holds the expression without `cfg(...)`, such as `os = "linux"` or `all(os = "linux", arch =
+"x86_64")`.  An entry without it is unconditional.
 
 ## Lockfile
 
@@ -284,13 +265,12 @@ An older lockfile can lack the dependencies gated to other platforms; see
 
 ## CLI behavior
 
-`cabin metadata` reports two new pieces of information:
+`cabin metadata` reports:
 
 - a top-level `target_platform` block listing the platform the command builds for (`os`, `arch`,
   `family`, `env`, `abi`, `endian`, `target`);
-- per-dependency `target` (when present) and `active` flags so consumers can decide whether to
-  surface or filter inactive declarations without re-evaluating the predicate.  `active` is
-  evaluated for the platform the declaring package builds for (see
+- per-dependency `target` (when present) and `active` flags so that a tool need not evaluate the
+  condition itself.  `active` is evaluated for the platform the declaring package builds for (see
   [Evaluation context](#evaluation-context)).
 
 `cabin resolve`, `cabin fetch`, `cabin vendor`, and `cabin update` resolve every platform's
