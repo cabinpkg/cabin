@@ -617,6 +617,7 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "vstd",
 ]
 
 [[package]]
