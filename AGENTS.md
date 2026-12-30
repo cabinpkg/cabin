@@ -114,6 +114,41 @@ evidence of current behavior, not proof that the behavior is correct.
   manifest-target selection. The build-output flag is `--build-dir`;
   `--target-dir` is not an alias.
 
+## Stable contracts
+
+- From 0.19.0 on, 0.x included, each release's documented contracts, and the
+  data written under them, keep their meaning. Among them are manifests and
+  configuration with their defaults, environment variables, lockfiles,
+  package indexes, the stable registry protocol, package archives, vendor
+  directories, stored credentials, installation state, the documented layout
+  and ownership of build directories, installed CMake and pkg-config files,
+  the build-script interface, documented commands and exit status, public
+  diagnostic codes, and machine-readable output. Hosted registry storage
+  follows the "Data policy" of `api/README.md` instead. Breaking a contract
+  needs an explicit maintainer decision.
+- For a change to one of them, author and reviewer name the readers and
+  writers it affects, released Cabins included. Supported input gets another
+  meaning only by opt-in. Compatible are fixing a security problem or a
+  contradiction of the contract, and, as long as every other promise holds,
+  adding a key, field or value that older Cabins refuse as unknown or ignore
+  by contract, adding a field to the JSON a command prints, and accepting
+  other input whose refusal no contract promises. When a fix refuses input
+  that was accepted, name that input in the PR.
+- An addition leaves existing pins, and packages that do not use it, usable
+  in every release from 0.19.0 on that could use them. A release that would
+  misread the addition must refuse it, by strict parsing or the format's
+  version, before it acts on it. If that release then replaces what it
+  refused and a user loses something by it, as with stored credentials on
+  `cabin login`, the addition is a break. A focused test shows that supported
+  old input keeps its meaning. If a released Cabin can meet the changed
+  output, run the latest such release on it and report in the PR what it
+  does. The document that owns the contract describes the new behavior, and
+  the migration if users must act.
+- Experimental interfaces, message wording that no document promises, the
+  crates' Rust APIs, the contents of generated Ninja files, and caches and
+  other internal state that Cabin rebuilds are not stable contracts. A Cabin
+  must still not misread a cache that another version wrote.
+
 ## Repository automation
 
 - Cabin-specific repository automation and orchestration belongs in private
