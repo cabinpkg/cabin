@@ -323,9 +323,9 @@ the upstream archive, which packaging never fetches, so they are checked where t
 | `source.format` | Always `"zip"`. |
 | `source.path` | File-registry relative reference: `../archives/<name>/<name>-<version>-<revision>.zip` for a bare name, `../../archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip` for a scoped one (the index document nests one scope directory deeper, and the filename embeds the scope and the packaging revision).  Dry-run staging records this value for parity with the package-index `source` block.  It does not publish that path. |
 
-The metadata document is rendered with `serde_json::to_string_pretty` in struct-declaration order,
-dependencies sorted by name, and a trailing newline.  It records the archive's checksum, so the same
-input gives the same bytes only as far as [the archive's do](#determinism).
+The file is indented by two spaces, with fields in a fixed order, dependencies sorted by name, and a
+final newline.  It records the archive's checksum, so the same input gives the same bytes only as
+far as [the archive's do](#determinism).
 
 ## CLI surface
 
