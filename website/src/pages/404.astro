@@ -1,12 +1,21 @@
 ---
+import Button from "../components/ui/Button.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
+import { DOCS_URL } from "../lib/constants";
 ---
 
 <BaseLayout
     title="404: Not Found"
     canonicalPath="/404"
-    contentClass="container-shell flex min-h-[70vh] flex-col items-center justify-center py-20 text-center"
+    contentClass="container-shell py-8 md:py-12"
 >
-    <p class="mb-4 font-mono text-display text-ink-muted">404</p>
-    <h1 class="text-heading">There's no page at this address.</h1>
+    <p class="mb-2 font-mono text-ui text-ink-muted">404</p>
+    <h1 class="text-title">There's no page at this address.</h1>
+    <p class="mt-4 max-w-[72ch] text-ink-soft">
+        Check the address, or use the search field above.
+    </p>
+    <div class="mt-6 flex flex-wrap gap-3">
+        <Button href="/">Home page</Button>
+        <Button href={DOCS_URL} variant="secondary">Read the docs</Button>
+    </div>
 </BaseLayout>

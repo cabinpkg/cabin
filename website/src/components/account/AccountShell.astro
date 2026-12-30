@@ -6,7 +6,7 @@
 // (src/lib/accountShell.ts). The website holds no session knowledge, so
 // an unauthenticated visit renders the signed-out state right here -
 // never a server-side redirect.
-import Icon from "../Icon.astro";
+import BrandIcon from "../BrandIcon.astro";
 import {
     ACCOUNT_URLS,
     SCOPES_DOC_URL,
@@ -18,71 +18,70 @@ import Button from "../ui/Button.astro";
 
 interface Props {
     title: string;
+    // For the pages reached from the dashboard.
+    backToDashboard?: boolean;
 }
 
-const { title } = Astro.props;
+const { title, backToDashboard = false } = Astro.props;
+const linkClass = "text-link underline underline-offset-4 hover:text-ink";
 ---
 
 <section data-account-shell>
-    <header class="mb-8 flex flex-wrap items-center justify-between gap-4">
-        <h1 class="text-title">
-            {title}
-        </h1>
-        <Badge tone="default" title="Private alpha">
-            {/* aria-label is prohibited on a generic span, so the spoken
-                name comes from an sr-only twin instead. */}
-            <span aria-hidden="true">private α</span>
-            <span class="sr-only">private alpha</span>
-        </Badge>
+    {
+        backToDashboard && (
+            <a
+                href={ACCOUNT_URLS.dashboard}
+                class={`${linkClass} inline-flex min-h-11 items-center text-ui`}
+            >
+                Dashboard
+            </a>
+        )
+    }
+    <header class="mb-8 flex flex-wrap items-center gap-x-4 gap-y-2 wrap-anywhere">
+        <h1 class="text-title">{title}</h1>
+        <Badge tone="default">private alpha</Badge>
     </header>
 
-    <div data-shell-loading>
-        <p class="text-ink-muted" aria-live="polite">Checking your session&hellip;</p>
+    <div class="max-w-[72ch] text-ink-soft" data-shell-loading>
+        <p aria-live="polite">Checking your session&hellip;</p>
         <noscript>
-            <p class="mt-2 text-ink-muted">
+            <p class="mt-2">
                 This page needs JavaScript to talk to the registry.
             </p>
         </noscript>
     </div>
 
-    <div data-shell-signed-out hidden>
-        <div
-            class="rounded-md border border-line bg-surface px-6 py-16 text-center"
+    <div class="max-w-[72ch] space-y-3 text-ink-soft" data-shell-signed-out hidden>
+        <h2 class="text-subheading text-ink">You're not signed in</h2>
+        <p class="font-semibold text-ink">{SIGNIN_RESTRICTION}</p>
+        <p>
+            {SIGNIN_GITHUB_REASON}{" "}
+            <a href={SCOPES_DOC_URL} class={linkClass}>How scope claims work</a>
+        </p>
+        {/* prefetch opt-out: the sign-in URL is the Worker's stateful
+            OAuth route (mints the state cookie), never a static page. */}
+        <Button
+            href={ACCOUNT_URLS.signIn}
+            class="mt-3"
+            data-astro-prefetch="false"
         >
-            <div class="mb-6 flex justify-center text-ink-muted">
-                <Icon name="lock" class="h-12 w-12" />
-            </div>
-            <h2 class="mb-3 text-heading">
-                You're not signed in
-            </h2>
-            <p class="mx-auto mb-2 max-w-xl text-ink-muted">
-                Sign in with GitHub to see this page.
-            </p>
-            <p class="mx-auto mb-2 max-w-xl text-ink-muted">
-                {SIGNIN_GITHUB_REASON}{" "}
-                <a
-                    href={SCOPES_DOC_URL}
-                    class="underline! underline-offset-4 hover:text-ink!"
-                >How scope claims work</a>
-            </p>
-            <p class="mx-auto mb-8 max-w-xl text-ink-muted">
-                {SIGNIN_RESTRICTION}
-            </p>
-            {/* prefetch opt-out: the sign-in URL is the Worker's stateful
-                OAuth route (mints the state cookie), never a static page. */}
-            <Button href={ACCOUNT_URLS.signIn} data-astro-prefetch="false">
-                Sign in with GitHub
-            </Button>
-        </div>
+            <BrandIcon name="github" class="h-4 w-4 shrink-0" />
+            Sign in with GitHub
+        </Button>
     </div>
 
-    <div data-shell-error hidden>
+    <div class="max-w-[72ch]" data-shell-error hidden>
         <div
-            class="rounded-sm border border-danger/35 bg-danger/10 px-4 py-3 text-ui"
+            class="rounded-md border border-danger/35 border-l-3 border-l-danger bg-danger/10 px-4 py-3"
             role="alert"
         >
-            <p data-shell-error-message></p>
+            <p class="font-semibold">This page could not be loaded</p>
+            <p class="mt-1 text-ink-soft first-letter:uppercase" data-shell-error-message></p>
         </div>
+        {/* An empty address is this page with its query. */}
+        <p class="mt-4" data-shell-retry>
+            <Button href="" variant="secondary">Try again</Button>
+        </p>
     </div>
 
     <div data-shell-content hidden>

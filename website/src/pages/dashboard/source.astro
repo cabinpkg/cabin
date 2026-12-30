@@ -14,22 +14,14 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
     title="Source"
     description="Browse the files of a published version on the Cabin registry."
     canonicalPath="/dashboard/source"
-    contentClass="container-shell max-w-6xl py-10"
+    contentClass="container-shell py-8 md:py-12"
 >
-    <AccountShell title="Source">
-        <header class="mb-6">
-            <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
-                <span
-                    class="font-mono text-subheading text-ink"
-                    data-source-package></span>
-                <code class="font-mono text-ui text-ink-muted" data-source-version
-                ></code>
-            </p>
-            <p class="mt-1 text-caption text-ink-muted">
-                The published archive's files. Invisible and
-                direction-changing characters are written out as code points.
-            </p>
-        </header>
+    <AccountShell title="Source" backToDashboard>
+        <p class="mb-6 max-w-[72ch] text-ink-soft">
+            The files of the published archive of version{" "}
+            <span class="font-mono text-ink" data-source-version></span>. Invisible
+            and direction-changing characters are written out as code points.
+        </p>
         <SourceViewer />
     </AccountShell>
     {/* Outside the AccountShell slot on purpose: the slot renders into
@@ -41,17 +33,17 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
         the build's HTML compression drops whitespace-only text nodes
         at text/element boundaries, fusing the words around them. */}
     <noscript>
-        <div class="mt-6 rounded-md border border-line bg-surface px-6 py-5">
-            <p class="text-ink-muted">
+        <div class="mt-6 max-w-[72ch] border-t border-line pt-6">
+            <p class="text-ink-soft">
                 Browsing an archive here needs JavaScript. With registry
                 access, use <code class="font-mono text-ui">cabin fetch</code> to
                 download the archives for your dependencies. Check the <a
                     href="/search"
-                    class="font-medium text-link">package index</a> for
+                    class="text-link underline underline-offset-4 hover:text-ink">package index</a> for
                 public availability. For a foundation port's upstream archive
                 URL, checksum and any patches, see the <a
                     href="https://github.com/cabin-ports/ports"
-                    class="font-medium text-link">Cabin Ports repository</a>.
+                    class="text-link underline underline-offset-4 hover:text-ink">Cabin Ports repository</a>.
             </p>
         </div>
     </noscript>

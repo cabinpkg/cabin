@@ -1,0 +1,79 @@
+---
+// The sections of a long text: beside it, or in a window without room for that,
+// above it.  A page has both, and rails.ts marks the current section in each.
+import { drawerClass, drawerSummaryClass, railClass } from "../lib/classes";
+import FlagText from "./docs/FlagText.astro";
+import Icon from "./Icon.astro";
+
+export interface Heading {
+    depth: number;
+    slug: string;
+    text: string;
+}
+
+interface Props {
+    headings: Heading[];
+    beside?: boolean;
+    class: string;
+}
+
+const { headings, beside = false, class: className } = Astro.props;
+---
+
+{
+    headings.length > 0 &&
+        (beside ? (
+            <aside aria-labelledby="toc-title" class={className}>
+                <div class={railClass} data-rail>
+                    <p
+                        id="toc-title"
+                        class="pb-2 text-ui font-semibold text-ink"
+                    >
+                        On this page
+                    </p>
+                    <ul class="border-l border-line">
+                        {headings.map((heading) => (
+                            <li>
+                                <a
+                                    href={`#${heading.slug}`}
+                                    data-toc-link={heading.slug}
+                                    class:list={[
+                                        "rail-link -ml-px",
+                                        heading.depth === 3 && "pl-7!",
+                                    ]}
+                                >
+                                    <FlagText text={heading.text} />
+                                </a>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            </aside>
+        ) : (
+            <details class:list={[drawerClass, className]}>
+                <summary class={drawerSummaryClass}>
+                    <Icon
+                        name="chevron-down"
+                        class="h-4 w-4 -rotate-90 text-ink-muted group-open/drawer:rotate-0"
+                    />
+                    On this page
+                </summary>
+                <ul class="pb-4">
+                    {headings.map((heading) => (
+                        <li>
+                            <a
+                                href={`#${heading.slug}`}
+                                data-toc-link={heading.slug}
+                                class:list={[
+                                    "flex min-h-11 items-center wrap-anywhere text-ui text-ink-muted aria-[current]:font-semibold aria-[current]:text-link hover:text-ink!",
+                                    heading.depth === 3 ? "pl-10" : "pl-6",
+                                ]}
+                            >
+                                <FlagText text={heading.text} />
+                            </a>
+                        </li>
+                    ))}
+                </ul>
+            </details>
+        ))
+}

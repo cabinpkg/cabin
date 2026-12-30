@@ -1,0 +1,32 @@
+---
+// A policy or notice: text in a reading column, its sections listed beside it.
+import OnThisPage, { type Heading } from "../components/OnThisPage.astro";
+import BaseLayout from "./BaseLayout.astro";
+
+interface Props {
+    title: string;
+    description: string;
+    path: string;
+    headings: Heading[];
+}
+
+const { title, description, path, headings } = Astro.props;
+const sections = headings.filter((heading) => heading.depth === 2);
+---
+
+<BaseLayout
+    title={title}
+    description={description}
+    canonicalPath={path}
+    contentClass="container-shell grid grid-cols-1 gap-x-12 py-8 md:py-12 lg:grid-cols-[minmax(0,1fr)_16rem]"
+>
+    <div class="min-w-0">
+        <OnThisPage headings={sections} class="mb-8 lg:hidden" />
+        <article class="prose prose-invert max-w-[72ch]">
+            <slot />
+        </article>
+    </div>
+    <OnThisPage headings={sections} beside class="hidden lg:block" />
+
+    <script src="../scripts/rails.ts"></script>
+</BaseLayout>

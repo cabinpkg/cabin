@@ -4,13 +4,18 @@ export function joinClasses(...classes: ClassValue[]): string {
     return classes.filter(Boolean).join(" ");
 }
 
-export const surfaceClass = "border border-line bg-surface";
-export const interactiveSurfaceClass =
-    "transition-colors hover:border-accent/60 hover:bg-surface-raised";
-
 // What opens below its trigger and floats above the page.
 export const popoverClass =
     "absolute top-full z-40 mt-2 rounded-sm border border-line-strong bg-surface py-2 shadow-popover";
+
+// Navigation beside a long page: it stays in view and scrolls by itself.
+export const railClass =
+    "sticky top-[calc(var(--header-height)+2rem)] max-h-[calc(100dvh-8rem)] overflow-y-auto";
+
+// A list that opens above a long text.
+export const drawerClass = "group/drawer border-b border-line";
+export const drawerSummaryClass =
+    "flex min-h-11 cursor-pointer list-none items-center gap-2 text-ui font-semibold text-ink hover:text-link [&::-webkit-details-marker]:hidden";
 
 export const buttonBaseClass =
     "inline-flex items-center justify-center gap-2 rounded-sm text-ui font-semibold transition-colors";

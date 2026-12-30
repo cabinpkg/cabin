@@ -12,7 +12,8 @@ export type ShellState = "loading" | "signed-out" | "error" | "content";
 
 export interface Shell {
     root: HTMLElement;
-    show: (state: ShellState, message?: string) => void;
+    // An error that the same address always has needs no "Try again".
+    show: (state: ShellState, message?: string, retry?: boolean) => void;
 }
 
 const SECTIONS: Record<ShellState, string> = {
@@ -37,7 +38,7 @@ function accountShell(): Shell | null {
     });
     return {
         root,
-        show(state, message) {
+        show(state, message, retry = true) {
             for (const [name, selector] of Object.entries(SECTIONS)) {
                 const section = root.querySelector(selector);
                 if (section instanceof HTMLElement) {
@@ -50,6 +51,10 @@ function accountShell(): Shell | null {
                     detail.textContent =
                         message ??
                         "something went wrong talking to the registry";
+                }
+                const again = root.querySelector("[data-shell-retry]");
+                if (again instanceof HTMLElement) {
+                    again.hidden = !retry;
                 }
             }
         },

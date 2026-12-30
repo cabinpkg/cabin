@@ -1,7 +1,3 @@
-export function stringifyValue(value: unknown): string {
-    return value === null || value === undefined ? "" : String(value);
-}
-
 export function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes < 0) {
         return "";
@@ -23,30 +19,10 @@ export function formatCount(value: number): string {
     return new Intl.NumberFormat("en").format(value);
 }
 
-export function formatRelativeTime(value: unknown): string {
-    const time = Date.parse(stringifyValue(value));
-    if (!Number.isFinite(time)) {
-        return "";
-    }
-
-    const seconds = Math.round((time - Date.now()) / 1000);
-    const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
-        ["year", 31536000],
-        ["month", 2592000],
-        ["day", 86400],
-        ["hour", 3600],
-        ["minute", 60],
-        ["second", 1],
-    ];
-    const formatter = new Intl.RelativeTimeFormat("en", {
-        numeric: "auto",
-    });
-
-    for (const [unit, unitSeconds] of units) {
-        if (Math.abs(seconds) >= unitSeconds || unit === "second") {
-            return formatter.format(Math.round(seconds / unitSeconds), unit);
-        }
-    }
-
-    return "";
+/** A registry timestamp, as in `published 2026-11-30 09:15 UTC`. */
+export function formatPublished(value: string): string {
+    const time = Date.parse(value);
+    return Number.isFinite(time)
+        ? `published ${new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC`
+        : "";
 }

@@ -1,21 +1,15 @@
 ---
 import Icon from "../components/Icon.astro";
+import OnThisPage, { type Heading } from "../components/OnThisPage.astro";
 import DocsSidebar from "../components/docs/DocsSidebar.astro";
-import FlagText from "../components/docs/FlagText.astro";
 import {
     docEditUrl,
     docPath,
     getAdjacentDocs,
     getDocSection,
 } from "../lib/docsNav";
-import { joinClasses } from "../lib/classes";
+import { drawerClass, drawerSummaryClass, railClass } from "../lib/classes";
 import BaseLayout from "./BaseLayout.astro";
-
-interface Heading {
-    depth: number;
-    slug: string;
-    text: string;
-}
 
 interface Props {
     id: string;
@@ -31,12 +25,6 @@ const toc = headings.filter(
 );
 const { prev, next } = getAdjacentDocs(slug);
 const section = getDocSection(slug);
-
-const railClass =
-    "sticky top-[calc(var(--header-height)+2rem)] max-h-[calc(100dvh-8rem)] overflow-y-auto";
-const drawerClass = "group/drawer border-b border-line";
-const drawerSummaryClass =
-    "flex min-h-11 cursor-pointer list-none items-center gap-2 text-ui font-semibold text-ink hover:text-link [&::-webkit-details-marker]:hidden";
 ---
 
 <BaseLayout title={title} canonicalPath={docPath(slug)} searchMode="docs">
@@ -64,37 +52,7 @@ const drawerSummaryClass =
         </div>
 
         <article class="min-w-0">
-            {
-                toc.length > 0 && (
-                    <details class={joinClasses(drawerClass, "mb-8 xl:hidden")}>
-                        <summary class={drawerSummaryClass}>
-                            <Icon
-                                name="chevron-down"
-                                class="h-4 w-4 -rotate-90 text-ink-muted group-open/drawer:rotate-0"
-                            />
-                            On this page
-                        </summary>
-                        <ul class="pb-4">
-                            {toc.map((heading) => (
-                                <li>
-                                    <a
-                                        href={`#${heading.slug}`}
-                                        data-toc-link={heading.slug}
-                                        class:list={[
-                                            "flex min-h-11 items-center wrap-anywhere text-ui text-ink-muted aria-[current]:font-semibold aria-[current]:text-link hover:text-ink!",
-                                            heading.depth === 3
-                                                ? "pl-10"
-                                                : "pl-6",
-                                        ]}
-                                    >
-                                        <FlagText text={heading.text} />
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
-                    </details>
-                )
-            }
+            <OnThisPage headings={toc} class="mb-8 xl:hidden" />
             {
                 section && (
                     <p class="mb-2 text-ui text-ink-muted">{section}</p>
@@ -152,42 +110,11 @@ const drawerSummaryClass =
             </footer>
         </article>
 
-        {
-            toc.length > 0 && (
-                <aside
-                    aria-labelledby="toc-title"
-                    class="hidden xl:block"
-                >
-                    <div class={railClass} data-rail>
-                        <p
-                            id="toc-title"
-                            class="pb-2 text-ui font-semibold text-ink"
-                        >
-                            On this page
-                        </p>
-                        <ul class="border-l border-line">
-                            {toc.map((heading) => (
-                                <li>
-                                    <a
-                                        href={`#${heading.slug}`}
-                                        data-toc-link={heading.slug}
-                                        class:list={[
-                                            "rail-link -ml-px",
-                                            heading.depth === 3 && "pl-7!",
-                                        ]}
-                                    >
-                                        <FlagText text={heading.text} />
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                </aside>
-            )
-        }
+        <OnThisPage headings={toc} beside class="hidden xl:block" />
     </div>
 
     <p role="status" class="sr-only" data-copy-status></p>
 
     <script src="../scripts/docs.ts"></script>
+    <script src="../scripts/rails.ts"></script>
 </BaseLayout>

@@ -194,9 +194,9 @@ test.describe("signed in", () => {
     }) => {
         await page.goto("/dashboard/");
         await expect(page.locator("[data-usage-packages]")).toHaveText("2");
-        await expect(page.locator("[data-packages-list]")).toContainText(
-            "acme/widget",
-        );
+        await expect(
+            page.getByRole("link", { name: "acme/widget" }),
+        ).toHaveAttribute("href", /name=acme%2Fwidget$/);
         // A warning must not look like the badge for the registry's stage.
         const color = (badge: string) =>
             page
@@ -227,6 +227,204 @@ test.describe("signed in", () => {
         await page.waitForLoadState("networkidle");
         await expect(page.locator("[data-account-signed-out]")).toBeVisible();
         await expect(button).toBeHidden();
+    });
+
+    test("a package that serves nothing yet has no page to open", async ({
+        page,
+    }) => {
+        await page.route("**/api/v1/user/packages", (route) =>
+            route.fulfill({
+                json: {
+                    packages: [
+                        {
+                            name: "acme/new",
+                            versions: [
+                                {
+                                    version: "1.0.0",
+                                    revision: "1a1b2c3d4e5f6a7b",
+                                    verification: "pending",
+                                    yanked: false,
+                                    published_at: "2026-12-01T10:00:00Z",
+                                    downloads: 0,
+                                    current: false,
+                                },
+                            ],
+                        },
+                    ],
+                },
+            }),
+        );
+        await page.goto("/dashboard/");
+        await expect(page.getByText("acme/new", { exact: true })).toBeVisible();
+        await expect(page.getByRole("link", { name: "acme/new" })).toHaveCount(
+            0,
+        );
+    });
+
+    test("a new search takes the old results away", async ({ page }) => {
+        await page.goto("/dashboard/");
+        const results = page.locator("[data-search-results] a");
+        await page.locator("[data-search-input]").fill("long");
+        await expect(results).toHaveCount(1);
+        await page.route("**/api/v1/user/search?*", () => {});
+        await page.locator("[data-search-input]").fill("widget");
+        await expect(results).toHaveCount(0);
+        await expect(page.getByText("Searching…")).toBeVisible();
+    });
+
+    test("a search that is cut short or fails says so", async ({ page }) => {
+        await page.goto("/dashboard/");
+        const input = page.locator("[data-search-input]");
+        const results = page.locator("[data-search-results] a");
+        const hit = { scope: "acme", version: "1.0.0", yanked: false };
+        const search = "**/api/v1/user/search?*";
+        await page.route(search, (route) =>
+            route.fulfill({
+                json: {
+                    results: Array.from({ length: 20 }, (_, i) => ({
+                        ...hit,
+                        name: `widget-${i}`,
+                        downloads: i,
+                    })),
+                },
+            }),
+        );
+        await input.fill("widget");
+        await expect(results).toHaveCount(20);
+        await expect(page.getByText("The first 20 matches")).toBeVisible();
+
+        const retry = page.getByRole("button", { name: "Try again" });
+        await expect(retry).toBeHidden();
+        await page.route(search, (route) => route.abort());
+        await input.fill("long");
+        await retry.click({ trial: true });
+        await page.unroute(search);
+        await retry.click();
+        await expect(results).toHaveCount(1);
+        await expect(retry).toBeHidden();
+        await expect(input).toBeFocused();
+    });
+
+    test("the dashboard returns to where the reader was", async ({ page }) => {
+        await page.setViewportSize({ width: 375, height: 667 });
+        await page.goto("/dashboard/#usage-heading");
+        await expect(page.locator("#usage-heading")).toBeInViewport();
+
+        const input = page.locator("[data-search-input]");
+        const result = page.locator("[data-search-results] a");
+        await input.fill("long");
+        await result.click();
+        await expect(page).toHaveURL(/\/dashboard\/package\//);
+        await page.goBack();
+        await expect(result).toBeInViewport();
+        await page.keyboard.press("Tab");
+        await expect(input).toBeFocused();
+
+        await page.getByRole("link", { name: "Usage", exact: true }).click();
+        await page.reload();
+        await expect(result).toHaveCount(1);
+        await expect(page.locator("#usage-heading")).toBeInViewport();
+
+        await input.fill("");
+        await expect(result).toHaveCount(0);
+        await page.goBack();
+        await expect(result).toHaveCount(1);
+        await expect(input).toHaveValue("long");
+    });
+
+    test("a session that ends during a search ends everywhere", async ({
+        page,
+    }) => {
+        await page.goto("/dashboard/");
+        await expect(page.locator("[data-packages-list] li")).not.toHaveCount(
+            0,
+        );
+        const input = page.locator("[data-search-input]");
+        await page.route("**/api/**", async (route) => {
+            // The answer counts even if the reader has given the search up.
+            if (route.request().url().includes("/search")) {
+                await expect(input).toHaveValue("");
+            }
+            await route.fulfill({ status: 401, json: { errors: [] } });
+        });
+        const asked = page.waitForRequest(/\/user\/search/);
+        await input.fill("long");
+        await asked;
+        await input.fill("");
+        await expect(page.locator("[data-shell-signed-out]")).toBeVisible();
+        await expect(page.locator("[data-account-signed-out]")).toBeVisible();
+    });
+
+    test("an address without a package offers no retry", async ({ page }) => {
+        await page.goto("/dashboard/package/");
+        await expect(page.getByRole("alert")).toBeVisible();
+        await expect(page.getByText("Try again")).toBeHidden();
+        await expect(
+            page.locator("main").getByRole("link", { name: "Dashboard" }),
+        ).toBeVisible();
+    });
+
+    for (const width of [768, 1024, 1280]) {
+        test(`the links of a version can be pressed, ${width}px`, async ({
+            page,
+        }) => {
+            await page.setViewportSize({ width, height: 800 });
+            for (const path of [
+                "/dashboard/",
+                "/dashboard/package/?name=acme%2Fwidget",
+            ]) {
+                await page.goto(path);
+                const link = page.locator('a[data-slot="source"]:visible');
+                // A trial click checks that nothing else takes it.
+                await link.first().click({ trial: true });
+                await expect(link.first()).toBeInViewport({ ratio: 1 });
+                const beyond = await link.first().evaluate((node) => {
+                    const row = node.closest("li");
+                    return (
+                        node.getBoundingClientRect().right -
+                        (row?.getBoundingClientRect().right ?? 0)
+                    );
+                });
+                expect(beyond).toBeLessThanOrEqual(0.5);
+            }
+        });
+    }
+
+    test("only the served revision shows source and downloads", async ({
+        page,
+    }) => {
+        await page.goto("/dashboard/");
+        const rows = page.locator('[data-slot="versions"] li').filter({
+            has: page.getByText("2.1.0", { exact: true }),
+        });
+        const served = rows.filter({ hasText: "1a1b2c3d4e5f6a7b" });
+        await expect(served.getByText("serving")).toBeVisible();
+        await expect(
+            served.getByText("1,234 downloads", { exact: true }),
+        ).toBeVisible();
+        for (const [revision, status] of [
+            ["3a3b2c3d4e5f6a7b", "pending"],
+            ["0a0b2c3d4e5f6a7b", "verified"],
+        ] as const) {
+            const row = rows.filter({ hasText: revision });
+            await expect(row.getByText(status)).toBeVisible();
+            await expect(row.getByText("serving")).toBeHidden();
+            await expect(row.getByText(/downloads|1,?234/)).toBeHidden();
+            await expect(row.getByRole("link")).toHaveCount(0);
+        }
+        await expect(
+            page.locator('[data-slot="package-downloads"]'),
+        ).toHaveText("1,241 downloads");
+        await expect(page.locator("[data-usage-downloads]")).toHaveText(
+            "1,241",
+        );
+        await served.getByRole("link").click();
+        await expect(page).toHaveURL(
+            ({ pathname, searchParams }) =>
+                /^\/dashboard\/source\/?$/.test(pathname) &&
+                searchParams.get("name") === "acme/widget" &&
+                searchParams.get("version") === "2.1.0",
+        );
     });
 
     test("a package's dashboard leads to its source", async ({ page }) => {

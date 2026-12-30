@@ -15,9 +15,13 @@ import {
 import { bootAccountShell, setText } from "../lib/accountShell";
 import { ACCOUNT_URLS } from "../lib/constants";
 import { debounce } from "../lib/debounce";
-import { formatBytes, formatCount, formatRelativeTime } from "../lib/format";
+import { formatBytes, formatCount, formatPublished } from "../lib/format";
+import { searchTerms } from "../lib/matches";
+import { markTerms } from "./mark-terms";
 
 const SEARCH_DEBOUNCE_MS = 200;
+// The registry sends no more matches, and does not say that there are more.
+const SEARCH_LIMIT = 20;
 
 function setBar(
     root: HTMLElement,
@@ -145,8 +149,15 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
             true,
         ) as DocumentFragment;
         const name = item.querySelector('[data-slot="name"]');
-        if (name instanceof HTMLElement) {
+        if (name instanceof HTMLAnchorElement) {
             name.textContent = pkg.name;
+            // The package page shows served versions, so without one there is
+            // no page to link to.
+            if (pkg.versions.some((version) => version.current)) {
+                name.href = `${ACCOUNT_URLS.package}?name=${encodeURIComponent(pkg.name)}`;
+                name.className =
+                    "text-link underline underline-offset-4 hover:text-ink";
+            }
         }
         const total = item.querySelector('[data-slot="package-downloads"]');
         if (total instanceof HTMLElement) {
@@ -215,7 +226,7 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
                 }
                 const published = row.querySelector('[data-slot="published"]');
                 if (published instanceof HTMLElement) {
-                    published.textContent = formatRelativeTime(
+                    published.textContent = formatPublished(
                         version.published_at,
                     );
                 }
@@ -226,7 +237,11 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
     }
 }
 
-function renderSearchHits(list: HTMLElement, hits: SearchHit[]): void {
+function renderSearchHits(
+    list: HTMLElement,
+    hits: SearchHit[],
+    query: string,
+): void {
     const template = document.getElementById("search-hit-template");
     if (!(template instanceof HTMLTemplateElement)) {
         return;
@@ -241,7 +256,7 @@ function renderSearchHits(list: HTMLElement, hits: SearchHit[]): void {
         }
         const name = item.querySelector('[data-slot="name"]');
         if (name instanceof HTMLElement) {
-            name.textContent = full;
+            markTerms(name, full, searchTerms(query));
         }
         const version = item.querySelector('[data-slot="version"]');
         if (version instanceof HTMLElement) {
@@ -261,22 +276,28 @@ function renderSearchHits(list: HTMLElement, hits: SearchHit[]): void {
 
 // Wires the package search box: debounced, and generation-guarded so a
 // slow response for an older query can never overwrite a newer one's
-// results. A 401 mid-search drops the whole page to signed-out via
-// `onSignedOut`, like every other account call.
-function wireSearch(root: HTMLElement, onSignedOut: () => void): void {
+// results. The address keeps the search for Back and for a page that loads
+// again. A 401 mid-search loads the page without it: it then says in the
+// header, too, that nobody is signed in, and cannot be refused once more.
+function wireSearch(root: HTMLElement): void {
     const input = root.querySelector("[data-search-input]");
     const list = root.querySelector("[data-search-results]");
     const status = root.querySelector("[data-search-status]");
+    const failure = root.querySelector("[data-search-failure]");
+    const retry = root.querySelector("[data-search-retry]");
     if (
         !(input instanceof HTMLInputElement) ||
         !(list instanceof HTMLElement) ||
-        !(status instanceof HTMLElement)
+        !(status instanceof HTMLElement) ||
+        !(failure instanceof HTMLElement) ||
+        !(retry instanceof HTMLElement)
     ) {
         return;
     }
-    const showStatus = (text: string) => {
+    const say = (text: string, problem = "") => {
         status.textContent = text;
-        status.hidden = text === "";
+        failure.textContent = problem;
+        retry.hidden = problem === "";
     };
     // Bumped on every keystroke - not merely when the debounced run
     // starts - so a response in flight for an older query can never
@@ -285,37 +306,77 @@ function wireSearch(root: HTMLElement, onSignedOut: () => void): void {
     const run = async () => {
         const query = input.value.trim();
         const current = generation;
+        if (query !== addressQuery()) {
+            window.history.replaceState(
+                null,
+                "",
+                query === ""
+                    ? window.location.pathname
+                    : `?${new URLSearchParams({ q: query })}#search-heading`,
+            );
+        }
         if (query === "") {
             list.replaceChildren();
-            showStatus("");
+            say("");
             return;
         }
-        const result = await searchPackages(browserFetch, query);
-        if (current !== generation) {
-            return;
-        }
-        const outcome = asOutcome(result);
+        const outcome = asOutcome(await searchPackages(browserFetch, query));
         if (outcome.state === "signed-out") {
-            onSignedOut();
+            window.location.replace(window.location.pathname);
+            return;
+        }
+        if (current !== generation) {
             return;
         }
         if (outcome.state === "failed") {
             list.replaceChildren();
-            showStatus(outcome.message);
+            say("", outcome.message);
             return;
         }
-        renderSearchHits(list, outcome.data.results);
-        showStatus(
-            outcome.data.results.length === 0 ? "No packages matched." : "",
-        );
+        const { results } = outcome.data;
+        renderSearchHits(list, results, query);
+        if (results.length === 0) {
+            say(
+                `No verified package has “${query}” in its name. Check the spelling. Pending versions are not searched.`,
+            );
+        } else if (results.length >= SEARCH_LIMIT) {
+            say(
+                `The first ${results.length} matches. Type more to narrow them.`,
+            );
+        } else {
+            say(
+                `${results.length} ${results.length === 1 ? "package" : "packages"}`,
+            );
+        }
     };
     const debouncedRun = debounce(() => {
         void run();
     }, SEARCH_DEBOUNCE_MS);
-    input.addEventListener("input", () => {
+    const search = () => {
         generation += 1;
+        // The old results must not pass for those of the new query.
+        list.replaceChildren();
+        say(input.value.trim() ? "Searching…" : "");
         debouncedRun();
+    };
+    input.addEventListener("input", search);
+    retry.addEventListener("click", () => {
+        input.focus();
+        search();
     });
+    const followAddress = () => {
+        if (input.value.trim() !== addressQuery()) {
+            input.value = addressQuery();
+            search();
+        }
+    };
+    window.addEventListener("popstate", followAddress);
+    input.value = "";
+    followAddress();
+}
+
+function addressQuery(): string {
+    return new URLSearchParams(window.location.search).get("q") ?? "";
 }
 
 bootAccountShell(async (shell) => {
@@ -343,6 +404,15 @@ bootAccountShell(async (shell) => {
     renderUsage(shell.root, usageOutcome.data);
     renderDownloadTotal(shell.root, packagesOutcome.data.packages);
     renderPackages(shell.root, packagesOutcome.data.packages);
-    wireSearch(shell.root, () => shell.show("signed-out"));
+    wireSearch(shell.root);
     shell.show("content");
+    // The section in the address had no place until now.  Going there again also
+    // moves the keyboard's place; WebKit does not finish a long smooth scroll.
+    const { hash } = window.location;
+    if (hash) {
+        window.location.replace(hash);
+        document
+            .getElementById(hash.slice(1))
+            ?.scrollIntoView({ behavior: "instant" });
+    }
 });
