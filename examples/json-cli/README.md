@@ -1,22 +1,16 @@
 # json-cli
 
-A miniature manifest-inspector built on the header-only `cabin-ports/nlohmann_json` registry
-package, published from the curated
-[`ports/nl/nlohmann_json/`](https://github.com/cabin-ports/ports/tree/main/ports/nl/nlohmann_json)
-package directory.
-Where [`nlohmann-json-usage/`](../nlohmann-json-usage) is the minimal consumption smoke test, this
-example walks a realistic JSON round trip: parse a document, read typed values out of nested
-objects and arrays, and serialize a derived summary back to JSON.
-
-This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves the
-pinned dependency against the registry index, downloads the package, verifies its checksum, and then
-builds normally; subsequent builds reuse the cache.
+A C++ program on the header-only `cabin-ports/nlohmann_json` package that parses a JSON document,
+reads typed values out of nested objects and arrays, and writes a summary as JSON.  See
+[`nlohmann-json-usage/`](../nlohmann-json-usage) for the smallest program that uses the library, and
+[`cjson-usage/`](../cjson-usage) for JSON in C.
 
 ## Build and run
 
+Needs `cabin-ports/nlohmann_json`: see [Registry dependencies](../README.md#registry-dependencies).
+
 ```sh
 cd examples/json-cli
-cabin build
 cabin run
 ```
 
@@ -30,22 +24,3 @@ dependency count: 3
   dep: sqlite3
 summary: {"deps":["fmt","spdlog","sqlite3"],"name":"json-cli"}
 ```
-
-For the C equivalent of this use case, see [`cjson-usage/`](../cjson-usage), which consumes the
-`cabin-ports/cjson` package from a `.c` source.
-
-## Offline
-
-The first `cabin build` needs the registry.  Reads resolve through the hosted registry by default,
-which during its private alpha serves packages only to the accounts it admits, signed in with
-`cabin login` (see [`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once the package is
-cached, later builds reuse the downloaded archive without re-fetching it.
-On main, builds can [reuse the saved index](../../docs/package-index.md#when-builds-contact-the-registry).
-Use `--offline` to prevent requests. To vendor the dependencies, see
-[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
-`--offline --index-path` workflow.
-
-The integration test for this example
-(`crates/cabin/tests/cabin_examples.rs::json_cli_builds_and_runs`) is
-`#[ignore = "requires external network"]`: it stages the ports in `FOUNDATION_PORTS_DIR` into a local file
-registry through the publisher pipeline and builds this example against it with `--index-path`.

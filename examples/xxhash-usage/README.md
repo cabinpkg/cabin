@@ -1,50 +1,21 @@
 # xxhash-usage
 
-A consumer example for the `cabin-ports/xxhash` registry package,
-published from the curated
-[`ports/xx/xxhash/0.8.3/`](https://github.com/cabin-ports/ports/tree/main/ports/xx/xxhash/0.8.3/)
-package directory.  The program links against xxHash and prints
-`XXH_versionNumber()` plus the `XXH64` digest of a short
-string.
-
-This is **not** itself a port and does not vendor or copy xxHash
-sources.  It demonstrates depending on a published registry package from
-a normal Cabin package.  The first `cabin build` resolves
-`"cabin-ports/xxhash" = "=0.8.3"` against the registry index, downloads
-the package, verifies its checksum, and then builds normally; subsequent
-builds reuse the cache.
+A C program that prints xxHash's version and the `XXH64` digest of a short string.  The
+`cabin-ports/xxhash` package is prepared from [its
+recipe](https://github.com/cabin-ports/ports/tree/main/ports/xx/xxhash/0.8.3/).
 
 ## Build and run
 
+Needs `cabin-ports/xxhash`: see [Registry dependencies](../README.md#registry-dependencies).
+
 ```sh
 cd examples/xxhash-usage
-cabin build
 cabin run
 ```
 
-Expected output (the version is whatever the resolved package pins):
+Expected output:
 
 ```
 xxHash version: 803
-XXH64("Cabin") = ...
+XXH64("Cabin") = 002d85a6f376e171
 ```
-
-## Offline
-
-Registry dependencies resolve through the hosted registry by default,
-which during its private alpha serves packages only to the accounts it
-admits, signed in with `cabin login` (see
-[`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once the
-package is cached, later builds reuse the downloaded archive without
-re-fetching it.
-On main, builds can [reuse the saved index](../../docs/package-index.md#when-builds-contact-the-registry).
-Use `--offline` to prevent requests. To vendor the dependencies, see
-[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the
-`cabin vendor` + `--offline --index-path` workflow.
-
-The integration test for this example
-(`crates/cabin/tests/cabin_examples.rs::xxhash_usage_builds_and_runs`)
-runs only with `--ignored` and needs outbound network: it stages
-the ports in `FOUNDATION_PORTS_DIR` into a local file registry through the
-publisher pipeline and builds against that with `--index-path`,
-downloading the pinned upstream archives on the way.
