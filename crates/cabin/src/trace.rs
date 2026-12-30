@@ -1142,7 +1142,9 @@ mod tests {
 
     #[test]
     fn appending_refuses_an_unterminated_trace() {
-        let (_dir, path) = trace_file("[\n{\"n\":0}");
+        let partial = "[\n{\"n\":0}";
+        let (_dir, path) = trace_file(partial);
         assert!(append_events(open(&path), &[serde_json::json!({})]).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), partial.as_bytes());
     }
 }
