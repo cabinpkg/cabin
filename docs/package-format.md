@@ -133,15 +133,15 @@ cap bounds real memory and disk regardless of any trailing bytes.
 
 ## Determinism
 
-The same logical input always produces byte-identical archives, on any platform: entries are
-sorted by path, and the timestamps, permission bits, and other bytes the archive profile leaves
-open are fixed, so the archive embeds nothing about when or where it was built.  The profile's
+The same version of Cabin, built with the same compression library, packs the same files into
+byte-identical archives on any platform: entries are sorted by path, and the timestamps, permission
+bits, and other bytes the archive profile leaves open are fixed, so the archive embeds nothing about
+when or where it was built.  The profile's
 [Determinism](archive-format.md#determinism) section lists every pinned field.
 
-`cabin package` re-running with identical input leaves the files as they are, because the on-disk
-artifact already matches what the current run would produce.  If the on-disk archive or metadata file
-has different bytes the run fails with `output file already exists with different bytes`; remove the
-file and re-run.
+`cabin package` leaves files that already hold what the run would write as they are.  If the on-disk
+archive or metadata file has different bytes the run fails with `output file already exists with
+different bytes`; remove both files and re-run.
 
 ## Include / exclude policy
 
@@ -323,9 +323,9 @@ the upstream archive, which packaging never fetches, so they are checked where t
 | `source.format` | Always `"zip"`. |
 | `source.path` | File-registry relative reference: `../archives/<name>/<name>-<version>-<revision>.zip` for a bare name, `../../archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip` for a scoped one (the index document nests one scope directory deeper, and the filename embeds the scope and the packaging revision).  Dry-run staging records this value for parity with the package-index `source` block.  It does not publish that path. |
 
-The metadata document is rendered with `serde_json::to_string_pretty` in struct-declaration order,
-dependencies sorted by name, and a trailing newline.  Repeated runs over the same input produce the
-same bytes.
+The file is indented by two spaces, with fields in a fixed order, dependencies sorted by name, and a
+final newline.  It records the archive's checksum, so the same input gives the same bytes only as
+far as [the archive's do](#determinism).
 
 ## CLI surface
 
@@ -371,9 +371,8 @@ in the output directory.
 `cabin publish --registry-dir` refuses a symlink at `packages/`, `archives/`, and every index and
 archive path below them that it reads or writes.  The registry directory may itself be one.
 
-Re-running with identical input is idempotent: if the on-disk file already matches the current run's
-bytes, the file is left alone and the run succeeds.  If the bytes differ, the run fails with `output
-file already exists with different bytes`; the user is expected to remove the file and re-run.
+[Determinism](#determinism) says what `cabin package` and `cabin publish --dry-run` do with files that
+are already there.
 
 ## File-Registry Publish
 

@@ -185,8 +185,9 @@ registry refuses it at upload; a verifier that inspects one reports `manifest_mi
 
 Every rule above changes what an extractor writes or how the container parses, and a verifier
 enforces all of them.  The bytes those rules leave open are cosmetic, and only the producer pins
-them: `cabin package` writes the same archive, byte for byte, from the same package source on any
-platform, so the same source always has the same checksum.  It:
+them: the same version of Cabin, built with the same compression library, packs the same files into
+the same archive, byte for byte, on any platform.  Another version or library can compress
+differently, which gives the archive another checksum.  `cabin package`:
 
 - sets every entry's last-modified time to `1980-01-01 00:00:00` in both DOS date and time fields;
 - writes the entries sorted by name, in byte order;
