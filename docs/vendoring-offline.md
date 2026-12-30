@@ -1,11 +1,9 @@
 # Vendoring and offline mode
 
-`cabin vendor` materializes the external versioned dependencies the selected packages need into a
-deterministic local file-registry directory.  The output is an ordinary Cabin file registry, the
-same shape `cabin publish --registry-dir` writes, with the upstream archives its recipes pin beside
-it, so every existing read-path command knows how to consume it without any new protocol.
-
-The core offline-consumption workflow is:
+`cabin vendor` copies the registry packages that your project needs into a directory, together with
+the upstream archives that [recipes](artifacts.md#recipes) pin.  The directory is an ordinary [file
+registry](package-index.md#registry-root-layout), so every command that takes `--index-path` can use
+it without the network:
 
 ```sh
 cabin vendor                                   # populate ./vendor
@@ -35,7 +33,7 @@ cabin test --offline --locked --index-path ./vendor
 The default vendor directory is `vendor/` next to the project manifest.  On main, name another one
 with `cabin vendor <path>`; Cabin 0.18.0 takes `--vendor-dir <path>` instead.
 
-The directory layout is the existing Cabin file registry:
+It is laid out as a file registry:
 
 ```
 vendor/
@@ -47,8 +45,8 @@ vendor/
   cabin-vendor.json                           # deterministic summary of this run
 ```
 
-A bare-name package (from a legacy source registry) keeps the flat shape: `packages/<name>.json`
-and `archives/<name>/<name>-<version>-<revision>.zip`.
+A package without a scope, from an older registry, has a flat path: `packages/<name>.json` and
+`archives/<name>/<name>-<version>-<revision>.zip`.
 
 Current Cabin refuses a vendor directory written by 0.18.0.  Follow the
 [file registry migration](package-index.md#registry-root-layout) for its index and archives.
@@ -86,9 +84,8 @@ package published while `cabin vendor` runs cannot mix into the directory.  Vend
 lockfile from a registry's directory and from its URL writes the same files.
 
 Every archive is re-verified against the checksum recorded in the source index; a checksum mismatch
-surfaces as an explicit error and never overwrites the destination.  The vendor directory is
-written only after every archive has been fetched and verified, so a failed download leaves it as
-it was.
+is an error and never overwrites the destination.  The vendor directory is written only after every
+archive has been fetched and verified, so a failed download leaves it as it was.
 
 A [recipe](artifacts.md#recipes) is vendored unchanged, together with the upstream archive its
 manifest pins, which is held to that pin in the same way.  A build that reads the vendor directory
@@ -190,66 +187,33 @@ Without the network, the index at a URL is
 index source left after `[source-replacement]`, so a URL that a replacement maps to a local
 `index-path` needs no saved copy.
 
-`cabin vendor --frozen` is the documented "rebuild a vendor directory from the existing artifact
-cache without touching the lockfile or refreshing the cache" flow.  The vendor directory is the
-*explicit user-requested output* of the command, so it is still written under `--frozen`; the
-lockfile and the artifact cache are not.
-
-`--offline` and `--frozen` compose: `cabin vendor --offline --frozen` succeeds when the closure is
-fully cached and the lockfile passes `--frozen`, and fails with an actionable diagnostic otherwise.
+`cabin vendor --frozen` rebuilds a vendor directory from the index and the cache.  It downloads
+nothing and changes neither the cache nor the lockfile.  With `--offline` as well it does the same.
 
 ## Patches and source replacement
 
-`cabin vendor` honors every patch / override mechanism:
+`cabin vendor` applies [patches and source replacements](patch-overrides.md), unless you pass
+`--no-patches`.  A patched package is not vendored: a build with the vendor directory still takes it
+from the path of the patch.  Keep that directory, and the patch in the manifest or in the
+configuration.
 
-- **Manifest `[patch]`** entries point at a local working copy.  Patched packages do not flow
-  through the resolver and are therefore not vendored - the vendor directory is for the
-  registry-supplied versions only.  Consumers of the vendor directory still see the patched local
-  copy because the manifest's `[patch]` table is read from the consuming project, not from the
-  vendor directory.
-- **Config `[patch]` / `[source-replacement]`** is honored identically.
-- **`--no-patches`** disables the entire local-policy layer for the vendor invocation - the resolver
-  picks the registry versions and Cabin vendors those.
-
-Local path dependencies (`dep = { path = "../local" }`) are **not** copied into the vendor
-directory.  They remain local references; the consuming project must continue to provide them on
-disk.  `cabin vendor` does not invent a packaging path for local sources because publishing them
-would require a different identity contract (no checksum / no index entry).
-
-## C/C++ first-class support
-
-Vendored builds preserve every C/C++ contract documented in `docs/toolchains.md` and
-`docs/targets.md`:
-
-- CC and CXX remain separate;
-- `cflags` / `cxxflags` / `ldflags` keep their argv-space separation;
-- C/C++ standard flags do not leak across language slots;
-- the link driver is selected per target by the planner regardless of how the dependency's archive
-  was sourced;
-- public include directories propagate from a vendored dependency to its consumers exactly as they
-  would from a registry consumer;
-- a [system library](system-dependencies.md) is not vendored: the build script of the package that
-  supplies it still looks for the library on the machine when the build runs.
-
-Because vendoring re-uses the existing artifact pipeline, every input of the
-[build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) applies to vendor
-builds unchanged.
+Path dependencies are not copied either.  Keep them on disk where the manifest expects them.  Nor is
+a [system library](system-dependencies.md): the build script of the package that supplies it looks
+for the library on the machine that builds.
 
 ## Direct `ninja` invocation
 
-`cabin build --offline --index-path ./vendor` regenerates `build.ninja` and `compile_commands.json`
-from the vendored inputs every time.  Direct `ninja -C <build-dir>` invocations still work for
-incremental rebuilds.  Ninja reads the generated files; it does not re-read `cabin.toml`, config
-files, or environment changes.  Run `cabin build` after manifest / config / toolchain edits so the
-build configuration fingerprint and the generated commands reflect the new inputs.
+`cabin build --offline --index-path ./vendor` writes `build.ninja` and `compile_commands.json` as
+any build does, and `ninja -C <build-dir>/<profile>`, by default `ninja -C build/dev`, can rebuild
+from them.  Ninja does not read `cabin.toml`, the configuration or the environment, and does not
+notice a compiler that was replaced, so run the same `cabin build` command again after you change
+one of those.  With MSVC, run `ninja` in a Developer Command Prompt with `VSLANG=1033` set
+([more](toolchains.md#direct-ninja-invocation)).
 
 ## Environment variables
 
-`cabin vendor` shares the fetch / index / artifact-cache / offline environment policy used by the
-dependency-fetching pipeline.  It does not resolve a compiler toolchain or build anything, so `CC`,
-`CXX`, `AR`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, and `LD` are not consumed by `cabin vendor` itself.
-Subsequent build commands that use the vendored index still honor their normal toolchain and profile
-environment policy.
+`cabin vendor` builds nothing, so `CC`, `CXX`, `AR` and the flag variables have no effect on it.
+The variables for the [cache and the network](environment-variables.md#read-side-variables) apply.
 
 ## Troubleshooting
 
