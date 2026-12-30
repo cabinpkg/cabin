@@ -10350,6 +10350,73 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
     );
 }
 
+/// `clang-cl` takes `-save-temps` behind `/clang:` alone, whichever
+/// spelling comes last, and `cl` does not take it.
+#[test]
+fn a_precompile_loses_its_macros_only_with_a_flag_its_compiler_takes() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    let (clang, both) = (
+        "/clang:-save-temps",
+        [SourceLanguage::C, SourceLanguage::Cxx],
+    );
+    for (format, clang_cl, flags, refused) in [
+        (
+            cabin_driver::PchFormat::Msvc,
+            &both[..],
+            [clang, "-save-temps"],
+            true,
+        ),
+        (
+            cabin_driver::PchFormat::Msvc,
+            &both,
+            ["-save-temps", "/W4"],
+            false,
+        ),
+        (
+            cabin_driver::PchFormat::Msvc,
+            &[],
+            ["-save-temps", clang],
+            false,
+        ),
+        (
+            cabin_driver::PchFormat::Clang,
+            &[],
+            ["-save-temps", "-Wall"],
+            true,
+        ),
+        (
+            cabin_driver::PchFormat::Clang,
+            &[],
+            ["--save-stats", "-Wall"],
+            false,
+        ),
+        (cabin_driver::PchFormat::Gcc, &[], ["--save", "-Wall"], true),
+    ] {
+        let user = ResolvedProfileFlags {
+            cflags: flags.map(str::to_owned).to_vec(),
+            ..Default::default()
+        };
+        let build_flags = HashMap::from([(0, user)]);
+        let mut req = plan_request_with_pch(&graph, &tc);
+        if format == cabin_driver::PchFormat::Msvc {
+            req.dialect = Dialect::Msvc;
+        }
+        req.pch = Some(pch_formats(format));
+        req.clang_cl = clang_cl.to_vec();
+        req.build_flags = &build_flags;
+        let result = crate::saved_temps::validate_precompiled_macros(&plan(&req).unwrap());
+        let found = match &result {
+            Err(BuildError::PchSaveTemps { header, flag }) => {
+                assert!(header.ends_with("src/c_pch.h"), "{header}");
+                Some(flag.as_str())
+            }
+            _ => None,
+        };
+        assert_eq!(found, refused.then_some(flags[0]), "{flags:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // `deps` entries through an optional dependency
 // ---------------------------------------------------------------------------
