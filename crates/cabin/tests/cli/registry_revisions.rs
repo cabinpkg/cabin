@@ -819,7 +819,7 @@ fn a_version_left_out_as_unreadable_is_reported() {
     );
 
     // Asked for by itself, yanked or not, it is an error with the reason.
-    for yanked in [false, true] {
+    for yanked in [true, false] {
         edit_fmt(&registry, |document| {
             document["versions"]["10.3.0"]["yanked"] = yanked.into();
         });
@@ -831,6 +831,30 @@ fn a_version_left_out_as_unreadable_is_reported() {
             .failure()
             .stdout("")
             .stderr(predicate::str::contains(reported));
+    }
+
+    // So it is when no version is left that could be taken instead, and
+    // nothing is written.
+    edit_fmt(&registry, |document| {
+        document["versions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("10.4.0");
+    });
+    let consumer = manifest.parent().unwrap();
+    fs::remove_file(&lockfile).unwrap();
+    fs::write(&manifest, text.replace("\"fmtlib/fmt\" = \"10.2.1\"", "")).unwrap();
+    let before = tree(consumer);
+    for command in ["info", "add"] {
+        cabin()
+            .current_dir(consumer)
+            .args([command, "fmtlib/fmt", "--index-path"])
+            .arg(&registry)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(reported));
+        assert_eq!(tree(consumer), before, "{command}");
     }
 }
 
