@@ -130,9 +130,10 @@ needed to publish it. Packages in the `cabin-ports` scope are curated
 themselves. Each is a source package: files from an upstream release with any
 patches applied, a manifest, and in some cases a build script. Its license
 declaration states the terms upstream gives for the files the package
-includes. The maintainers review the sources they publish and answer for what
-they publish, but they rely on upstream's statements about the license: no
-review certifies it.
+includes. Before publishing a version, the maintainers review its files for
+permission to redistribute them and for the license texts and notices that must
+accompany them. That review relies on what upstream states. It can miss
+something, and it does not certify the declaration.
 
 To report a license declaration you believe is wrong, see the "Reporting"
 section below.

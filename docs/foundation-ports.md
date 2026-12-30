@@ -206,9 +206,12 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
 - Not a submission queue.  New foundation ports require a curated review.
 - Not a vehicle for binary distribution.  Only source archives are supported.
 - Not a license clearance.  A port's `license` is a best effort that no review certifies
-  ([`manifest.md`](manifest.md#license)).  The ports' maintainers review the sources they publish
-  and answer for what they publish; whoever uses or redistributes those sources or a build of them
-  meets their licenses.
+  ([`manifest.md`](manifest.md#license)).  Before publishing a version, the ports' maintainers
+  review its files for permission to redistribute them and for the license texts and notices that
+  must accompany them.  That review relies on what upstream states and can miss something.  The
+  [Usage Policy](https://cabinpkg.com/policies#license-information) says what every publisher, the
+  maintainers included, is responsible for.  Whoever uses or redistributes those sources or a build
+  of them meets their licenses.
 - Not a place for a build script where a manifest can describe the library.  Most ports describe
   a library whose source layout already fits Cabin's target model (a fixed list of sources plus
   include directories), optionally placing a prebuilt file with a static
