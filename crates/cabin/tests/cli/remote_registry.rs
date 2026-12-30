@@ -4685,12 +4685,13 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
 }
 
 /// A version this Cabin cannot read could be the PL3 baseline, so
-/// nothing is published on top of it.
+/// nothing is published on top of it, nor any other package of the
+/// batch.
 #[test]
 fn an_unreadable_published_version_stops_the_publish() {
     let dir = TempDir::new().unwrap();
-    let package = dir.path().join("package");
-    write_scoped_c_interface_package(&package, "1.0.1", "c17");
+    write_scoped_zlib_package(&dir.path().join("first"));
+    write_scoped_c_interface_package(&dir.path().join("second"), "1.0.1", "c17");
     let registry = dir.child("registry");
     let server = crate::sparse_http::TestServer::serve(registry.path().to_path_buf());
     let url = server.url();
@@ -4700,27 +4701,43 @@ fn an_unreadable_published_version_stops_the_publish() {
             r#"{{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives","api":"{url}"}}"#
         ))
         .unwrap();
-    registry
-        .child("packages/acme/demo.json")
-        .write_str(
-            r#"{"schema":1,"name":"acme/demo","versions":{"1.0.0":{"license":"MIT","later":1}}}"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--no-verify"])
-        .args(["--index-url", url, "--manifest-path"])
-        .arg(package.join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure()
-        .stdout("");
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    let alone = ["-m", "second/cabin.toml"];
+    let batch = ["-m", "first/cabin.toml", "-m", "second/cabin.toml"];
+    for (readable, packages) in [
+        ("", &alone[..]),
+        (r#""0.9.0":{"license":"MIT"},"#, &batch[..]),
+    ] {
+        registry
+            .child("packages/acme/demo.json")
+            .write_str(&format!(
+                r#"{{"schema":1,"name":"acme/demo","versions":{{{readable}"1.0.0":{{"license":"MIT","later":1}}}}}}"#
+            ))
+            .unwrap();
+        let assertion = cabin()
+            .current_dir(&dir)
+            .args(["-Z", "remote-registry", "publish", "--no-verify"])
+            .args(packages)
+            .args(["--index-url", url])
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(
+            flat_contains(
+                &stderr,
+                "cannot read the index entry of `acme/demo` 1.0.0 (unknown field `later`"
+            ),
+            "{stderr}"
+        );
+    }
+    // Documents are read, and nothing is uploaded.
+    let requests = server.requests();
     assert!(
-        flat_contains(
-            &stderr,
-            "cannot read the index entry of `acme/demo` 1.0.0 (unknown field `later`"
-        ),
-        "{stderr}"
+        requests
+            .iter()
+            .all(|url| url == "/config.json" || url.starts_with("/packages/")),
+        "{requests:?}"
     );
 }
 
