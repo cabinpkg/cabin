@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use cabin_core::{DEFAULT_FEATURE_KEY, PackageName};
 use cabin_index::{IndexEntry, PackageIndex};
-use semver::VersionReq;
+use semver::{Version, VersionReq};
 
 use crate::error::{ResolveError, ResolverConstraint};
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
@@ -51,7 +51,7 @@ pub(crate) fn preflight_root_dependencies(
     index: &PackageIndex,
     locked: &BTreeMap<PackageName, LockedVersion>,
 ) -> Result<(), ResolveError> {
-    for (name, req) in &input.root_dependencies {
+    for (name, reqs) in &input.root_dependencies {
         // A lazily loaded index records a package the registry does
         // not have as an entry without versions.  Verus has no model of
         // the maps; `a_package_is_unknown_without_any_version` covers it.
@@ -64,7 +64,7 @@ pub(crate) fn preflight_root_dependencies(
             let locked_entry = locked
                 .get(name)
                 .ok_or_else(|| ResolveError::LockfileMissingPackage(name.as_str().to_owned()))?;
-            validate_locked_root_dependency(&input.root_name, name, locked_entry, entry, req)?;
+            validate_locked_root_dependency(&input.root_name, name, locked_entry, entry, reqs)?;
             continue;
         }
 
@@ -72,7 +72,7 @@ pub(crate) fn preflight_root_dependencies(
         let pinned = locked
             .get(name)
             .filter(|_| !input.local_packages.contains_key(name));
-        check_root_candidates(&input.root_name, name, entry, req, pinned)?;
+        check_root_candidates(&input.root_name, name, entry, reqs, pinned)?;
     }
 
     for (name, features) in &input.root_features {
@@ -80,9 +80,9 @@ pub(crate) fn preflight_root_dependencies(
         let Some(entry) = lookup(input, index, name)? else {
             continue;
         };
-        let req = input.root_dependencies.get(name);
+        let reqs = input.root_dependencies.get(name).map(Vec::as_slice);
         for feature in features {
-            let admits = |version| req.is_none_or(|req| req.matches(version));
+            let admits = |version: &Version| all_admit(reqs.unwrap_or_default(), version);
             let unreadable_pin = locked.get(name).is_some_and(|pin| {
                 let reason = entry.unreadable_pin(&pin.version, pin.checksum.as_ref());
                 admits(&pin.version) && reason.is_some()
@@ -113,33 +113,59 @@ pub(crate) fn preflight_root_dependencies(
     Ok(())
 }
 
+/// Whether each of `reqs` admits `version` by itself.  Joined into one
+/// requirement, one of them could ask for a pre-release on behalf of the
+/// others.
+///
+/// Verus has no model of `semver` requirements;
+/// `prerelease_must_satisfy_every_requirement_in_either_order` covers it.
+fn all_admit(reqs: &[VersionReq], version: &Version) -> bool {
+    reqs.iter().all(|req| req.matches(version))
+}
+
+/// The requirements that `origin` places on one dependency, for a
+/// diagnostic.
+pub(crate) fn constraints_of<'r>(
+    origin: &PackageName,
+    reqs: impl IntoIterator<Item = &'r VersionReq>,
+) -> Vec<ResolverConstraint> {
+    reqs.into_iter()
+        .map(|req| ResolverConstraint {
+            origin: origin.clone(),
+            requirement: req.clone(),
+        })
+        .collect()
+}
+
 /// Run every `Locked`-mode check for a single root dependency:
 /// the shared metadata checks (missing / checksum) of
 /// [`validate_locked_metadata`], then the constraint check against
-/// the root's [`VersionReq`].  The provider checks every transitive
-/// edge the same way before `PubGrub` sees its range.
+/// each of the root's requirements.  The provider checks every
+/// transitive edge the same way before `PubGrub` sees its range.
+///
+/// Verus has no model of `semver` requirements;
+/// `a_pin_that_one_root_requirement_rejects_is_not_kept` covers it.
 fn validate_locked_root_dependency(
     root_name: &PackageName,
     name: &PackageName,
     locked: &LockedVersion,
     entry: &IndexEntry,
-    req: &VersionReq,
+    reqs: &[VersionReq],
 ) -> Result<(), ResolveError> {
     validate_locked_metadata(name, locked, entry)?;
-    if !req.matches(&locked.version) {
-        return Err(ResolveError::LockedVersionViolatesConstraint {
-            name: name.as_str().to_owned(),
-            version: locked.version.to_string(),
-            constraints: vec![ResolverConstraint {
-                origin: root_name.clone(),
-                requirement: req.clone(),
-            }],
-        });
+    let violated = reqs.iter().filter(|req| !req.matches(&locked.version));
+    let constraints = constraints_of(root_name, violated);
+    if constraints.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(ResolveError::LockedVersionViolatesConstraint {
+        name: name.as_str().to_owned(),
+        version: locked.version.to_string(),
+        constraints,
+    })
 }
 
-/// Confirm `req` matches at least one version of `entry` that is not
+/// Confirm `reqs` all admit at least one version of `entry` that is not
 /// yanked or that `locked` pins.  Reports the precise variant the
 /// user can act on: `UnreadableVersion` if only versions this Cabin
 /// cannot read would do, `NoMatchingVersion` if every version is out of
@@ -155,12 +181,12 @@ fn check_root_candidates(
     root_name: &PackageName,
     name: &PackageName,
     entry: &IndexEntry,
-    req: &VersionReq,
+    reqs: &[VersionReq],
     locked: Option<&LockedVersion>,
 ) -> Result<(), ResolveError> {
     let mut matching = entry
         .published()
-        .filter(|(version, _)| req.matches(version))
+        .filter(|(version, _)| all_admit(reqs, version))
         .peekable();
     let out_of_range = matching.peek().is_none();
     if matching.any(|(version, yanked)| {
@@ -169,7 +195,7 @@ fn check_root_candidates(
     }) {
         return Ok(());
     }
-    if let Some((version, unreadable)) = entry.latest_unreadable(|v| req.matches(v)) {
+    if let Some((version, unreadable)) = entry.latest_unreadable(|v| all_admit(reqs, v)) {
         return Err(ResolveError::UnreadableVersion {
             name: name.as_str().to_owned(),
             version: version.to_string(),
@@ -179,10 +205,7 @@ fn check_root_candidates(
     if out_of_range {
         return Err(ResolveError::NoMatchingVersion {
             package: name.as_str().to_owned(),
-            constraints: vec![ResolverConstraint {
-                origin: root_name.clone(),
-                requirement: req.clone(),
-            }],
+            constraints: constraints_of(root_name, reqs),
         });
     }
     Err(ResolveError::AllMatchingVersionsYanked(

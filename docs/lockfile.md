@@ -287,10 +287,9 @@ The entries of packages that the update does not resolve stay when something can
   except packages that a workspace member, a path dependency or a patch now supplies.
 
 Cabin drops the other entries.  When it cannot tell whether an entry is needed, it keeps it.  This
-happens for a pre-release when more than two other members could be what lets it in, even if they
-turn out to be unrelated, for the dependencies of a [fork](patch-overrides.md) that a kept entry may
-use, and when the manifest of a local test helper is missing.  So an unused entry can remain;
-[updating omitted pins](#updating-omitted-pins) removes it.
+happens for the dependencies of a [fork](patch-overrides.md) that a kept entry may use, and when the
+manifest of a local test helper is missing.  So an unused entry can remain; [updating omitted
+pins](#updating-omitted-pins) removes it.
 
 Cabin fetches nothing to check the entries it keeps.  A later run that selects them checks their
 requirements and revisions.  If a shared dependency moved outside a requirement,
@@ -348,27 +347,32 @@ requirement names the same `major.minor.patch` with a pre-release tag.  `fmt = "
 the index has nothing else.  Once locked, a pre-release stays locked while the requirements admit
 it, until a [`cabin update`](#cabin-update) that selects it.
 
-When several requirements name one package:
+When several requirements name one package, each one that the command resolves has to ask for the
+pre-release by itself.  With `^1.0` in one place and `^1.2.0-beta.1` in another, Cabin selects
+`1.2.0` or a later release, never `1.2.0-beta.3`, and fails while only pre-releases of `1.2.0` are out.
+It makes no difference where the requirements stand: in workspace members, path dependencies,
+[forks](patch-overrides.md) or registry packages, or in the `[dependencies]` and
+`[build-dependencies]` of one package.
 
-- Requirements of different packages must each admit the pre-release.  `^1.2.0-beta.1` from one and
-  `^1.0` from another select no `1.2.0` pre-release.
-- The requirements of the selected packages, and of the local packages that they reach through paths
-  or patches, count as one, and so do those of one package's dependency kinds.  It is enough that
-  one of them asks for the pre-release.  But two kinds of local packages must admit the pre-release
-  themselves, and so must the local packages that they use: an unpatched member or path dependency
-  that some local package requires by version, as `helper = "1"`, and a [fork](patch-overrides.md)
-  that a registry package depends on.
-- In a registry package, a pre-release that only an optional dependency asks for is not admitted for
-  a required one.  The same holds in the local packages that must admit the pre-release themselves.
-  Whether a local package that only a feature enables is one of them can depend on what requests the
-  feature.  A pre-release that every requirement on the package asks for is never held back by these
-  rules.
-- For a [local patch](patch-overrides.md#patch-validation), each active version requirement of a
-  local package must admit the fork's version on its own.
-- A path dependency supplies its exact version, which can admit a pre-release for a version
-  requirement on the same name.  Where the requirements of local packages count as one, the path
-  does not: a path to a pre-release beside a build requirement of `*` needs a local package whose
-  requirement asks for the pre-release.
+- The parts of one requirement count together: `>=1.2.0-beta.1, <1.2.0` admits `1.2.0-beta.3`.
+- `*` does not ask for a pre-release.
+- A path dependency is no requirement on a version, so it needs no opt-in.  A path or a
+  `[patch]` that supplies a pre-release does not ask for it on behalf of a version requirement either.
+- A dependency that the command [does not resolve](dependency-kinds.md#resolver-behavior), such as an
+  optional one that no feature enables, neither asks for a pre-release nor rules one out.
+
+To use a pre-release that several packages share, name it in each of their requirements:
+`=1.2.0-beta.3` selects that version, while `^1.2.0-beta.1` also admits `1.2.0` and later.  To leave
+a pre-release, use requirements that do not name one, such as `^1.2.0`.  Then choose again with
+[`cabin update --package <name>`](#cabin-update---package-name); that section also says what to do
+for a package that the command does not select.  If a path or a `[patch]` supplies the version, change
+or remove that instead.
+
+Cabin 0.18 and earlier let one requirement in a workspace ask for a pre-release on
+behalf of the others, so their lockfiles can pin one that a requirement rejects.  A command that takes
+that requirement into account now refuses such a lockfile under `--locked` and names the requirement.
+Without `--locked`, it selects a version that every requirement admits, or fails and leaves the
+lockfile as it was.
 
 ## Resolver diagnostics
 

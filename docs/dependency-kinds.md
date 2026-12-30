@@ -57,8 +57,8 @@ one needs, except those that a `shared-library` or `plugin` keeps to itself.
   are not used, unless it is a selected package too.
 
 A package may be declared under several kinds.  One version then has to satisfy every requirement
-that the command resolves.  The requirements count together, so one of them can [admit a
-pre-release](lockfile.md#pre-release-versions) for the others.
+that the command resolves, and a [pre-release](lockfile.md#pre-release-versions) needs each of them to
+ask for it.
 
 ## Build dependencies
 

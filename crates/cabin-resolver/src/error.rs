@@ -6,6 +6,8 @@ use thiserror::Error;
 
 const FEATURE_REVISION: &str = "If the current packaging revision provides the feature, verify the change first. To adopt it, use `cabin update` if it selects this package, or regenerate the lockfile and review all pins";
 
+const PRERELEASE_OPT_IN: &str = "A pre-release is selected only if every requirement on the package names a pre-release of the same `major.minor.patch`";
+
 /// Errors produced by [`crate::resolve`].
 ///
 /// Each variant carries the actionable user context (package
@@ -48,7 +50,8 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "relax the version requirement, publish a version that satisfies it, or update other dependencies whose constraints are tighter than necessary"
+            "relax the version requirement, publish a version that satisfies it, or update other dependencies whose constraints are tighter than necessary. {}",
+            PRERELEASE_OPT_IN
         )
     )]
     NoMatchingVersion {
@@ -122,7 +125,8 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "review the listed version requirements; loosening or aligning them usually resolves the conflict"
+            "review the listed version requirements; loosening or aligning them usually resolves the conflict. {}",
+            PRERELEASE_OPT_IN
         )
     )]
     Conflict { package: String, detail: String },
@@ -240,13 +244,16 @@ pub struct ResolverConstraint {
     pub requirement: semver::VersionReq,
 }
 
+/// Each different constraint once, in order.
+///
+/// Verus has no model of the text;
+/// `a_locked_edge_names_each_requirement_that_rejects_the_pin` covers it.
 fn format_constraints(constraints: &[ResolverConstraint]) -> String {
-    let mut parts: Vec<String> = constraints
+    let parts: BTreeSet<String> = constraints
         .iter()
         .map(|c| format!("{} requires {}", c.origin.as_str(), c.requirement))
         .collect();
-    parts.sort();
-    parts.join("; ")
+    Vec::from_iter(parts).join("; ")
 }
 
 /// `miniz v3.1.2 (target `miniz`); zlib v1.3.1 (target `z`)` - the

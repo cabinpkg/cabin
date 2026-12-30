@@ -20,8 +20,7 @@
 //! algebra.  The ranges produced here describe the *numeric*
 //! interval; the provider applies the pre-release rule, dropping
 //! from each requirement's range the published pre-releases that
-//! requirement rejects (`provider::without_rejected_prereleases`)
-//! and filtering candidates (`provider::candidate_admits_prerelease`).
+//! requirement rejects (`provider::without_rejected_prereleases`).
 //!
 //! ## Build-metadata boundary
 //!
@@ -31,11 +30,9 @@
 //! therefore extend past that version's build-metadata variants -
 //! otherwise `=1.2.3` would exclude `1.2.3+meta` and `>1.2.3` would
 //! include it, disagreeing with `matches`.  Boundary comparators use
-//! the [`just_above_all_builds`] successor as their bound. A release's
-//! successor carries a marker only when the requirement does not opt
-//! into pre-releases at that successor. Otherwise the marker would
-//! move the bound past the first pre-release and could hide the
-//! explicit opt-in when the ranges intersect.
+//! the [`just_above_all_builds`] successor as their bound.  A range
+//! can still hold a pre-release that its requirement rejects:
+//! `admitted_range` in `provider` takes those out.
 
 use cabin_core::version_req::{Edge, Span, allowed};
 use pubgrub::Ranges;
@@ -52,14 +49,6 @@ fn version(major: u64, minor: u64, patch: u64, pre: Prerelease) -> Version {
         build: BuildMetadata::EMPTY,
     }
 }
-
-/// Build metadata carried by synthetic boundary versions produced by
-/// [`just_above_all_builds`].  Comparator-derived bounds always have
-/// empty build metadata (a [`Comparator`] has no build field), so a
-/// non-empty tag unambiguously marks a bound as synthetic - the
-/// pre-release candidate filter must ignore such bounds (see
-/// `provider::range_admits_prerelease_of`).
-pub(crate) const SYNTHETIC_BOUND_BUILD: &str = "0";
 
 verus! {
 
@@ -83,33 +72,26 @@ fn partial_prerelease(
     lower && (greater || caret) && parts.contains(&tagged)
 }
 
-/// Advance past every build of a release. Mark the boundary only if
-/// no comparator in this requirement names a pre-release there.
-fn release_successor(
-    major: u64, minor: u64, patch: u64, parts: &[ComparatorParts],
-) -> (bound: Option<(Release, bool)>)
+/// The first release after another one, whose first pre-release sorts
+/// above every build of that one.
+fn release_successor(major: u64, minor: u64, patch: u64) -> (bound: Option<Release>)
     ensures
         bound.is_none() <==> major == u64::MAX && minor == u64::MAX && patch == u64::MAX,
-        bound matches Some((next, mark)) ==> {
-            &&& mark == !parts@.contains((next.0, Some(next.1), Some(next.2), false))
-            &&& if patch < u64::MAX {
-                next == (major, minor, (patch + 1) as u64)
-            } else if minor < u64::MAX {
-                next == (major, (minor + 1) as u64, 0)
-            } else {
-                next == ((major + 1) as u64, 0, 0)
-            }
+        bound matches Some(next) ==> if patch < u64::MAX {
+            next == (major, minor, (patch + 1) as u64)
+        } else if minor < u64::MAX {
+            next == (major, (minor + 1) as u64, 0)
+        } else {
+            next == ((major + 1) as u64, 0, 0)
         },
 {
-    let next = match patch.checked_add(1) {
+    Some(match patch.checked_add(1) {
         Some(patch) => (major, minor, patch),
         None => match minor.checked_add(1) {
             Some(minor) => (major, minor, 0),
             None => (major.checked_add(1)?, 0, 0),
         },
-    };
-    let tagged = (next.0, Some(next.1), Some(next.2), false);
-    Some((next, !parts.contains(&tagged)))
+    })
 }
 
 } // verus!
@@ -122,43 +104,21 @@ fn release_successor(
 /// successor instead:
 ///
 /// - for a pre-release `I.J.K-pre`, the successor is `I.J.K-pre.0` -
-///   the smallest extension of the same tag.  It carries no marker:
-///   it is itself a comparator-adjacent pre-release boundary, and the
-///   pre-release candidate filter must keep honoring it;
-/// - for a release `I.J.K`, the first pre-release of the next triple
-///   is `I.J.(K+1)-0`, carrying at the `u64` ceiling. Add the
-///   [`SYNTHETIC_BOUND_BUILD`] marker only when the requirement
-///   rejects all pre-releases of that triple.
+///   the smallest extension of the same tag;
+/// - for a release `I.J.K`, it is `I.J.(K+1)-0`, the first pre-release
+///   of the next triple, carrying at the `u64` ceiling.
 ///
 /// Returns `None` when no representable successor exists
 /// (`MAX.MAX.MAX`): nothing but its own builds sorts above it.
-fn just_above_all_builds(v: &Version, parts: &[ComparatorParts]) -> Option<Version> {
+fn just_above_all_builds(v: &Version) -> Option<Version> {
     if !v.pre.is_empty() {
         let pre = Prerelease::new(&format!("{}.0", v.pre))
             .expect("appending `.0` to a valid pre-release tag stays valid");
-        return Some(Version {
-            major: v.major,
-            minor: v.minor,
-            patch: v.patch,
-            pre,
-            build: BuildMetadata::EMPTY,
-        });
+        return Some(version(v.major, v.minor, v.patch, pre));
     }
-    let ((major, minor, patch), mark) = release_successor(v.major, v.minor, v.patch, parts)?;
-    let build = if mark {
-        BuildMetadata::new(SYNTHETIC_BOUND_BUILD)
-            .expect("the synthetic bound tag is valid build metadata")
-    } else {
-        BuildMetadata::EMPTY
-    };
+    let (major, minor, patch) = release_successor(v.major, v.minor, v.patch)?;
     let zero = Prerelease::new("0").expect("`0` is a valid pre-release tag");
-    Some(Version {
-        major,
-        minor,
-        patch,
-        pre: zero,
-        build,
-    })
+    Some(version(major, minor, patch, zero))
 }
 
 /// Failure produced when a [`VersionReq`] uses a comparator
@@ -243,7 +203,7 @@ fn comparator_to_range(cmp: &Comparator, parts: &[ComparatorParts]) -> Option<Ra
         }
         Edge::Named(major, minor, patch) => Some(version(major, minor, patch, cmp.pre.clone())),
         Edge::Past(major, minor, patch) => {
-            just_above_all_builds(&version(major, minor, patch, cmp.pre.clone()), parts)
+            just_above_all_builds(&version(major, minor, patch, cmp.pre.clone()))
         }
     };
     let from = |low| bound(low, true).map_or_else(Ranges::empty, Ranges::higher_than);
@@ -272,8 +232,7 @@ mod tests {
 
     /// The translated range and `semver::VersionReq::matches`
     /// must agree on every version listed here, modulo the
-    /// pre-release rule (which is enforced by the candidate
-    /// filter, not the range).
+    /// pre-release rule, which the provider applies.
     fn assert_matches(req_str: &str, samples: &[(&str, bool)]) {
         let parsed = req(req_str);
         let range = req_to_range(&parsed).expect("supported requirement converts");
@@ -554,42 +513,8 @@ mod tests {
         );
     }
 
-    /// The synthetic successor bound must not read as a pre-release
-    /// opt-in: a plain full-version boundary comparator admits no
-    /// pre-release of the successor triple, while a user-authored
-    /// pre-release comparator at that triple keeps admitting.
     #[test]
-    fn synthetic_bounds_do_not_admit_prereleases() {
-        use crate::provider::candidate_admits_prerelease;
-
-        let plain = req_to_range(&req(">1.2.3")).unwrap();
-        assert!(!candidate_admits_prerelease(&plain, &ver("1.2.4-0")));
-        assert!(!candidate_admits_prerelease(&plain, &ver("1.2.4-alpha")));
-
-        let untagged = req_to_range(&req(">1.2.3, <1.2.4")).unwrap();
-        let alpha = ver("1.2.4-alpha");
-        assert!(untagged.contains(&alpha));
-        assert!(!candidate_admits_prerelease(&untagged, &alpha));
-
-        let earlier = req_to_range(&req(">1.2.3, >=1.2.3-0")).unwrap();
-        assert!(earlier.contains(&alpha));
-        assert!(!candidate_admits_prerelease(&earlier, &alpha));
-
-        let opted_in = req_to_range(&req(">=1.2.4-0")).unwrap();
-        assert!(candidate_admits_prerelease(&opted_in, &ver("1.2.4-0")));
-        assert!(candidate_admits_prerelease(&opted_in, &ver("1.2.4-alpha")));
-    }
-
-    #[test]
-    fn partial_version_bounds_keep_only_the_requested_prereleases() {
-        use crate::provider::candidate_admits_prerelease;
-
-        let other_triple = req_to_range(&req(">1.2, >=1.2.0-0")).unwrap();
-        assert!(!candidate_admits_prerelease(
-            &other_triple,
-            &ver("1.3.0-alpha")
-        ));
-
+    fn partial_version_bounds_keep_the_requested_prereleases() {
         for (partial, floor) in [
             (">1", "2.0.0"),
             (">1.2", "1.3.0"),
@@ -603,17 +528,12 @@ mod tests {
             ("=1.2", "1.2.0"),
             ("1.2.*", "1.2.0"),
         ] {
-            let plain = req_to_range(&req(partial)).unwrap();
-            assert!(!candidate_admits_prerelease(
-                &plain,
-                &ver(&format!("{floor}-0"))
-            ));
             let parsed = req(&format!("{partial}, >={floor}-0"));
             let range = req_to_range(&parsed).unwrap();
             for suffix in ["-0", "-0+build", "-alpha", "", "+build"] {
                 let candidate = ver(&format!("{floor}{suffix}"));
                 assert_eq!(
-                    range.contains(&candidate) && candidate_admits_prerelease(&range, &candidate),
+                    range.contains(&candidate),
                     parsed.matches(&candidate),
                     "{parsed}: {candidate}"
                 );
@@ -623,8 +543,6 @@ mod tests {
 
     #[test]
     fn explicit_successor_bounds_agree_with_semver() {
-        use crate::provider::candidate_admits_prerelease;
-
         for (release, next) in [
             ("1.2.3", "1.2.4"),
             ("1.2.18446744073709551615", "1.3.0"),
@@ -635,15 +553,11 @@ mod tests {
                 let range = req_to_range(&parsed).unwrap();
                 for suffix in ["-0", "-0+build", "-0.0", "-alpha", ""] {
                     let candidate = ver(&format!("{next}{suffix}"));
-                    let expected = parsed.matches(&candidate);
                     assert_eq!(
                         range.contains(&candidate),
-                        expected,
+                        parsed.matches(&candidate),
                         "{parsed}: {candidate}"
                     );
-                    if expected {
-                        assert!(candidate_admits_prerelease(&range, &candidate), "{range}");
-                    }
                 }
             }
         }
@@ -809,10 +723,8 @@ mod tests {
     }
 
     /// Pre-release versions sit numerically inside their
-    /// surrounding range; the resolver excludes them at
-    /// candidate-selection time.  The range itself reports them
-    /// as contained because the underlying interval algebra is
-    /// purely numeric.
+    /// surrounding range: `admitted_range` in `provider` takes the
+    /// published ones that a requirement rejects out of it.
     #[test]
     fn range_includes_prerelease_numerically() {
         let range = req_to_range(&req(">=1.0.0, <2.0.0")).unwrap();

@@ -231,14 +231,6 @@ pub enum WorkspaceError {
     #[error("the package selection is empty")]
     EmptyPackageSelection,
 
-    #[error("cannot combine the requirements on `{name}` into one ({requirements}): {source}")]
-    UncombinableRequirements {
-        name: String,
-        requirements: String,
-        #[source]
-        source: semver::Error,
-    },
-
     #[error(
         "registry package source {path} declares package `{actual_name}`, but the resolver expected `{name}`",
         path = path.display()
