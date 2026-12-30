@@ -1356,6 +1356,86 @@ fn an_offline_run_knows_the_index_as_it_was_last_read() {
     );
 }
 
+/// A version published later can need a package that no run saved.  That
+/// matters to a run that selects it, not to one that keeps its pin.
+#[test]
+fn an_offline_run_needs_no_document_of_a_version_it_does_not_select() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let registry = publish_scoped_fmt_to_registry(dir.path());
+    write_app_using_scoped_fmt(dir.path(), None);
+    let server = TestServer::serve(registry.clone());
+    let run = |args: &[&str]| {
+        cabin()
+            .args(args)
+            .args(["--index-url", server.url()])
+            .current_dir(dir.path().join("app"))
+            .env(cabin_env::CABIN_CACHE_DIR, dir.path().join("cache"))
+            .assert()
+    };
+    run(&["fetch"]).success();
+    let lockfile = dir.path().join("app/cabin.lock");
+    let locked = fs::read(&lockfile).unwrap();
+
+    let document = registry.join("packages/fmtlib/fmt.json");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
+    let mut newer = entry["versions"]["10.2.1"].clone();
+    newer["dependencies"] = serde_json::json!({ "fmtlib/extra": "^1" });
+    entry["versions"]["10.2.2"] = newer;
+    fs::write(&document, entry.to_string()).unwrap();
+    run(&["info", "fmtlib/fmt"]).success();
+
+    for args in [
+        &["resolve", "--locked", "--offline"][..],
+        &["fetch", "--offline"],
+        &["fetch", "--frozen"],
+        &["vendor", "--offline", "--frozen"],
+    ] {
+        run(args).success();
+        assert_eq!(fs::read(&lockfile).unwrap(), locked, "{args:?}");
+    }
+    run(&["update", "--offline"])
+        .failure()
+        .stderr(predicate::str::contains("extra.json"));
+    assert_eq!(fs::read(&lockfile).unwrap(), locked);
+
+    // A publish verifies against the index under the packages it is
+    // about to publish.
+    dir.child("user/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/user"
+version = "0.1.0"
+license = "MIT"
+cxx-standard = "c++17"
+
+[dependencies]
+"fmtlib/fmt" = "=10.2.1"
+
+[target.user]
+type = "library"
+sources = ["user.cc"]
+"#,
+        )
+        .unwrap();
+    dir.child("user/user.cc")
+        .write_str("int user() { return 0; }\n")
+        .unwrap();
+    dir.child("config/config.toml")
+        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url()))
+        .unwrap();
+    cabin_with_config()
+        .args(["publish", "--dry-run"])
+        .current_dir(dir.path().join("user"))
+        .env(cabin_env::CABIN_CONFIG_HOME, dir.path().join("config"))
+        .env(cabin_env::CABIN_CACHE_DIR, dir.path().join("cache"))
+        .env(cabin_env::CABIN_NET_OFFLINE, "1")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Verifying acme/user 0.1.0"));
+}
+
 /// A fork dependency of a transitively-activated patch can name a
 /// package no upstream metadata references, so the initial metadata
 /// walk never reads it.  Resolution reads it on demand instead of

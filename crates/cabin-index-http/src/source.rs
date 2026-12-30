@@ -422,7 +422,8 @@ impl HttpIndex {
     /// transitively referenced dependency name fails the path-safety
     /// gate.  Otherwise propagates every error but a 404 from
     /// [`HttpIndex::fetch_package`] encountered while walking the
-    /// dependency closure.
+    /// dependency closure.  With [`HttpIndex::open_saved`] only `roots`
+    /// can fail, and what they reach and cannot be read is left out.
     #[tracing::instrument(name = "load_http_index", level = "info", skip_all, fields(roots = roots.len(), fetched = tracing::field::Empty))]
     pub fn load_package_index(
         &self,
@@ -431,8 +432,9 @@ impl HttpIndex {
     ) -> Result<PackageIndex, IndexHttpError> {
         // `fetch_package` vets every name at the URL-building boundary
         // before it requests anything.
+        let saved = self.client().is_none();
         let packages =
-            cabin_index::walk_dependencies(roots, known, |names| self.fetch_wave(names))?;
+            cabin_index::walk_dependencies(roots, known, saved, |names| self.fetch_wave(names))?;
         tracing::Span::current().record("fetched", packages.len());
         Ok(PackageIndex {
             // Use the base URL string as the displayable root.
@@ -1918,7 +1920,8 @@ mod tests {
 
     /// A run without the network reads what the last run with it saw: a
     /// document, and that a package was missing.  What was never read, or
-    /// is damaged, is an error and never a missing package.
+    /// is damaged, is an error for a run that asks for it, and never a
+    /// missing package.
     #[test]
     fn a_saved_index_replays_the_last_online_read() {
         const CONFIG: &str = r#"{"schema":2,"kind":"file-registry","packages":"p","archives":"a"}"#;
@@ -1960,14 +1963,16 @@ mod tests {
             .path()
             .join(format!("index/{}/packages/ghost.json", key.hex()));
         std::fs::write(&ghost, "").unwrap();
+        let saved = load(&offline, "fmt").unwrap();
+        assert!(!saved.packages.contains_key(&name("ghost")));
         assert!(matches!(
-            load(&offline, "fmt"),
+            load(&offline, "ghost"),
             Err(IndexHttpError::UnusableSave { .. })
         ));
         std::fs::remove_file(&ghost).unwrap();
         std::fs::create_dir(&ghost).unwrap();
         assert!(matches!(
-            load(&offline, "fmt"),
+            load(&offline, "ghost"),
             Err(IndexHttpError::UnusableSave { .. })
         ));
     }
