@@ -103,6 +103,16 @@ test.describe("signed in", () => {
         await expect(page.locator("[data-packages-list]")).toContainText(
             "acme/widget",
         );
+        // A warning must not look like the badge for the registry's stage.
+        const color = (badge: string) =>
+            page
+                .locator(badge)
+                .first()
+                .evaluate((node) => getComputedStyle(node).color);
+        expect(await color('[data-slot="yanked"]:visible')).not.toBe(
+            await color("[data-account-shell] > header > span"),
+        );
+
         await page.locator("[data-search-input]").fill("long");
         await expect(page.locator("[data-search-results] a")).toContainText(
             "a-package-with-a-really-long-name",

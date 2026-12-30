@@ -30,7 +30,7 @@ const searchPlaceholder = isDocs ? "Search docs..." : "Search packages...";
 const searchLabel = isDocs ? "Search documentation" : "Search packages";
 ---
 
-<header class="sticky top-0 z-50 border-b border-line bg-night">
+<header class="sticky top-0 z-50 border-b border-line bg-canvas">
     <nav
         class="mx-auto flex w-full max-w-screen-2xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 sm:px-6 md:h-[70px] md:flex-nowrap md:py-0"
         aria-label="Main navigation"
@@ -50,25 +50,25 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
             <label class="sr-only" for="site-search">{searchLabel}</label>
             <div class="relative">
                 <div
-                    class="flex h-10 items-center gap-2 rounded-sm border border-line bg-night-raised px-3.5 transition-colors focus-within:border-steel"
+                    class="flex h-10 items-center gap-2 rounded-sm border border-line-strong bg-surface px-3.5 transition-colors focus-within:border-accent"
                 >
                     <Icon
                         name="search"
-                        class="h-4 w-4 shrink-0 text-ink-faint"
+                        class="h-4 w-4 shrink-0 text-ink-muted"
                     />
                     <input
                         id="site-search"
                         name="q"
                         type="search"
                         placeholder={searchPlaceholder}
-                        class="w-full min-w-0 bg-transparent font-mono text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+                        class="w-full min-w-0 bg-transparent text-body text-ink placeholder:text-ink-muted focus:outline-none"
                     />
                 </div>
                 <ul
                     id="site-search-suggestions"
                     role="listbox"
                     hidden
-                    class="absolute inset-x-0 top-full z-40 mt-2 max-h-[min(20rem,50dvh)] overflow-y-auto rounded-sm border border-line-strong bg-night-raised py-2 shadow-lg shadow-black/50"
+                    class="absolute inset-x-0 top-full z-40 mt-2 max-h-[min(20rem,50dvh)] overflow-y-auto rounded-sm border border-line-strong bg-surface py-2 shadow-popover"
                 >
                 </ul>
             </div>
@@ -138,11 +138,11 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                         />
                     </span>
                     <span class="max-w-32 truncate lg:max-w-48" data-account-login></span>
-                    <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-faint" />
+                    <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-muted" />
                 </Button>
                 <div
                     id="account-menu"
-                    class="absolute right-0 top-full z-40 mt-2 w-44 rounded-sm border border-line-strong bg-night-raised py-2 shadow-lg shadow-black/50"
+                    class="absolute right-0 top-full z-40 mt-2 w-44 rounded-sm border border-line-strong bg-surface py-2 shadow-popover"
                     hidden
                 >
                     {
@@ -152,7 +152,7 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                         ].map((item) => (
                             <a
                                 href={item.href}
-                                class="block px-4 py-2 text-sm text-ink-muted transition-colors hover:bg-night-lifted hover:text-ink"
+                                class="block px-4 py-2 text-ui text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
                             >
                                 {item.label}
                             </a>
@@ -161,7 +161,7 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                     <div class="mx-4 my-2 h-px bg-line"></div>
                     <button
                         type="button"
-                        class="block w-full px-4 py-2 text-left text-sm text-ink-muted transition-colors hover:bg-night-lifted hover:text-ink"
+                        class="block w-full px-4 py-2 text-left text-ui text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink"
                         data-account-signout
                     >
                         Sign out

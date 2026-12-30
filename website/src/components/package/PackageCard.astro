@@ -19,12 +19,12 @@ const { package: item } = Astro.props;
         <div class="min-w-0 flex-1 wrap-anywhere">
             <div class="flex flex-wrap items-baseline gap-x-3">
                 <h2
-                    class="text-xl font-bold text-ink transition group-hover:text-steel-bright"
+                    class="text-subheading text-ink transition group-hover:text-link"
                     data-result-name
                 >
                     {item?.name}
                 </h2>
-                <p class="font-mono text-sm text-ink-muted">
+                <p class="font-mono text-ui text-ink-muted">
                     v<span data-result-version>{item?.version}</span>
                 </p>
             </div>
@@ -34,7 +34,7 @@ const { package: item } = Astro.props;
                 </p>
             )}
             {(!item || item.keywords.length > 0) && (
-                <p class="mt-2 font-mono text-sm text-ink-muted" data-result-keywords>
+                <p class="mt-2 font-mono text-ui text-ink-muted" data-result-keywords>
                     {item?.keywords.join(", ")}
                 </p>
             )}

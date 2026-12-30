@@ -22,7 +22,7 @@ const linkRows = {
 
 <aside class="contents lg:flex lg:flex-col lg:gap-6">
     <Card class="p-6">
-        <h2 class="mb-4 text-lg font-bold">Package Info</h2>
+        <h2 class="mb-4 text-subheading">Package Info</h2>
         <dl class="flex flex-col gap-4">
             <div class="flex items-center justify-between gap-4">
                 <dt class="flex items-center gap-2 text-ink-muted">
@@ -58,7 +58,7 @@ const linkRows = {
                             License
                         </dt>
                         <dd
-                            class="wrap-anywhere text-right font-mono text-sm"
+                            class="wrap-anywhere text-right font-mono text-ui"
                             data-license
                         >
                             {pack.license}
@@ -85,7 +85,7 @@ const linkRows = {
     {
         pack.links.length > 0 && (
             <Card class="p-6">
-                <h2 class="mb-4 text-lg font-bold">Links</h2>
+                <h2 class="mb-4 text-subheading">Links</h2>
                 <dl class="space-y-4">
                     {pack.links.map(({ kind, url }) => (
                         <div>
@@ -93,12 +93,12 @@ const linkRows = {
                                 <Icon name={linkRows[kind].icon} class="h-4 w-4" />
                                 {linkRows[kind].label}
                             </dt>
-                            <dd class="wrap-anywhere text-sm">
+                            <dd class="wrap-anywhere text-ui">
                                 <a
                                     href={url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    class="font-medium text-steel hover:text-steel-bright"
+                                    class="font-medium text-link hover:text-ink"
                                 >
                                     {url}
                                 </a>
@@ -112,16 +112,16 @@ const linkRows = {
 
     <div data-package-downloads data-package={pack.name} hidden>
         <Card class="p-6">
-            <h2 class="mb-4 text-lg font-bold">Daily downloads</h2>
+            <h2 class="mb-4 text-subheading">Daily downloads</h2>
             <div class="h-16" data-downloads-plot></div>
             <p
-                class="mt-2 flex justify-between font-mono text-xs text-ink-faint"
+                class="mt-2 flex justify-between font-mono text-caption text-ink-muted"
                 aria-hidden="true"
             >
                 <span data-downloads-first></span>
                 <span data-downloads-last></span>
             </p>
-            <details class="mt-3 text-xs">
+            <details class="mt-3 text-caption">
                 <summary class="cursor-pointer text-ink-muted">Table</summary>
                 <table
                     class="mt-2 w-full font-mono text-ink-muted [&_td:last-child]:text-right [&_th:last-child]:text-right"
@@ -153,8 +153,8 @@ const linkRows = {
     {
         pack.upstream && (
             <Card class="p-6">
-                <h2 class="mb-4 text-lg font-bold">Provenance</h2>
-                <p class="mb-4 text-sm leading-6 text-ink-muted">
+                <h2 class="mb-4 text-subheading">Provenance</h2>
+                <p class="mb-4 text-ui leading-6 text-ink-muted">
                     Built from this pinned upstream source archive.
                     {pack.license &&
                         " The license in Package Info is the upstream library's: the terms of the code built from it."}
@@ -165,12 +165,12 @@ const linkRows = {
                             <Icon name="download" class="h-4 w-4" />
                             Source archive
                         </dt>
-                        <dd class="break-all text-sm">
+                        <dd class="break-all text-ui">
                             <a
                                 href={pack.upstream.archiveUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                class="font-medium text-steel hover:text-steel-bright"
+                                class="font-medium text-link hover:text-ink"
                             >
                                 {pack.upstream.archiveUrl}
                             </a>
@@ -181,7 +181,7 @@ const linkRows = {
                             <Icon name="lock" class="h-4 w-4" />
                             Checksum
                         </dt>
-                        <dd class="break-all font-mono text-xs text-ink-faint">
+                        <dd class="break-all font-mono text-caption text-ink-muted">
                             {pack.upstream.checksum}
                         </dd>
                     </div>

@@ -17,13 +17,13 @@ const { first, remaining } = Astro.props;
 
 <section
     id="empty-state"
-    class="rounded-md border border-line bg-night-raised px-6 py-12 text-center"
+    class="rounded-md border border-line bg-surface px-6 py-12 text-center"
     hidden
 >
-    <div class="mb-6 flex justify-center text-ink-faint">
+    <div class="mb-6 flex justify-center text-ink-muted">
         <Icon name="box" class="h-16 w-16" />
     </div>
-    <p class="mb-3 text-lg text-ink-muted">
+    <p class="mb-3 text-body text-ink-muted">
         Try fewer or different search terms.
     </p>
     <a href={SEARCH_PATH} class="underline! underline-offset-4">Browse all packages</a>
@@ -38,14 +38,14 @@ const { first, remaining } = Astro.props;
 <section id="results" class="space-y-3">
     {first.map((pack) => <PackageCard package={pack} />)}
     {remaining.length > 0 && (
-        <details class="rounded-sm border border-line p-4">
+        <details class="rounded-sm border border-line-strong p-4">
             <summary class="cursor-pointer">More packages</summary>
             <ul class="mt-4 space-y-2 wrap-anywhere">
                 {remaining.map(({ href, name, version }) => (
                     <li>
                         <a href={href}>
                             <span class="underline underline-offset-4">{name}</span>
-                            <span class="ml-2 font-mono text-sm text-ink-muted">v{version}</span>
+                            <span class="ml-2 font-mono text-ui text-ink-muted">v{version}</span>
                         </a>
                     </li>
                 ))}

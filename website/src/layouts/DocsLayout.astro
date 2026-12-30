@@ -32,10 +32,10 @@ const editUrl = docEditUrl(id);
     >
         <div class="lg:sticky lg:top-[86px] lg:self-start">
             <details
-                class="rounded-sm border border-line bg-night-raised lg:hidden"
+                class="rounded-sm border border-line-strong bg-surface lg:hidden"
             >
                 <summary
-                    class="cursor-pointer list-none px-4 py-3 text-sm font-bold text-ink"
+                    class="cursor-pointer px-4 py-3 text-ui font-bold text-ink"
                 >
                     Documentation menu
                 </summary>
@@ -57,7 +57,7 @@ const editUrl = docEditUrl(id);
                     href={editUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="inline-flex items-center gap-1.5 text-sm text-ink-muted transition hover:text-steel-bright"
+                    class="inline-flex items-center gap-1.5 text-ui text-ink-muted transition hover:text-ink"
                 >
                     <Icon name="external" class="h-4 w-4" />
                     Edit this page on GitHub
@@ -79,10 +79,10 @@ const editUrl = docEditUrl(id);
                         {prev ? (
                             <a
                                 href={docPath(prev.slug)}
-                                class="group flex flex-col rounded-sm border border-line bg-night-raised px-4 py-3 transition-colors hover:border-steel/60 sm:max-w-[48%]"
+                                class="group flex flex-col rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-accent/60 sm:max-w-[48%]"
                             >
-                                <span class="font-mono text-xs text-ink-faint">Previous</span>
-                                <span class="font-semibold text-ink group-hover:text-steel-bright">
+                                <span class="font-mono text-caption text-ink-muted">Previous</span>
+                                <span class="font-semibold text-ink group-hover:text-link">
                                     {prev.label}
                                 </span>
                             </a>
@@ -92,10 +92,10 @@ const editUrl = docEditUrl(id);
                         {next && (
                             <a
                                 href={docPath(next.slug)}
-                                class="group flex flex-col rounded-sm border border-line bg-night-raised px-4 py-3 text-right transition-colors hover:border-steel/60 sm:ml-auto sm:max-w-[48%]"
+                                class="group flex flex-col rounded-sm border border-line bg-surface px-4 py-3 text-right transition-colors hover:border-accent/60 sm:ml-auto sm:max-w-[48%]"
                             >
-                                <span class="font-mono text-xs text-ink-faint">Next</span>
-                                <span class="font-semibold text-ink group-hover:text-steel-bright">
+                                <span class="font-mono text-caption text-ink-muted">Next</span>
+                                <span class="font-semibold text-ink group-hover:text-link">
                                     {next.label}
                                 </span>
                             </a>
@@ -111,7 +111,7 @@ const editUrl = docEditUrl(id);
                     aria-label="On this page"
                     class="hidden xl:sticky xl:top-[86px] xl:block xl:self-start"
                 >
-                    <p class="pb-2 font-mono text-xs font-medium uppercase tracking-wider text-ink-faint">
+                    <p class="pb-2 font-mono text-caption font-medium uppercase tracking-wider text-ink-muted">
                         On this page
                     </p>
                     <ul data-toc class="space-y-1 border-l border-line">
@@ -121,7 +121,7 @@ const editUrl = docEditUrl(id);
                                     href={`#${heading.slug}`}
                                     data-toc-link={heading.slug}
                                     class:list={[
-                                        "toc-link block wrap-anywhere border-l border-transparent py-1 text-sm text-ink-muted transition hover:border-steel hover:text-ink",
+                                        "toc-link block wrap-anywhere border-l border-transparent py-1 text-ui text-ink-muted transition hover:border-accent hover:text-ink",
                                         heading.depth === 3 ? "pl-6" : "pl-3",
                                     ]}
                                 >

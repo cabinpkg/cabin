@@ -10,13 +10,13 @@ import Badge from "../components/ui/Badge.astro";
 import Card from "../components/ui/Card.astro";
 import { SCOPES_DOC_URL } from "../lib/constants";
 
-const barClass = "mt-3 h-1.5 overflow-hidden rounded-sm bg-night-lifted";
-const statClass = "mt-2 font-mono text-2xl text-ink";
-const quotaClass = "mt-1 text-xs text-ink-faint";
+const barClass = "mt-3 h-1.5 overflow-hidden rounded-sm bg-surface-raised";
+const statClass = "mt-2 font-mono text-subheading text-ink";
+const quotaClass = "mt-1 text-caption text-ink-muted";
 const searchInputClass =
-    "h-10 w-full rounded-sm border border-line bg-night-raised px-3.5 " +
-    "font-mono text-sm text-ink placeholder:text-ink-faint " +
-    "transition-colors focus:border-steel focus:outline-none";
+    "h-10 w-full rounded-sm border border-line-strong bg-surface px-3.5 " +
+    "text-body text-ink placeholder:text-ink-muted " +
+    "transition-colors focus:border-accent focus:outline-none";
 ---
 
 <BaseLayout
@@ -41,7 +41,7 @@ const searchInputClass =
                         aria-valuemax="100"
                         data-usage-packages-bar
                     >
-                        <div class="h-full w-0 bg-steel" data-fill></div>
+                        <div class="h-full w-0 bg-accent" data-fill></div>
                     </div>
                 </Card>
                 <Card class="p-5">
@@ -56,14 +56,14 @@ const searchInputClass =
                         aria-valuemax="100"
                         data-usage-storage-bar
                     >
-                        <div class="h-full w-0 bg-steel" data-fill></div>
+                        <div class="h-full w-0 bg-accent" data-fill></div>
                     </div>
                 </Card>
                 <Card class="p-5">
                     <p class="spec-label">
                         <a
                             href={SCOPES_DOC_URL}
-                            class="underline! underline-offset-4 hover:text-steel-bright!"
+                            class="underline! underline-offset-4 hover:text-ink!"
                         >Scope claims</a>
                     </p>
                     <p class={statClass} data-usage-claims></p>
@@ -76,7 +76,7 @@ const searchInputClass =
                         aria-valuemax="100"
                         data-usage-claims-bar
                     >
-                        <div class="h-full w-0 bg-steel" data-fill></div>
+                        <div class="h-full w-0 bg-accent" data-fill></div>
                     </div>
                 </Card>
                 <Card class="p-5">
@@ -91,7 +91,7 @@ const searchInputClass =
                         aria-valuemax="100"
                         data-usage-uploads-bar
                     >
-                        <div class="h-full w-0 bg-steel" data-fill></div>
+                        <div class="h-full w-0 bg-accent" data-fill></div>
                     </div>
                 </Card>
                 <Card class="p-5">
@@ -106,7 +106,7 @@ const searchInputClass =
                         aria-valuemax="100"
                         data-usage-upload-bytes-bar
                     >
-                        <div class="h-full w-0 bg-steel" data-fill></div>
+                        <div class="h-full w-0 bg-accent" data-fill></div>
                     </div>
                 </Card>
                 <Card class="p-5">
@@ -116,7 +116,7 @@ const searchInputClass =
                 </Card>
                 <Card class="p-5">
                     <p class="spec-label">Version status</p>
-                    <dl class="mt-2 space-y-1 font-mono text-sm">
+                    <dl class="mt-2 space-y-1 font-mono text-ui">
                         <div class="flex justify-between">
                             <dt class="text-ink-muted">verified</dt>
                             <dd data-usage-verified></dd>
@@ -132,7 +132,7 @@ const searchInputClass =
                     </dl>
                 </Card>
             </div>
-            <p class="mt-4 text-xs text-ink-faint">
+            <p class="mt-4 text-caption text-ink-muted">
                 The daily upload allowances reopen at 00:00 UTC, and an upload
                 stays charged to its day whatever becomes of it. The registry's
                 shared daily capacity bounds uploads as well.
@@ -149,7 +149,7 @@ const searchInputClass =
                 maxlength="64"
                 data-search-input
             />
-            <p class="mt-2 text-sm text-ink-muted" data-search-status hidden></p>
+            <p class="mt-2 text-ui text-ink-muted" data-search-status hidden></p>
             <ul class="mt-4 grid gap-2" data-search-results></ul>
         </section>
 
@@ -164,18 +164,18 @@ const searchInputClass =
         <template id="search-hit-template">
             <li>
                 <a
-                    class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere rounded-md border border-line bg-night-raised px-4 py-3 transition-colors hover:border-steel"
+                    class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere rounded-md border border-line bg-surface px-4 py-3 transition-colors hover:border-accent"
                     data-slot="link"
                 >
                     <span
-                        class="font-mono text-sm font-semibold text-steel"
+                        class="font-mono text-ui font-semibold text-link"
                         data-slot="name"
                     >
                     </span>
-                    <code class="text-xs text-ink-muted" data-slot="version"></code>
+                    <code class="text-caption text-ink-muted" data-slot="version"></code>
                     <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
                     <span
-                        class="ml-auto text-xs text-ink-faint"
+                        class="ml-auto text-caption text-ink-muted"
                         data-slot="downloads"
                     >
                     </span>
@@ -184,15 +184,15 @@ const searchInputClass =
         </template>
         <template id="package-template">
             <li>
-                <article class="rounded-md border border-line bg-night-raised p-5">
+                <article class="rounded-md border border-line bg-surface p-5">
                     <div class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                         <h3
-                            class="font-mono text-lg font-semibold text-steel"
+                            class="font-mono text-subheading text-ink"
                             data-slot="name"
                         >
                         </h3>
                         <p
-                            class="ml-auto text-sm text-ink-muted"
+                            class="ml-auto text-ui text-ink-muted"
                             data-slot="package-downloads"
                         >
                         </p>
@@ -205,21 +205,21 @@ const searchInputClass =
             <li
                 class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
             >
-                <code class="font-mono text-sm" data-slot="version"></code>
-                <code class="font-mono text-xs text-ink-faint" data-slot="revision"></code>
+                <code class="font-mono text-ui" data-slot="version"></code>
+                <code class="font-mono text-caption text-ink-muted" data-slot="revision"></code>
                 <Badge tone="success" data-slot="verified" hidden>verified</Badge>
                 <Badge tone="muted" data-slot="pending" hidden>pending</Badge>
-                <Badge tone="warning" data-slot="rejected" hidden>rejected</Badge>
+                <Badge tone="danger" data-slot="rejected" hidden>rejected</Badge>
                 <Badge tone="muted" data-slot="current" hidden>serving</Badge>
                 <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
                 <a
-                    class="ml-auto text-xs text-steel hover:underline"
+                    class="ml-auto text-caption text-link hover:underline"
                     data-slot="source"
                     hidden>source</a
                 >
-                <span class="text-xs text-ink-faint" data-slot="downloads">
+                <span class="text-caption text-ink-muted" data-slot="downloads">
                 </span>
-                <span class="text-xs text-ink-faint" data-slot="published">
+                <span class="text-caption text-ink-muted" data-slot="published">
                 </span>
             </li>
         </template>

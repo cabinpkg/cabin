@@ -8,11 +8,11 @@
 /*! See /third-party-notices.txt for third-party notices. */
 @plugin "@tailwindcss/typography";
 
-/* Design tokens — "steel & blueprint".
-   Cool near-black surfaces (a cabin under a winter night sky), paper ink,
-   and two semantic accents: steel blue (interactive/brand — Cabin's own
-   blue, sitting between C's silver-blue and C++'s azure) and pine
-   (success/positive). No gradients, no glass, no glow. */
+/* Design tokens, "Steel & Blueprint": cool night surfaces, steel blue for
+   everything interactive, pine for success.  Names say what a value is for,
+   and ../../DESIGN.md says when to use each.  Tailwind's own
+   colors, text sizes and `shadow-*` sizes are switched off, so one of those
+   outside these roles produces no style. */
 @theme {
     --local-sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
     --local-mono:
@@ -21,51 +21,82 @@
     --font-sans: "Cabin Variable", var(--local-sans);
     --font-mono: "IBM Plex Mono", var(--local-mono);
 
-    /* Surfaces, darkest to lightest. */
-    --color-night: #10151b;
-    --color-night-raised: #171e26;
-    --color-night-lifted: #202935;
+    --color-*: initial;
 
-    /* Rules and borders. */
+    /* Surfaces: the page, a panel or field on it, and a chip or hovered row. */
+    --color-canvas: #10151b;
+    --color-surface: #171e26;
+    --color-surface-raised: #202935;
+
+    /* A hairline between areas, and the 3:1 edge of a control. */
     --color-line: #2b3644;
-    --color-line-strong: #42526b;
+    --color-line-strong: #697c94;
 
-    /* Text, brightest to dimmest. */
+    /* Text: headings and values, long prose, and supporting text. */
     --color-ink: #e9edf2;
-    --color-ink-muted: #a2b0c0;
-    --color-ink-faint: #8697aa;
-
-    /* Steel: the one interactive accent (links, buttons, active states). */
-    --color-steel: #5f9fd4;
-    --color-steel-bright: #8fc1e9;
-    /* Text on steel-filled elements. */
-    --color-steel-ink: #0b1521;
-
-    /* Pine: success and positive signals. */
-    --color-pine: #98c18b;
-
-    /* Long-form (prose) body text: between ink and ink-muted. */
     --color-ink-soft: #c3cdd9;
+    --color-ink-muted: #a2b0c0;
+
+    /* Steel: filled controls, focus and selection, and links. */
+    --color-accent: #5f9fd4;
+    --color-accent-strong: #8fc1e9;
+    --color-on-accent: #0b1521;
+    --color-link: #8fc1e9;
+
+    /* Status.  Always next to a word that says the same. */
+    --color-success: #98c18b;
+    --color-warning: #e3b565;
+    --color-danger: #f2998f;
+
+    /* Type roles.  The three largest shrink with the viewport. */
+    --text-*: initial;
+    --text-display: clamp(2.25rem, 1.25rem + 3.6vw, 3.5rem);
+    --text-display--line-height: 1.05;
+    --text-display--letter-spacing: -0.02em;
+    --text-display--font-weight: 700;
+    --text-title: clamp(1.75rem, 1.5rem + 1vw, 2.25rem);
+    --text-title--line-height: 1.15;
+    --text-title--letter-spacing: -0.015em;
+    --text-title--font-weight: 700;
+    --text-heading: clamp(1.5rem, 1.35rem + 0.6vw, 1.75rem);
+    --text-heading--line-height: 1.25;
+    --text-heading--letter-spacing: -0.01em;
+    --text-heading--font-weight: 700;
+    --text-subheading: 1.25rem;
+    --text-subheading--line-height: 1.4;
+    --text-subheading--font-weight: 700;
+    --text-lead: 1.25rem;
+    --text-lead--line-height: 1.6;
+    --text-body: 1rem;
+    --text-body--line-height: 1.6;
+    --text-ui: 0.875rem;
+    --text-ui--line-height: 1.45;
+    --text-caption: 0.75rem;
+    --text-caption--line-height: 1.4;
+
+    /* Only what floats above the page casts a shadow. */
+    --shadow-*: initial;
+    --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.5);
 }
 
 html {
     font-size: 16px;
     overflow-x: hidden;
-    scroll-padding-top: 72px;
+    scroll-padding-top: 4.5rem;
     color-scheme: dark;
 }
 
 /* Below md, search occupies a second row in the sticky header. */
 @media (width < 48rem) {
     html {
-        scroll-padding-top: 112px;
+        scroll-padding-top: 7rem;
     }
 }
 
 body {
     min-height: 100vh;
     margin: 0;
-    background: var(--color-night);
+    background: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
 }
@@ -74,13 +105,8 @@ body {
     box-sizing: border-box;
 }
 
-button,
-input {
-    font: inherit;
-}
-
 :focus-visible {
-    outline: 2px solid var(--color-steel);
+    outline: 2px solid var(--color-accent);
     outline-offset: 3px;
 }
 
@@ -101,7 +127,7 @@ input {
     font-weight: 500;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--color-steel);
+    color: var(--color-accent);
 }
 
 .icon-surface {
@@ -113,12 +139,12 @@ input {
     justify-content: center;
     border-radius: 0.25rem;
     border: 1px solid var(--color-line);
-    background: var(--color-night-lifted);
-    color: var(--color-steel);
+    background: var(--color-surface-raised);
+    color: var(--color-accent);
 }
 
 .page-link {
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: 0.25rem;
     padding: 0.5rem 1rem;
     color: var(--color-ink-muted);
@@ -131,21 +157,21 @@ input {
         background-color 160ms ease;
 }
 
-.page-link:hover {
-    border-color: var(--color-steel);
+.page-link:not(.page-link-current):hover {
+    border-color: var(--color-accent);
     color: var(--color-ink);
 }
 
 .page-link-current {
-    border-color: var(--color-steel);
-    background: var(--color-steel);
-    color: var(--color-steel-ink);
+    border-color: var(--color-accent);
+    background: var(--color-accent);
+    color: var(--color-on-accent);
 }
 
 .page-link-disabled {
     pointer-events: none;
     border-color: var(--color-line);
-    color: var(--color-ink-faint);
+    color: var(--color-ink-muted);
 }
 
 /* Docs: a small "#" affordance appended to each heading (rehype-autolink-
@@ -153,7 +179,7 @@ input {
    src/scripts/docs.ts copies the deep link on click. */
 .heading-anchor {
     margin-left: 0.3ch;
-    color: var(--color-steel);
+    color: var(--color-accent);
     text-decoration: none;
     font-weight: 400;
     opacity: 0;
@@ -174,7 +200,7 @@ input {
     content: "Link copied";
     font-size: 0.6em;
     font-weight: 600;
-    color: var(--color-pine);
+    color: var(--color-success);
     vertical-align: middle;
 }
 
@@ -191,6 +217,10 @@ input {
 .code-block {
     position: relative;
 }
+/* Room for the button, so that every line can be scrolled clear of it. */
+.code-block > pre {
+    padding-inline-end: 5rem;
+}
 .code-copy {
     position: absolute;
     top: 0.5rem;
@@ -198,7 +228,7 @@ input {
     padding: 0.25rem 0.6rem;
     border: 1px solid var(--color-line-strong);
     border-radius: 0.25rem;
-    background: var(--color-night-raised);
+    background: var(--color-surface);
     color: var(--color-ink-muted);
     font-family: var(--font-mono);
     font-size: 0.75rem;
@@ -211,51 +241,51 @@ input {
 .code-copy:focus-visible {
     opacity: 1;
 }
-/* Touch devices have no hover, so keep the button discoverable. */
+/* Touch devices have no hover, so keep the button in view. */
 @media (hover: none) {
     .code-copy {
-        opacity: 0.7;
+        opacity: 1;
     }
 }
 .code-copy-done {
-    border-color: var(--color-pine);
-    color: var(--color-pine);
+    border-color: var(--color-success);
+    color: var(--color-success);
 }
 
 /* Docs: active on-page TOC entry (set by src/scripts/docs.ts). */
 .toc-link-active {
-    border-color: var(--color-steel);
+    border-color: var(--color-accent);
     color: var(--color-ink);
 }
 
 /* Docs: highlight the searched terms when arriving from a search result
    (src/scripts/docs.ts). The Custom Highlight API path and the <mark> fallback
-   share one look — a steel-bright marker with night text. */
+   share one look. */
 ::highlight(docs-search) {
-    background-color: var(--color-steel-bright);
-    color: var(--color-night);
+    background-color: var(--color-accent-strong);
+    color: var(--color-on-accent);
 }
 .search-highlight {
-    background-color: var(--color-steel-bright);
-    color: var(--color-night);
+    background-color: var(--color-accent-strong);
+    color: var(--color-on-accent);
     border-radius: 0.125rem;
 }
 
-/* Warm the typography plugin's inverted palette to match the ink scale. */
+/* The typography plugin's colors, in this site's roles. */
 .prose {
     --tw-prose-invert-body: var(--color-ink-soft);
     --tw-prose-invert-headings: var(--color-ink);
-    --tw-prose-invert-links: var(--color-steel-bright);
+    --tw-prose-invert-links: var(--color-link);
     --tw-prose-invert-lead: var(--color-ink-muted);
     --tw-prose-invert-bold: var(--color-ink);
-    --tw-prose-invert-counters: var(--color-ink-faint);
+    --tw-prose-invert-counters: var(--color-ink-muted);
     --tw-prose-invert-bullets: var(--color-line-strong);
     --tw-prose-invert-hr: var(--color-line);
     --tw-prose-invert-quotes: var(--color-ink-muted);
     --tw-prose-invert-quote-borders: var(--color-line-strong);
-    --tw-prose-invert-captions: var(--color-ink-faint);
+    --tw-prose-invert-captions: var(--color-ink-muted);
     --tw-prose-invert-code: var(--color-ink);
-    --tw-prose-invert-pre-bg: var(--color-night-raised);
+    --tw-prose-invert-pre-bg: var(--color-surface);
     --tw-prose-invert-th-borders: var(--color-line-strong);
     --tw-prose-invert-td-borders: var(--color-line);
 
@@ -273,10 +303,10 @@ input {
 }
 
 /* Shiki inlines its theme background on each <pre>; pin it to the surface
-   scale so docs code blocks sit on the same night-raised plane. */
+   scale so docs code blocks sit on the same surface as other panels. */
 .prose pre {
     /* biome-ignore lint/complexity/noImportantStyles: overrides Shiki's inline element style */
-    background-color: var(--color-night-raised) !important;
+    background-color: var(--color-surface) !important;
 }
 
 /* Docs: keep wide code and tables from breaking the layout on small screens. */

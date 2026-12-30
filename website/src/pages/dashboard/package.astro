@@ -19,11 +19,11 @@ import Badge from "../../components/ui/Badge.astro";
     <AccountShell title="Package">
         <header class="mb-8">
             <p
-                class="font-mono text-lg font-semibold text-steel"
+                class="font-mono text-subheading text-ink"
                 data-package-name
             >
             </p>
-            <p class="mt-1 text-xs text-ink-faint">
+            <p class="mt-1 text-caption text-ink-muted">
                 Verified versions only; yanked versions stay listed because
                 they stay resolvable for existing lockfiles.
             </p>
@@ -38,8 +38,8 @@ import Badge from "../../components/ui/Badge.astro";
             <h2 id="dependencies-heading" class="spec-label mb-4">
                 Dependencies
             </h2>
-            <p class="mb-3 text-xs text-ink-faint" data-dependencies-note></p>
-            <p class="text-sm text-ink-muted" data-dependencies-empty hidden>
+            <p class="mb-3 text-caption text-ink-muted" data-dependencies-note></p>
+            <p class="text-ui text-ink-muted" data-dependencies-empty hidden>
                 No runtime dependencies.
             </p>
             <ul class="grid gap-1" data-package-dependencies></ul>
@@ -47,11 +47,11 @@ import Badge from "../../components/ui/Badge.astro";
 
         <section aria-labelledby="dependents-heading">
             <h2 id="dependents-heading" class="spec-label mb-4">Dependents</h2>
-            <p class="mb-3 text-xs text-ink-faint">
+            <p class="mb-3 text-caption text-ink-muted">
                 Packages with at least one verified version depending on this
                 one.
             </p>
-            <p class="text-sm text-ink-muted" data-dependents-empty hidden>
+            <p class="text-ui text-ink-muted" data-dependents-empty hidden>
                 No packages depend on this one.
             </p>
             <ul class="grid gap-1" data-package-dependents></ul>
@@ -61,36 +61,36 @@ import Badge from "../../components/ui/Badge.astro";
             <li
                 class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
             >
-                <code class="font-mono text-sm" data-slot="version"></code>
-                <code class="font-mono text-xs text-ink-faint" data-slot="revision"></code>
+                <code class="font-mono text-ui" data-slot="version"></code>
+                <code class="font-mono text-caption text-ink-muted" data-slot="revision"></code>
                 <Badge tone="warning" data-slot="yanked" hidden>yanked</Badge>
                 <a
-                    class="ml-auto text-xs text-steel hover:underline"
+                    class="ml-auto text-caption text-link hover:underline"
                     data-slot="source">source</a
                 >
-                <span class="text-xs text-ink-faint" data-slot="downloads">
+                <span class="text-caption text-ink-muted" data-slot="downloads">
                 </span>
-                <span class="text-xs text-ink-faint" data-slot="published">
+                <span class="text-caption text-ink-muted" data-slot="published">
                 </span>
             </li>
         </template>
         <template id="package-dependency-template">
             <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                 <a
-                    class="font-mono text-sm text-steel hover:underline"
+                    class="font-mono text-ui text-link hover:underline"
                     data-slot="link"
                     hidden></a>
-                <span class="font-mono text-sm" data-slot="name" hidden></span>
-                <code class="text-xs text-ink-faint" data-slot="requirement"
+                <span class="font-mono text-ui" data-slot="name" hidden></span>
+                <code class="text-caption text-ink-muted" data-slot="requirement"
                 ></code>
             </li>
         </template>
         <template id="package-dependent-template">
             <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                 <a
-                    class="font-mono text-sm text-steel hover:underline"
+                    class="font-mono text-ui text-link hover:underline"
                     data-slot="link"></a>
-                <span class="text-xs text-ink-faint" data-slot="versions">
+                <span class="text-caption text-ink-muted" data-slot="versions">
                 </span>
             </li>
         </template>

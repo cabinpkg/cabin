@@ -214,7 +214,7 @@ function renderPagination(currentPage: number, totalPages: number) {
 function createPaginationControl(item: PaginationItem) {
     if (item.type === "ellipsis") {
         const ellipsis = document.createElement("span");
-        ellipsis.className = "px-2 py-2 text-ink-faint";
+        ellipsis.className = "px-2 py-2 text-ink-muted";
         ellipsis.textContent = item.label;
         return ellipsis;
     }
