@@ -1,49 +1,21 @@
 # cli11-usage
 
-A consumer example for the `cabin-ports/cli11` registry package,
-published from the curated
-[`ports/cl/cli11/2.6.2/`](https://github.com/cabin-ports/ports/tree/main/ports/cl/cli11/2.6.2/)
-package directory.  The program includes the header-only CLI11 command line
-parser, declares one option with a default, parses `argv`, and
-prints the parsed value plus the compiled-in CLI11 version.
-
-This is **not** itself a port and does not vendor or copy CLI11 sources.
-It demonstrates depending on a curated header-only C++ library through
-an ordinary scoped registry package.  The first `cabin build` resolves
-the dependency against the registry index, downloads the package,
-verifies its checksum, and then builds normally; subsequent builds reuse
-the cache.
+A C++ program that declares one option with a default, parses `argv` with CLI11, and prints the
+value and the library's version.  The header-only `cabin-ports/cli11` package is prepared from [its
+recipe](https://github.com/cabin-ports/ports/tree/main/ports/cl/cli11/2.6.2/).
 
 ## Build and run
 
+Needs `cabin-ports/cli11`: see [Registry dependencies](../README.md#registry-dependencies).
+
 ```sh
 cd examples/cli11-usage
-cabin build
 cabin run
 ```
 
-Expected output (the version is whatever the resolved package pins):
+Expected output:
 
 ```
 CLI11 parsed count: 3
 CLI11 version: 2.6.2
 ```
-
-## Offline
-
-The first `cabin build` needs the registry.  Reads resolve through the
-hosted registry by default, which during its private alpha serves
-packages only to the accounts it admits, signed in with `cabin login`
-(see [`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once
-the package is cached, later builds reuse the downloaded archive without
-re-fetching it.
-On main, builds can [reuse the saved index](../../docs/package-index.md#when-builds-contact-the-registry).
-Use `--offline` to prevent requests. To vendor the dependencies, see
-[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the
-`cabin vendor` + `--offline --index-path` workflow.
-
-The integration test for this example
-(`crates/cabin/tests/cabin_examples.rs::cli11_usage_builds_and_runs`)
-is `#[ignore = "requires external network"]`: it stages the
-ports in `FOUNDATION_PORTS_DIR` into a local file registry through the publisher
-pipeline and builds this example against it with `--index-path`.

@@ -1,52 +1,26 @@
 # png-info
 
-A tiny PNG inspector built on the `cabin-ports/libpng` registry package, published from the
-curated [`ports/li/libpng/`](https://github.com/cabin-ports/ports/tree/main/ports/li/libpng) package
-directory.  The
-program encodes a 2x2 RGBA image to an in-memory PNG with libpng's simplified write API, decodes
-it back, and prints the dimensions, channel count, and encoded size - the information a `png-info`
-tool would report for a file on disk.
+A C program that writes a 2x2 RGBA image to a PNG in memory with libpng, reads it back, and prints
+its size, its channels and the number of bytes.
 
-The point of the example is the **transitive C dependency**: the published libpng package declares
-`"cabin-ports/zlib" = "^1.3"` (see [`zlib`](https://github.com/cabin-ports/ports/tree/main/ports/zl/zlib)), and this package
-declares only `cabin-ports/libpng`.  The DEFLATE stream inside the PNG is produced and consumed by
-zlib code whose archive joins the final link through the `libpng -> zlib` dependency edge.  That
-edge is private - `png.h` never includes `zlib.h` - so this package compiles against libpng's
-headers alone.  Where [`libpng-usage/`](../libpng-usage) calls zlib directly, this example pushes
-real image data through both libraries without naming zlib.
-
-This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-both packages against the registry index, downloads each package, verifies its checksum, and then
-builds normally; subsequent builds reuse the cache.
+The program declares only `cabin-ports/libpng`.  Cabin builds and links zlib, which libpng needs,
+but does not give the program zlib's headers.  [`libpng-usage/`](../libpng-usage) shows what to
+declare when a program calls both.
 
 ## Build and run
 
+Needs `cabin-ports/libpng` and `cabin-ports/zlib`: see [Registry
+dependencies](../README.md#registry-dependencies).
+
 ```sh
 cd examples/png-info
-cabin build
 cabin run
 ```
 
-Expected output (the encoded byte count may vary with the zlib version):
+Expected output (the number of bytes may change with the version of zlib):
 
 ```
-png-info: 2x2, 4 channel(s), 84 byte(s) encoded
+png-info: 2x2, 4 channel(s), 95 byte(s) encoded
 roundtrip pixels match: yes
 libpng version: 1.6.59
 ```
-
-## Offline
-
-The first `cabin build` needs the registry.  Reads resolve through the hosted registry by default,
-which during its private alpha serves packages only to the accounts it admits, signed in with
-`cabin login` (see [`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once the package is
-cached, later builds reuse the downloaded archive without re-fetching it.
-On main, builds can [reuse the saved index](../../docs/package-index.md#when-builds-contact-the-registry).
-Use `--offline` to prevent requests. To vendor the dependencies, see
-[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
-`--offline --index-path` workflow.
-
-The integration test for this example
-(`crates/cabin/tests/cabin_examples.rs::png_info_builds_and_runs`) is
-`#[ignore = "requires external network"]`: it stages the ports in `FOUNDATION_PORTS_DIR` into a local file
-registry through the publisher pipeline and builds this example against it with `--index-path`.

@@ -1,98 +1,122 @@
 # Cabin examples
 
-User-facing runnable Cabin example projects, one per subdirectory.  Each example has its own
-`cabin.toml`, sources, and `README.md`.
+Small C and C++ projects that you can build, run and change, one per directory.  Start with
+[`hello-c/`](hello-c) or [`hello-cpp/`](hello-cpp).
 
-## What lives here vs. elsewhere
-
-- `examples/` (this directory) - **user-facing Cabin (C/C++) example projects.** Each one is a real
-  Cabin package that you can `cd` into and run `cabin build` against.  Cargo does not look at this
-  directory.
-- `crates/<name>/examples/` - **Cargo example targets for the Rust crates.** None exist today; this
-  is where they would go if added.
-- [`cabin-ports/ports`](https://github.com/cabin-ports/ports) - **curated foundation ports.**
-  Port directories that adapt real upstream C/C++ libraries that do not yet ship a native
-  `cabin.toml`, and the source the `cabin-ports/*` registry packages these examples depend on are
-  published from.  A separate repository, not example projects; see
-  [`docs/foundation-ports.md`](../docs/foundation-ports.md).
-
-## Available examples
-
-| Directory | What it demonstrates |
-|---|---|
-| [`hello-c/`](hello-c) | Smallest useful C project: one `executable` target with a `.c` source. |
-| [`hello-cpp/`](hello-cpp) | Smallest useful C++ project: one `executable` target with a `.cc` source. |
-| [`library-and-app/`](library-and-app) | A library target consumed by an executable target in the same package, with `include-dirs` propagation. |
-| [`named-modules/`](named-modules) | A C++20 application that imports a named module from a local path dependency. |
-| [`library-with-tests/`](library-with-tests) | A library plus two `test` targets, run with `cabin test`.  The example to read for unit testing. |
-| [`header-only-lib/`](header-only-lib) | Authoring a `header-only` target (include-dirs, nothing compiled) consumed by an executable in the same package. |
-| [`workspace-basic/`](workspace-basic) | A virtual workspace root with two members (`util` library, `cli` executable depending on `util` via a path dependency). |
-| [`workspace-app-and-lib/`](workspace-app-and-lib) | A workspace whose internal `greeter` library depends on the `cabin-ports/fmt` registry package; the `app` member reaches fmt transitively through its path dependency. |
-| [`feature-gated-targets/`](feature-gated-targets) | A feature-gated optional library: `required-features` on `[target.tls]`, the `tls` feature enabled on the dependency edge, and explicit `deps = ["netlib:net", "netlib:tls"]` links. |
-| [`zlib-usage/`](zlib-usage) | Consuming the `cabin-ports/zlib` registry package. |
-| [`cjson-usage/`](cjson-usage) | Consuming the `cabin-ports/cjson` registry package. |
-| [`xxhash-usage/`](xxhash-usage) | Consuming the `cabin-ports/xxhash` registry package. |
-| [`tinyxml2-usage/`](tinyxml2-usage) | Consuming the `cabin-ports/tinyxml2` C++ registry package. |
-| [`sqlite3-usage/`](sqlite3-usage) | Consuming the `cabin-ports/sqlite3` registry package (SQLite amalgamation), including a `single-threaded` feature. |
-| [`libpng-usage/`](libpng-usage) | Consuming the `cabin-ports/libpng` registry package, which itself depends on `cabin-ports/zlib`; the app calls zlib too, so it declares zlib directly. |
-| [`fmt-usage/`](fmt-usage) | Consuming the `cabin-ports/fmt` C++ registry package. |
-| [`spdlog-usage/`](spdlog-usage) | Consuming the header-only `cabin-ports/spdlog` C++ registry package. |
-| [`googletest-usage/`](googletest-usage) | A `test` target linking the `cabin-ports/googletest` registry package, run with `cabin test`. |
-| [`catch2-usage/`](catch2-usage) | A `test` target linking the `cabin-ports/catch2` registry package (amalgamation, package-supplied `main`), run with `cabin test`. |
-| [`nlohmann-json-usage/`](nlohmann-json-usage) | Consuming the header-only `cabin-ports/nlohmann_json` registry package. |
-| [`cli11-usage/`](cli11-usage) | Consuming the header-only `cabin-ports/cli11` registry package. |
-| [`miniz-usage/`](miniz-usage) | Consuming the `cabin-ports/miniz` registry package (zip-sourced amalgamation). |
-| [`stb-usage/`](stb-usage) | Consuming the header-only `cabin-ports/stb` registry package (implementation-macro pattern). |
-| [`uthash-usage/`](uthash-usage) | Consuming the header-only `cabin-ports/uthash` registry package. |
-| [`inih-usage/`](inih-usage) | Consuming the `cabin-ports/inih` C registry package. |
-| [`picohttpparser-usage/`](picohttpparser-usage) | Consuming the `cabin-ports/picohttpparser` C registry package. |
-| [`cli-with-spdlog/`](cli-with-spdlog) | A CLI app combining three `cabin-ports` packages - CLI11 flags, {fmt} formatting, spdlog logging - including the `SPDLOG_FMT_EXTERNAL` opt-in to the external fmt package. |
-| [`unit-test-gtest/`](unit-test-gtest) | A library unit-tested with GoogleTest through `cabin test`: a fixture, value assertions, and exception assertions.  The example to read for framework-based testing. |
-| [`json-cli/`](json-cli) | A JSON round trip on the header-only `cabin-ports/nlohmann_json` package: parse a document, read typed values, emit a derived summary. |
-| [`sqlite-todo/`](sqlite-todo) | An in-memory todo list on the `cabin-ports/sqlite3` package: DDL/DML through `sqlite3_exec`, then a prepare/step/finalize query loop. |
-| [`png-info/`](png-info) | An in-memory PNG encode/decode roundtrip on the `cabin-ports/libpng` package, pushing real image data across the transitive `libpng -> zlib` C package edge. |
-| [`platform-cfg/`](platform-cfg) | Per-platform `[target.'cfg(...)']` defines and sources: one C++ source that compiles a different macro, and one C source per platform, on Windows (MSVC) vs.  Unix (GCC/Clang). |
-| [`assembly/`](assembly) | Assembly sources in a C target: GNU `.S` through the GCC/Clang driver on Linux and macOS, MASM `.asm` through `ml64.exe` on Windows, selected per platform. |
-| [`simd-dispatch/`](simd-dispatch) | Per-source instruction sets: one C source compiled with SSE4.1 on x86, called only after a run-time CPU check, and a baseline fallback everywhere else. |
-| [`precompiled-headers/`](precompiled-headers) | A C++ and a C precompiled header (`cxx-pch`, `c-pch`) for one program's sources, with one source in `pch-exclude`; the program builds the same with `--no-pch`. |
-| [`build-script-header/`](build-script-header) | A build script: `build.c` in the package's root generates a header before the C program compiles. |
-| [`build-script-helper-lib/`](build-script-helper-lib) | A build script in C++ (`build.cpp`) that links a helper library from `[build-dependencies]` to generate a C source; the program stays C. |
-| [`build-script-generator/`](build-script-generator) | A build script that runs a code generator declared in `[build-dependencies]`, by the path Cabin gives it. |
-| [`build-script-sdk/`](build-script-sdk) | A package for zlib whose build script takes the library from the system (an SDK directory or `pkg-config`) or, with its `vendored` feature, leaves Cabin to build the sources it carries; a C and a C++ program use it. |
+The examples on this branch follow Cabin's development version.  With the 0.18.0 release, use [the
+examples of that release](https://github.com/cabinpkg/cabin/tree/0.18.0/examples).
 
 ## Running an example manually
 
 ```sh
 cd examples/hello-cpp
-cabin build
 cabin run
 ```
 
-(`cabin run` builds and launches the package's `executable` target.  Each example's README spells
-out the exact command if it differs.)
+`cabin run` builds the project first.  Each example's README has its commands and the output to
+expect.
+
+## Available examples
+
+These depend on no registry package.
+
+| Directory | What it demonstrates |
+|---|---|
+| [`hello-c/`](hello-c) | The smallest C project: one `executable` target with a `.c` source. |
+| [`hello-cpp/`](hello-cpp) | The smallest C++ project: one `executable` target with a `.cc` source. |
+| [`library-and-app/`](library-and-app) | A library and a program in one package.  The library's `include-dirs` reach the program. |
+| [`header-only-lib/`](header-only-lib) | A `header-only` library and a program in one package. |
+| [`library-with-tests/`](library-with-tests) | A library with two `test` targets, run with `cabin test`.  No test framework. |
+| [`workspace-basic/`](workspace-basic) | A workspace of two packages: a library, and a program that depends on it by path. |
+| [`feature-gated-targets/`](feature-gated-targets) | A library that can be built only when a feature is enabled, and a program that enables it. |
+| [`platform-cfg/`](platform-cfg) | Defines and sources that depend on the platform. |
+| [`assembly/`](assembly) | Assembly in a C program: GNU `.S` on Linux and macOS, MASM `.asm` on Windows. |
+| [`simd-dispatch/`](simd-dispatch) | One C source compiled for SSE4.1, called only when the CPU has it. |
+| [`precompiled-headers/`](precompiled-headers) | A precompiled header for C++ and one for C. |
+| [`named-modules/`](named-modules) | A C++20 program that imports a named module from a local package. |
+| [`build-script-header/`](build-script-header) | A build script that generates a header for a C program. |
+| [`build-script-helper-lib/`](build-script-helper-lib) | A build script in C++ that uses a helper library to generate a C source. |
+| [`build-script-generator/`](build-script-generator) | A build script that runs a code generator from another package. |
+| [`build-script-sdk/`](build-script-sdk) | A package for zlib that uses the system's library or builds its own copy, for a C and a C++ program. |
+
+## Registry dependencies
+
+These examples use packages of the `cabin-ports` scope, the [foundation
+ports](../docs/foundation-ports.md).  Each one names its package in two places of `cabin.toml`: with
+a version under `[dependencies]` or `[dev-dependencies]`, and in the `deps` of the target that uses
+it.
+
+| Directory | Packages | What it demonstrates |
+|---|---|---|
+| [`zlib-usage/`](zlib-usage) | `zlib` | A C library. |
+| [`cjson-usage/`](cjson-usage) | `cjson` | A C library. |
+| [`xxhash-usage/`](xxhash-usage) | `xxhash` | A C library. |
+| [`miniz-usage/`](miniz-usage) | `miniz` | A C library. |
+| [`picohttpparser-usage/`](picohttpparser-usage) | `picohttpparser` | A C library whose version is the date of a commit. |
+| [`inih-usage/`](inih-usage) | `inih` | A C library with an optional C++ interface. |
+| [`sqlite3-usage/`](sqlite3-usage) | `sqlite3` | A C library and its feature `single-threaded`. |
+| [`sqlite-todo/`](sqlite-todo) | `sqlite3` | A todo list in memory: `sqlite3_exec`, then a prepared query. |
+| [`libpng-usage/`](libpng-usage) | `libpng`, `zlib` | A package that depends on another one, which the program also uses directly. |
+| [`png-info/`](png-info) | `libpng` | A PNG image written and read in memory, with zlib only as libpng's dependency. |
+| [`stb-usage/`](stb-usage) | `stb` | A header-only C library whose functions are compiled in one source of the program. |
+| [`uthash-usage/`](uthash-usage) | `uthash` | A header-only C library. |
+| [`fmt-usage/`](fmt-usage) | `fmt` | A C++ library. |
+| [`tinyxml2-usage/`](tinyxml2-usage) | `tinyxml2` | A C++ library. |
+| [`spdlog-usage/`](spdlog-usage) | `spdlog` | A header-only C++ library. |
+| [`nlohmann-json-usage/`](nlohmann-json-usage) | `nlohmann_json` | A header-only C++ library. |
+| [`json-cli/`](json-cli) | `nlohmann_json` | A JSON document read and summarized. |
+| [`cli11-usage/`](cli11-usage) | `cli11` | A header-only C++ library. |
+| [`cli-with-spdlog/`](cli-with-spdlog) | `cli11`, `fmt`, `spdlog` | A command-line program that makes spdlog use the separate fmt package. |
+| [`googletest-usage/`](googletest-usage) | `googletest` | A `test` target that uses GoogleTest, a dev-dependency. |
+| [`unit-test-gtest/`](unit-test-gtest) | `googletest` | A fixture, value assertions and exception assertions. |
+| [`catch2-usage/`](catch2-usage) | `catch2` | A `test` target that uses Catch2 and the `main` it brings. |
+| [`workspace-app-and-lib/`](workspace-app-and-lib) | `fmt` | A workspace in which only the library depends on a registry package. |
+
+Cabin looks for the packages in the hosted registry unless you name another one.  During its private
+alpha, that registry serves packages only to the accounts it admits, signed in with `cabin login`
+(see [Remote registry protocol](../docs/remote-registry.md)).
+
+Without such an account, publish the packages' recipes from the
+[`cabin-ports/ports`](https://github.com/cabin-ports/ports) repository into a registry in a local
+directory.  The 0.18.0 release cannot read these recipes, so use a Cabin [built from
+`main`](../INSTALL.md).  From the root of this repository, for zlib:
+
+```sh
+git clone https://github.com/cabin-ports/ports ../cabin-ports
+cabin publish --manifest-path ../cabin-ports/ports/zl/zlib/1.4.0/cabin.toml --registry-dir ../registry
+cd examples/zlib-usage
+cabin run --index-path ../../../registry
+```
+
+`cabin publish` downloads the library's sources from its project and tests the package before it
+adds it.  Publish `zlib` before `libpng`, which depends on it.
+
+The READMEs of the examples show the commands for the hosted registry.  With a local one, add
+`--index-path ../../../registry` to each `cabin build`, `run` and `test`, before any `--`.
+
+Cabin caches the packages it downloads and uses them again in later builds.  To build without the
+network, see [Vendoring and offline mode](../docs/vendoring-offline.md).
 
 ## Running every example's tests through Cargo
 
-The repository ships integration tests that build and run each example using the in-tree `cabin`
-binary.  From the repository root:
+This section is for work on Cabin itself.  Its integration tests copy each example into a temporary
+directory, then build and run it with the `cabin` of the same checkout.  From the repository root:
 
 ```sh
 cargo test --test cabin_examples
 cargo test --test cli cxx_modules:: -- --show-output
 ```
 
-The second command runs the [module tests](../crates/cabin/tests/cli/cxx_modules.rs).
-They require Ninja 1.11 or later. Look for `checked, built and ran the named module example`
-for each compiler tested. A skip for lack of a supported compiler or `running 0 tests`
-(as on Windows builds without the module tests) means the example did not run.
+The tests need Ninja and a C/C++ compiler.  The second command runs the [module
+tests](../crates/cabin/tests/cli/cxx_modules.rs), which need Ninja 1.11 or later.  Look for
+`checked, built and ran the named module example` for each compiler tested.  A skip for lack of a
+supported compiler or `running 0 tests` (as on Windows builds without the module tests) means the
+example did not run.
 
-The tests copy each example into a temporary directory before building, so the source tree never
-accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
-a C/C++ compiler is missing.  The tests
-for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
-network.  They take the `ports/` directory of a checkout of the
-[`cabin-ports/ports`](https://github.com/cabin-ports/ports) commit that the repository-root
-`ports-revision` file pins, which must be on that repository's `main`:
+The tests of the examples under [Registry dependencies](#registry-dependencies) are `#[ignore]`d,
+because they download the sources of the packages.  They take the `ports/` directory of a checkout
+of [`cabin-ports/ports`](https://github.com/cabin-ports/ports) at the commit that the file
+`ports-revision` in the repository root names, which must be on that repository's `main`:
 
 ```sh
 git clone https://github.com/cabin-ports/ports ../cabin-ports
@@ -101,8 +125,7 @@ git -C ../cabin-ports checkout --detach "$(cat ports-revision)"
 FOUNDATION_PORTS_DIR=../cabin-ports/ports cargo test --test cabin_examples -- --ignored
 ```
 
-They publish those ports into a local file registry as recipes, beside the pinned upstream archives
-they download, and build each example against that registry with `--index-path`.
-`cargo perf run --ports` and `cargo fuzz-seeds --ports` take the same directory; neither the `cabin`
-CLI nor the website reads the pin, which moves only through a pull request to a newer commit on that
-`main`.
+The tests publish those recipes into a local file registry and build each example with
+`--index-path`.  `cargo perf run --ports` and `cargo fuzz-seeds --ports` take the same directory.
+Neither the `cabin` CLI nor the website reads the pin, which moves only through a pull request to a
+newer commit on that `main`.
