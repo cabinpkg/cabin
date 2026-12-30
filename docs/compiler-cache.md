@@ -97,3 +97,13 @@ behavior through the wrapper's own files or environment variables, such as
 `CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.
 ccache caches a compile that reads a
 [precompiled header](targets.md#precompiled-headers) only with the settings that page names.
+
+Cabin makes one exception, for the compile that writes a precompiled header with
+GCC, because ccache could restore one from before an edit.  Cabin sets
+`CCACHE_DEPEND=1` for it, and ccache then caches it only in its direct mode,
+which is on by default.  If `-MMD`, a specs file or a response file is among the
+flags, GCC may not report every header, so Cabin sets `CCACHE_DISABLE=1`
+instead.  A clean build then compiles that header again, and usually the sources
+that read it too, because GCC seldom writes the same file twice.  Use ccache 4.2
+or later with these headers: an older one can also reuse an object from before
+an edit.

@@ -4,6 +4,8 @@ use crate::writer::DEPFILE_DEPS_PREFIX;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::char::to_ascii_lowercase;
+#[cfg(verus_only)]
+use vstd::utf8::encode_utf8;
 
 /// Read the prerequisites the compiler recorded for a module scan.
 ///
@@ -46,6 +48,82 @@ fn for_ninja(inputs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, &'static [u8]> {
 }
 
 verus! {
+
+/// Whether GCC can leave the headers of the system out of a depfile with
+/// `argument`: `-MMD` wins over the `-MD` of Cabin, and can be in a response
+/// or specs file.  GCC takes the shortest clear start of a long option, such
+/// as `--write-u` for `--write-user-dependencies`.  A specs file that GCC finds
+/// without an option stays unseen.
+pub open spec fn may_shorten(argument: Seq<u8>) -> bool {
+    ||| exists|i: int| #[trigger] has_at(argument, b"-MMD"@, i)
+    ||| has_at(argument, b"@"@, 0)
+    ||| has_at(argument, b"-specs"@, 0)
+    ||| has_at(argument, b"--sp"@, 0)
+    ||| has_at(argument, b"--write-u"@, 0)
+}
+
+pub open spec fn has_at(text: Seq<u8>, part: Seq<u8>, at: int) -> bool {
+    0 <= at <= text.len() - part.len() && text.subrange(at, at + part.len()) == part
+}
+
+fn starts_at(text: &[u8], part: &[u8], at: usize) -> (starts: bool)
+    ensures starts == has_at(text@, part@, at as int),
+{
+    let starts = at <= text.len() && text[at..].starts_with(part);
+    assert(starts ==> text@.subrange(at as int, at + part@.len()) =~= part@);
+    starts
+}
+
+fn shortens(argument: &[u8]) -> (may: bool)
+    ensures may == may_shorten(argument@),
+{
+    for i in 0..argument.len()
+        invariant forall|j: int| 0 <= j < i ==> !#[trigger] has_at(argument@, b"-MMD"@, j),
+    {
+        if starts_at(argument, b"-MMD", i) {
+            return true;
+        }
+    }
+    starts_at(argument, b"@", 0) || starts_at(argument, b"-specs", 0)
+        || starts_at(argument, b"--sp", 0) || starts_at(argument, b"--write-u", 0)
+}
+
+/// The variable of ccache to set for a compile with these `arguments`, and its
+/// opposite to remove, if the `depfile` is that of a precompiled header for
+/// GCC.  Cabin alone names the files: `pch.h.gch` and `pch.h.gch.d`.
+///
+/// By default ccache finds a `.gch` by the text that GCC preprocesses, which
+/// has neither the macros nor the comments of a header.  It would restore one
+/// with an old macro, or one that GCC does not match with a `#pragma once`
+/// header any more, so have it compare the files that the depfile names, if
+/// these are all.
+#[must_use]
+pub fn ccache_setting(depfile: &[u8], arguments: &[String]) -> (setting: Option<[&'static str; 2]>)
+    ensures
+        setting == if !has_at(depfile@, b".gch.d"@, depfile@.len() - 6) {
+            None
+        } else if exists|i: int| 0 <= i < arguments@.len()
+            && #[trigger] may_shorten(encode_utf8(arguments@[i]@)) {
+            Some(["CCACHE_DISABLE", "CCACHE_NODISABLE"])
+        } else {
+            Some(["CCACHE_DEPEND", "CCACHE_NODEPEND"])
+        },
+{
+    if depfile.len() < 6 || !starts_at(depfile, b".gch.d", depfile.len() - 6) {
+        return None;
+    }
+    for argument in iter: arguments
+        invariant
+            has_at(depfile@, b".gch.d"@, depfile@.len() - 6),
+            forall|i: int| 0 <= i < iter.index() ==> !#[trigger] may_shorten(encode_utf8(arguments@[i]@)),
+    {
+        if shortens(argument.as_str().as_bytes()) {
+            assert(may_shorten(encode_utf8(arguments@[iter.index() as int]@)));
+            return Some(["CCACHE_DISABLE", "CCACHE_NODISABLE"]);
+        }
+    }
+    Some(["CCACHE_DEPEND", "CCACHE_NODEPEND"])
+}
 
 #[cfg(unix)]
 fn same_directory(actual: Option<&[u8]>, lexical: Option<&[u8]>) -> (same: bool)
