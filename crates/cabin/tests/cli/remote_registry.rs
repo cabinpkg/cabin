@@ -4769,6 +4769,117 @@ fn an_ignored_untracked_input_stops_the_entire_publish_batch() {
     assert_eq!(server.puts.lock().unwrap().len(), 2);
 }
 
+/// A `[features]` entry that no build of the published package could
+/// follow stops the batch on every publish path, with nothing written or
+/// sent, though nothing enables its feature.  It is judged with what
+/// the member inherits from its workspace.  `cabin package` and a local
+/// build take the same manifest.
+#[test]
+fn a_feature_entry_without_a_usable_dependency_stops_the_entire_publish_batch() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["first", "second"]
+
+[workspace.dependencies]
+"acme/lib" = "1"
+"#,
+        )
+        .unwrap();
+    write_scoped_zlib_package(&dir.path().join("first"));
+    let second = dir.path().join("second");
+    write_scoped_publishable_package(&second);
+    let plain = fs::read_to_string(second.join("cabin.toml")).unwrap();
+    let declare = |tables: &str| {
+        fs::write(second.join("cabin.toml"), format!("{plain}\n{tables}")).unwrap();
+    };
+
+    let server = RemoteRegistryServer::start(true, false, &[201]);
+    let publish = |args: &[&str]| {
+        cabin()
+            .current_dir(&dir)
+            .args(["-Z", "remote-registry", "publish"])
+            .args(["-m", "first/cabin.toml", "-m", "second/cabin.toml"])
+            .args(args)
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .assert()
+    };
+    let flows: [&[&str]; 4] = [
+        &["--index-url", &server.url],
+        &["--registry-dir", "registry"],
+        &["--registry-dir", "registry", "--dry-run"],
+        &["--dry-run"],
+    ];
+
+    let undeclared = r#"[features]
+extra = ["dep:acme/lib"]
+"#;
+    let required = r#"[dependencies]
+"acme/lib" = { workspace = true }
+
+[features]
+extra = ["dep:acme/lib"]
+"#;
+    for (tables, problem, repair) in [
+        (
+            undeclared,
+            "declares no normal or build dependency `acme/lib`",
+            "with `optional = true` for a `dep:` entry, and write the entry as `dep:<scope>/<name>`",
+        ),
+        (
+            required,
+            "does not declare `acme/lib` as optional",
+            "make it optional with `optional = true`, or, if every build needs it, remove the entry",
+        ),
+    ] {
+        declare(tables);
+        for flow in flows {
+            for verify in [&[][..], &["--no-verify"]] {
+                let refused = publish(&[flow, verify].concat()).failure().stdout("");
+                let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+                assert!(
+                    flat_contains(
+                        &stderr,
+                        "feature `extra` of `acme/demo` lists `dep:acme/lib`"
+                    ) && flat_contains(&stderr, "second/cabin.toml")
+                        && flat_contains(&stderr, problem)
+                        && flat_contains(&stderr, repair),
+                    "{flow:?} {verify:?}: {stderr}"
+                );
+            }
+        }
+    }
+    assert!(server.puts.lock().unwrap().is_empty());
+    assert!(!dir.path().join("registry").exists());
+    assert!(!dir.path().join("dist").exists());
+
+    declare(undeclared);
+    for local in ["package", "build"] {
+        cabin().current_dir(&second).arg(local).assert().success();
+    }
+
+    declare(
+        r#"[dependencies]
+"acme/lib" = { workspace = true, optional = true }
+
+[features]
+extra = ["dep:acme/lib"]
+"#,
+    );
+    for flow in flows {
+        publish(&[flow, &["--no-verify"]].concat()).success();
+    }
+    assert_eq!(server.puts.lock().unwrap().len(), 2);
+    assert!(
+        dir.path()
+            .join("registry/packages/acme/demo.json")
+            .is_file()
+    );
+    assert!(dir.path().join("dist/acme-demo-0.1.0.zip").is_file());
+}
+
 /// A lint rejection renders target names, not package names; the
 /// batch flow's context must say which member to fix - and the
 /// rejection publishes nothing (lints run before the first upload).

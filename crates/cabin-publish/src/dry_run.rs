@@ -61,6 +61,8 @@ pub struct DryRunReport {
 /// [`PublishError::MissingLicense`] when the manifest declares no
 /// license, [`PublishError::UpstreamOutsidePorts`] when a package
 /// outside the `cabin-ports` scope declares `[package.upstream]`,
+/// [`PublishError::UnusableFeatureEntry`] for a `[features]` entry that
+/// names no usable dependency,
 /// [`PublishError::StandardCompatibility`] when a PL1 lint
 /// rejects the package, and [`PublishError::Package`] when staging,
 /// archiving, or writing the artifacts fails - it propagates every
