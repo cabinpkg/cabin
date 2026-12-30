@@ -6,32 +6,19 @@ interface Props {
 }
 
 const { slug } = Astro.props;
-
-const linkClass = (itemSlug: string) =>
-    itemSlug === slug
-        ? "block rounded-sm bg-accent/10 px-3 py-1.5 text-ui font-semibold text-link"
-        : "block rounded-sm px-3 py-1.5 text-ui text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink";
+const sections = [{ title: undefined, items: [DOCS_HOME] }, ...DOCS_NAV];
 ---
 
-<a
-    href={docPath(DOCS_HOME.slug)}
-    class={linkClass(DOCS_HOME.slug)}
-    aria-current={DOCS_HOME.slug === slug ? "page" : undefined}
->
-    {DOCS_HOME.label}
-</a>
 {
-    DOCS_NAV.map((section) => (
-        <div class="mt-4">
-            <p class="px-3 pb-1 font-mono text-caption font-medium uppercase tracking-wider text-ink-muted">
-                {section.title}
-            </p>
-            <ul class="space-y-0.5">
-                {section.items.map((item) => (
+    sections.map(({ title, items }) => (
+        <div class="mb-6 last:mb-0">
+            {title && <p class="pb-2 text-ui font-semibold text-ink">{title}</p>}
+            <ul class="border-l border-line">
+                {items.map((item) => (
                     <li>
                         <a
                             href={docPath(item.slug)}
-                            class={linkClass(item.slug)}
+                            class="rail-link -ml-px max-lg:min-h-11"
                             aria-current={item.slug === slug ? "page" : undefined}
                         >
                             {item.label}

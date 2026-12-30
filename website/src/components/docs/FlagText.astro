@@ -1,0 +1,18 @@
+---
+// A text in which no flag, such as `--jobs`, breaks at its hyphens.
+import { splitAtFlags } from "../../lib/rehype-code-breaks";
+
+interface Props {
+    text: string;
+}
+
+const { text } = Astro.props;
+---
+
+<span>
+    {
+        splitAtFlags(text).map((part, at) =>
+            at % 2 === 0 ? part : <span class="flag">{part}</span>,
+        )
+    }
+</span>

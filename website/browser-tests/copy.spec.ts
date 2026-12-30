@@ -124,16 +124,25 @@ test("the message of a failed copy gets out of the way", async ({ page }) => {
     await button.evaluate((one, height) => {
         scrollBy(0, one.getBoundingClientRect().top - height - 8);
     }, header?.height ?? 0);
-    await button.click();
+    // A click by the test runner could scroll the page first.
+    await button.dispatchEvent("click");
     await answer(false);
     await expect(button).toHaveText("Failed");
-    // The button itself scrolls away under the header.
+    // It takes no taps from the header, and the button itself scrolls away
+    // under it.
     const onTop = await button.evaluate((one) => {
-        scrollBy(0, 40);
-        const { x, y } = one.getBoundingClientRect();
-        return document.elementFromPoint(x + 8, y + 8)?.closest("header");
+        const above = () => {
+            const { x, y } = one.getBoundingClientRect();
+            return document.elementFromPoint(x + 8, y - 40)?.closest("header");
+        };
+        const under = () => {
+            scrollBy(0, 40);
+            const { x, y } = one.getBoundingClientRect();
+            return document.elementFromPoint(x + 8, y + 8)?.closest("header");
+        };
+        return [Boolean(above()), Boolean(under())];
     });
-    expect(onTop).toBeTruthy();
+    expect(onTop).toEqual([true, true]);
     await page.locator("#site-search").click();
     await expect(page.locator("#site-search")).toBeFocused();
     expect(await shown(button)).toBe("none");

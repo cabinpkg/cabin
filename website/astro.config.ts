@@ -6,6 +6,7 @@ import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import rehypeSlug from "rehype-slug";
 import { addAssetNotices, noticesFile } from "./src/lib/assetNotices";
 import { SITE_URL } from "./src/lib/constants";
+import { rehypeCodeBreaks } from "./src/lib/rehype-code-breaks";
 import { remarkDocsLinks } from "./src/lib/remark-docs-links";
 
 // The dev-server proxy target for the registry routes (see `vite.server`
@@ -71,6 +72,7 @@ export default defineConfig({
         processor: unified({
             remarkPlugins: [remarkDocsLinks],
             rehypePlugins: [
+                rehypeCodeBreaks,
                 rehypeSlug,
                 [
                     rehypeAutolinkHeadings,

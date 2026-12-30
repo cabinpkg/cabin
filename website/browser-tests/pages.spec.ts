@@ -45,7 +45,7 @@ for (const path of PAGES) {
         expect(response?.headers()).toHaveProperty("content-security-policy");
         await expect(page.locator("h1")).toHaveCount(1);
         expect(await cutOff(page)).toEqual([]);
-        await page.setViewportSize(PHONE);
+        await page.setViewportSize({ width: 320, height: 640 });
         expect(await cutOff(page)).toEqual([]);
     });
 }
@@ -284,5 +284,32 @@ test("the sign-in link can be reached in a low window", async ({ page }) => {
     await page.locator("header summary:visible").click();
     const link = page.getByRole("link", { name: "Sign in with GitHub" });
     await link.focus();
-    await expect(link).toBeInViewport({ ratio: 1 });
+    // Engines round the end of the page differently.
+    await expect(link).toBeInViewport({ ratio: 0.99 });
+});
+
+test("the page stays where it is while the header is used", async ({
+    page,
+}) => {
+    await page.goto("/docs/manifest/", { waitUntil: "networkidle" });
+    const search = page.locator("#site-search");
+    const panel = page.locator("[data-account-nav] summary:visible");
+    const moved = async (use: () => Promise<void>) => {
+        await page.evaluate(() => scrollTo(0, 3000));
+        await use();
+        // The browser scrolls with the next frame.
+        return page.evaluate(
+            () =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() =>
+                        requestAnimationFrame(() => resolve(scrollY - 3000)),
+                    ),
+                ),
+        );
+    };
+    expect(await moved(() => search.focus())).toBe(0);
+    expect(await moved(() => search.pressSequentially("wi"))).toBe(0);
+    expect(await moved(() => panel.focus())).toBe(0);
+    expect(await moved(() => panel.press("Enter"))).toBe(0);
+    expect(await moved(() => page.keyboard.press("Escape"))).toBe(0);
 });

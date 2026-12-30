@@ -122,6 +122,10 @@ documentation or back without the reader choosing it. A link that starts a
 sign-in comes after the visible text that says who can sign in
 (`SIGNIN_RESTRICTION`), never with that text only on hover.
 
+Beside a long text, `rail-link` lists its sections or its neighbors and marks the
+current one with `aria-current`. A window without room for them gets the same
+lists as disclosures above the text.
+
 States of a page or list are different messages, each with a next step:
 
 - **unavailable**: the registry does not publish this yet. Say so, and offer
