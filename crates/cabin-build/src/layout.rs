@@ -123,6 +123,20 @@ fn context_dir(build_context: bool) -> (component: &'static str)
     if build_context { BUILD_CONTEXT_DIR } else { "" }
 }
 
+/// The first `count` digits of `digest`.
+pub(crate) fn digits(digest: &Checksum, count: usize) -> (digits: &str)
+    requires count < 64,
+    ensures
+        encode_utf8(digits@) == encode_utf8(digest.spelling()).skip(7).take(count as int),
+{
+    let hex = digest.hex();
+    proof {
+        encode_utf8_valid_utf8(hex@);
+        is_char_boundary_iff_is_leading_byte(hex.spec_bytes(), count as int);
+    }
+    hex.split_at(count).0
+}
+
 /// The name of a flag stamp, `.cabin-` and 16 digits.  It is short because
 /// Ninja limits the length of a path on Windows.
 fn flag_stamp_name(digest: &Checksum) -> (name: String)
@@ -131,12 +145,7 @@ fn flag_stamp_name(digest: &Checksum) -> (name: String)
             7,
         ).take(16),
 {
-    let hex = digest.hex();
-    proof {
-        encode_utf8_valid_utf8(hex@);
-        is_char_boundary_iff_is_leading_byte(hex.spec_bytes(), 16);
-    }
-    let digits = hex.split_at(16).0;
+    let digits = digits(digest, 16);
     let mut name = ".cabin-".to_owned();
     name.push_str(digits);
     proof {
