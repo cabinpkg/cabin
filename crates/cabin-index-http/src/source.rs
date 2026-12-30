@@ -747,6 +747,11 @@ impl HttpIndexConfig {
             });
         }
         // Trimmed first, so that what is checked is what is fetched.
+        // Slashes alone leave nothing, which the check refuses.
+        // Outside Verus, which has no model of `trim_end_matches`: it is
+        // assumed to remove the trailing slashes and nothing else, and
+        // `open_reads_a_packages_directory_written_with_a_trailing_slash`
+        // and `slashes_alone_name_no_packages_directory` cover it.
         let packages = raw.packages.trim_end_matches('/');
         validate_subdir(base, "packages", packages)?;
         validate_subdir(base, "archives", &raw.archives)?;
@@ -1714,6 +1719,19 @@ mod tests {
         index
             .fetch_package(&PackageName::new("fmt").unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn slashes_alone_name_no_packages_directory() {
+        for value in ["/", "//"] {
+            let mut raw = raw_config("");
+            raw.packages = value.to_owned();
+            assert_matches!(
+                HttpIndexConfig::from_raw(raw, &example_base()),
+                Err(IndexHttpError::InvalidConfig { .. }),
+                "accepted {value:?}"
+            );
+        }
     }
 
     /// What is missing is the registry's configuration, not a package.
