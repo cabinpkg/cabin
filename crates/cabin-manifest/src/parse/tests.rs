@@ -3038,23 +3038,38 @@ fn a_release_profile_may_hold_weak_frameworks_alone() {
     assert!(!build.is_empty());
 }
 
+/// In order, and raw flags as often as given.
 #[test]
-fn top_level_profile_accepts_cflags_cxxflags_and_ldflags() {
-    let manifest = r#"
+fn profiles_accept_lists_of_flags() {
+    let release = cabin_core::ProfileName::new("release".to_owned()).unwrap();
+    for (table, named) in [("profile", None), ("profile.release", Some(release))] {
+        let package = parse_project(&format!(
+            r#"
             [package]
             name = "app"
             version = "0.1.0"
 
-            [profile]
-            cflags = ["-std=c99"]
-            cxxflags = ["-fno-rtti"]
-            ldflags = ["-Wl,--as-needed"]
-        "#;
-    let package = parse_project(manifest);
-    let build = &package.build.general;
-    assert_eq!(build.cflags, vec!["-std=c99".to_owned()]);
-    assert_eq!(build.cxxflags, vec!["-fno-rtti".to_owned()]);
-    assert_eq!(build.ldflags, vec!["-Wl,--as-needed".to_owned()]);
+            [{table}]
+            include-dirs = ["b", "a"]
+            cflags = ["-Xclang", "-Xclang", "-a", "-Xclang"]
+            cxxflags = ["-fno-rtti", "-fno-rtti", "-Wall"]
+            ldflags = ["-lb", "-la", "-la", "-lb", "-lc"]
+            link-libs = ["d", "c"]
+            frameworks = ["D", "C"]
+            weak-frameworks = ["B", "A"]
+        "#
+        ));
+        let flags = named.map_or(&package.build.general, |name| {
+            package.profiles[&name].build.as_ref().unwrap()
+        });
+        assert_eq!(flags.include_dirs, ["b", "a"]);
+        assert_eq!(flags.cflags, ["-Xclang", "-Xclang", "-a", "-Xclang"]);
+        assert_eq!(flags.cxxflags, ["-fno-rtti", "-fno-rtti", "-Wall"]);
+        assert_eq!(flags.ldflags, ["-lb", "-la", "-la", "-lb", "-lc"]);
+        assert_eq!(flags.link_libs, ["d", "c"]);
+        assert_eq!(flags.frameworks, ["D", "C"]);
+        assert_eq!(flags.weak_frameworks, ["B", "A"]);
+    }
 }
 
 #[test]
