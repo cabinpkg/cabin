@@ -1821,16 +1821,6 @@ mod tests {
     }
 
     #[test]
-    fn the_build_machine_has_its_own_byte_order() {
-        let order = if u16::from_ne_bytes([1, 0]) == 1 {
-            "little"
-        } else {
-            "big"
-        };
-        assert_eq!(TargetPlatform::current().endian, order);
-    }
-
-    #[test]
     fn triples_windows_or_case_folding_would_alias_are_rejected() {
         for (bad, reason) in [
             ("X86_64-unknown-linux-gnu", "uppercase"),
@@ -2396,15 +2386,32 @@ mod tests {
         }
     }
 
+    /// Manifests, published ones included, test these values, so a host
+    /// must not get others from a later version.
     #[test]
-    fn current_target_platform_is_internally_consistent() {
-        let p = TargetPlatform::current();
-        for v in [
-            &p.os, &p.arch, &p.family, &p.env, &p.abi, &p.endian, &p.target,
-        ] {
-            assert!(!v.is_empty());
-            assert!(v.chars().all(|c| !c.is_ascii_uppercase()));
-        }
+    fn the_build_machine_has_its_documented_values() {
+        use std::env::consts::{ARCH, OS};
+        let (family, env) = match OS {
+            "linux" => ("unix", "gnu"),
+            "macos" => ("unix", "apple"),
+            "windows" => ("windows", "msvc"),
+            _ => return,
+        };
+        let endian = if u16::from_ne_bytes([1, 0]) == 1 {
+            "little"
+        } else {
+            "big"
+        };
+        let documented = TargetPlatform {
+            os: OS.to_owned(),
+            arch: ARCH.to_owned(),
+            family: family.to_owned(),
+            env: env.to_owned(),
+            abi: "unknown".to_owned(),
+            endian: endian.to_owned(),
+            target: format!("{ARCH}-{family}-{OS}"),
+        };
+        assert_eq!(TargetPlatform::current(), documented);
     }
 
     #[test]
