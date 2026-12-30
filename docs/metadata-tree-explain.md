@@ -195,9 +195,10 @@ The query splits on its *last* `/`, so a scoped package's feature is `fmtlib/fmt
 
 Reports the resolved build configuration for the package: profile, toolchain (with the source of
 each tool, and an explicit sysroot as written), build flags, enabled features, and the SHA-256
-fingerprint of the configuration.  For a package that build dependencies reach, [the evaluation
-context](target-dependencies.md#evaluation-context) says which of its builds the configuration
-describes.
+fingerprint of the configuration.  The human format shows only the package, the profile, each
+language standard with its source, and the fingerprint.  For a package that build dependencies
+reach, [the evaluation context](target-dependencies.md#evaluation-context) says which of its builds
+the configuration describes.
 
 The JSON document is `{"kind": "build-config", "package", "configuration"}`, where `configuration`
 has the fields that `cabin metadata` prints for the package.  In the directory of a workspace member

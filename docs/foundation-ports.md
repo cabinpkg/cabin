@@ -56,9 +56,13 @@ You can also build a port from a registry on your own machine.  Cabin 0.18.0 can
 recipes, so install Cabin from a [Git checkout](installation.md#git-checkout).  In a checkout of
 `cabin-ports/ports`, publish the ports that yours requires, and then the port itself, to a [local
 file registry](package-format.md#file-registry-publish).  Then build your project with
-`--index-path`.  Publishing a port builds and runs its [consumer
-tests](package-format.md#consumer-tests) with your permissions.  They can need more tools than your
-project, such as a C++ compiler for a C library.
+`--index-path`.  Its lockfile pins your copies: to change to another registry, run [`cabin
+update`](lockfile.md#cabin-update) with that one, and with `--workspace` in a workspace, or [make a
+new lockfile](lockfile.md#updating-omitted-pins) if you use ports in tests or optional dependencies.
+Publishing a port builds and runs its [consumer tests](package-format.md#consumer-tests) with your
+permissions.  They can need more tools than your project, such as a C++ compiler for a C library.  A
+recipe in the checkout may not have had the maintainers' [review](#purpose-and-maintenance) yet:
+check its license terms yourself.
 
 There is no port-specific dependency form.  A port is an ordinary registry package, and a manifest
 that tries to name one specially (`port = true`, `port-path = "..."`) is rejected as an unknown
@@ -229,12 +233,13 @@ of the same upstream version, and the old revision stays listed.
 
 - Your lockfile pins one revision by its checksum, so a correction does not change your build.
 - To take a correction, run [`cabin update`](lockfile.md#cabin-update), with the same `--index-path`
-  or `--index-url` as your builds if they use one.  In a workspace, add `--workspace`.  The update
-  can also move the port to a newer version that your requirement allows (with `=1.4.0` it stays at
-  that version), and your other dependencies too.  For a port in your own `[dependencies]`, `cabin
-  update --package cabin-ports/<name>` updates that port, and moves another package only if it has
-  to.  Both leave out dev dependencies and disabled optional ones: see [updating omitted
-  pins](lockfile.md#updating-omitted-pins).  A project without a lockfile gets the current revision.
+  or `--index-url` as your builds if they use one.  The update can also move the port to a newer
+  version that your requirement allows (with `=1.4.0` it stays at that version), and your other
+  dependencies too.  For a port in your own `[dependencies]`, `cabin update --package
+  cabin-ports/<name>` updates that port, and moves another package only if it has to.  In a
+  workspace, add `--workspace` to either.  Both leave out dev dependencies and disabled optional
+  ones: see [updating omitted pins](lockfile.md#updating-omitted-pins).  A project without a
+  lockfile gets the current revision.
 - A [vendor directory](vendoring-offline.md) holds only the revisions you had.  Run the update
   against the registry, in every project that [shares the
   directory](vendoring-offline.md#several-projects-in-one-directory).  Then repeat the `cabin

@@ -386,8 +386,8 @@ fails when:
   `lib`.
 
 A C compiler that no source needs may be missing if you did not choose one, and may be unknown, too
-old or of the other style.  But one that Cabin finds must run, and under `--target` it must build
-for the target, like the C++ compiler.
+old or of the other style.  But one that Cabin finds must run, and under `--target` it must [fit the
+target and the C++ compiler](#building-for-another-platform).
 
 `cabin metadata` only warns when it cannot detect a tool, and then prints `null` for
 `toolchain.detected`.  It still needs the tools to exist: set `CC` or `CXX`, `AR`, or `[toolchain]`

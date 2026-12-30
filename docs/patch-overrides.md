@@ -64,12 +64,14 @@ Choose a fork that meets these requirements.
 - The patched package must declare its own `version`.  One that it inherits surfaces `patch package
   <name> sets version = { workspace = true }; a patch must declare its own version`.  Other values
   it inherits come from [its own workspace](workspaces.md#the-workspace-a-package-inherits-from).
-- The patched package must not declare `[profile.<name>]`, `[toolchain]` or `[build]
-  compiler-wrapper`, which [only the root manifest may](profiles.md#workspace-scope).  Cabin ignores
-  them in a package from a registry, so remove them from a copy of one.
+- Unless it is the root package itself, the patched package must not declare `[patch]`,
+  `[profile.<name>]`, `[toolchain]` or `[build] compiler-wrapper`: [only the root manifest
+  may](profiles.md#workspace-scope).  Cabin ignores the last three in a package from a registry, so
+  remove them from a copy of one.
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
-  patched package's `[package].version` must satisfy that constraint.  Mismatches surface `patch
-  package <name> has version <ver>, which does not satisfy dependency requirement <req>`.
+  patched package's `[package].version` must satisfy that constraint.  A requirement for another
+  platform counts too.  Mismatches surface `patch package <name> has version <ver>, which does not
+  satisfy dependency requirement <req>`.
 
 Only the selected packages and their dependencies constrain the fork's version.
 If `app` requires `^1` and an unrelated member requires `^2`, `cabin resolve -p app`
@@ -97,17 +99,20 @@ enable is resolved and locked, an optional path dependency is available to the b
 and both are checked for [`links`](manifest.md#links).
 
 Registry packages can use a workspace member or path dependency only when a `[patch]` entry points
-to its directory.  Without one, a command fails that uses both it and a registry package that
-depends on its name, even if the registry has the package.  Resolution already reports it: either no
-version fits, since Cabin considers only the local one, or the message says which `[patch]` entry to
-add.  In two cases `cabin resolve` can succeed and a later command still fail: for the name of the
-root package, and for a package that is no workspace member and comes in only through a path in
+to its directory.  Without one, a command fails when a registry package that it uses depends on that
+name, even if the registry has the package and even if the selected packages do not use the local
+one.  Resolution already reports it: either no version fits, since Cabin considers only the local
+one, or the message says which `[patch]` entry to add.  In two cases `cabin resolve` can succeed and
+a later command still fail.  One is the name of the root package.  A `[patch]` entry for it, such as
+`path = "."`, helps unless the root package itself uses that registry package, which is a dependency
+cycle.  The other is a package that is no workspace member and comes in only through a path in
 `[dev-dependencies]`, directly or as a path dependency of such a package.  Only the commands that
 use dev dependencies refuse that one, such as `cabin test`.
 
 A patch that no local package refers to is used only when the resolution needs that package.  Cabin
-loads every fork all the same: one that is not valid, or has the name of a workspace member in
-another directory, is an error even when nothing uses it.
+loads every fork all the same: one that is not valid is an error even when nothing uses it, and so
+is one with the name of a workspace member, or of a path dependency that the command loads, in
+another directory.
 
 ## Source replacement syntax
 
@@ -149,8 +154,8 @@ Cabin gives no message for a key that matches nothing.
 
 **A replacement also redirects writes.**  When the registry comes from the configuration, `cabin
 publish` and `cabin yank` with [`-Z remote-registry`](remote-registry.md) go to its replacement, and
-fail if that is an `index-path`.  `cabin search`, `login` and `logout` use the replacement too, but
-`login` and `logout` [read only the user-level
+fail if that is an `index-path`.  `cabin search`, `login` and `logout` use the replacement too, and
+fail in the same case, but `login` and `logout` [read only the user-level
 configuration](remote-registry.md#cabin-login-and-cabin-logout), so they miss one that the project
 declares.  With `--index-url`, these five commands use exactly the registry that it names, whatever
 the replacements say.  `cabin login` signs in [only to the hosted registry or a loopback
