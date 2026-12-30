@@ -510,6 +510,8 @@ impl<'a> Provider<'a> {
         let entry = self
             .entry(name)?
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
+        // Nobody knows what it depends on.  `resolve_packages` refuses a
+        // solution that keeps it, so no lockfile is written without that.
         if self.unreadable_pin(entry) == Some(version) {
             if feature.is_some() {
                 self.require_range(&mut deps, Node::Package(name), candidate.exact())?;

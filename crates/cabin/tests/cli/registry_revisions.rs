@@ -735,6 +735,15 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
     info().failure().stderr(predicate::str::contains(
         "this Cabin cannot read the index entry of `fmtlib/fmt` 10.2.1 (unknown field `later`",
     ));
+    cabin()
+        .args(["resolve", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&registry)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown field `later`"));
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), locked);
 }
 
 /// A selection that an unreadable version had no part in names it on
