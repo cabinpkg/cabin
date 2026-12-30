@@ -52,19 +52,31 @@ public yet, and resolving one fails with an explanation of that status.  The rec
 `cabin-ports/ports` stay public, and local builds and local file registries (`--index-path`) are
 unaffected.
 
+You can also build a port from a registry on your own machine.  Cabin 0.18.0 cannot read these
+recipes, so install Cabin from a [Git checkout](installation.md#git-checkout).  In a checkout of
+`cabin-ports/ports`, publish the ports that yours requires, and then the port itself, to a [local
+file registry](package-format.md#file-registry-publish).  Then build your project with
+`--index-path`.  Publishing a port builds and runs its [consumer
+tests](package-format.md#consumer-tests) with your permissions.  They can need more tools than your
+project, such as a C++ compiler for a C library.
+
 There is no port-specific dependency form.  A port is an ordinary registry package, and a manifest
 that tries to name one specially (`port = true`, `port-path = "..."`) is rejected as an unknown
 dependency field.
 
 A port's options are its ordinary [features](features.md), such as `single-threaded` of
 `cabin-ports/sqlite3`.  A few ports run a [build script](build-scripts.md) on the machine that
-builds them.  OpenSSL's links [the system's copy](build-scripts.md#a-package-for-a-system-library)
-by default, and builds its own sources with the feature `vendored`, which Windows does not support.
+builds them, because upstream's build configures or generates what it compiles, or to find a system
+library that no port provides.  OpenSSL's links [the system's
+copy](build-scripts.md#a-package-for-a-system-library) by default, and builds its own sources with
+the feature `vendored`, which needs `perl` and `make` and works only when you build for Linux or
+macOS on x86-64 or AArch64.
 
 ## Anatomy of a foundation port
 
-A port is an ordinary Cabin package directory, `ports/<prefix>/<name>/<version>/` in the ports
-repository.  `<prefix>` is the first two characters of `<name>`, as in `ports/zl/zlib/1.4.0/`.
+Before you rely on a port, you can read what it builds, and from what: it is an ordinary Cabin
+package directory, `ports/<prefix>/<name>/<version>/` in the ports repository.  `<prefix>` is the
+first two characters of `<name>`, as in `ports/zl/zlib/1.4.0/`.
 
 | File | Content |
 | --- | --- |
@@ -78,38 +90,29 @@ repository.  `<prefix>` is the first two characters of `<name>`, as in `ports/zl
 
 Every port declares [`[package.upstream]`](manifest.md#packageupstream): the URL, checksum and
 format of the upstream archive, and the steps that turn it into the package's source tree.  Only
-packages of the `cabin-ports` scope can be published with this table.
-
-An archive is a `.tar.gz` or a `.zip`.  Prefer `.tar.gz`, and use a zip where upstream releases
-nothing else, as miniz does for its amalgamation.
+packages of the `cabin-ports` scope can be published with this table.  The archive is a `.tar.gz` or
+a `.zip`.
 
 ### Manifest
 
-[zlib's manifest](https://github.com/cabin-ports/ports/blob/main/ports/zl/zlib/1.4.0/cabin.toml) is
-typical: the pinned archive, the package's identity and [`license`](manifest.md#license), an
-[`include`](manifest.md#package) list that keeps upstream's `contrib/` out of the package, and one
-`library` target with zlib's C sources and the defines they need on each platform.
+A port's `cabin.toml` shows what to write in yours.
+[zlib's](https://github.com/cabin-ports/ports/blob/main/ports/zl/zlib/1.4.0/cabin.toml) is typical.
 
-- **Name and version.**  The directories fix both.  `ports/cj/cjson/1.7.18/` declares
-  `cabin-ports/cjson` at `1.7.18`, although upstream spells the name `cJSON`.  The version is
-  upstream's, spelled as SemVer: zlib's 1.4 is `1.4.0`.  For an upstream without releases, it can be
-  the version that the sources state, as asmjit's `1.21.0`, or the date of the pinned commit, as
-  stb's `2026.4.15`.
-- **Targets.**  A target's key names the library file it builds, if it builds one: zlib's target `z`
-  becomes `libz.a`, or `z.lib` with MSVC.  googletest's target is `gtest`.  Two versions of one port
-  may have different targets.
-- **Native identity.**  A port that builds a well-known native library claims it with
-  [`links`](manifest.md#links), under upstream's name for it, which need not be the target's key:
-  the target `catch2` claims `"Catch2"`.  A header-only port claims nothing.  An alternative
-  implementation with its own symbols claims its own name: miniz claims `"miniz"`, not `"z"`.
-- **Dependencies.**  A port depends on registry packages only, by their scoped names:
-  `cabin-ports/libpng` requires `"cabin-ports/zlib" = "^1.3"`.  As in [any
-  package](package-format.md#package-validation), a path dependency is refused.
-- **Build script.**  A port has one only when Cabin's target model cannot build the library, because
-  upstream's build configures or generates what it compiles, or because it needs a system library
-  that has no port.  The script is the port's own file.  Where the upstream archive has a `build.c`
-  or `build.cpp` at its root, the port deletes it with a patch; otherwise Cabin and the registry's
-  verifier refuse the package (`upstream_build_script`).
+- **Name and version.**  The version is upstream's, spelled as SemVer: zlib's 1.4 is `1.4.0`.  For
+  an upstream without releases, it can be the version that the sources state, as asmjit's `1.21.0`,
+  or the date of the pinned commit, as stb's `2026.4.15`.  The name can be spelled differently:
+  `cabin-ports/cjson` is upstream's cJSON.
+- **Targets.**  The key of a library target names the library file that Cabin builds for it: zlib's
+  target `z` becomes `libz.a`, or `z.lib` with MSVC, and googletest's is `gtest`.  In your `deps` it
+  [picks one library](manifest.md#target-dependencies) of the port.  Two versions of one port may
+  have different targets.
+- **Native identity.**  A port that builds a well-known native library [claims](manifest.md#links)
+  upstream's name for it, so that a program cannot get the library from two packages that claim it.
+  An alternative with its own symbols claims its own name: miniz claims `"miniz"`, not `"z"`, so a
+  program can use both miniz and zlib.  A header-only port claims nothing.
+- **Dependencies.**  The packages that a port requires come from the registry too:
+  `cabin-ports/libpng` requires `"cabin-ports/zlib" = "^1.3"`.  Cabin does not install what a port
+  takes [from the system](system-dependencies.md).
 
 ## Materialization pipeline
 
@@ -122,14 +125,14 @@ it assembles the tree, and so does the hosted registry's verifier.
 1. Get the upstream archive from the cache or a [local index](artifacts.md#recipes), or [download
    it](#downloading-the-archive).
 2. Verify its SHA-256 against the manifest.
-3. Extract it without the declared `strip-prefix`, under the [extraction safety
+3. Extract it, removing the declared `strip-prefix`, under the [extraction safety
    contract](package-format.md#extraction-safety-contract).  Symlinks are left out, and so are two
    other kinds of entries.  Where the paths of two entries, or directories above them, differ only
    by case or Unicode normalization, only the first is extracted, on every host.  An entry at or
    below `.git`, `git~1`, or a name whose last extension starts with `gch`, in any letter case, is
    not source.
 4. Apply the `[[package.upstream.copy]]` steps, which place a file under another name or [fill a
-   template](#configured-headers).
+   template](manifest.md#filling-a-template).
 5. Create the declared `empty-files`.
 6. Apply the declared `patches`, byte-exact unified diffs.
 7. Add the port's own files: its patches, its build script, and last its `cabin.toml`, which
@@ -158,7 +161,7 @@ The hosted registry's [verifier](remote-registry.md#the-verifiers-checks) asks n
 each download two minutes at most.  If that fails, a later pass tries again, unless another check
 rejects the revision.  One still pending after fourteen days is rejected.
 
-The first line of the error is its code alone:
+The first line of Cabin's own error is its code alone:
 
 | Code | Cause | What to do |
 | --- | --- | --- |
@@ -166,30 +169,6 @@ The first line of the error is its code alone:
 | `cabin::artifact::upstream_not_found` | The host answered `404` or `410`. | The archive is gone from the port's URL, so the port needs maintenance. |
 | `cabin::artifact::upstream_checksum_mismatch` | The bytes do not hash to the pin. | Investigate.  Do not retry, and do not change the pin to match. |
 | `cabin::artifact::error` | Any other failure. | Read the message. |
-
-### Configured headers
-
-Where upstream's CMake build configures a header from a template, a copy step can fill it with fixed
-values, so the port often needs no patch.  Suppose that `src/config.h.in` has these lines:
-
-```c
-#define SAMPLE_VERSION "@PROJECT_VERSION@"
-#cmakedefine HAVE_STRNLEN
-#cmakedefine HAVE_QSORT_R
-```
-
-```toml
-[[package.upstream.copy]]
-from = "src/config.h.in"
-to = "src/config.h"
-fill = { PROJECT_VERSION = "1.0.3", HAVE_STRNLEN = true, HAVE_QSORT_R = false }
-```
-
-With this step, the rebuilt `src/config.h` has `#define SAMPLE_VERSION "1.0.3"`, `#define
-HAVE_STRNLEN`, and `/* #undef HAVE_QSORT_R */`.  The table and the template must agree: a
-placeholder without a value, or a value that nothing in the template uses, fails the rebuild and is
-named.  Placeholders on the line of a `#cmakedefine` whose value is `false` need none.  [Filling a
-template](manifest.md#filling-a-template) is the reference.
 
 ## Cache layout
 
@@ -224,23 +203,22 @@ The [consumer tests](package-format.md#consumer-tests) build that package as a r
 does.  They cover the libraries the port builds by default: from C++, unless a library declares that
 it has no C++ interface, and from C, if it declares that or a C interface.  A feature that is off by
 default, or the port as a [build dependency](dependency-kinds.md#build-dependencies), is tested only
-where the port has a consumer package for it.
+where the port has a consumer package for it.  A port can also be tested with a corrected dependency
+that is not published yet, so passing tests do not guarantee that it builds with the revisions that
+the registry serves.
 
 ### Publish automation
 
-Official foundation ports are published only by the `publish.yml` workflow on `main` of
-[`cabin-ports/ports`](https://github.com/cabin-ports/ports), and only to
-`https://registry.cabinpkg.com`.  It is the one publisher that the scope's [trusted
-publishing](remote-registry.md#trusted-publishing) registration admits.  No long-lived credential is
-involved: each run exchanges its GitHub OIDC token for short-lived registry tokens confined to the
-`cabin-ports` scope.
+The maintainers publish foundation ports only to `https://registry.cabinpkg.com`, and only from the
+`main` branch of [`cabin-ports/ports`](https://github.com/cabin-ports/ports), through the one
+workflow that the scope's [trusted publishing](remote-registry.md#trusted-publishing) registration
+admits.  In another registry, the name `cabin-ports/...` alone does not show that a package is
+theirs.
 
-Building and uploading are separate jobs.  The jobs that build each version and run its tests hold
-no registry credential.  The one on Linux leaves a [verification
-record](package-format.md#verification-records).  The upload job builds nothing and runs no port
-code.  It uploads a version only when its archive matches both that record and the checksum in
-`package.sha256`, so an archive that changes needs a new review.  An uploaded version can be
-resolved only after it passes the registry's own
+A version is uploaded only when its archive has the checksum in `package.sha256`, so an archive that
+changes needs a new review, and only with a [record](package-format.md#verification-records) that it
+built and passed its tests on Linux.  The port's own code runs in those tests and could forge the
+record.  An uploaded version can be resolved only after it passes the registry's own
 [verification](remote-registry.md#verification-lifecycle).
 
 ### Packaging revisions
@@ -251,16 +229,24 @@ of the same upstream version, and the old revision stays listed.
 
 - Your lockfile pins one revision by its checksum, so a correction does not change your build.
 - To take a correction, run [`cabin update`](lockfile.md#cabin-update), with the same `--index-path`
-  as your builds if they use one.  It can also move to a newer version that your requirement allows;
-  with `=1.4.0` it stays at that version.  It leaves out dev dependencies and disabled optional
-  ones: see [updating omitted pins](lockfile.md#updating-omitted-pins).  A project without a
-  lockfile gets the current revision.
+  or `--index-url` as your builds if they use one.  In a workspace, add `--workspace`.  The update
+  can also move the port to a newer version that your requirement allows (with `=1.4.0` it stays at
+  that version), and your other dependencies too.  For a port in your own `[dependencies]`, `cabin
+  update --package cabin-ports/<name>` updates that port, and moves another package only if it has
+  to.  Both leave out dev dependencies and disabled optional ones: see [updating omitted
+  pins](lockfile.md#updating-omitted-pins).  A project without a lockfile gets the current revision.
+- A [vendor directory](vendoring-offline.md) holds only the revisions you had.  Run the update
+  against the registry, in every project that [shares the
+  directory](vendoring-offline.md#several-projects-in-one-directory).  Then repeat the `cabin
+  vendor` command that made it, without `--frozen` or `--offline` but with the same selection: it
+  can delete what you do not select.
 - A correction may also change the port's dependencies, features, language standards, `links` or
   build script.  Each revision keeps its own, so an older pin still resolves as it did.  An [older
   Cabin](package-index.md#package-file-shape) may refuse the package's index instead.
 - If the registry [blocks the old archive](package-index.md#sparse-http-index), a new download of it
   fails.  A cached copy that matches the checksum still works.
-- A correction does not lift a version's yank.
+- A correction does not lift a version's yank.  `cabin update` fails when every version that your
+  requirement allows is yanked, while your lockfile keeps working.
 
 ## Retiring a foundation port
 
