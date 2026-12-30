@@ -474,12 +474,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let registry_dir = dir.child("registry");
         let s = staged("fmtlib/fmt", "10.2.1", b"first");
-        publish_to_registry(&RegistryPublishRequest {
+        let first = publish_to_registry(&RegistryPublishRequest {
             registry_dir: registry_dir.path(),
             staged: &s,
             new_revision: false,
         })
         .unwrap();
+        let index = fs::read(&first.package_index_path).unwrap();
 
         let again = staged("fmtlib/fmt", "10.2.1", b"second");
         let err = publish_to_registry(&RegistryPublishRequest {
@@ -495,13 +496,16 @@ mod tests {
             }
             other => panic!("expected NewRevisionRequiresOptIn, got {other:?}"),
         }
-        // Original artifact still present, unchanged.
-        let body = fs::read(registry_dir.path().join(format!(
-            "archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{}.zip",
-            rev_of(&s)
-        )))
-        .unwrap();
-        assert_eq!(body, b"first");
+        assert_eq!(fs::read(first.package_index_path).unwrap(), index);
+        let archive = |staged: &StagedPackage| {
+            registry_dir.path().join(format!(
+                "archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{}.zip",
+                rev_of(staged)
+            ))
+        };
+        assert_eq!(fs::read(archive(&s)).unwrap(), b"first");
+        assert!(!archive(&again).try_exists().unwrap());
+        RegistryLock::acquire(registry_dir.path()).unwrap();
     }
 
     /// Republishing byte-identical content maps onto the recorded
