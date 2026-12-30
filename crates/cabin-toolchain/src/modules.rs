@@ -18,7 +18,7 @@ use cabin_core::{CompilerIdentity, CompilerKind, CompilerVersion, ToolchainDetec
 use cabin_driver::path_text;
 use cabin_driver::{BuildAction, CompileMode, ModuleFormat, ModuleSupport, path_str};
 
-use crate::{ProbeRunner, ProcessRunner, ToolRunner};
+use crate::{ProbeRunner, ProcessRunner, RunError, ToolRunner};
 
 /// The absolute directories where GCC searches for `<...>` headers under
 /// the settings in `command`, in order and as GCC spells them. It runs in
@@ -47,6 +47,50 @@ pub fn gcc_include_dirs(
         .map(Utf8PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .collect()
+}
+
+/// The options that a GCC or Clang driver lists for `query`, a command of
+/// `cabin_driver::lower::option_query`.  It runs in `dir`, Ninja's working
+/// directory, which a relative path counts from.  Empty if the driver lists
+/// none.  Its compiles then fail too, unless it takes them but does not
+/// answer the query.
+///
+/// Verus has no model of a process, a search in text or `shlex`.  The
+/// caller relies on the driver to list the options, whatever the language
+/// is, and to change no file of the user's: GCC lists those it was given,
+/// Clang 7 or later those of its first job.
+/// `a_flag_in_a_response_file_counts_as_one_that_cabin_sees` and
+/// `asking_clang_for_its_options_changes_no_file` test that with the
+/// installed compilers, and `options_are_read_from_the_compiler_s_own_list`
+/// the reading.  `cabin_driver::lower::query_end_words` states the one
+/// exception for files.
+///
+/// # Errors
+/// What `runner` reports if the driver does not run to its end.
+pub fn reported_flags(
+    query: &[String],
+    dir: &Path,
+    runner: &dyn ProbeRunner,
+) -> Result<Vec<String>, RunError> {
+    let output = runner.run_in(query, &[], dir)?;
+    let text = format!("\n{}\n", output.stderr.replace("\r\n", "\n"));
+    // The first line that is a list of GCC's or a job of Clang's.
+    let mut lines = text.match_indices('\n').map(|(at, _)| &text[at + 1..]);
+    let is_job = |rest: &str| {
+        let line = rest.lines().next().unwrap_or_default();
+        line.starts_with(" \"") && line.contains("\" \"-cc1\"")
+    };
+    let options = lines
+        .find_map(|rest| match rest.strip_prefix("COLLECT_GCC_OPTIONS=") {
+            None if is_job(rest) => Some(rest),
+            list => list,
+        })
+        .unwrap_or_default();
+    // An option can hold line breaks.  The list ends with the first line
+    // that leaves no quote open.
+    let mut ends = options.match_indices('\n');
+    let options = ends.find_map(|(end, _)| shlex::split(&options[..end]));
+    Ok(options.unwrap_or_default())
 }
 
 /// The absolute directories where `cl` searches for `<...>` headers under
@@ -624,6 +668,63 @@ mod tests {
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+
+    /// What GCC 15 and Clang 21 print for `"-DNOTE=two<line break>lines"`
+    /// and `-save-temps`, shortened.
+    #[test]
+    fn options_are_read_from_the_compiler_s_own_list() {
+        struct Prints(&'static str);
+        impl ProbeRunner for Prints {
+            fn run_in(
+                &self,
+                _argv: &[String],
+                _env: &[(std::ffi::OsString, std::ffi::OsString)],
+                _dir: &Path,
+            ) -> Result<crate::RunOutput, crate::RunError> {
+                // clang-cl lists its jobs and still fails under `/WX`.
+                Ok(crate::RunOutput {
+                    status: 1,
+                    stdout: String::new(),
+                    stderr: self.0.to_owned(),
+                })
+            }
+        }
+        let gcc = r#"Using built-in specs.
+COLLECT_GCC=gcc
+gcc: warning: it's a note
+COLLECT_AS_OPTIONS='-I' 'two
+ "lines"'
+COLLECT_GCC_OPTIONS='-D' 'NOTE=two
+lines' '-save-temps' '-c'
+ /usr/libexec/gcc/cc1 -E -quiet -D 'NOTE=two
+lines' - -o -.i
+COLLECT_GCC_OPTIONS='-later'
+"#;
+        let clang = r#"clang version 21.1.8
+clang: warning: it's a note
+ (in-process)
+ "/usr/bin/clang" "-cc1" "-save-temps=cwd" "-D" "NOTE=two
+COLLECT_GCC_OPTIONS=
+lines" "-x" "c" "-"
+ "/usr/bin/clang" "-cc1" "-later"
+"#;
+        let read = |text| reported_flags(&[], Path::new("."), &Prints(text)).unwrap();
+        assert_eq!(read(gcc), ["-D", "NOTE=two\nlines", "-save-temps", "-c"]);
+        assert_eq!(
+            read(clang),
+            [
+                "/usr/bin/clang",
+                "-cc1",
+                "-save-temps=cwd",
+                "-D",
+                "NOTE=two\nCOLLECT_GCC_OPTIONS=\nlines",
+                "-x",
+                "c",
+                "-"
+            ]
+        );
+        assert!(read("cc: fatal error: no input files\n").is_empty());
+    }
 
     /// Both kinds of `cl` option are searched in the order of the command.
     #[test]

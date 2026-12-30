@@ -15,7 +15,8 @@ use vstd::prelude::*;
 #[cfg(test)]
 use cabin_core::CStandard;
 use cabin_core::{
-    CxxStandard, FpContract, InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot,
+    CompilerKind, CxxStandard, FpContract, InstructionSet, LanguageStandard, OptLevel,
+    SourceLanguage, Sysroot,
 };
 
 use crate::action::{
@@ -2608,6 +2609,15 @@ fn push_word(command: &mut Vec<String>, word: String)
     command.push(word);
 }
 
+fn insert_word(command: &mut Vec<String>, at: usize, word: String)
+    requires
+        at <= words(old(command)@).len(),
+    ensures
+        words(final(command)@) =~= words(old(command)@).insert(at as int, word@),
+{
+    command.insert(at, word);
+}
+
 fn push_all(command: &mut Vec<String>, items: Vec<String>)
     ensures
         words(final(command)@) =~= words(old(command)@) + words(items@),
@@ -3475,6 +3485,118 @@ pub fn probe_argv(dialect: Dialect, compile: &CompileAction) -> (result: Option<
         }
     }
     push_all(&mut command, compile.arguments.extra_flags.clone());
+    Some(command)
+}
+
+/// Whether a compiler of `kind` lists its options for `-###`.  `cl` does
+/// not know it.
+pub open spec fn lists_options(kind: CompilerKind, standard: LanguageStandard) -> bool {
+    match kind {
+        CompilerKind::Gcc | CompilerKind::Clang | CompilerKind::AppleClang => true,
+        CompilerKind::ClangCl => msvc_has_std(standard),
+        CompilerKind::Msvc | CompilerKind::Unknown => false,
+    }
+}
+
+/// The end of [`option_query_words`].  Clang deletes the file that `-MJ` or
+/// `--serialize-diagnostics` names even for `-###`, so they come again
+/// here, where they win.  `clang-cl` calls the second unknown, but writes
+/// its file.  Repeating it there can be an error under `/WX`, even with
+/// `-Wno-unknown-argument`.  `clang-cl` then lists nothing and Cabin misses
+/// a flag, so that file is not protected.
+pub open spec fn query_end_words(kind: CompilerKind) -> Seq<Seq<char>> {
+    seq!["-x"@, "c"@, "-fsyntax-only"@, "-"@] + match kind {
+        CompilerKind::Clang | CompilerKind::AppleClang => seq![
+            "-MJ"@,
+            null_device_text(),
+            "--serialize-diagnostics"@,
+            null_device_text(),
+        ],
+        CompilerKind::ClangCl => seq!["/clang:-MJ"@ + null_device_text()],
+        _ => seq![],
+    }
+}
+
+fn query_end(kind: CompilerKind) -> (end: Vec<String>)
+    ensures
+        words(end@) =~= query_end_words(kind),
+{
+    let mut end = Vec::new();
+    push_word(&mut end, "-x".to_owned());
+    push_word(&mut end, "c".to_owned());
+    push_word(&mut end, "-fsyntax-only".to_owned());
+    push_word(&mut end, "-".to_owned());
+    match kind {
+        CompilerKind::Clang | CompilerKind::AppleClang => {
+            push_word(&mut end, "-MJ".to_owned());
+            push_word(&mut end, NULL_DEVICE.to_owned());
+            push_word(&mut end, "--serialize-diagnostics".to_owned());
+            push_word(&mut end, NULL_DEVICE.to_owned());
+        }
+        CompilerKind::ClangCl => push_word(&mut end, prefixed("/clang:-MJ", NULL_DEVICE)),
+        _ => {}
+    }
+    end
+}
+
+/// [`option_query`]'s command.  `-###` keeps the driver from compiling and
+/// comes first, as an option that lacks its argument would take it.  Clang
+/// refuses some flags for an object that it takes for a syntax check, and
+/// then lists nothing.
+pub open spec fn option_query_words(kind: CompilerKind, compile: CompileAction) -> Seq<Seq<char>> {
+    let head = if kind is ClangCl {
+        msvc_compile_head_words(compile)
+    } else {
+        gnu_compile_head_words(compile)
+    };
+    head.insert(1, "-###"@) + words(compile.arguments.extra_flags@) + query_end_words(kind)
+}
+
+proof fn lemma_gnu_head_names_the_driver(compile: CompileAction)
+    ensures
+        gnu_compile_head_words(compile).len() > 0,
+{
+    hide(target_words);
+    hide(words);
+    hide(flag_if);
+}
+
+proof fn lemma_msvc_head_names_the_driver(compile: CompileAction)
+    ensures
+        msvc_compile_head_words(compile).len() > 0,
+{
+    hide(words);
+    hide(flag_if);
+}
+
+/// The command with which a compiler of `kind` lists the options of
+/// `compile`, those from its response files included.  Defines and include
+/// directories are left out, so sources that differ in them share it.
+pub fn option_query(kind: CompilerKind, compile: &CompileAction) -> (query: Option<Vec<String>>)
+    ensures
+        query is Some <==> lists_options(kind, compile.standard),
+        query matches Some(command) ==> words(command@) =~= option_query_words(kind, *compile),
+{
+    hide(gnu_compile_head_words);
+    hide(msvc_compile_head_words);
+    hide(query_end_words);
+    let mut command = match kind {
+        CompilerKind::Gcc | CompilerKind::Clang | CompilerKind::AppleClang => {
+            gnu_compile_head(compile)
+        }
+        CompilerKind::ClangCl => {
+            compile.standard.msvc_spelling()?;
+            msvc_compile_head(compile)
+        }
+        CompilerKind::Msvc | CompilerKind::Unknown => return None,
+    };
+    proof {
+        lemma_gnu_head_names_the_driver(*compile);
+        lemma_msvc_head_names_the_driver(*compile);
+    }
+    insert_word(&mut command, 1, "-###".to_owned());
+    push_all(&mut command, compile.arguments.extra_flags.clone());
+    push_all(&mut command, query_end(kind));
     Some(command)
 }
 

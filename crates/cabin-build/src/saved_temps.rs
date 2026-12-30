@@ -37,6 +37,9 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::{std_specs::hash::hash_set_inv, utf8::encode_utf8};
 
+use crate::response_files::compile_reads_flag_file;
+#[cfg(verus_only)]
+use crate::response_files::reads_flag_file;
 use crate::trusted::fold;
 #[cfg(verus_only)]
 use crate::trusted::{borrowed, lowercase};
@@ -74,7 +77,7 @@ fn is_save_temps(flag: &str, clang_cl: bool) -> (saves: bool)
     }
 }
 
-fn starts_with(bytes: &[u8], start: &[u8]) -> (starts: bool)
+pub(crate) fn starts_with(bytes: &[u8], start: &[u8]) -> (starts: bool)
     ensures starts == start@.is_prefix_of(bytes@),
 {
     let starts = bytes.starts_with(start);
@@ -158,7 +161,7 @@ pub open spec fn saves_beside(c: CompileAction) -> Option<bool> {
     }
 }
 
-fn compile_saves_beside(c: &CompileAction) -> (beside: Option<bool>)
+pub(crate) fn compile_saves_beside(c: &CompileAction) -> (beside: Option<bool>)
     ensures beside == saves_beside(*c),
 {
     let flag = save_temps_flag(c)?.as_str();
@@ -182,7 +185,7 @@ pub open spec fn flag_splits_gcc(flag: Seq<char>, language: SourceLanguage) -> b
     }
 }
 
-fn splits_gcc(flag: &str, language: SourceLanguage) -> (splits: bool)
+pub(crate) fn splits_gcc(flag: &str, language: SourceLanguage) -> (splits: bool)
     ensures splits == flag_splits_gcc(flag@, language),
 {
     let bytes = flag.as_bytes();
@@ -275,6 +278,41 @@ pub fn validate_precompiled_macros(graph: &BuildGraph) -> (result: Result<(), Bu
         };
         if let Some(flag) = flag {
             return Err(BuildError::PchLosesMacros { header: pch.header.clone(), flag: flag.clone() });
+        }
+    }
+    Ok(())
+}
+
+/// Whether `action` has Clang compile a header unit from a kept text.
+pub open spec fn saves_unit(action: BuildAction) -> bool {
+    action matches BuildAction::Compile(c) && is_clang_unit(c) && saves_beside(c) is Some
+}
+
+/// Refuse a graph, after [`BuildGraph::name_temps`], with a header unit
+/// that Clang would still compile from a text without its `#pragma once`.
+///
+/// # Errors
+/// [`BuildError::HeaderUnitSavesTemps`] for the first such unit.
+pub fn validate_header_units(graph: &BuildGraph) -> (result: Result<(), BuildError>)
+    ensures
+        match result {
+            Ok(()) => forall|i: int| 0 <= i < graph.actions@.len()
+                ==> !saves_unit(#[trigger] graph.actions@[i]),
+            Err(error) => {
+                &&& error matches BuildError::HeaderUnitSavesTemps { header }
+                &&& exists|i: int| 0 <= i < graph.actions@.len() && saves_unit(#[trigger] graph.actions@[i])
+                    && (graph.actions@[i] matches BuildAction::Compile(c) && c.source == header)
+                    && forall|j: int| 0 <= j < i ==> !saves_unit(#[trigger] graph.actions@[j])
+            },
+        },
+{
+    for action in seen: &graph.actions
+        invariant forall|i: int| 0 <= i < seen.index() ==> !saves_unit(#[trigger] graph.actions@[i]),
+    {
+        let BuildAction::Compile(c) = action else { continue };
+        if compile_is_clang_unit(c) && compile_saves_beside(c).is_some() {
+            assert(saves_unit(graph.actions@[seen.index() as int]));
+            return Err(BuildError::HeaderUnitSavesTemps { header: c.source.clone() });
         }
     }
     Ok(())
@@ -394,7 +432,7 @@ pub open spec fn is_clang_unit(c: CompileAction) -> bool {
     c.mode matches CompileMode::HeaderUnit { linked: None, .. } && c.header_map is None
 }
 
-fn compile_is_clang_unit(c: &CompileAction) -> (is: bool)
+pub(crate) fn compile_is_clang_unit(c: &CompileAction) -> (is: bool)
     ensures is == is_clang_unit(*c),
 {
     matches!(c.mode, CompileMode::HeaderUnit { linked: None, .. }) && c.header_map.is_none()
@@ -487,7 +525,8 @@ pub open spec fn saves_nothing(plain: CompileAction, c: CompileAction) -> bool {
 /// `after` is `before`, except for the raw flags of some compiles that
 /// keep their temporary files.  [`name_words`] go behind them if the
 /// compiler takes those, and [`embed_words`] for a module interface of
-/// Clang's.  Its header units get them [`in_one_step`].
+/// Clang's.  Its header units get them [`in_one_step`], unless they name a
+/// file, which can hold the flag too.
 pub open spec fn named(
     report: ToolchainDetectionReport,
     before: BuildAction,
@@ -499,7 +538,7 @@ pub open spec fn named(
                 c == plain
             } else if names_temps(report, language_of(plain.standard)) {
                 adds_flags(plain, c, name_words(plain)) && has_name(c)
-            } else if is_clang_unit(plain) {
+            } else if is_clang_unit(plain) && !reads_flag_file(plain) {
                 saves_nothing(plain, c)
             } else if is_clang_interface(plain) {
                 adds_flags(plain, c, embed_words())
@@ -541,7 +580,7 @@ fn drop_save_temps(flags: Vec<String>, clang_cl: bool) -> (kept: Vec<String>)
     kept
 }
 
-fn drop_all_save_temps(mut c: CompileAction) -> (after: CompileAction)
+pub(crate) fn drop_all_save_temps(mut c: CompileAction) -> (after: CompileAction)
     ensures saves_nothing(c, after),
 {
     c.arguments.provider_flags = drop_save_temps(c.arguments.provider_flags, c.clang_cl);
@@ -581,7 +620,7 @@ fn name_action(report: &ToolchainDetectionReport, action: BuildAction) -> (after
             compile
         } else if compiler_names_temps(report, compile.standard.language()) {
             add_name(compile)
-        } else if compile_is_clang_unit(&compile) {
+        } else if compile_is_clang_unit(&compile) && !compile_reads_flag_file(&compile) {
             drop_all_save_temps(compile)
         } else if compile_is_clang_interface(&compile) {
             embed_text(compile)
@@ -688,8 +727,9 @@ pub open spec fn share_interface(actions: Seq<BuildAction>, fold_case: bool, i: 
 }
 
 /// Refuse a graph with two module interfaces that keep their text in one
-/// file.  Two header units may: once [`BuildGraph::name_temps`] is done,
-/// they keep none.
+/// file.  This leaves out header units: [`BuildGraph::name_temps`] takes
+/// the flag from them, and [`validate_header_units`] refuses one that still
+/// has it.
 ///
 /// # Errors
 /// [`BuildError::SharedInterfaceTemps`] for two such interfaces.
@@ -757,7 +797,9 @@ impl BuildGraph {
     /// Give each compile of a plan names of its own for the files that
     /// `-save-temps` keeps, where its compiler takes them, and have no
     /// importer read such a file of Clang's.  Nothing else of the plan
-    /// changes.  `report` is of the toolchain it is for.
+    /// changes.  A header unit that names a file can still have the flag,
+    /// so a caller also needs [`validate_header_units`].  `report` is of
+    /// the toolchain the plan is for.
     #[must_use]
     pub fn name_temps(self, report: &ToolchainDetectionReport) -> (after: BuildGraph)
         ensures
@@ -779,9 +821,9 @@ impl BuildGraph {
         BuildGraph { actions, ..self }
     }
 
-    /// Whether [`Self::name_temps`] took the flag from a header unit.  The
-    /// planner gives a unit the flags of a source that imports it, and that
-    /// source still has it.
+    /// Whether Cabin took the flag from a header unit.  The planner gives a
+    /// unit the flags of a source that imports it, and that source still has
+    /// it.
     #[must_use]
     pub fn leaves_out_unit_temps(&self) -> (leaves: bool)
         ensures leaves == exists|i: int| 0 <= i < self.actions@.len()

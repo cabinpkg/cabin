@@ -401,6 +401,63 @@ int main(void) {
     assert_eq!(stdout, "42\n");
 }
 
+/// A flag with which the compiler loses the macros of a header it
+/// precompiles is refused in a response file too, also ahead of the
+/// first build and in a file that another one names.
+#[test]
+fn a_flag_in_a_response_file_counts_as_one_that_cabin_sees() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("words-pch");
+    write_project(&dir);
+    write(tmp.path(), "outer.rsp", "-DOUTER @../../inner.rsp\n");
+    for (n, compilers) in compilers().into_iter().enumerate() {
+        let losing = match compilers {
+            // With the flag, `/std:c++17` is unused in the last step.
+            Some(["clang-cl", _]) => "/WX -Wno-unused-command-line-argument /clang:-save-temps",
+            // Clang lists it in this spelling.
+            Some(["clang", _]) => "--save-temps=obj",
+            Some(_) => "-no-integrated-cpp",
+            None if cfg!(windows) => continue,
+            None => "-save-temps",
+        };
+        let losing = format!("-DEXTRA {losing}");
+        for variable in ["CFLAGS", "CXXFLAGS"] {
+            let build = tmp.path().join(format!("build-{n}-{variable}"));
+            let cabin_with = |inner: &str, args: &[&str]| {
+                write(tmp.path(), "inner.rsp", inner);
+                let mut cmd = cabin();
+                cmd.args(args)
+                    .arg("--build-dir")
+                    .arg(&build)
+                    .env(variable, "@../../outer.rsp")
+                    .current_dir(&dir);
+                if let Some([cc, cxx]) = compilers {
+                    cmd.env("CC", cc).env("CXX", cxx);
+                }
+                cmd.assert()
+            };
+            let refused = || {
+                cabin_with(&losing, &["build"])
+                    .failure()
+                    .stderr(predicate::str::contains(
+                        "the compiler loses the macros that the precompiled header",
+                    ));
+            };
+            refused();
+            // Only a C++ source reads `EXTRA`.
+            let harmless = if variable == "CFLAGS" { "42" } else { "43" };
+            cabin_with("-DEXTRA", &["run"])
+                .success()
+                .stdout(predicate::str::starts_with(format!("{harmless} 1 1")));
+            refused();
+            cabin_with(&losing, &["run", "--no-pch"])
+                .success()
+                .stdout(predicate::str::starts_with(format!("{harmless} 0 0")));
+        }
+    }
+}
+
 /// GCC reads `c.h.gch` in place of `c.h` when that is the first file a
 /// compile reads.  A compile of Cabin's reads an empty header of its
 /// own first, so it reads the text.  GCC only: Clang looks for no

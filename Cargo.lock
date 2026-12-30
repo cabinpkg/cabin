@@ -841,6 +841,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared_child",
+ "shlex 2.0.1",
  "thiserror",
  "tracing",
  "vstd",

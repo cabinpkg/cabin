@@ -16,7 +16,7 @@
 //! so after such a compaction they compile once more.
 
 use anyhow::{Context as _, Result};
-use cabin_build::BuildScriptOutput;
+use cabin_build::{BuildScriptOutput, response_files::build_names_file};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::build_prep::{
@@ -28,7 +28,8 @@ use crate::cli::term_verbosity::Reporter;
 
 /// Run `scripts`, the build scripts of `prepared` the build needs, and
 /// return what they reported with the locks they ran under, which the
-/// build goes on under. Module probes also need the locked directory.
+/// build goes on under. Module probes and compilers asked for the flags
+/// in a response file also need the locked directory.
 /// `selected` and `check` are the build's
 /// ([`super::build_prep::build_prepared`]).
 pub(crate) fn run(
@@ -42,12 +43,21 @@ pub(crate) fn run(
 ) -> Result<(BuildScriptOutputs, Option<Locks>)> {
     let mut outputs = BuildScriptOutputs::default();
     let profile_dir = cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
-    let mut locks = ninja::lock_for_probes(
-        &prepared.graph,
-        &prepared.build_root,
-        &profile_dir,
-        reporter,
-    )?;
+    // The other raw flags, a dependency's, come from a build script, which
+    // runs under these locks.
+    let build_machine = prepared.build_context.as_ref().map(|c| &c.build_flags);
+    let named = build_names_file(&prepared.prep.build_flags, build_machine);
+    let (graph, root) = (&prepared.graph, &prepared.build_root);
+    let mut locks = if named {
+        Some(ninja::lock_directories(
+            graph,
+            root,
+            &profile_dir,
+            reporter,
+        )?)
+    } else {
+        ninja::lock_for_probes(graph, root, &profile_dir, reporter)?
+    };
     let Some(context) = &prepared.build_context else {
         return Ok((outputs, locks));
     };
@@ -90,7 +100,8 @@ pub(crate) fn run(
         // still change the target's: with a module it generates, GCC
         // precompiles no header there.  Such a change to this graph is
         // not waited for.
-        let precompiled = cabin_build::saved_temps::validate_precompiled_macros(&context_graph);
+        let headers = cabin_build::saved_temps::validate_precompiled_macros(&context_graph)
+            .and_then(|()| cabin_build::saved_temps::validate_header_units(&context_graph));
         // The plan builds each script and every executable one may run.
         let built = |package: usize, target: &str| {
             let package = prepared.graph.packages[package].package.name.as_str();
@@ -136,7 +147,7 @@ pub(crate) fn run(
             &target_standards,
             Some((context, context_standards)),
         );
-        let validation = validation.and_then(|()| Ok(precompiled?));
+        let validation = validation.and_then(|()| Ok(headers?));
         // Keep compatibility diagnostics first. On success, the final
         // plan reports ignored edges once for the whole command.
         let violations = &graph.standard_compat_violations;

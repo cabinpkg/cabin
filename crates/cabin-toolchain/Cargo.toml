@@ -20,6 +20,7 @@ find-msvc-tools = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 shared_child = { workspace = true }
+shlex = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 vstd = { workspace = true }

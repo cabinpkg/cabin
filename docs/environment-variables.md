@@ -138,9 +138,17 @@ check could pass an invalid source.  When a compile gets this flag, Cabin preven
   In a build with `-save-temps=obj` that takes two sources in one directory, except with `clang-cl`.
   Pass `-j1` yourself when you run Ninja directly.
 
-Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in a response file or the `CL`
-variable of `clang-cl`.  Cabin does none of what follows for such a flag either, so leave it out of
-a project with precompiled headers, modules or header units.
+The flag also counts in a [response file](profiles.md#files-that-flags-name) or a configuration
+file of Clang's (`--config=<file>`).  When a flag names one, Cabin asks the compiler which flags it
+reads, and adds this one to the command.  That happens when a Cabin command plans the build, so run
+`cabin build` rather than Ninja after you edit such a file.  If Cabin cannot run the compiler for
+this, as when the flags beside the file make the command too long for Windows, the Cabin command
+fails.  Move flags into the file then.
+
+Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in the `CL` or `_CL_` variable of
+`clang-cl`, a configuration file that Clang loads by itself, a specs file of GCC's, or any file with
+Clang 6 or older.  Cabin does none of what follows for such a flag either, so leave it out of a
+project with precompiled headers, modules or header units.
 
 With this flag, GCC and Clang (`clang-cl` with `/clang:-save-temps`) lose the macros of a header
 that they precompile, and may report nothing.  Cabin refuses a command that would precompile a
@@ -158,7 +166,8 @@ file, which another target can replace, so Cabin does the following with Clang:
   `-save-temps=obj` that takes two in one directory, except with `clang-cl`.  Give the two names
   that differ before the extension, or remove the flag.
 - It compiles a header unit without this flag, and without `-no-integrated-cpp` beside it, and says
-  so, because the kept text of a header has lost each `#pragma once`.
+  so, because the kept text of a header has lost each `#pragma once`.  It refuses the command if
+  Clang still reads the flag from a file.  Remove it there.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 
