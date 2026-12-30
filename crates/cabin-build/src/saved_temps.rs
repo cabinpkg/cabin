@@ -21,8 +21,6 @@ use cabin_driver::{
 };
 #[cfg(verus_only)]
 use cabin_driver::{file_stem, lower::words, path_text, sibling};
-#[cfg(verus_only)]
-use camino::Utf8PathBuf;
 use vstd::prelude::verus;
 #[cfg(verus_only)]
 use vstd::prelude::*;
@@ -152,51 +150,112 @@ fn compile_saves_beside(c: &CompileAction) -> (beside: Option<bool>)
     Some(flag.as_str() == "-save-temps=obj" || flag.as_str() == "--save-temps=obj")
 }
 
-/// The header that `action` precompiles without the macros it defines,
-/// and the flag that is the reason: GCC and Clang then compile its
-/// preprocessed text, which has none.  `cl` ignores the flag.
-pub open spec fn loses_macros(action: BuildAction) -> Option<(Utf8PathBuf, Seq<char>)> {
-    match action {
-        BuildAction::Compile(c) => match (c.mode, saving_flag(c)) {
-            (CompileMode::Precompile(pch), Some(flag)) if pch.format != PchFormat::Msvc
-                || c.clang_cl => Some((pch.header, flag)),
-            _ => None,
-        },
-        _ => None,
+/// Whether `flag` makes GCC preprocess in a step of its own, as
+/// `-save-temps` does.  It takes a long option from the first letters on
+/// that no other option starts with.
+pub open spec fn flag_splits_gcc(flag: Seq<char>, language: SourceLanguage) -> bool {
+    let bytes = encode_utf8(flag);
+    ||| flag == "-no-integrated-cpp"@
+    ||| b"--no-i"@.is_prefix_of(bytes) && bytes.is_prefix_of(b"--no-integrated-cpp"@)
+    ||| language is C && {
+        ||| flag == "-traditional-cpp"@
+        ||| b"--traditional-"@.is_prefix_of(bytes) && bytes.is_prefix_of(b"--traditional-cpp"@)
     }
+}
+
+fn splits_gcc(flag: &str, language: SourceLanguage) -> (splits: bool)
+    ensures splits == flag_splits_gcc(flag@, language),
+{
+    let bytes = flag.as_bytes();
+    flag == "-no-integrated-cpp" || starts_with(bytes, b"--no-i") && starts_with(
+        b"--no-integrated-cpp",
+        bytes,
+    ) || matches!(language, SourceLanguage::C) && (flag == "-traditional-cpp" || starts_with(
+        bytes,
+        b"--traditional-",
+    ) && starts_with(b"--traditional-cpp", bytes))
+}
+
+/// Whether a compile of `c` with `flag` precompiles a header without the
+/// macros it defines: GCC and Clang then compile its preprocessed text,
+/// which has none.  `cl` ignores the flags.
+pub open spec fn flag_loses_macros(flag: Seq<char>, c: CompileAction) -> bool {
+    c.mode matches CompileMode::Precompile(pch) && match pch.format {
+        PchFormat::Gcc => flag_saves_temps(flag, false) || flag_splits_gcc(flag, language_of(c.standard)),
+        PchFormat::Clang => flag_saves_temps(flag, false),
+        PchFormat::Msvc => c.clang_cl && flag_saves_temps(flag, true),
+    }
+}
+
+/// One of `flags` that is a reason for [`flag_loses_macros`], if any is.
+fn losing_flag<'a>(flags: &'a [String], c: &CompileAction) -> (found: Option<&'a String>)
+    ensures
+        match found {
+            Some(flag) => words(flags@).contains(flag@) && flag_loses_macros(flag@, *c),
+            None => forall|word: Seq<char>| #[trigger] words(flags@).contains(word)
+                ==> !flag_loses_macros(word, *c),
+        },
+{
+    for flag in seen: flags
+        invariant forall|i: int| 0 <= i < seen.index() ==> !flag_loses_macros(#[trigger] flags@[i]@, *c),
+    {
+        let CompileMode::Precompile(pch) = &c.mode else { return None };
+        let loses = match pch.format {
+            PchFormat::Gcc => is_save_temps(flag, false) || splits_gcc(flag, c.standard.language()),
+            PchFormat::Clang => is_save_temps(flag, false),
+            PchFormat::Msvc => c.clang_cl && is_save_temps(flag, true),
+        };
+        if loses {
+            assert(words(flags@)[seen.index() as int] == flag@);
+            return Some(flag);
+        }
+    }
+    None
+}
+
+/// Whether `c` has `flag` from elsewhere than Cabin.
+pub open spec fn has_raw_flag(c: CompileAction, flag: Seq<char>) -> bool {
+    words(c.arguments.provider_flags@).contains(flag) || words(c.arguments.extra_flags@).contains(flag)
+}
+
+/// Whether `action` precompiles a header without its macros.
+pub open spec fn loses_macros(action: BuildAction) -> bool {
+    action matches BuildAction::Compile(c) && exists|flag: Seq<char>| #[trigger]
+        has_raw_flag(c, flag) && flag_loses_macros(flag, c)
 }
 
 /// Refuse a graph that precompiles a header without its macros, which
 /// no compiler reports.
 ///
 /// # Errors
-/// [`BuildError::PchSaveTemps`] for the first such header.
+/// [`BuildError::PchLosesMacros`] for the first such header, with a flag
+/// that is the reason.
 pub fn validate_precompiled_macros(graph: &BuildGraph) -> (result: Result<(), BuildError>)
     ensures
         match result {
             Ok(()) => forall|i: int| 0 <= i < graph.actions@.len()
-                ==> loses_macros(#[trigger] graph.actions@[i]) is None,
+                ==> !loses_macros(#[trigger] graph.actions@[i]),
             Err(error) => {
-                &&& error matches BuildError::PchSaveTemps { header, flag }
+                &&& error matches BuildError::PchLosesMacros { header, flag }
                 &&& exists|i: int| 0 <= i < graph.actions@.len()
-                    && loses_macros(#[trigger] graph.actions@[i]) == Some((header, flag@))
-                    && forall|j: int| 0 <= j < i ==> loses_macros(#[trigger] graph.actions@[j]) is None
+                    && (#[trigger] graph.actions@[i] matches BuildAction::Compile(c)
+                        && (c.mode matches CompileMode::Precompile(pch) && pch.header == header)
+                        && has_raw_flag(c, flag@) && flag_loses_macros(flag@, c))
+                    && forall|j: int| 0 <= j < i ==> !loses_macros(#[trigger] graph.actions@[j])
             },
         },
 {
     for action in seen: &graph.actions
-        invariant forall|i: int| 0 <= i < seen.index()
-            ==> loses_macros(#[trigger] graph.actions@[i]) is None,
+        invariant forall|i: int| 0 <= i < seen.index() ==> !loses_macros(#[trigger] graph.actions@[i]),
     {
         let BuildAction::Compile(c) = action else { continue };
-        match (&c.mode, save_temps_flag(c)) {
-            (CompileMode::Precompile(pch), Some(flag)) if !matches!(pch.format, PchFormat::Msvc)
-                || c.clang_cl => {
-                return Err(
-                    BuildError::PchSaveTemps { header: pch.header.clone(), flag: flag.clone() },
-                );
-            },
-            _ => {},
+        let CompileMode::Precompile(pch) = &c.mode else { continue };
+        let flag = match losing_flag(&c.arguments.provider_flags, c) {
+            None => losing_flag(&c.arguments.extra_flags, c),
+            flag => flag,
+        };
+        if let Some(flag) = flag {
+            return Err(BuildError::PchLosesMacros { header: pch.header.clone(), flag: flag.clone() });
         }
     }
     Ok(())

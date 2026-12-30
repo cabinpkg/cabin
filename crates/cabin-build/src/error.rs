@@ -385,7 +385,7 @@ pub enum BuildError {
     #[error(
         "with `{flag}`, the compiler loses the macros that the precompiled header `{header}` defines, so the program can be wrong; remove that flag (it can come from the environment, a profile or a dependency), or pass `--no-pch` to a command that has it"
     )]
-    PchSaveTemps { header: Utf8PathBuf, flag: String },
+    PchLosesMacros { header: Utf8PathBuf, flag: String },
 
     /// A target carries `.c` source(s) but no C compiler is
     /// available.

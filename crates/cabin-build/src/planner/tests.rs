@@ -10442,6 +10442,48 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
     );
 }
 
+/// GCC takes a long option by its first letters, and preprocesses C++
+/// itself under `-traditional-cpp`.  Clang reports such flags.
+#[test]
+fn gcc_does_not_precompile_a_header_that_it_preprocesses_in_a_step_of_its_own() {
+    use SourceLanguage::{C, Cxx};
+    use cabin_driver::PchFormat::{Clang, Gcc};
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    for (format, language, flag, refused) in [
+        (Gcc, C, "-no-integrated-cpp", true),
+        (Gcc, Cxx, "-no-integrated-cpp", true),
+        (Gcc, Cxx, "--no-i", true),
+        (Gcc, Cxx, "--no-integrated-cpp", true),
+        (Gcc, C, "-traditional-cpp", true),
+        (Gcc, C, "--traditional-", true),
+        (Gcc, Cxx, "-traditional-cpp", false),
+        (Gcc, C, "-traditional", false),
+        (Gcc, C, "--traditional", false),
+        (Gcc, C, "-nostdinc", false),
+        (Clang, C, "-no-integrated-cpp", false),
+    ] {
+        let flags = vec![flag.to_owned()];
+        let (cflags, cxxflags) = match language {
+            C => (flags, Vec::new()),
+            Cxx => (Vec::new(), flags),
+        };
+        let user = ResolvedProfileFlags {
+            cflags,
+            cxxflags,
+            ..Default::default()
+        };
+        let build_flags = HashMap::from([(0, user)]);
+        let mut req = plan_request_with_pch(&graph, &tc);
+        req.pch = Some(pch_formats(format));
+        req.build_flags = &build_flags;
+        let result = crate::saved_temps::validate_precompiled_macros(&plan(&req).unwrap());
+        let named = matches!(&result, Err(BuildError::PchLosesMacros { flag: f, .. }) if f == flag);
+        assert_eq!(named, refused, "{format:?} {language:?} {flag}");
+        assert_eq!(result.is_err(), refused, "{format:?} {language:?} {flag}");
+    }
+}
+
 /// `clang-cl` takes `-save-temps` behind `/clang:` alone, whichever
 /// spelling comes last, and `cl` does not take it.
 #[test]
@@ -10499,7 +10541,7 @@ fn a_precompile_loses_its_macros_only_with_a_flag_its_compiler_takes() {
         req.build_flags = &build_flags;
         let result = crate::saved_temps::validate_precompiled_macros(&plan(&req).unwrap());
         let found = match &result {
-            Err(BuildError::PchSaveTemps { header, flag }) => {
+            Err(BuildError::PchLosesMacros { header, flag }) => {
                 assert!(header.ends_with("src/c_pch.h"), "{header}");
                 Some(flag.as_str())
             }

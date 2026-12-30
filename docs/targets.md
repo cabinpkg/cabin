@@ -947,7 +947,8 @@ header comes first: flags that start with `-include` or `-imacros`, `--include` 
 with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or `-FI`, `-Yc`, `-Yu`,
 `-Fp`).  Include such a header from the
 precompiled one instead.  GCC and Clang cannot precompile the header with
-[`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) either.
+[`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) either, nor can GCC with
+`-no-integrated-cpp` or, for a C header, `-traditional-cpp`.
 
 Cabin precompiles the header once for each set of compile flags the target's sources of that
 language share; the flags a source's `instruction-sets` add are part of its set.
