@@ -1,15 +1,18 @@
 ---
 import { getCollection } from "astro:content";
-import IconTile from "../../components/IconTile.astro";
-import Icon from "../../components/Icon.astro";
+import SearchStatus from "../../components/SearchStatus.astro";
+import Button from "../../components/ui/Button.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
+import { DOCS_SEARCH_PATH, SEARCH_PATH } from "../../lib/constants";
 import { buildDocsSearchItems } from "../../lib/docsContent";
 import {
     getDocsEmptySearchMessage,
     getDocsSearchCountLabel,
     getDocsSearchTitle,
 } from "../../lib/docsSearch";
+import { getCatalog } from "../../lib/packages";
 
+const hasCatalog = getCatalog().provenance.state === "available";
 // Server-render the full docs list (a no-JS "browse all" fallback and first
 // paint); scripts/docs-search.ts reorders and filters these nodes in place.
 const items = buildDocsSearchItems(await getCollection("docs"));
@@ -18,41 +21,27 @@ const items = buildDocsSearchItems(await getCollection("docs"));
 <BaseLayout
     title="Documentation"
     canonicalPath="/docs/search"
-    contentClass="container-shell max-w-4xl py-10"
+    contentClass="container-shell py-8 md:py-12"
     searchMode="docs"
     typeahead={false}
 >
-    <section class="mb-8">
-        <div class="flex items-start gap-4">
-            <IconTile name="book" size="lg" class="shrink-0" />
-            <div class="min-w-0 wrap-anywhere">
-                <h1
-                    id="docs-search-title"
-                    class="text-title"
-                >
-                    {getDocsSearchTitle("")}
-                </h1>
-                <p id="docs-result-count" role="status" class="mt-2 text-ink-muted">
-                    {getDocsSearchCountLabel(items.length, items.length, "")}
-                </p>
-            </div>
-        </div>
-    </section>
+    <header class="mb-8 max-w-[72ch] wrap-anywhere">
+        <h1 id="docs-search-title" class="text-title">{getDocsSearchTitle("")}</h1>
+        <SearchStatus
+            id="docs-result-count"
+            other={hasCatalog ? { href: SEARCH_PATH, label: "Search packages instead" } : undefined}
+        >
+            {getDocsSearchCountLabel(items.length, items.length, "")}
+        </SearchStatus>
+    </header>
 
-    <section
-        id="docs-empty-state"
-        class:list={[
-            "rounded-md border border-line bg-surface px-6 py-16 text-center",
-            items.length > 0 && "hidden",
-        ]}
-    >
-        <div class="mb-6 flex justify-center text-ink-muted">
-            <Icon name="book" class="h-16 w-16" />
-        </div>
-        <h2 class="mb-3 text-heading">No documentation found</h2>
-        <p id="docs-empty-message" class="text-body text-ink-muted">
+    <section id="docs-empty-state" class:list={[items.length > 0 && "hidden"]}>
+        <p id="docs-empty-message" class="text-ink-soft">
             {getDocsEmptySearchMessage("")}
         </p>
+        <div class="mt-6 flex flex-wrap gap-3">
+            <Button href={DOCS_SEARCH_PATH} variant="secondary">Browse all pages</Button>
+        </div>
     </section>
 
     <noscript>
@@ -61,22 +50,21 @@ const items = buildDocsSearchItems(await getCollection("docs"));
         </p>
     </noscript>
 
-    <ul id="docs-results" class="space-y-3">
+    <ul id="docs-results" class="border-t border-line empty:hidden">
         {
             items.map((item) => (
                 <li data-doc-href={item.href}>
                     <a
                         href={item.href}
-                        class="block rounded-sm border border-line bg-surface px-5 py-4 transition-colors hover:border-accent/60"
+                        class="result-row md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,3fr)] md:gap-x-8"
                     >
-                        <span class="block font-semibold text-ink">
-                            {item.title}
+                        <span class="result-name block" data-doc-title>{item.title}</span>
+                        <span
+                            class="line-clamp-3 max-w-[72ch] text-ink-soft"
+                            data-doc-excerpt
+                        >
+                            {item.preview}
                         </span>
-                        {item.excerpt && (
-                            <span class="mt-1 block text-ui text-ink-muted">
-                                {item.excerpt}
-                            </span>
-                        )}
                     </a>
                 </li>
             ))

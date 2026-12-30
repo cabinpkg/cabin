@@ -12,6 +12,10 @@ import {
     getDocsSearchCountLabel,
     getDocsSearchTitle,
 } from "../lib/docsSearch";
+import { excerptAround, searchTerms, titleAnswers } from "../lib/matches";
+import { markTerms } from "./mark-terms";
+import { linkOtherSearch } from "./other-search";
+import { showSearchFailure } from "./search-failure";
 
 const INPUT_DEBOUNCE_MS = 200;
 
@@ -42,6 +46,7 @@ let docsSearch: DocsSearch;
 if (input instanceof HTMLInputElement) {
     // Preserve edits made before the script arrived, including a cleared field.
     input.defaultValue = query;
+    linkOtherSearch(input);
 }
 if (count) {
     count.textContent = "Loading documentation search…";
@@ -76,10 +81,9 @@ fetchDocsIndex()
     })
     .catch(() => {
         // Keep the static list for browsing.
-        if (count) {
-            count.textContent =
-                "Search is unavailable. Browse below or submit your search again.";
-        }
+        showSearchFailure(
+            "The search did not load. Try again, or browse all pages below.",
+        );
     });
 
 function currentQuery() {
@@ -107,10 +111,25 @@ function render() {
         return;
     }
 
-    const matched = docsSearch.search(query);
-    const orderedNodes = matched
-        .map((item) => nodesByHref.get(item.href))
-        .filter((node): node is HTMLLIElement => node !== undefined);
+    const terms = searchTerms(query);
+    const orderedNodes = docsSearch.search(query).flatMap((item) => {
+        const node = nodesByHref.get(item.href);
+        if (!node) return [];
+        for (const [field, text] of [
+            ["title", item.title],
+            [
+                "excerpt",
+                (titleAnswers(item.title, query)
+                    ? null
+                    : excerptAround(item.content, query, item.start)) ??
+                    item.preview,
+            ],
+        ]) {
+            const element = node.querySelector(`[data-doc-${field}]`);
+            if (element) markTerms(element, text, terms);
+        }
+        return [node];
+    });
 
     // Carry the query to each result so the docs page scrolls to and highlights
     // the match on arrival (consumed by src/scripts/docs.ts).

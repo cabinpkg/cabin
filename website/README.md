@@ -173,10 +173,10 @@ matches first, using Fuse.js. Packages whose name, description and keywords
 together contain every search term follow. The description and keywords are the
 latest version's [catalog fields](../docs/manifest.md#catalog-fields).
 
-Every package is also linked in the page itself: the first page of cards, then
+Every package is also linked in the page itself: the first page of results, then
 a "More packages" list. Readers without JavaScript browse that list, and it
 stays in place while the index loads or when it fails to load, in which case
-submitting the search again retries.
+"Try again" or another search retries.
 
 ### Package detail routes
 

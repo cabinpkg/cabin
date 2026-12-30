@@ -5,6 +5,7 @@ import {
     SITE_NAME,
 } from "../lib/constants";
 import { debounce } from "../lib/debounce";
+import { excerptAround, searchTerms } from "../lib/matches";
 import { fetchPackageIndex } from "../lib/packageIndex";
 import { createPackageSearch, type PackageSearch } from "../lib/packageSearch";
 import { getPaginationItems, type PaginationItem } from "../lib/pagination";
@@ -18,6 +19,9 @@ import {
     withSearchQuery,
 } from "../lib/search";
 import type { PackageListItem } from "../lib/types";
+import { markTerms } from "./mark-terms";
+import { linkOtherSearch } from "./other-search";
+import { showSearchFailure } from "./search-failure";
 
 const INPUT_DEBOUNCE_MS = 200;
 
@@ -33,11 +37,12 @@ const count = document.getElementById("result-count");
 const results = document.getElementById("results");
 const emptyState = document.getElementById("empty-state");
 const pagination = document.getElementById("pagination");
-const cardTemplate = document.getElementById("package-card-template");
+const template = document.getElementById("package-result-template");
 
 if (input instanceof HTMLInputElement) {
     // Preserve edits made before the script arrived, including a cleared field.
     input.defaultValue = state.query;
+    linkOtherSearch(input);
 }
 // The native GET also handles submission while loading and retry after failure.
 form?.addEventListener("formdata", ({ formData }) => {
@@ -84,10 +89,9 @@ fetchPackageIndex()
     })
     .catch(() => {
         // Keep the static list and the GET form for a retry.
-        if (count) {
-            count.textContent =
-                "Search is unavailable. Browse below or submit your search again.";
-        }
+        showSearchFailure(
+            "The search did not load. Try again, or browse all packages below.",
+        );
     });
 
 function currentSearch() {
@@ -146,7 +150,10 @@ function renderSearch() {
         count.textContent = getSearchCountLabel(paged, state.query);
     }
 
-    results?.replaceChildren(...paged.items.map(createPackageCard));
+    const terms = searchTerms(state.query);
+    results?.replaceChildren(
+        ...paged.items.map((pack) => createResult(pack, terms)),
+    );
 
     if (emptyState) {
         emptyState.hidden = paged.total > 0 || !state.query;
@@ -163,30 +170,35 @@ function updateTitle(query: string) {
     document.title = `${nextTitle} | ${SITE_NAME}`;
 }
 
-function createPackageCard(pack: PackageListItem): Node {
-    if (!(cardTemplate instanceof HTMLTemplateElement)) {
+function createResult(pack: PackageListItem, terms: string[]): Node {
+    if (!(template instanceof HTMLTemplateElement)) {
         return document.createTextNode("");
     }
 
-    const card = cardTemplate.content.firstElementChild?.cloneNode(true);
+    const row = template.content.firstElementChild?.cloneNode(true);
 
-    if (!(card instanceof HTMLAnchorElement)) {
+    if (!(row instanceof HTMLAnchorElement)) {
         return document.createTextNode("");
     }
 
-    card.href = pack.href;
+    row.href = pack.href;
     for (const [field, text] of [
         ["name", pack.name],
-        ["version", pack.version],
-        ["description", pack.description],
+        ["version", `v${pack.version}`],
+        [
+            "description",
+            pack.description &&
+                (excerptAround(pack.description, state.query, 0, 70) ??
+                    pack.description),
+        ],
         ["keywords", pack.keywords.join(", ")],
     ]) {
-        const element = card.querySelector(`[data-result-${field}]`);
-        if (text) element?.replaceChildren(text);
+        const element = row.querySelector(`[data-result-${field}]`);
+        if (text && element) markTerms(element, text, terms);
         else element?.remove();
     }
 
-    return card;
+    return row;
 }
 
 function renderPagination(currentPage: number, totalPages: number) {
@@ -214,7 +226,7 @@ function renderPagination(currentPage: number, totalPages: number) {
 function createPaginationControl(item: PaginationItem) {
     if (item.type === "ellipsis") {
         const ellipsis = document.createElement("span");
-        ellipsis.className = "px-2 py-2 text-ink-muted";
+        ellipsis.className = "self-center px-1 text-ink-muted";
         ellipsis.textContent = item.label;
         return ellipsis;
     }

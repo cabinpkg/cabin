@@ -2,8 +2,6 @@
  * Says where inline code may break across lines: short code nowhere, and
  * longer code not inside a flag such as `--target`, which a break at its
  * hyphens would garble.  A phone has no room for a longer flag in one piece.
- * A flag takes the rest of its word along, because a search highlights whole
- * words and finds none across two elements.
  *
  * Astro keeps the pages it rendered in `node_modules/.astro`, and does not
  * notice a change of this code.  Delete that directory after one.

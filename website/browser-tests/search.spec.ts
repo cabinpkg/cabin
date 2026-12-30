@@ -27,6 +27,7 @@ for (const { path, index, results, last, query, match } of [
         await refused;
         const listed = await page.locator(results).count();
         expect(listed).toBeGreaterThan(5);
+        await expect(page.getByRole("alert")).toContainText("Try again");
         await page.locator("main details").evaluateAll((all) => {
             for (const details of all) details.setAttribute("open", "");
         });
@@ -80,6 +81,57 @@ test("package search pages, filters and survives Back", async ({ page }) => {
     await expect(page.locator("#results a")).toHaveCount(1);
 });
 
+for (const [from, to] of [
+    ["/search/", "/docs/search"],
+    ["/docs/search/", "/search"],
+]) {
+    test(`${from} sends a query to ${to} only on a click`, async ({ page }) => {
+        const sent: string[] = [];
+        page.on("request", (request) => {
+            const { pathname, search } = new URL(request.url());
+            if (pathname.replace(/\/$/, "") === to) sent.push(search);
+        });
+        await page.goto(`${from}?q=zlib`);
+        const other = page.locator("a[data-other-search]");
+        await expect(other).toHaveAttribute("href", /q=zlib/);
+        // At once, before the results follow.
+        await page.locator("#site-search").fill("fmt");
+        expect(await other.getAttribute("href")).toMatch(/q=fmt/);
+        await page.locator("#site-search").fill("zlib");
+        await other.focus();
+        // Longer than a link has to be focused for a prefetch.
+        await page.waitForTimeout(300);
+        expect(sent).toEqual([]);
+        await other.click();
+        await expect(page).toHaveURL(new RegExp(`${to}/?\\?q=zlib`));
+    });
+}
+
+test("a docs result shows its match on a small phone", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    for (const query of ["windows", "registry", "C C++", "compile_commands"]) {
+        await page.goto(`/docs/search/?q=${encodeURIComponent(query)}`);
+        await expect(page.locator("#docs-results mark").first()).toBeVisible();
+        const cut = await page
+            .locator(
+                "li:not(:has([data-doc-title] mark)) [data-doc-excerpt]:has(mark)",
+            )
+            .evaluateAll((all) =>
+                all
+                    .filter((excerpt) => {
+                        const mark = excerpt.querySelector("mark");
+                        return (
+                            mark &&
+                            mark.getBoundingClientRect().bottom >
+                                excerpt.getBoundingClientRect().bottom + 1
+                        );
+                    })
+                    .map((excerpt) => excerpt.textContent),
+            );
+        expect(cut, query).toEqual([]);
+    }
+});
+
 test("the header suggests packages to the keyboard", async ({ page }) => {
     await page.goto("/", { waitUntil: "networkidle" });
     const search = page.locator("#site-search");
@@ -98,14 +150,59 @@ test("the header suggests packages to the keyboard", async ({ page }) => {
     await expect(page).toHaveURL(/\/packages\/acme\/widget\/$/);
 });
 
+test("a docs result quotes the page and not its Markdown", async ({ page }) => {
+    await page.goto("/docs/search/?q=profile");
+    const results = page.locator("#docs-results");
+    await expect(results.locator("mark").first()).toBeVisible();
+    await expect(results).not.toContainText("](");
+});
+
+test("a docs result leads to the passage it quotes", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto("/docs/remote-registry/");
+    const last = page.locator(".docs-prose p").last();
+    const quote = (await last.innerText()).slice(0, 60);
+    await page.goto(
+        `/docs/remote-registry/?${new URLSearchParams({ highlight: quote })}`,
+    );
+    await expect(last).toBeInViewport();
+
+    // In code wider than the phone, where each color is an element.
+    await page.route("**/docs/check/?*", async (route) => {
+        const response = await route.fetch();
+        const code = `<pre>${"wide ".repeat(20)}<b>quoted</b> <b>in colors</b></pre>`;
+        await route.fulfill({
+            response,
+            body: (await response.text()).replace("</h1>", `</h1>${code}`),
+        });
+    });
+    await page.goto("/docs/check/?highlight=quoted%20in%20colors");
+    const hidden = await page
+        .getByText("in colors", { exact: true })
+        .evaluate(
+            (end) => end.getBoundingClientRect().right - window.innerWidth,
+        );
+    expect(hidden).toBeLessThan(0);
+
+    // A page whose title in the results is the answer opens at its top.
+    await page.goto("/docs/new-and-init/?highlight=new%20package");
+    await expect
+        .poll(() => page.evaluate(() => CSS.highlights.has("docs-search")))
+        .toBe(true);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
 test("docs search leads to the highlighted match and back", async ({
     page,
 }) => {
-    await page.goto("/docs/search/?q=depfile");
-    const first = page.locator("#docs-results a").first();
-    await expect(first).toHaveAttribute("href", /highlight=depfile/);
-    await first.click();
-    await expect(page).toHaveURL(/highlight=depfile/);
+    await page.goto("/docs/search/?q=cabin");
+    // Loose matches count too, so the first result need not have the word.
+    await page
+        .locator("#docs-results > li", { has: page.locator("mark") })
+        .first()
+        .getByRole("link")
+        .click();
+    await expect(page).toHaveURL(/highlight=cabin/);
     // Browsers without the highlight API get <mark> elements.
     await expect
         .poll(() =>
@@ -117,7 +214,7 @@ test("docs search leads to the highlighted match and back", async ({
         )
         .toBeGreaterThan(0);
     await page.goBack();
-    await expect(page.locator("#docs-search-title")).toContainText("depfile");
+    await expect(page.locator("#docs-search-title")).toContainText("cabin");
 });
 
 test("docs search announces each search once and keeps the text and focus", async ({

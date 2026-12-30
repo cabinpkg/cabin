@@ -5,7 +5,8 @@
 import type { PackageSearchIndexItem } from "../lib/types";
 import { SEARCH_PATH } from "../lib/constants";
 import Icon from "./Icon.astro";
-import PackageCard from "./package/PackageCard.astro";
+import PackageResult from "./package/PackageResult.astro";
+import Button from "./ui/Button.astro";
 
 interface Props {
     first: PackageSearchIndexItem[];
@@ -15,18 +16,11 @@ interface Props {
 const { first, remaining } = Astro.props;
 ---
 
-<section
-    id="empty-state"
-    class="rounded-md border border-line bg-surface px-6 py-12 text-center"
-    hidden
->
-    <div class="mb-6 flex justify-center text-ink-muted">
-        <Icon name="box" class="h-16 w-16" />
+<section id="empty-state" hidden>
+    <p class="text-ink-soft">Try fewer or different search terms.</p>
+    <div class="mt-6 flex flex-wrap gap-3">
+        <Button href={SEARCH_PATH} variant="secondary">Browse all packages</Button>
     </div>
-    <p class="mb-3 text-body text-ink-muted">
-        Try fewer or different search terms.
-    </p>
-    <a href={SEARCH_PATH} class="underline! underline-offset-4">Browse all packages</a>
 </section>
 
 <noscript>
@@ -35,17 +29,20 @@ const { first, remaining } = Astro.props;
     </p>
 </noscript>
 
-<section id="results" class="space-y-3">
-    {first.map((pack) => <PackageCard package={pack} />)}
+<section id="results" class="border-t border-line empty:hidden">
+    {first.map((pack) => <PackageResult package={pack} />)}
     {remaining.length > 0 && (
-        <details class="rounded-sm border border-line-strong p-4">
-            <summary class="cursor-pointer">More packages</summary>
-            <ul class="mt-4 space-y-2 wrap-anywhere">
+        <details class="group border-b border-line">
+            <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 py-3 font-semibold text-link hover:text-ink [&::-webkit-details-marker]:hidden">
+                <Icon name="chevron-down" class="h-4 w-4 -rotate-90 group-open:rotate-0" />
+                More packages
+            </summary>
+            <ul class="pb-4 wrap-anywhere">
                 {remaining.map(({ href, name, version }) => (
                     <li>
-                        <a href={href}>
+                        <a href={href} class="flex min-h-11 flex-wrap items-baseline gap-x-3 py-2 text-link hover:text-ink">
                             <span class="underline underline-offset-4">{name}</span>
-                            <span class="ml-2 font-mono text-ui text-ink-muted">v{version}</span>
+                            <span class="font-mono text-ui text-ink-muted">v{version}</span>
                         </a>
                     </li>
                 ))}
@@ -57,10 +54,10 @@ const { first, remaining } = Astro.props;
 <nav
     id="pagination"
     aria-label="Package result pages"
-    class="mt-8 flex flex-wrap justify-center gap-2"
+    class="mt-8 flex flex-wrap gap-2"
     hidden
 ></nav>
 
-<template id="package-card-template"><PackageCard /></template>
+<template id="package-result-template"><PackageResult /></template>
 
 <script src="../scripts/search.ts"></script>
