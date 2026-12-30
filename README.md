@@ -2,32 +2,42 @@
 
 ![demo](https://cabinpkg.com/demo.gif)
 
-Cabin is an opinionated build and package manager for conventional C/C++ projects.
+Cabin is a package manager and build system for C and C++, inspired by Cargo.  You declare a
+project's targets and dependencies in `cabin.toml`.  Cabin resolves the dependencies, plans the
+build and runs it with Ninja.
 
-It uses a declarative manifest and a predictable project model to reduce build configuration
-boilerplate.  Cabin is inspired by Cargo where the workflow maps cleanly, but it deliberately
-diverges where C and C++ require different semantics.
+Cabin suits conventional projects that want a simple, explicit, package-oriented workflow.  It is
+not a fully programmable build system, and it
+[differs from Cargo](https://cabinpkg.com/docs/cargo-inspired-interface/) where C and C++ need
+different semantics.
 
-Cabin is best suited for projects that want a simple, explicit, package-oriented workflow rather
-than a fully programmable build system.
-
-## Current Limitations
-
-Cabin is still pre-1.0.  Some features may be incomplete, experimental, or subject to redesign.
+Cabin is pre-1.0.  Some features may be incomplete, experimental, or subject to redesign.
 
 ## Installation
 
-Read ["Installation"](https://cabinpkg.com/docs/installation/) from
-[Cabin Docs](https://cabinpkg.com/docs/).
+[Installation](https://cabinpkg.com/docs/installation/) covers the release archives,
+`cargo binstall cabinpkg`, `cargo install cabinpkg` and
+[the tools Cabin needs](https://cabinpkg.com/docs/installation/#runtime-requirements), such as a
+compiler and Ninja.  To build Cabin from a Git checkout, see
+[INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md).
 
-## Installing from Source (*not recommended*)
+## Quick start
 
-See [INSTALL.md](INSTALL.md).
+Create and run a C++ program:
+
+```sh
+cabin new hello
+cd hello
+cabin run
+```
+
+[Creating a new package](https://cabinpkg.com/docs/new-and-init/) covers C programs, libraries and
+C++ modules.  [Cabin Docs](https://cabinpkg.com/docs/) is the full documentation.
 
 ## Examples
 
-Runnable Cabin example projects live in [`examples/`](examples).  Each one is a real Cabin package
-you can build and run directly; see [`examples/README.md`](examples/README.md) for the index.
+[`examples/`](https://github.com/cabinpkg/cabin/blob/main/examples/README.md) has small C and
+C++ projects that you can build, run and change.
 
 ## Community
 
@@ -52,11 +62,11 @@ Cabin's macOS CI is supported by GetMac's
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/cabinpkg/cabin/blob/main/CONTRIBUTING.md).
 
 ## Security
 
-See [SECURITY.md](SECURITY.md).
+See [SECURITY.md](https://github.com/cabinpkg/cabin/blob/main/SECURITY.md).
 
 Cabin is regularly scanned by Anthropic's
 [OSS Scanner](https://red.anthropic.com/oss-scanner/).
@@ -65,4 +75,4 @@ Cabin is regularly scanned by Anthropic's
 
 Cabin is licensed under the terms of the Apache License version 2.0.
 
-See [LICENSE](LICENSE) for details.
+See [LICENSE](https://github.com/cabinpkg/cabin/blob/main/LICENSE) for details.
