@@ -14,7 +14,7 @@ const { versions, currentVersion } = Astro.props;
 ---
 
 <Card class="p-6">
-    <h2 class="mb-4 text-lg font-bold">Versions</h2>
+    <h2 class="mb-4 text-subheading">Versions</h2>
     <ul class="space-y-2">
         {
             versions.map((item) => (
@@ -22,14 +22,14 @@ const { versions, currentVersion } = Astro.props;
                     {item.version === currentVersion ? (
                         <span
                             aria-current="page"
-                            class="font-mono text-sm font-semibold text-ink"
+                            class="font-mono text-ui font-semibold text-ink"
                         >
                             {item.version}
                         </span>
                     ) : (
                         <a
                             href={item.href}
-                            class="font-mono text-sm font-medium text-steel hover:text-steel-bright"
+                            class="font-mono text-ui font-medium text-link hover:text-ink"
                         >
                             {item.version}
                         </a>

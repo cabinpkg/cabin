@@ -35,17 +35,17 @@ const { pack } = Astro.props;
         <h1 class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
             <a
                 href={getPackageVersionHref(pack.name, pack.version)}
-                class="font-mono text-lg font-semibold text-steel hover:text-steel-bright"
+                class="font-mono text-subheading text-link hover:text-ink"
                 >{pack.name}</a
             >
-            <code class="font-mono text-sm text-ink-muted">v{pack.version}</code>
+            <code class="font-mono text-ui text-ink-muted">v{pack.version}</code>
         </h1>
-        <p class="mt-1 text-xs text-ink-faint">
+        <p class="mt-1 text-caption text-ink-muted">
             The published archive's files. Invisible and
             direction-changing characters are written out as code points.
         </p>
     </header>
-    <p class="text-sm text-ink-muted" aria-live="polite" data-source-status hidden>
+    <p class="text-ui text-ink-muted" aria-live="polite" data-source-status hidden>
     </p>
     {/* Hidden until source.ts has read the archive's directory. */}
     <div data-source-archive={getPackageArchiveUrl(pack)} hidden>
@@ -55,12 +55,12 @@ const { pack } = Astro.props;
         build's HTML compression drops whitespace-only text nodes at
         text/element boundaries, fusing the words around them. */}
     <noscript>
-        <div class="mt-6 rounded-md border border-line bg-night-raised px-6 py-5">
+        <div class="mt-6 rounded-md border border-line bg-surface px-6 py-5">
             <p class="text-ink-muted">
                 Browsing these files requires JavaScript. To fetch your
-                project's dependencies, run <code class="font-mono text-sm">cabin fetch</code>.
+                project's dependencies, run <code class="font-mono text-ui">cabin fetch</code>.
                 The same version can have several packaging revisions.
-                The checksum in <code class="font-mono text-sm">cabin.lock</code> pins
+                The checksum in <code class="font-mono text-ui">cabin.lock</code> pins
                 the archive your project uses.
             </p>
         </div>

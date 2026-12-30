@@ -24,8 +24,8 @@ const { title } = Astro.props;
 ---
 
 <section data-account-shell>
-    <header class="mb-8 flex items-center justify-between gap-4">
-        <h1 class="text-3xl font-bold tracking-tight md:text-4xl">
+    <header class="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <h1 class="text-title">
             {title}
         </h1>
         <Badge tone="default" title="Private alpha">
@@ -47,12 +47,12 @@ const { title } = Astro.props;
 
     <div data-shell-signed-out hidden>
         <div
-            class="rounded-md border border-line bg-night-raised px-6 py-16 text-center"
+            class="rounded-md border border-line bg-surface px-6 py-16 text-center"
         >
-            <div class="mb-6 flex justify-center text-ink-faint">
+            <div class="mb-6 flex justify-center text-ink-muted">
                 <Icon name="lock" class="h-12 w-12" />
             </div>
-            <h2 class="mb-3 text-2xl font-bold tracking-tight">
+            <h2 class="mb-3 text-heading">
                 You're not signed in
             </h2>
             <p class="mx-auto mb-2 max-w-xl text-ink-muted">
@@ -62,7 +62,7 @@ const { title } = Astro.props;
                 {SIGNIN_GITHUB_REASON}{" "}
                 <a
                     href={SCOPES_DOC_URL}
-                    class="underline! underline-offset-4 hover:text-steel-bright!"
+                    class="underline! underline-offset-4 hover:text-ink!"
                 >How scope claims work</a>
             </p>
             <p class="mx-auto mb-8 max-w-xl text-ink-muted">
@@ -78,7 +78,7 @@ const { title } = Astro.props;
 
     <div data-shell-error hidden>
         <div
-            class="rounded-sm border border-steel/35 bg-steel/10 px-4 py-3 text-sm"
+            class="rounded-sm border border-danger/35 bg-danger/10 px-4 py-3 text-ui"
             role="alert"
         >
             <p data-shell-error-message></p>

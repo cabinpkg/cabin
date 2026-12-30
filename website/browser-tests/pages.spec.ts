@@ -94,6 +94,31 @@ test.describe("accessibility rules", () => {
     }
 });
 
+// The accessibility scan checks the contrast of text only.
+test("a search field has a visible edge", async ({ page }) => {
+    await page.goto("/");
+    const contrast = await page.locator("#site-search").evaluate((input) => {
+        const field = input.closest("form div div") as Element;
+        const luminance = (color: string) => {
+            const [r, g, b] = (color.match(/[\d.]+/g) ?? [])
+                .slice(0, 3)
+                .map((value) => Number(value) / 255)
+                .map((c) =>
+                    c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+                );
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [light, dark] = [
+            luminance(getComputedStyle(field).borderTopColor),
+            luminance(getComputedStyle(document.body).backgroundColor),
+        ].sort((a, b) => b - a);
+        return Number.parseFloat(getComputedStyle(field).borderTopWidth) > 0
+            ? (light + 0.05) / (dark + 0.05)
+            : 0;
+    });
+    expect(contrast).toBeGreaterThanOrEqual(3);
+});
+
 test("a docs link leaves its heading below the sticky header", async ({
     page,
 }) => {

@@ -40,17 +40,17 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
     features !== null && (
         <Card class="p-6">
             <div class="mb-4 flex items-center gap-2">
-                <Icon name="wrench" class="h-5 w-5 text-pine" />
-                <h2 class="text-xl font-bold">Features</h2>
+                <Icon name="wrench" class="h-5 w-5 text-accent" />
+                <h2 class="text-subheading">Features</h2>
             </div>
             <dl class="space-y-3">
                 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
-                    <dt class="font-mono text-sm font-semibold text-ink">
+                    <dt class="font-mono text-ui font-semibold text-ink">
                         default
                     </dt>{" "}
                     <dd class="flex flex-wrap items-center gap-1.5">
                         {features.default.length === 0 ? (
-                            <span class="text-sm text-ink-faint">
+                            <span class="text-ui text-ink-muted">
                                 no features enabled by default
                             </span>
                         ) : (
@@ -67,13 +67,13 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                 </div>
                 {features.entries.map((feature) => (
                     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
-                        <dt class="font-mono text-sm font-semibold text-ink">
+                        <dt class="font-mono text-ui font-semibold text-ink">
                             {feature.name}
                         </dt>{" "}
                         <dd class="flex flex-wrap items-center gap-1.5">
                             {feature.enables.length === 0 ? (
                                 <span
-                                    class="text-sm text-ink-faint"
+                                    class="text-ui text-ink-muted"
                                     title="The feature may still gate targets or conditional flags; this list covers only what it enables."
                                 >
                                     enables no other features

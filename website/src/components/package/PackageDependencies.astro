@@ -49,14 +49,14 @@ const badgeLabels = (dependency: DependencyInfo): string[] =>
     groups.length > 0 && (
         <Card class="p-6">
             <div class="mb-4 flex items-center gap-2">
-                <Icon name="branch" class="h-5 w-5 text-pine" />
-                <h2 class="text-xl font-bold">Dependencies</h2>
+                <Icon name="branch" class="h-5 w-5 text-accent" />
+                <h2 class="text-subheading">Dependencies</h2>
             </div>
             <div class="space-y-5">
                 {groups.map((group) => (
                     <div>
                         {group.condition !== null && (
-                            <p class="mb-2 font-mono text-xs text-ink-faint">
+                            <p class="mb-2 font-mono text-caption text-ink-muted">
                                 cfg({group.condition})
                             </p>
                         )}
@@ -65,20 +65,20 @@ const badgeLabels = (dependency: DependencyInfo): string[] =>
                                 const href = hrefFor(dependency);
                                 const labels = badgeLabels(dependency);
                                 return (
-                                    <li class="flex flex-wrap items-baseline wrap-anywhere gap-x-3 gap-y-1 rounded-sm border border-line bg-night-raised px-3 py-2">
+                                    <li class="flex flex-wrap items-baseline wrap-anywhere gap-x-3 gap-y-1 rounded-sm border border-line bg-surface px-3 py-2">
                                         {href !== null ? (
                                             <a
                                                 href={href}
-                                                class="font-mono text-sm font-semibold text-steel hover:text-steel-bright"
+                                                class="font-mono text-ui font-semibold text-link hover:text-ink"
                                             >
                                                 {dependency.name}
                                             </a>
                                         ) : (
-                                            <span class="font-mono text-sm font-semibold text-ink">
+                                            <span class="font-mono text-ui font-semibold text-ink">
                                                 {dependency.name}
                                             </span>
                                         )}{" "}
-                                        <code class="font-mono text-sm text-ink-muted">
+                                        <code class="font-mono text-ui text-ink-muted">
                                             {dependency.req}
                                         </code>{" "}
                                         {labels.length > 0 && (

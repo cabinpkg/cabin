@@ -17,8 +17,8 @@ const requirement = `"${pack.name}" = "=${pack.version}"`;
 
 <Card class="p-4 sm:p-6">
     <div class="mb-3 flex flex-wrap items-center gap-2">
-        <Icon name="download" class="hidden h-5 w-5 text-pine sm:block" />
-        <h2 class="text-xl font-bold">Add to project</h2>
+        <Icon name="download" class="hidden h-5 w-5 text-accent sm:block" />
+        <h2 class="text-subheading">Add to project</h2>
         <Button
             variant="ghost"
             class="ml-auto"
@@ -34,7 +34,7 @@ const requirement = `"${pack.name}" = "=${pack.version}"`;
     <div data-dependency-line>
         <CodeBlock code={requirement} class="select-all whitespace-pre-wrap wrap-anywhere" />
     </div>
-    <p role="status" data-copy-status class="mt-2 text-sm text-steel-bright"></p>
+    <p role="status" data-copy-status class="mt-2 text-ui text-ink"></p>
 </Card>
 
 <script src="../../scripts/copy-dependency.ts"></script>

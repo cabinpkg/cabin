@@ -72,7 +72,7 @@ if (chart instanceof HTMLElement && total instanceof HTMLElement && name) {
                     y: String(HEIGHT - height),
                     width: "2",
                     height: String(height),
-                    class: "fill-steel group-hover:fill-steel-bright",
+                    class: "fill-accent group-hover:fill-accent-strong",
                 }),
             );
             svg.append(column);

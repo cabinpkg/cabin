@@ -20,7 +20,7 @@ const year = new Date().getFullYear();
                         class="h-10 w-10"
                     />
                     <h2
-                        class="translate-y-[0.05em] text-2xl font-bold tracking-tight text-ink"
+                        class="translate-y-[0.05em] text-heading text-ink"
                     >
                         Cabin
                     </h2>
@@ -46,24 +46,24 @@ const year = new Date().getFullYear();
                 </Button>
             </div>
 
-            <div class="h-px w-72 bg-line"></div>
+            <div class="h-px w-72 max-w-full bg-line"></div>
 
             <div class="space-y-3">
-                <p class="text-xs text-ink-faint">
+                <p class="text-caption text-ink-muted">
                     <a
                         href={POLICIES_PATH}
-                        class="font-semibold text-steel transition hover:text-steel-bright"
+                        class="font-semibold text-link transition hover:text-ink"
                     >
                         Usage Policy
                     </a>
                 </p>
-                <p class="text-xs text-ink-faint">
+                <p class="text-caption text-ink-muted">
                     © 2018-{year}{" "}
                     <a
                         href={EXTERNAL_URLS.author}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="font-semibold text-steel transition hover:text-steel-bright"
+                        class="font-semibold text-link transition hover:text-ink"
                     >
                         Ken Matsui</a>. All rights reserved.
                 </p>

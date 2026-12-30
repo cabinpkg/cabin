@@ -28,7 +28,7 @@ const items = buildDocsSearchItems(await getCollection("docs"));
             <div>
                 <h1
                     id="docs-search-title"
-                    class="text-3xl font-bold tracking-tight md:text-4xl"
+                    class="text-title"
                 >
                     {getDocsSearchTitle("")}
                 </h1>
@@ -42,15 +42,15 @@ const items = buildDocsSearchItems(await getCollection("docs"));
     <section
         id="docs-empty-state"
         class:list={[
-            "rounded-md border border-line bg-night-raised px-6 py-16 text-center",
+            "rounded-md border border-line bg-surface px-6 py-16 text-center",
             items.length > 0 && "hidden",
         ]}
     >
-        <div class="mb-6 flex justify-center text-ink-faint">
+        <div class="mb-6 flex justify-center text-ink-muted">
             <Icon name="book" class="h-16 w-16" />
         </div>
-        <h2 class="mb-3 text-2xl font-bold tracking-tight">No documentation found</h2>
-        <p id="docs-empty-message" class="text-lg text-ink-muted">
+        <h2 class="mb-3 text-heading">No documentation found</h2>
+        <p id="docs-empty-message" class="text-body text-ink-muted">
             {getDocsEmptySearchMessage("")}
         </p>
     </section>
@@ -67,13 +67,13 @@ const items = buildDocsSearchItems(await getCollection("docs"));
                 <li data-doc-href={item.href}>
                     <a
                         href={item.href}
-                        class="block rounded-sm border border-line bg-night-raised px-5 py-4 transition-colors hover:border-steel/60"
+                        class="block rounded-sm border border-line bg-surface px-5 py-4 transition-colors hover:border-accent/60"
                     >
                         <span class="block font-semibold text-ink">
                             {item.title}
                         </span>
                         {item.excerpt && (
-                            <span class="mt-1 block text-sm text-ink-muted">
+                            <span class="mt-1 block text-ui text-ink-muted">
                                 {item.excerpt}
                             </span>
                         )}

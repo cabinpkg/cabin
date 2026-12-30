@@ -343,9 +343,9 @@ async function openArchive(root: HTMLElement): Promise<OpenFailure | null> {
     let selected: HTMLButtonElement | null = null;
     const select = (entry: ArchiveEntry, button: HTMLButtonElement) => {
         selected?.removeAttribute("aria-current");
-        selected?.classList.remove("text-steel");
+        selected?.classList.remove("text-link");
         button.setAttribute("aria-current", "true");
-        button.classList.add("text-steel");
+        button.classList.add("text-link");
         selected = button;
         void viewFile(root, entry);
     };

@@ -21,6 +21,8 @@ directory.
 
 ## UI
 
+- Follow [DESIGN.md](DESIGN.md) in every UI change. When a change alters a
+  shared design decision, update the guide in the same change.
 - Avoid redundant secondary labels and descriptions. Let layout and visual
   hierarchy clarify structure, while preserving essential context,
   instructions, and accessible labels.

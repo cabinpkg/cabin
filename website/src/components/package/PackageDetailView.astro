@@ -40,17 +40,17 @@ const { pack, versions, currentVersion, title, description, canonicalPath } =
         <div class="flex min-w-0 flex-1 basis-80 items-start gap-3">
             <IconTile name="cube" size="lg" class="shrink-0" />
             <div class="min-w-0 wrap-anywhere">
-                <h1 class="text-3xl font-bold tracking-tight md:text-4xl">
+                <h1 class="text-title">
                     {pack.name}
                 </h1>
-                <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-ink-muted">
+                <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-ui text-ink-muted">
                     {
                         currentVersion === null ? (
                             <a
                                 href={getPackageVersionHref(pack.name, pack.version)}
                                 class="font-mono"
                             >
-                                <span class="text-steel-bright underline underline-offset-4 hover:text-ink">v{pack.version}</span>
+                                <span class="text-link underline underline-offset-4 hover:text-ink">v{pack.version}</span>
                             </a>
                         ) : (
                             <span class="font-mono">v{pack.version}</span>
@@ -64,13 +64,13 @@ const { pack, versions, currentVersion, title, description, canonicalPath } =
                     </p>
                 )}
                 {pack.keywords.length > 0 && (
-                    <p class="mt-2 font-mono text-sm text-ink-muted" data-keywords>
+                    <p class="mt-2 font-mono text-ui text-ink-muted" data-keywords>
                         {pack.keywords.join(", ")}
                     </p>
                 )}
             </div>
         </div>
-        <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-steel-bright">
+        <div class="flex flex-wrap gap-x-5 gap-y-2 text-ui font-medium text-link">
             <a
                 href={getPackageSourceHref(pack.name, pack.version)}
                 class="group flex items-center gap-2 py-2"

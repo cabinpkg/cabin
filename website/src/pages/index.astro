@@ -70,11 +70,11 @@ const quickstartOutput = "Hello from Cabin";
                         # package management for C and C++
                     </p>
                     <h1
-                        class="text-4xl font-bold leading-[1.08] tracking-tight md:text-5xl lg:text-[3.4rem]"
+                        class="text-display"
                     >
                         Build C/C++ packages with a Cargo-style workflow
                     </h1>
-                    <p class="max-w-xl text-lg leading-8 text-ink-muted md:text-xl">
+                    <p class="max-w-xl text-lead text-ink-muted">
                         One cabin.toml describes the project. Cabin
                         resolves your compiler and dependencies, then plans
                         and runs the build.
@@ -94,13 +94,13 @@ const quickstartOutput = "Hello from Cabin";
             </div>
 
             <figure
-                class="overflow-hidden rounded-md border border-line bg-night-raised"
+                class="overflow-hidden rounded-md border border-line bg-surface"
             >
                 <figcaption
-                    class="flex items-center justify-between border-b border-line px-4 py-2.5 font-mono text-xs"
+                    class="flex items-center justify-between border-b border-line px-4 py-2.5 font-mono text-caption"
                 >
                     <span class="text-ink-muted">$ cabin</span>
-                    <span class="text-ink-faint">demo</span>
+                    <span class="text-ink-muted">demo</span>
                 </figcaption>
                 <img
                     src="/demo.gif"
@@ -116,7 +116,7 @@ const quickstartOutput = "Hello from Cabin";
     </section>
 
     <section
-        class="border-b border-line bg-night-raised"
+        class="border-b border-line bg-surface"
         data-registry-stats
         hidden
     >
@@ -125,17 +125,17 @@ const quickstartOutput = "Hello from Cabin";
         >
             <div data-stat-tile hidden>
                 <p class="spec-label">Registry packages</p>
-                <p class="mt-2 font-mono text-2xl text-ink" data-stat-packages>
+                <p class="mt-2 font-mono text-heading text-ink" data-stat-packages>
                 </p>
             </div>
             <div data-stat-tile hidden>
                 <p class="spec-label">Registry versions</p>
-                <p class="mt-2 font-mono text-2xl text-ink" data-stat-versions>
+                <p class="mt-2 font-mono text-heading text-ink" data-stat-versions>
                 </p>
             </div>
             <div data-stat-tile hidden>
                 <p class="spec-label">Downloads</p>
-                <p class="mt-2 font-mono text-2xl text-ink" data-stat-downloads>
+                <p class="mt-2 font-mono text-heading text-ink" data-stat-downloads>
                 </p>
             </div>
         </div>
@@ -148,7 +148,7 @@ const quickstartOutput = "Hello from Cabin";
             >
                 <div>
                     <p class="spec-label mb-3">[features]</p>
-                    <h2 class="text-3xl font-bold tracking-tight md:text-4xl">
+                    <h2 class="text-title">
                         What Cabin handles
                     </h2>
                 </div>
@@ -174,9 +174,9 @@ const quickstartOutput = "Hello from Cabin";
                             <dt class="flex items-center gap-3">
                                 <Icon
                                     name={feature.icon}
-                                    class="h-5 w-5 shrink-0 text-steel"
+                                    class="h-5 w-5 shrink-0 text-accent"
                                 />
-                                <span class="text-lg font-bold text-ink">
+                                <span class="text-subheading text-ink">
                                     {feature.title}
                                 </span>
                             </dt>
@@ -190,16 +190,16 @@ const quickstartOutput = "Hello from Cabin";
         </div>
     </section>
 
-    <section class="border-t border-line bg-night-raised">
+    <section class="border-t border-line bg-surface">
         <div
             class="container-shell grid grid-cols-1 items-center gap-12 py-16 md:py-24 lg:grid-cols-2 lg:gap-16"
         >
             <div>
                 <p class="spec-label mb-3">[getting-started]</p>
-                <h2 class="mb-4 text-3xl font-bold tracking-tight md:text-4xl">
+                <h2 class="mb-4 text-title">
                     Start with a package
                 </h2>
-                <p class="mb-8 max-w-xl text-lg leading-8 text-ink-muted">
+                <p class="mb-8 max-w-xl text-lead text-ink-muted">
                     cabin new gives you a package that builds and runs.
                     Dependencies are one line each in cabin.toml. The docs
                     cover the rest, from manifests to publishing.
@@ -216,17 +216,17 @@ const quickstartOutput = "Hello from Cabin";
                 </div>
             </div>
 
-            <div class="overflow-hidden rounded-md border border-line bg-night">
+            <div class="overflow-hidden rounded-md border border-line bg-canvas">
                 <p
-                    class="flex items-center justify-between border-b border-line px-4 py-2.5 font-mono text-xs"
+                    class="flex items-center justify-between border-b border-line px-4 py-2.5 font-mono text-caption"
                 >
                     <span class="text-ink-muted">quickstart</span>
-                    <span class="text-ink-faint">sh</span>
+                    <span class="text-ink-muted">sh</span>
                 </p>
                 <pre
-                    class="overflow-x-auto px-4 py-4 font-mono text-sm leading-7 text-ink"><code>{
+                    class="overflow-x-auto px-4 py-4 font-mono text-ui leading-7 text-ink"><code>{
                     quickstart.map((line) => (
-                        <span class="block"><span class="select-none text-ink-faint">$ </span>{line}</span>
+                        <span class="block"><span class="select-none text-ink-muted">$ </span>{line}</span>
                     ))
                 }<span class="block text-ink-muted">{quickstartOutput}</span></code></pre>
             </div>

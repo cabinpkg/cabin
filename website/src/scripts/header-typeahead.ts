@@ -103,12 +103,14 @@ function initHeaderTypeahead() {
         item.setAttribute("role", "option");
         item.dataset.href = suggestion.href;
         item.className =
-            "aria-selected:bg-steel/15 aria-selected:text-ink hover:bg-night-lifted";
+            "group aria-selected:bg-accent/15 hover:bg-surface-raised";
 
         const link = document.createElement("a");
         link.href = suggestion.href;
         link.tabIndex = -1;
-        link.className = "block px-4 py-2 text-sm text-ink transition-colors";
+        // The link covers the whole option, its selection bar included.
+        link.className =
+            "block border-l-3 border-transparent px-3.5 py-2 text-ui text-ink transition-colors group-aria-selected:border-accent";
 
         const name = document.createElement("span");
         name.className = "block truncate font-semibold";
@@ -117,7 +119,7 @@ function initHeaderTypeahead() {
 
         if (suggestion.meta) {
             const metaLine = document.createElement("span");
-            metaLine.className = "block truncate text-sm text-ink-muted";
+            metaLine.className = "block truncate text-ui text-ink-muted";
             metaLine.textContent = suggestion.meta;
             link.appendChild(metaLine);
         }

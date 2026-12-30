@@ -18,11 +18,22 @@ const proxyToProduction = {
 
 // Of the Nord colors that the docs use, the comment color and this blue have
 // less than the 4.5:1 contrast of WCAG 1.4.3 on the code surface. The
-// replacements are tokens of global.css.
-const READABLE_COLORS = new Map([
-    ["#616E88", "var(--color-ink-faint)"],
-    ["#5E81AC", "var(--color-steel)"],
-]);
+// replacements are tokens of global.css.  They are a property, not a constant
+// in the function: Astro keeps rendered Markdown until the serialized config
+// changes, and that leaves function bodies out.
+const readableColors = {
+    name: "readable-colors",
+    colors: {
+        "#616E88": "var(--color-ink-muted)",
+        "#5E81AC": "var(--color-accent)",
+    } as Record<string, string>,
+    tokens(lines: { color?: string }[][]) {
+        for (const token of lines.flat()) {
+            token.color =
+                readableColors.colors[token.color ?? ""] ?? token.color;
+        }
+    },
+};
 
 export default defineConfig({
     site: SITE_URL,
@@ -42,23 +53,11 @@ export default defineConfig({
     // both satisfy the strict CSP (script-src 'self', connect-src 'self').
     prefetch: { prefetchAll: true },
     markdown: {
-        // Cool terminal palette for code blocks, matching the site's
-        // steel/pine color system (the block background itself is pinned to
-        // the surface scale in global.css).
+        // Cool terminal palette for code blocks, on the site's own surface
+        // (pinned in global.css).
         shikiConfig: {
             theme: "nord",
-            transformers: [
-                {
-                    name: "readable-colors",
-                    tokens(lines) {
-                        for (const token of lines.flat()) {
-                            token.color =
-                                READABLE_COLORS.get(token.color ?? "") ??
-                                token.color;
-                        }
-                    },
-                },
-            ],
+            transformers: [readableColors],
         },
         // The unified (remark/rehype) pipeline from `@astrojs/markdown-remark`
         // (GFM, Shiki, heading IDs) plus: a remark step mapping the docs'
