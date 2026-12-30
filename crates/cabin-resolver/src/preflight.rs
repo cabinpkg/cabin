@@ -53,7 +53,8 @@ pub(crate) fn preflight_root_dependencies(
 ) -> Result<(), ResolveError> {
     for (name, req) in &input.root_dependencies {
         // A lazily loaded index records a package the registry does
-        // not have as an entry without versions.
+        // not have as an entry without versions.  Verus has no model of
+        // the maps; `a_package_is_unknown_without_any_version` covers it.
         let entry = lookup(input, index, name)?
             .filter(|entry| !entry.versions.is_empty() || !entry.unreadable.is_empty())
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
@@ -91,7 +92,9 @@ pub(crate) fn preflight_root_dependencies(
             // has no model of `semver` requirements, which decide here;
             // `a_feature_of_an_unreadable_pinned_revision_is_not_unknown`
             // and `needing_an_unreadable_version_fails_with_the_reason`
-            // cover it.
+            // cover those two, and
+            // `an_unreadable_version_out_of_range_declares_no_feature`
+            // the requirement.
             let declared = feature == DEFAULT_FEATURE_KEY
                 || unreadable_pin
                 || entry.unreadable.keys().any(admits)

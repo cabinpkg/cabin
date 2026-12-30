@@ -274,7 +274,9 @@ impl<'a> Provider<'a> {
     /// `an_unreadable_pin_moves_only_by_an_update` covers that
     /// `choose_version` keeps it, and
     /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
-    /// that `package_constraints` requires nothing for it.
+    /// and `a_feature_of_an_unreadable_pin_holds_its_package` that
+    /// `package_constraints` requires nothing for it, and for a feature of
+    /// it only the package itself.
     fn unreadable_pin(&self, entry: &IndexEntry) -> Option<&Version> {
         let pin = self.locked.get(&entry.name)?;
         entry.unreadable_pin(&pin.version, pin.checksum.as_ref())?;

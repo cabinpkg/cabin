@@ -1163,6 +1163,12 @@ mod tests {
             assert_eq!(unreadable.yanked, field == "min-cabin");
         }
 
+        // What the registry wrote cannot act on a terminal.
+        let new = serde_json::json!({ "license": "MIT", "\u{1b}[2J": 1 });
+        let entry = parse(&document(Some(&new))).unwrap();
+        let unreadable = &entry.unreadable[&semver::Version::new(1, 1, 0)];
+        assert!(!unreadable.reason.contains('\u{1b}'));
+
         // Beside `versions` a field speaks for the whole document.
         let mut document = document(None);
         document["min-cabin"] = "1.0.0".into();

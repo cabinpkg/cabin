@@ -70,7 +70,6 @@ pub(crate) fn explain_no_solution(
     }
     let unreadable: Vec<String> = names
         .iter()
-        .filter(|name| !input.local_packages.contains_key(**name))
         .filter_map(|name| index.package(name))
         .flat_map(|entry| {
             let versions = entry.unreadable.iter();

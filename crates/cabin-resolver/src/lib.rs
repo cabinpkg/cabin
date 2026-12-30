@@ -126,7 +126,9 @@ pub fn resolve_packages(
 ///
 /// The order of `semver` decides, over maps keyed by version.  Verus has
 /// no model of either; `an_unreadable_version_is_reported_when_it_is_newer`
-/// covers it.
+/// covers which version it is, and
+/// `a_run_that_keeps_every_pin_reports_nothing` the run that selects
+/// nothing anew.
 pub fn not_considered<'a>(
     input: &ResolveInput,
     index: &'a PackageIndex,
@@ -852,6 +854,33 @@ mod tests {
         }
     }
 
+    /// A version that was not selected can bring in a package whose newest
+    /// version is unreadable.  That is no news for a run that keeps every
+    /// pin.
+    #[test]
+    fn a_run_that_keeps_every_pin_reports_nothing() {
+        let mut other = entry(
+            "other",
+            vec![("1.0.0", vec![], false), ("1.1.0", vec![], false)],
+        );
+        hide(&mut other, &["1.1.0"]);
+        let fmt = entry(
+            "fmt",
+            vec![
+                ("1.0.0", vec![], false),
+                ("1.1.0", vec![("other", "1")], false),
+            ],
+        );
+        let index = build_index(vec![fmt, other]);
+        for mode in [ResolveMode::PreferLocked, ResolveMode::Locked] {
+            let input = input_with_locked(vec![("fmt", "1")], vec![("fmt", "1.0.0")], mode);
+            assert_eq!(
+                resolve_fmt(&input, &index),
+                (Some(version("1.0.0")), vec![])
+            );
+        }
+    }
+
     /// Another version of what requires an unreadable version can make a
     /// solution without it.  A lockfile that pins the version forbids
     /// that, and any other run reports it.
@@ -987,6 +1016,58 @@ mod tests {
             resolve(&input, &index),
             Err(ResolveError::UnreadableVersion { reason, .. }) if reason == "later field"
         );
+    }
+
+    /// An unreadable version that the requirement rejects says nothing of a
+    /// feature that the others lack, pinned or not.
+    #[test]
+    fn an_unreadable_version_out_of_range_declares_no_feature() {
+        let mut fmt = entry(
+            "fmt",
+            vec![("1.0.0", vec![], false), ("2.0.0", vec![], false)],
+        );
+        hide(&mut fmt, &["2.0.0"]);
+        let index = build_index(vec![fmt]);
+        for pins in [vec![], vec![("fmt", "2.0.0")]] {
+            let mut input = input_with_locked(vec![("fmt", "1")], pins, ResolveMode::PreferLocked);
+            input.root_features =
+                BTreeMap::from([(pkg_name("fmt"), BTreeSet::from(["simd".to_owned()]))]);
+            assert_matches!(
+                resolve(&input, &index),
+                Err(ResolveError::UnknownFeature { .. })
+            );
+        }
+    }
+
+    /// Whoever requests a feature of an unreadable pin holds the package at
+    /// that version, against what another package requires of it.
+    #[test]
+    fn a_feature_of_an_unreadable_pin_holds_its_package() {
+        let mut fmt = entry(
+            "fmt",
+            vec![("1.0.0", vec![], false), ("2.0.0", vec![], false)],
+        );
+        hide(&mut fmt, &["2.0.0"]);
+        let old = entry("old", vec![("1.0.0", vec![("fmt", "^1")], false)]);
+        let index = build_index(vec![fmt, old]);
+        let mut input = input_with_locked(
+            vec![("fmt", ">=1"), ("old", "1")],
+            vec![("fmt", "2.0.0")],
+            ResolveMode::PreferLocked,
+        );
+        input.root_features =
+            BTreeMap::from([(pkg_name("fmt"), BTreeSet::from(["simd".to_owned()]))]);
+        assert_matches!(resolve(&input, &index), Err(ResolveError::Conflict { .. }));
+    }
+
+    #[test]
+    fn a_package_is_unknown_without_any_version() {
+        let mut fmt = entry("fmt", vec![("1.0.0", vec![], false)]);
+        hide(&mut fmt, &["1.0.0"]);
+        let index = build_index(vec![fmt, entry("absent", vec![])]);
+        let error = |name| resolve(&make_input(vec![(name, "1")]), &index).unwrap_err();
+        assert_matches!(error("fmt"), ResolveError::UnreadableVersion { .. });
+        assert_matches!(error("absent"), ResolveError::UnknownPackage(_));
     }
 
     /// Whether a later Cabin would find a version depends on the yanks of
@@ -2490,6 +2571,8 @@ mod tests {
             !rendered.contains("there is no version"),
             "expected a collapsed explanation in: {rendered}"
         );
+        // Every version was read.
+        assert!(!rendered.contains("cannot read"), "{rendered}");
     }
 
     #[test]
