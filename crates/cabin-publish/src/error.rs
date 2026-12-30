@@ -66,6 +66,20 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     )]
     UpstreamOutsidePorts { name: String, manifest_path: String },
 
+    /// An entry of `[features]` names no dependency that a build of the
+    /// published package can use.  Raised in
+    /// [`crate::stage_for_publish`] whether or not anything enables the
+    /// feature, before any lint, build or registry work.
+    #[error("feature `{feature}` of `{package}` lists `{entry}`, but {problem}")]
+    UnusableFeatureEntry {
+        package: String,
+        feature: String,
+        /// As the manifest spells it.
+        entry: String,
+        /// What the manifest lacks, and the repair.
+        problem: String,
+    },
+
     /// A dependency table has more entries than a registry accepts
     /// (see [`crate::require_metadata_limits`]).
     #[error(

@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use cabin_core::PackageName;
+use cabin_core::{Dependency, FeatureEntry, PackageName};
 use cabin_package::{StagedPackage, stage_with_project};
 use cabin_registry_file::{
     RegistryPublishOutcome, RegistryPublishRequest, publish_to_registry, validate_publish,
 };
+use vstd::prelude::*;
 
 use crate::error::PublishError;
 
@@ -71,6 +72,8 @@ pub struct RegistryPublishReport {
 /// [`PublishError::MissingLicense`] when the manifest declares no
 /// license, [`PublishError::UpstreamOutsidePorts`] when a package
 /// outside the `cabin-ports` scope declares `[package.upstream]`,
+/// [`PublishError::UnusableFeatureEntry`] for a `[features]` entry that
+/// names no usable dependency,
 /// [`PublishError::StandardCompatibility`] when a PL1 lint rejects
 /// the package, or [`PublishError::Registry`] when reading the PL3
 /// baseline or the registry write fails - the latter propagated from
@@ -118,8 +121,9 @@ fn run_workflow(
 /// Stage the package at `manifest_path` the way every publish
 /// workflow does, and hold the result to the publish gates: a scoped
 /// name, scoped registry dependency keys, a license,
-/// `[package.upstream]` only in the `cabin-ports` scope, and a
-/// metadata document within the registry's size limits.
+/// `[package.upstream]` only in the `cabin-ports` scope, a metadata
+/// document within the registry's size limits, and `[features]` entries
+/// that name usable dependencies.
 /// `output_dir`, when given, stays out of the archive.  Nothing is
 /// linted, and no registry is read or written, so the candidate can be
 /// verified before either.
@@ -144,6 +148,7 @@ pub fn stage_for_publish(
     require_license(&staged.metadata, manifest_path)?;
     require_upstream_in_ports_scope(&staged.name, &staged.metadata, manifest_path)?;
     require_metadata_limits(&staged.metadata, manifest_path)?;
+    require_usable_feature_entries(&staged.package, manifest_path)?;
     Ok(staged)
 }
 
@@ -340,6 +345,99 @@ pub fn require_scoped_dependency_names(
     }
     Ok(())
 }
+
+/// The publish gate for `[features]`, fired beside
+/// [`require_scoped_name`] in every publish workflow: an entry that
+/// names a dependency must name one that a build of the published
+/// package can use, whether or not anything enables its feature.
+/// Whether that dependency declares the feature the entry requests is
+/// left to resolution.  Local builds and `cabin package` stay ungated.
+///
+/// Verus proves which declarations an entry can use ([`entry_fault`]).
+/// It has no model of [`FeatureEntry::parse`], so
+/// `staging_refuses_feature_entries_without_a_usable_dependency` covers
+/// that every entry of every feature is judged, by what it spells.
+fn require_usable_feature_entries(
+    package: &cabin_core::Package,
+    manifest_path: &Path,
+) -> Result<(), PublishError> {
+    for (feature, entries) in &package.features.features {
+        for entry in entries {
+            let (dependency, enables) = match FeatureEntry::parse(entry) {
+                Ok(FeatureEntry::OptionalDep(name)) => (name, true),
+                Ok(FeatureEntry::DepFeature { dep, .. }) => (dep, false),
+                // Loading the manifest checked these.
+                Ok(FeatureEntry::Local(_)) | Err(_) => continue,
+            };
+            let manifest = manifest_path.display();
+            let problem = match entry_fault(&package.dependencies, &dependency, enables) {
+                None => continue,
+                Some(EntryFault::Undeclared) => format!(
+                    "{manifest} declares no normal or build dependency `{dependency}` (a dev dependency does not count); declare `<scope>/<name>`, with `optional = true` for a `dep:` entry, and write the entry as `dep:<scope>/<name>` or `<scope>/<name>/<feature>`, or remove it"
+                ),
+                Some(EntryFault::NotOptional) => format!(
+                    "{manifest} does not declare `{dependency}` as optional; make it optional with `optional = true`, or, if every build needs it, remove the entry"
+                ),
+            };
+            return Err(PublishError::UnusableFeatureEntry {
+                package: package.name.as_str().to_owned(),
+                feature: feature.clone(),
+                entry: entry.clone(),
+                problem,
+            });
+        }
+    }
+    Ok(())
+}
+
+verus! {
+
+/// Why no build of a published package can follow a `[features]` entry
+/// that names a dependency.
+enum EntryFault {
+    Undeclared,
+    /// Only a `dep:<name>` entry needs an optional dependency.
+    NotOptional,
+}
+
+/// `dep` declares the dependency `name` for builds of the published
+/// package, on some platform.  Those have no dev dependencies.
+spec fn usable(dep: Dependency, name: Seq<char>) -> bool {
+    dep.name.spelling() == name && !(dep.kind is Dev)
+}
+
+/// Judge a `[features]` entry that names the dependency `name`, and with
+/// `enables` is spelled `dep:<name>`.  One normal or build declaration
+/// that fits is enough, for whatever platform and whatever the others
+/// say, as when a command enables the feature.
+fn entry_fault(dependencies: &[Dependency], name: &str, enables: bool) -> (fault: Option<EntryFault>)
+    ensures
+        fault is None <==> exists|i: int|
+            0 <= i < dependencies@.len() && usable(#[trigger] dependencies@[i], name@) && (enables
+                ==> dependencies@[i].optional),
+        fault == Some(EntryFault::Undeclared) <==> forall|i: int|
+            0 <= i < dependencies@.len() ==> !usable(#[trigger] dependencies@[i], name@),
+{
+    let mut declared = false;
+    for dep in deps: dependencies
+        invariant
+            declared <==> exists|i: int|
+                0 <= i < deps.index() && usable(#[trigger] dependencies@[i], name@),
+            forall|i: int|
+                0 <= i < deps.index() && usable(#[trigger] dependencies@[i], name@) ==> enables
+                    && !dependencies@[i].optional,
+    {
+        if dep.kind.is_resolved_by_default() && dep.name.as_str() == name {
+            if dep.optional || !enables {
+                return None;
+            }
+            declared = true;
+        }
+    }
+    Some(if declared { EntryFault::NotOptional } else { EntryFault::Undeclared })
+}
+
+} // verus!
 
 /// Run the standard-compatibility lints against a staged package and
 /// the registry it is being published into: PL1/PL2 from the resolved
@@ -573,6 +671,108 @@ version = "10.2.1"
             stage(&format!("[features]\n{feature} = []\n")),
             Err(PublishError::MetadataTooLarge { .. })
         );
+    }
+
+    /// An entry of any feature is refused unless a normal or build
+    /// dependency fits it, on whatever platform and whatever the other
+    /// declarations of that name say.
+    /// Nothing enables the feature with the entry under test.  The
+    /// entries that fit, around it and in the features before and after
+    /// its own, must not hide it.
+    #[test]
+    fn staging_refuses_feature_entries_without_a_usable_dependency() {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.child("cabin.toml");
+        let refusal = |entry: &str, dependencies: &str| {
+            manifest
+                .write_str(&format!(
+                    r#"[package]
+name = "acme/demo"
+version = "1.0.0"
+license = "MIT"
+
+[features]
+default = ["plain"]
+extra = ["plain", "acme/ok/fast"]
+later = ["acme/ok/fast", "{entry}", "plain"]
+plain = ["acme/ok/fast"]
+
+[target.'cfg(os = "linux")'.dependencies]
+"acme/ok" = "1"
+
+{dependencies}"#
+                ))
+                .unwrap();
+            let workspace = cabin_core::WorkspaceDependencies::new();
+            match stage_for_publish(manifest.path(), None, None, &workspace) {
+                Ok(_) => None,
+                Err(PublishError::UnusableFeatureEntry {
+                    package,
+                    feature,
+                    entry: named,
+                    problem,
+                }) => {
+                    assert_eq!(
+                        [&*package, &*feature, &*named],
+                        ["acme/demo", "later", entry]
+                    );
+                    Some(problem)
+                }
+                Err(err) => panic!("{entry} with {dependencies}: {err}"),
+            }
+        };
+        let required = r#""acme/lib" = "1""#;
+        let optional = r#""acme/lib" = { version = "1", optional = true }"#;
+        let windows = "target.'cfg(os = \"windows\")'";
+        let normal = format!("[dependencies]\n{required}");
+        let normal_optional = format!("[dependencies]\n{optional}");
+        let build = format!("[build-dependencies]\n{required}");
+        let dev = format!("[dev-dependencies]\n{required}");
+
+        let undeclared = "declares no normal or build dependency `acme/lib`";
+        let not_optional = "does not declare `acme/lib` as optional";
+        for (entry, dependencies, expected) in [
+            ("dep:acme/lib", "", undeclared),
+            ("acme/lib/json", "", undeclared),
+            ("dep:acme/lib", &dev, undeclared),
+            ("acme/lib/json", &dev, undeclared),
+            // This is the feature `lib` of a dependency `acme`.
+            ("acme/lib", &normal, "build dependency `acme`"),
+            ("dep:acme/lib", &normal, not_optional),
+            ("dep:acme/lib", &build, not_optional),
+        ] {
+            let problem = refusal(entry, dependencies);
+            assert!(
+                problem.as_ref().is_some_and(|it| it.contains(expected)),
+                "{entry} with {dependencies}: {problem:?}"
+            );
+        }
+        for (entry, dependencies) in [
+            ("acme/lib/json", &normal),
+            ("acme/lib/json", &build),
+            ("dep:acme/lib", &normal_optional),
+            ("acme/lib/json", &normal_optional),
+            (
+                "dep:acme/lib",
+                &format!("[{windows}.dependencies]\n{optional}"),
+            ),
+            // One optional declaration is enough, beside a required one
+            // for another platform and of another kind.
+            (
+                "dep:acme/lib",
+                &format!("[{windows}.dependencies]\n{required}\n[build-dependencies]\n{optional}"),
+            ),
+            (
+                "dep:acme/lib",
+                &format!("[{windows}.dependencies]\n{optional}\n[build-dependencies]\n{required}"),
+            ),
+        ] {
+            assert_eq!(
+                refusal(entry, dependencies),
+                None,
+                "{entry} with {dependencies}"
+            );
+        }
     }
 
     /// The registry dependency maps key on canonical scoped names:

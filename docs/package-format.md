@@ -373,6 +373,14 @@ Rules:
 - [`[package.upstream]`](manifest.md#packageupstream) belongs to the `cabin-ports` scope: the
   publish is rejected at the same point when a package of another scope declares it.
   `cabin package` stages it.
+- A `dep:<name>` or `<dep>/<feature>` entry of [`[features]`](features.md#rules) must fit a
+  dependency, whether or not anything enables its feature.  The publish is rejected at the same
+  point when neither `[dependencies]` nor `[build-dependencies]` declares the dependency that the
+  entry names, or when a `dep:<name>` entry names one that is not declared with `optional = true`
+  there.  A declaration for any platform is enough.  One in `[dev-dependencies]` does not count.
+  Declare the dependency, make it optional, or correct or remove the entry.  Whether the dependency has the
+  feature that a `<dep>/<feature>` entry requests is not checked here.  `cabin package` accepts
+  entries that do not fit, and so do local builds that do not enable the feature.
 - The immutable unit is `(name, version, revision)`.  Republishing byte-identical bytes is a no-op
   onto the recorded revision; changed bytes for an already-published version require
   `--new-revision`.  A respin may change `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, or `links`;

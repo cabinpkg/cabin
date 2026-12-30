@@ -1972,6 +1972,7 @@ impl DependencyKind {
 
     /// Whether this kind is included in the resolver / fetch /
     /// build pipeline by default.  Dev dependencies are excluded.
+    #[verus_spec(resolved => ensures resolved == !(self is Dev))]
     pub const fn is_resolved_by_default(self) -> bool {
         matches!(self, DependencyKind::Normal | DependencyKind::Build)
     }
