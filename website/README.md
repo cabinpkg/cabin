@@ -178,6 +178,12 @@ a "More packages" list. Readers without JavaScript browse that list, and it
 stays in place while the index loads or when it fails to load, in which case
 "Try again" or another search retries.
 
+`/docs/search` and the header's suggestions on documentation pages search
+`/docs-search.json` in the same order (`src/lib/docsSearch.ts`): the page with
+that title or address, pages that have every search term, by how often for
+their length and whether in the title, and then similar text, which catches
+typos. Words such as "how" and "to" are not search terms.
+
 ### Package detail routes
 
 Each package gets these statically generated routes:

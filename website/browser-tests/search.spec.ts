@@ -151,6 +151,34 @@ test("the header suggests packages to the keyboard", async ({ page }) => {
     await expect(page).toHaveURL(/\/packages\/acme\/widget\/$/);
 });
 
+test("the header suggests the first docs results in their order", async ({
+    page,
+}) => {
+    const links = (selector: string) =>
+        page
+            .locator(selector)
+            .evaluateAll((all) => all.map((link) => link.getAttribute("href")));
+    for (const [query, first] of [
+        ["lockfile", "/docs/lockfile/"],
+        ["cabin.toml", "/docs/manifest/"],
+        ["installasion", "/docs/installation/"],
+    ]) {
+        await page.goto("/docs/", { waitUntil: "networkidle" });
+        await page.locator("#site-search").fill(query);
+        const suggestions = page.locator("#site-search-suggestions a");
+        await expect(suggestions.first()).toBeVisible();
+        const suggested = await links("#site-search-suggestions a");
+        expect(suggested[0]).toBe(`${first}?highlight=${query}`);
+        expect(suggested.length).toBeLessThanOrEqual(8);
+
+        await page.locator("#site-search").press("Enter");
+        await expect(page).toHaveURL(`/docs/search/?q=${query}`);
+        await expect(page).toHaveTitle(`Search results for "${query}" | Cabin`);
+        const results = await links("#docs-results a");
+        expect(results.slice(0, suggested.length)).toEqual(suggested);
+    }
+});
+
 test("a docs result quotes the page and not its Markdown", async ({ page }) => {
     await page.goto("/docs/search/?q=profile");
     const results = page.locator("#docs-results");
@@ -197,7 +225,7 @@ test("docs search leads to the highlighted match and back", async ({
     page,
 }) => {
     await page.goto("/docs/search/?q=cabin");
-    // Loose matches count too, so the first result need not have the word.
+    // A page can be found by its address or loosely, without the word.
     await page
         .locator("#docs-results > li", { has: page.locator("mark") })
         .first()

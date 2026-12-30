@@ -39,6 +39,12 @@ test("the name of the language does not decide the place of an excerpt", () => {
     assert.match(excerptAround(plain, "plain C") ?? "", /in plain C$/);
 });
 
+test("a question's other words do not decide the place of an excerpt", () => {
+    const text = `What it is ${"before ".repeat(50)}a depfile`;
+    assert.match(excerptAround(text, "what is a depfile") ?? "", /a depfile$/);
+    assert.equal(excerptAround("whatever it is", "what is testing"), null);
+});
+
 test("an excerpt comes from the text after the heading", () => {
     const heading = "Build profiles ";
     const text = `${heading}${"before ".repeat(50)}profiles in full`;
