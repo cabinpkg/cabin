@@ -383,9 +383,17 @@ pub enum BuildError {
     PchFlagConflict { target: String, flag: String },
 
     #[error(
-        "with `{flag}`, the compiler loses the macros that the precompiled header `{header}` defines, so the program can be wrong; remove that flag (it can come from the environment, a profile or a dependency), or pass `--no-pch` to a command that has it"
+        "with `{flag}`, the compiler loses the macros that the precompiled header `{header}` defines, so the program can be wrong; remove that flag (it can come from the environment, a profile, a dependency or a response file), or pass `--no-pch` to a command that has it"
     )]
     PchLosesMacros { header: Utf8PathBuf, flag: String },
+
+    /// Cabin takes the flag out of the command of a header unit, but not
+    /// out of a file that the command names
+    /// ([`crate::saved_temps::validate_header_units`]).
+    #[error(
+        "Clang reads `-save-temps` from a file that a compiler flag names, and would then compile the header unit `{header}` from a text without its `#pragma once`, so the program can be wrong; remove that flag from the file (Cabin handles one that is not in a file)"
+    )]
+    HeaderUnitSavesTemps { header: Utf8PathBuf },
 
     /// Clang would keep the text of two module interfaces under one name,
     /// by which a source that imports both tells them apart

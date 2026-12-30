@@ -1487,6 +1487,7 @@ fn plan_prepared(
     )?;
     prepared.validate_plan(&plan_graph, &target_standards, context_standards)?;
     cabin_build::saved_temps::validate_precompiled_macros(&plan_graph)?;
+    cabin_build::saved_temps::validate_header_units(&plan_graph)?;
     Ok(plan_graph)
 }
 
@@ -1505,7 +1506,46 @@ pub(crate) fn plan_target_context(
     } else {
         super::plan(&request)?
     };
-    Ok(graph.name_temps(&prepared.detection_report))
+    let toolchain = &prepared.detection_report;
+    Ok(expand_response_files(prepared, graph, toolchain)?.name_temps(toolchain))
+}
+
+/// Show Cabin the flags that the compilers of `graph`, which `toolchain`
+/// describes, read from a response file.  [`super::build_script::run`] made
+/// the directory that they run in.
+///
+/// # Errors
+/// The first compiler that Cabin could not run for this, as when the command
+/// is too long to start.  Ninja may still be able to run its compiles.
+/// Verus has no model of the cells that hold the answers:
+/// `flags_in_a_file_that_the_compiler_cannot_list_end_the_command` tests it.
+fn expand_response_files(
+    prepared: &PreparedWorkspace,
+    graph: cabin_build::BuildGraph,
+    toolchain: &cabin_core::ToolchainDetectionReport,
+) -> Result<cabin_build::BuildGraph> {
+    let dir = cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
+    // The answer to each command, which holds all that differs in this plan.
+    let known = std::cell::RefCell::new(HashMap::new());
+    let failed = std::cell::OnceCell::new();
+    let graph = graph.expand_response_files(toolchain, |query| {
+        let mut known = known.borrow_mut();
+        let flags = known.entry(query.clone()).or_insert_with(|| {
+            cabin_toolchain::reported_flags(query, &dir, &cabin_toolchain::ProcessRunner)
+                .unwrap_or_else(|error| {
+                    let _ = failed.set(error);
+                    Vec::new()
+                })
+        });
+        flags.clone()
+    });
+    match failed.into_inner() {
+        Some(error) => Err(error).context(
+            "cannot ask the compiler which flags it reads from the file that a compiler flag \
+             names; if there are too many flags beside it, move them into that file",
+        ),
+        None => Ok(graph),
+    }
 }
 
 pub(crate) const PROBES: cabin_build::Probes = cabin_build::Probes {
@@ -1639,7 +1679,11 @@ pub(crate) fn plan_build_context(
         sysroot: None,
         build_context: true,
     })
-    .map(|graph| graph.name_temps(&context.detection_report))
+    .map_err(anyhow::Error::from)
+    .and_then(|graph| {
+        let toolchain = &context.detection_report;
+        Ok(expand_response_files(prepared, graph, toolchain)?.name_temps(toolchain))
+    })
     .with_context(|| {
         if context.cross {
             "cannot plan the `[build-dependencies]` for the build machine (HOST_CC, HOST_CXX, and HOST_AR choose its tools)"
