@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cabin_core::registry::{
-    REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, api_url_error, relative_subdir_is_safe,
+    REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, api_url_error, present_field, relative_subdir_is_safe,
 };
 use cabin_core::{Condition, PackageName};
 use serde::Deserialize;
@@ -928,18 +928,6 @@ struct RawRegistryConfig {
     /// index reads its archives from the directory.
     #[serde(default, rename = "dl", deserialize_with = "present_field")]
     _dl: Option<String>,
-}
-
-/// Deserialize a *present* optional field as a required `T`, so an
-/// explicit `null` is a type error instead of silently reading as
-/// absent.  Combined with `#[serde(default)]`, an omitted field
-/// still parses as `None`.
-fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]

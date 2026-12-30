@@ -107,6 +107,21 @@ pub fn api_url_error(value: &str) -> Option<String> {
     None
 }
 
+/// Deserialize a *present* optional `config.json` field as a required
+/// `T`, so for a `T` that takes no `null` an explicit one is a type
+/// error instead of silently reading as absent.  Combined with
+/// `#[serde(default)]`, an omitted field still parses as `None`.
+///
+/// # Errors
+/// Returns the deserializer's error when the value is not a `T`.
+pub fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Whether `value` is a safe relative subdirectory for a registry
 /// config field (`packages` / `archives`): non-empty, not absolute,
 /// and composed only of normal path components (a leading / interior
