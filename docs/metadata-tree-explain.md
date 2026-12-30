@@ -38,7 +38,10 @@ the package is not a local one.
 | See the resolved build configuration for a package | `cabin explain build-config <name>` |
 | See a package's license, libraries, and features before depending on it | `cabin info <scope>/<name>` |
 
-`cabin metadata` is the contract for tooling.  `cabin tree` and `cabin explain` are layered on top:
+`cabin metadata` is the contract for tooling.  A later version of Cabin can add fields to this and
+every other `--format json` document, so ignore the ones you do not know.  Outside the
+[experimental commands](remote-registry.md), a field that is there keeps its name and meaning.
+`cabin tree` and `cabin explain` are layered on top:
 their JSON output shares schema fragments with metadata where appropriate (for example, `cabin
 explain build-config <pkg>` emits exactly the same build-configuration shape that appears under
 a package's `configuration` key in metadata).

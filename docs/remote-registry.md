@@ -91,6 +91,9 @@ fields unconditionally: a vendored or mirrored copy of a hosted registry loads l
 file registry, and the read routes never consult `api` - in `cabin`, only `cabin login`,
 `cabin search` and the gated publish and yank commands use it to choose where to send a request.
 
+A registry must not add fields of its own to `config.json`.  Cabin refuses the whole registry for one
+that it does not know.
+
 ## One role per hostname
 
 The hosted registry splits its hostnames by role, exactly crates.io's discipline
