@@ -177,6 +177,28 @@ body {
         background: var(--color-surface-raised);
         color: var(--color-ink);
     }
+
+    /* One package or docs page in a list of search results. */
+    .result-row {
+        display: block;
+        border-block-end: 1px solid var(--color-line);
+        padding-block: 1rem;
+        overflow-wrap: anywhere;
+    }
+    .result-name {
+        color: var(--color-link);
+        font-weight: 600;
+        text-underline-offset: 0.25em;
+    }
+    .result-row:hover .result-name {
+        color: var(--color-ink);
+        text-decoration-line: underline;
+    }
+    .result-row mark {
+        border-block-end: 2px solid var(--color-accent);
+        background: none;
+        color: var(--color-ink);
+    }
 }
 
 /* Small monospace section label, spec-sheet style. */
@@ -203,9 +225,12 @@ body {
 }
 
 .page-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
     border: 1px solid var(--color-line-strong);
     border-radius: 0.25rem;
-    padding: 0.5rem 1rem;
+    padding-inline: 1rem;
     color: var(--color-ink-muted);
     font-family: var(--font-mono);
     font-size: 0.875rem;

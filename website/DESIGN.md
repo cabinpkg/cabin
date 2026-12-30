@@ -94,6 +94,7 @@ Prefer the native element. A primitive exists where the site repeats itself.
 | the one main action               | `Button` `primary`, once per view                          |
 | an alternative to it              | `Button` `secondary`; `ghost` in toolbars                  |
 | a state of a thing                | `Badge` with the tone below                                |
+| one hit in a list of results      | `result-row`, with the matching words in `<mark>`          |
 | a self-contained object in a list | `Card`; not for a page section                             |
 | a literal line to copy            | `CodeBlock` and a `copy-button`                            |
 | something to open and close       | `<details>`, or a button with `aria-expanded`              |

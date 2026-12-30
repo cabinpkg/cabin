@@ -247,7 +247,7 @@ async function loadDocsSuggest(): Promise<SuggestFn> {
             .map((doc) => ({
                 href: `${doc.href}${suffix}`,
                 title: doc.title,
-                meta: doc.excerpt,
+                meta: doc.preview,
             }));
     };
 }

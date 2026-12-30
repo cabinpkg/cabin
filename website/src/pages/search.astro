@@ -1,8 +1,9 @@
 ---
-import IconTile from "../components/IconTile.astro";
 import SearchResults from "../components/SearchResults.astro";
+import SearchStatus from "../components/SearchStatus.astro";
+import Button from "../components/ui/Button.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
-import { REGISTRY_PRIVATE_ALPHA } from "../lib/constants";
+import { DOCS_SEARCH_PATH, INSTALL_DOC_URL, REGISTRY_PRIVATE_ALPHA } from "../lib/constants";
 import { getCatalog, getPackageSearchIndex } from "../lib/packages";
 import { browsePackages, getSearchCountLabel, getSearchTitle } from "../lib/search";
 
@@ -12,42 +13,49 @@ const initialPagination = browsePackages(packages);
 ---
 
 <BaseLayout
-    title="All packages"
+    title={available ? "All packages" : "Packages"}
     canonicalPath="/search"
-    contentClass="container-shell max-w-4xl py-10"
+    contentClass="container-shell py-8 md:py-12"
     searchMode={available ? "packages" : "docs"}
     typeahead={!available}
 >
-    <section class="mb-8">
-        <div class="flex items-start gap-4">
-            <IconTile name="search" size="lg" class="shrink-0" />
-            <div class="min-w-0 wrap-anywhere">
-                <h1
-                    id="search-title"
-                    tabindex="-1"
-                    class="text-title"
+    <header class="mb-8 max-w-[72ch] wrap-anywhere">
+        <h1 id="search-title" tabindex="-1" class="text-title">
+            {available ? getSearchTitle("") : "Packages"}
+        </h1>
+        {
+            available ? (
+                <SearchStatus
+                    id="result-count"
+                    other={{ href: DOCS_SEARCH_PATH, label: "Search the docs instead" }}
                 >
-                    {getSearchTitle("")}
-                </h1>
-                {
-                    available ? (
-                        <p id="result-count" role="status" class="mt-2 text-ink-muted">
-                            {getSearchCountLabel(initialPagination, "")}
-                        </p>
-                    ) : (
-                        <p id="catalog-unavailable" class="mt-2 text-ink-muted">
-                            {REGISTRY_PRIVATE_ALPHA}
-                        </p>
-                    )
-                }
-            </div>
-        </div>
-    </section>
+                    {getSearchCountLabel(initialPagination, "")}
+                </SearchStatus>
+            ) : (
+                <p id="catalog-unavailable" class="mt-4 text-lead text-ink-soft">
+                    {REGISTRY_PRIVATE_ALPHA}
+                </p>
+            )
+        }
+    </header>
 
-    {available && packages.length > 0 && (
+    {packages.length > 0 ? (
         <SearchResults
             first={initialPagination.items}
             remaining={initialPagination.remaining}
         />
+    ) : (
+        <section class="max-w-[72ch]">
+            <p class="text-ink-soft">
+                Cabin itself, local builds and local file registries work
+                without the hosted registry.
+            </p>
+            <div class="mt-6 flex flex-wrap gap-3">
+                <Button href={INSTALL_DOC_URL}>Install Cabin</Button>
+                <Button href="/docs/dependency-kinds/" variant="secondary">
+                    How dependencies work
+                </Button>
+            </div>
+        </section>
     )}
 </BaseLayout>

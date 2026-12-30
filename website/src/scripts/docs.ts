@@ -3,6 +3,12 @@
 
 import { DOCS_HIGHLIGHT_PARAM } from "../lib/constants";
 import { copy, enableCopyButton } from "../lib/copy";
+import {
+    findQuery,
+    searchTerms,
+    termPattern,
+    titleAnswers,
+} from "../lib/matches";
 
 setupHeadingAnchors();
 setupTocScrollSpy();
@@ -191,65 +197,67 @@ function setupSearchHighlight(): void {
     if (!container) {
         return;
     }
-    const terms = [
-        ...new Set(
-            raw
-                .toLowerCase()
-                .split(/\s+/)
-                .filter((t) => t.length >= 2),
-        ),
-    ];
+    const terms = searchTerms(raw);
     if (terms.length === 0) {
         return;
     }
 
-    const ranges = collectMatchRanges(container, terms);
+    const { text, rangeOf } = readText(container);
+    const ranges = Array.from(text.matchAll(termPattern(terms)), rangeOf);
     if (ranges.length === 0) {
         return;
     }
-    ranges.sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
-
-    applyHighlight(ranges);
-    scrollRangeIntoView(ranges[0]);
+    // Lead to the passage that the results page has quoted, or stay at the top
+    // of a page whose title is the answer.
+    const heading = container.querySelector("h1");
+    const start = heading ? readText(heading).text.length : 0;
+    const passage = titleAnswers(container.dataset.title ?? "", raw)
+        ? null
+        : findQuery(text, raw, start);
+    const target = passage ? rangeOf(passage) : ranges[0];
+    applyHighlight(ranges, target);
+    if (passage) {
+        scrollRangeIntoView(target);
+    }
 }
 
-// Walk the article's text nodes and collect a Range for every case-insensitive
-// occurrence of any search term, skipping injected UI like the copy buttons.
-function collectMatchRanges(container: HTMLElement, terms: string[]): Range[] {
-    const MAX_RANGES = 200;
+// The article's text without injected UI like the copy buttons, and the Range
+// of a match in it, which may begin in one element and end in another.
+function readText(container: HTMLElement) {
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-            const parent = node.parentElement;
-            if (!parent || parent.closest("button, script, style")) {
-                return NodeFilter.FILTER_REJECT;
-            }
-            return node.nodeValue?.trim()
-                ? NodeFilter.FILTER_ACCEPT
-                : NodeFilter.FILTER_REJECT;
-        },
+        acceptNode: (node) =>
+            node.parentElement?.closest("button, script, style")
+                ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT,
     });
-
-    const ranges: Range[] = [];
-    for (
-        let node = walker.nextNode();
-        node && ranges.length < MAX_RANGES;
-        node = walker.nextNode()
-    ) {
-        const lower = (node.nodeValue ?? "").toLowerCase();
-        for (const term of terms) {
-            for (
-                let idx = lower.indexOf(term);
-                idx >= 0 && ranges.length < MAX_RANGES;
-                idx = lower.indexOf(term, idx + term.length)
-            ) {
-                const range = document.createRange();
-                range.setStart(node, idx);
-                range.setEnd(node, idx + term.length);
-                ranges.push(range);
-            }
-        }
+    const nodes: Node[] = [];
+    const starts: number[] = [];
+    let text = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push(node);
+        starts.push(text.length);
+        text += node.nodeValue ?? "";
     }
-    return ranges;
+
+    // Matches come in order, so go on from the node of the last one.
+    let at = 0;
+    const place = (offset: number): [Node, number] => {
+        if (starts[at] > offset) {
+            at = 0;
+        }
+        while (starts[at + 1] <= offset) {
+            at++;
+        }
+        return [nodes[at], offset - starts[at]];
+    };
+    const rangeOf = (match: RegExpExecArray): Range => {
+        const range = document.createRange();
+        range.setStart(...place(match.index));
+        const [node, last] = place(match.index + match[0].length - 1);
+        range.setEnd(node, last + 1);
+        return range;
+    };
+    return { text, rangeOf };
 }
 
 interface HighlightRegistry {
@@ -258,9 +266,9 @@ interface HighlightRegistry {
 type HighlightConstructor = new (...ranges: Range[]) => object;
 
 // Prefer the CSS Custom Highlight API (no DOM mutation, styled via
-// `::highlight(docs-search)` in global.css); fall back to wrapping the first
-// match in a <mark> on browsers that lack it.
-function applyHighlight(ranges: Range[]): void {
+// `::highlight(docs-search)` in global.css); fall back to wrapping the target
+// in a <mark> on browsers that lack it.
+function applyHighlight(ranges: Range[], target: Range): void {
     const registry = (CSS as unknown as { highlights?: HighlightRegistry })
         .highlights;
     const HighlightCtor = (
@@ -273,25 +281,29 @@ function applyHighlight(ranges: Range[]): void {
     try {
         const mark = document.createElement("mark");
         mark.className = "search-highlight";
-        ranges[0].surroundContents(mark);
+        target.surroundContents(mark);
     } catch {
         // The range spans element boundaries; skip the inline fallback.
     }
 }
 
 function scrollRangeIntoView(range: Range): void {
-    const node = range.startContainer;
-    const target = node instanceof Element ? node : node.parentElement;
-    if (!target) {
-        return;
-    }
-    const reduceMotion = window.matchMedia(
-        "(prefers-reduced-motion: reduce)",
-    ).matches;
-    target.scrollIntoView({
-        behavior: reduceMotion ? "auto" : "smooth",
-        block: "center",
+    // The match itself, since its element can be taller or wider than a phone,
+    // and above all its first box: the match can go on in the next line.
+    const { right } = range.getBoundingClientRect();
+    const { top, bottom, left } = range.getClientRects()[0];
+    window.scrollBy({
+        behavior: "instant",
+        top: (top + bottom - window.innerHeight) / 2,
     });
+    // Code and tables scroll sideways in a frame of their own.
+    const frame = range.startContainer.parentElement?.closest("pre, table");
+    if (frame) {
+        const edge = frame.getBoundingClientRect();
+        // As far as needed, but not past the start of a long match.
+        const hidden = Math.min(right + 16 - edge.right, left - edge.left);
+        frame.scrollBy({ behavior: "instant", left: Math.max(0, hidden) });
+    }
 }
 
 // Fill the bar above every code block: the language and a "Copy" button.  They

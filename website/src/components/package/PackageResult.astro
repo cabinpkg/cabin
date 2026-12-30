@@ -1,0 +1,34 @@
+---
+import type { PackageListItem } from "../../lib/types";
+
+interface Props {
+    // Omitted only for the search result template.
+    package?: PackageListItem;
+}
+
+const { package: item } = Astro.props;
+---
+
+<a
+    href={item?.href ?? "#"}
+    class="result-row md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:gap-x-8"
+>
+    <div class="flex flex-wrap items-baseline gap-x-3">
+        <h2 class="result-name" data-result-name>{item?.name}</h2>
+        <p class="font-mono text-ui text-ink-muted" data-result-version>
+            {item && `v${item.version}`}
+        </p>
+    </div>
+    <div class="space-y-1">
+        {(!item || item.description) && (
+            <p class="line-clamp-3 max-w-[72ch] text-ink-soft" data-result-description>
+                {item?.description}
+            </p>
+        )}
+        {(!item || item.keywords.length > 0) && (
+            <p class="text-ui text-ink-muted" data-result-keywords>
+                {item?.keywords.join(", ")}
+            </p>
+        )}
+    </div>
+</a>

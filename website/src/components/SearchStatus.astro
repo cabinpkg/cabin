@@ -1,0 +1,34 @@
+---
+// What a results page says about its search: the count, or that the index did
+// not load.  "Try again" submits the search field of the header.  A script
+// shows the link to the other search while there is a query to take there.
+interface Props {
+    id: string;
+    other?: { href: string; label: string };
+}
+
+const { id, other } = Astro.props;
+const action =
+    "inline-flex min-h-11 cursor-pointer items-center font-semibold text-link underline underline-offset-4 hover:text-ink";
+---
+
+<div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-ink-muted">
+    <p id={id} class="empty:hidden" role="status"><slot /></p>
+    <p id="search-failure" class="text-danger empty:hidden" role="alert"></p>
+    <button
+        id="search-retry"
+        type="submit"
+        form="site-search-form"
+        class={action}
+        hidden
+    >
+        Try again
+    </button>
+    {
+        other && (
+            <a href={other.href} class={action} data-astro-prefetch="false" data-other-search hidden>
+                {other.label}
+            </a>
+        )
+    }
+</div>

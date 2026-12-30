@@ -1,12 +1,15 @@
 import Fuse, { type IFuseOptions } from "fuse.js";
 
 // One document-level result per docs page. `content` holds the page's full
-// plain text (markdown stripped) for full-text search. `excerpt` is a short
-// preview rendered under the title.
+// plain text (markdown stripped) for full-text search, and `excerpt` its start,
+// which only the ranking uses. `preview` is what readers see under the title,
+// and `start` where `content` goes on after the page's heading.
 export interface DocsSearchItem {
     title: string;
     href: string;
     excerpt: string;
+    preview: string;
+    start: number;
     content: string;
 }
 
@@ -62,7 +65,7 @@ export function getDocsSearchCountLabel(
 
 export function getDocsEmptySearchMessage(query: string): string {
     return query
-        ? `Try a shorter or different search term.`
+        ? "Try a shorter or different search term."
         : "No documentation is published yet.";
 }
 
