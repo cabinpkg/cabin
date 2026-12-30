@@ -265,6 +265,69 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
     }
 }
 
+/// By default ccache finds a `.gch` by the text that GCC preprocesses.
+/// That text does not show an edit of a comment, but GCC reads a
+/// `#pragma once` header again if the `.gch` is of another state of it.
+/// ccache can compare the headers instead, if the depfile names them all.
+#[cfg(unix)]
+#[test]
+fn a_cache_does_not_restore_a_gch_by_its_preprocessed_text() {
+    require_c_and_cxx_build_tools();
+    for [cc, cxx] in gcc_compilers() {
+        let dir = TempDir::new().unwrap();
+        let dir = dir.path();
+        write(
+            dir,
+            "cabin.toml",
+            r#"[package]
+name = "comments"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.comments]
+type = "executable"
+sources = ["main.cc", "more.c"]
+c-pch = "pch.h"
+cxx-pch = "pch.h"
+"#,
+        );
+        write(dir, "main.cc", "#include \"pch.h\"\nint main() {}\n");
+        write(dir, "more.c", "#include \"pch.h\"\n");
+        let ccache = dir.join("ccache");
+        write_executable(
+            &ccache,
+            r#"#!/bin/sh
+case "$*" in *-header\ *) ;; *) exec "$@" ;; esac
+case "$CCACHE_NODISABLE$CCACHE_DISABLE" in 1) exec "$@" ;; esac
+case "$* $CCACHE_NODEPEND$CCACHE_DEPEND" in *\ -MMD\ *) ;; *\ 1) exec "$@" ;; esac
+for gch; do :; done
+"$@" -E || exit
+kept=$0-$(cksum <"$gch" | tr ' ' -)
+test -f "$kept" || { "$@" && cp "$gch" "$kept"; } && cp "$kept" "$gch"
+"#,
+        );
+        for (comment, flags) in [
+            ("one", ""),
+            ("two", ""),
+            ("three", "-MMD"),
+            ("four", "-MMD"),
+        ] {
+            let header = format!("#pragma once\nstruct word {{ int size; }}; // {comment}\n");
+            write(dir, "pch.h", &header);
+            let mut cabin = cabin();
+            cabin.arg("build").current_dir(dir);
+            cabin.env("CC", cc).env("CXX", cxx);
+            cabin.env("CABIN_COMPILER_WRAPPER", &ccache);
+            cabin.env("CPPFLAGS", flags);
+            cabin
+                .env("CCACHE_NODEPEND", "yes")
+                .env("CCACHE_NODISABLE", "yes");
+            cabin.assert().success();
+        }
+    }
+}
+
 /// A precompiled header may include what a build script generates,
 /// and a source the script adds reads it as the target's own do.
 #[test]

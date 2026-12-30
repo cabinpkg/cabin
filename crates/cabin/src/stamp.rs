@@ -39,6 +39,7 @@ use std::process::ExitCode;
 
 use anyhow::anyhow;
 use cabin_core::ColorChoice;
+use cabin_ninja::depfile::ccache_setting;
 use clap::Parser;
 
 /// The `argv[1]` tokens that select the internal commands.
@@ -146,6 +147,9 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     }
     let mut command = std::process::Command::new(program);
     command.args(rest);
+    if let Some([set, removed]) = ccache_setting(args.file.as_os_str().as_encoded_bytes(), rest) {
+        command.env(set, "1").env_remove(removed);
+    }
     if verb == CAPTURE {
         let file = std::fs::File::create(&args.file).map_err(|err| {
             anyhow!(
