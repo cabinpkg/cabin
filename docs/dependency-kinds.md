@@ -1,67 +1,64 @@
 # Dependency kinds
 
-Cabin classifies every dependency into one of three **kinds**, each declared under its own manifest
-section:
+A dependency is declared in the section for its **kind**:
 
-| Section                  | Kind     | What it means                                                  |
-|--------------------------|----------|-----------------------------------------------------------------|
-| `[dependencies]`         | `normal` | Linked into ordinary builds.                                    |
-| `[dev-dependencies]`     | `dev`    | For tests / examples / local development tasks.                 |
-| `[build-dependencies]`   | `build`  | Tools built for the build machine; never linked into the dependent. |
+| Section | Kind | Use |
+| --- | --- | --- |
+| `[dependencies]` | `normal` | Libraries that your targets link. |
+| `[dev-dependencies]` | `dev` | Packages that only tests and examples need, such as a test framework. |
+| `[build-dependencies]` | `build` | Tools that run on the build machine, such as a code generator.  Never linked into your targets. |
 
-A library the machine already holds, such as one an OS package manager installed, is not a kind of
-its own: a package's build script supplies it, and that package is declared under whichever section
-fits.  See [`system-dependencies.md`](system-dependencies.md).
-
-Every kind also accepts the platform-conditional form `[target.'cfg(...)'.<kind>]`.  Resolution
-and the lockfile include the declaration whatever its condition; the build evaluates the condition
-for the platform it builds for (the build machine, or the `--target` platform) and leaves
-non-matching declarations out.  The full grammar and
-evaluation rules live in [`target-dependencies.md`](target-dependencies.md).
+Each kind also has a form for some platforms only, `[target.'cfg(...)'.<kind>]` ([Target
+dependencies](target-dependencies.md)).  The condition decides what is built, and what `cabin tree`
+and `cabin explain` show.  Cabin loads and resolves the dependencies of every platform, so the
+directory of a conditional `path` dependency must exist everywhere; one in `[dev-dependencies]`,
+only for commands that use dev dependencies.  A library that the machine already has, such as one
+from an OS package manager, is not a kind of its own: a package's build script supplies it, and that
+package goes into the section that fits ([System dependencies](system-dependencies.md)).
 
 ## Manifest syntax
 
 ```toml
-[package]
-name = "demo"
-version = "0.1.0"
-
 [dependencies]
-fmt = ">=10 <11"
+"cabin-ports/fmt" = ">=10, <13"
+util = { path = "../util" }
 
 [dev-dependencies]
-gtest = "^1.14"
+"cabin-ports/googletest" = "^1.17"
 
 [build-dependencies]
 gen = { path = "../gen" }
 ```
 
-`[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` accept the following value forms:
+A dependency is one of these:
 
-- bare version-requirement string (`name = ">=10"`),
-- `{ version = "..." }`,
-- `{ path = "../local" }`,
-- `{ workspace = true }` (looks up `[workspace.dependencies]` - see
-  [Workspace dependency inheritance](#workspace-dependency-inheritance)).
+- a registry package, by its `"<scope>/<name>"` (a name without a scope exists only in a registry
+  that somebody assembled as files, not in the hosted one) and a version requirement: a string, or
+  `{ version = "..." }` when the entry has other fields;
+- a local package, `{ path = "..." }`;
+- a package that the workspace shares, `{ workspace = true }` ([Workspace dependency
+  inheritance](#workspace-dependency-inheritance)).
+
+Declaring a dependency makes it available to the package.  To link it, name it in the
+[`deps`](manifest.md#target-dependencies) of a target.  It then also links the libraries that this
+one needs, except those that a `shared-library` or `plugin` keeps to itself.
 
 ## Resolver behavior
 
-The Cabin resolver runs over the union of dependency kinds that participate in *ordinary* commands:
+- Every command that resolves dependencies resolves the **normal** and **build** ones, with
+  everything they depend on, except [optional](#optional-dependencies) ones that no feature enables.
+  So `cabin.lock`, `cabin fetch`, `cabin vendor`, `--locked` and `--offline` cover build tools too.
+  A package used as a library and as a build tool has one version for both.
+- **Dev** dependencies are resolved only for `cabin test`, `cabin tidy`, a `cabin build`, `cabin
+  check` or `cabin run` that selects a test or an example, and a `cabin fetch` or `cabin vendor`
+  with `--include-dev`, and only those of the packages you
+  [select](workspaces.md#package-selection-flags).  `cabin publish` resolves those of the packages
+  in its [consumer tests](package-format.md#consumer-tests).  The dev-dependencies of a dependency
+  are not used, unless it is a selected package too.
 
-- **Normal** dependencies - included.
-- **Build** dependencies - included, with everything they reach, so `cabin.lock`, `fetch`, `vendor`,
-  `--locked`, and `--offline` cover build tools.  A package used as a build tool and as a library
-  resolves to one version for both.
-- **Dev** dependencies - **excluded by default**.  Declaration only for ordinary commands.  They
-  round-trip through metadata but are not resolved, fetched, or built.  `cabin test`, and a `cabin
-  build`, `cabin check`, or `cabin run` that selects a test or an example, activate them as real graph
-  edges for the *selected* primary packages so tests and examples can link against test-only
-  packages - see [`docs/testing.md`](testing.md).  The activation never propagates: a
-  transitive dep's own dev-deps stay declaration-only.
-
-The same package name may appear under multiple kinds (e.g. a package used both as a normal dep and
-as a dev dep).  The resolver sees the normal- and build-kind requirements during ordinary commands;
-`cabin test` joins the selected packages' dev-kind requirements on top.
+A package may be declared under several kinds.  One version then has to satisfy every requirement
+that the command resolves.  The requirements count together, so one of them can [admit a
+pre-release](lockfile.md#pre-release-versions) for the others.
 
 ## Build dependencies
 
@@ -115,9 +112,8 @@ to run first.
 
 ## Lockfile behavior
 
-The lockfile records resolved package versions; dependency-kind metadata is not duplicated there
-because the resolver re-runs from the manifest on every command and re-decides which kinds to
-include.
+`cabin.lock` records versions, not kinds.  Cabin reads the kinds from your manifests and the package
+index each time.
 
 ## Workspace dependency inheritance
 
@@ -182,26 +178,49 @@ Cabin reports an error naming the dependency, the package, and the section.
 
 ## Command behavior
 
-| Command                              | Behavior                                                                                                |
-|--------------------------------------|----------------------------------------------------------------------------------------------------------|
-| `cabin add`                          | Adds an entry for each named dependency to `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, preserving the manifest's formatting and comments. `--platform 'cfg(...)'` picks the table for the [platforms that match](target-dependencies.md) instead. Writes registry deps (`<scope>/<name>@<req>`), local path deps (`--path <dir>`), and, for a name alone, [the source it finds](#a-name-without-a-requirement). Changes nothing if it cannot add one of them; `--dry-run` reports the change without writing it.  `--features`, for one dependency at a time, and `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key, or writes `true` in a `workspace = true` entry, whose shared entry may disable them.  `--optional` makes the dependency [optional](#optional-dependencies); `--no-optional` undoes that and removes the `dep:<name>` entries of `[features]` that need it.  An entry the table already has is updated in place: its source and the fields the command names are replaced, except that `--features` adds the names the entry's list lacks to its end (an entry that changes between a registry, path, or workspace source takes the named features alone), and its other fields (such as `ignore-interface-standard` and `targets`) stay, as do the comments on them and around the entry.  Except with `--build`, prints a note reminding you to add each dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
-| `cabin remove`                       | Deletes the named entries from `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, or with `--platform 'cfg(...)'` from the table for that condition; removes the table when it becomes empty (it stays if the [order](target-dependencies.md#order-of-the-conditions) of the `cfg(...)` keys that hold more than dependencies would otherwise change; a removal that changes it even so is refused).  Also deletes the `[features]` entries and target `deps` that no declaration left makes work: `dep:<name>` needs an optional normal or build declaration, `<name>/<feature>` a normal or build one, and `deps` a normal one, or a dev one in a `test` or `example` target.  A conditional declaration counts as one.  A comment directly above a header or entry that goes is deleted with it; one that an empty line separates from a header stays.  Changes nothing if a name is absent.  `--dry-run` reports the change without writing it. |
-| `cabin metadata`                     | Reports each dependency with its `dependency_kind`.                                                      |
-| `cabin resolve` / `update`           | Walks normal and build dependencies. Dev dependencies are excluded. |
-| `cabin build`                        | Same resolution as above.  Only **normal**-kind edges link into ordinary C/C++ targets - dev and build deps cannot resolve through `target.<X>.deps`.  Build deps build for the build machine (see [Build dependencies](#build-dependencies)).  With `--test <NAME>`, `--example <NAME>`, `--tests`, `--examples`, or `--all-targets` (also on `cabin check`, and `cabin run --example`), dev deps are walked as under `cabin test`. |
-| `cabin test`                         | Walks normal deps **plus** `[dev-dependencies]` of the selected primary packages, so `test` targets can depend on test-only packages.  Dev-dep activation never propagates to transitive deps. |
-| `cabin tidy`                         | Activates the same dev dependencies as `cabin test`, because it analyzes `test` and `example` targets.  Registry dependencies are not supported. |
-| `cabin fetch` / `vendor`             | Follows normal and build dependencies by default. On main, [`--include-dev`](vendoring-offline.md#selection) adds the same dev dependencies as `cabin test`. |
-| `cabin package`                      | Includes per-kind dependency tables in the canonical metadata document.                                  |
-| `cabin publish --dry-run`            | Validates the same metadata; never modifies a registry.                                                   |
-| `cabin publish --registry-dir`       | Publishes the per-kind metadata into the local file registry.                                             |
+| Command | Dependencies it uses |
+| --- | --- |
+| `cabin build`, `check`, `run` | Normal and build.  Also dev with `--test <name>`, `--example <name>`, `--tests`, `--examples` or `--all-targets`, where the command has the flag. |
+| `cabin test` | Normal, build and dev.  With `--allow-no-tests` and without `--test`, it resolves none if the selected packages declare no test target. |
+| `cabin tidy` | Normal and dev, because it reads test and example sources.  Registry packages among them [do not work](tidy.md#versioned-dependencies).  It builds no build dependencies, because it runs no [build script](tidy.md), so what one generates is missing.  The directory of a local one must exist all the same. |
+| `cabin resolve`, `cabin update` | Normal and build. |
+| `cabin fetch`, `cabin vendor` | Normal and build.  Also dev with [`--include-dev`](vendoring-offline.md#selection), which Cabin 0.18.0 lacks. |
+| `cabin metadata` | Lists all three, each with its `dependency_kind`: normal, then dev, then build, and by name within a kind. |
+| `cabin package`, `cabin publish` | Write all three into the package's [metadata](#package-and-index-metadata).  `cabin publish` also [builds the package](package-format.md#publish-verification) by default, with normal and build dependencies. |
 
-`cabin add` and `cabin remove` keep a manifest's LF or CRLF line endings. If the file mixes
-the two, they write LF. Both commands check the [manifest size limit](manifest.md#validation)
-after applying the line endings, even during a dry run.
+### `cabin add`
 
-Output ordering is deterministic in every command: dependency kinds iterate in canonical order
-(`normal`, `dev`, `build`), and names sort ascending within each kind.
+```sh
+cabin add cabin-ports/zlib@^1.4              # a registry package, with a requirement
+cabin add cabin-ports/zlib                   # the source Cabin finds
+cabin add --path ../util                     # a local package, whose name Cabin reads there
+cabin add --dev cabin-ports/googletest@^1.17
+```
+
+`cabin add` writes to `[dependencies]`, or with `--dev` or `--build` to the section for that kind.
+`--platform 'cfg(...)'` picks the table for the [platforms that match](target-dependencies.md).
+Except with `--build`, it then reminds you to name the dependency in a target's `deps`.
+
+Cabin 0.18.0 can do less.  There, `cabin add` and `cabin remove` take one name and have no
+`--build`, `--platform` or `--dry-run`, and `cabin add` needs a requirement or `--path` and has no
+`--optional`, `--no-optional`, `--default-features`, `--index-path` or `--index-url`.  It replaces
+an existing entry whole, so its features and other fields are lost, and `cabin remove` leaves the
+name in `[features]` and in the `deps` of your targets.
+
+- `--features <names>`, for one dependency at a time, and `--no-default-features` set those fields.
+  `--default-features` turns the defaults on again: it removes `default-features`, or writes `true`
+  in a `workspace = true` entry, whose shared entry may turn them off.
+- `--optional` makes the dependency [optional](#optional-dependencies).  `--no-optional` undoes
+  that, and removes the `dep:<name>` entries of `[features]` that need it.
+
+An entry that the table already has is updated in place.  The command replaces its source and the
+fields you name, and keeps the other fields with their comments.  The comments above a field that it
+removes go too, and so does the one on its line, unless the line holds another field.  `--features`
+adds to the names the entry lists, unless the entry changes between a registry, a path and a
+workspace source: then it takes only the names you give.
+
+`cabin add` leaves `cabin.lock` unchanged.  A registry dependency enters it once a command that
+[writes the lockfile](lockfile.md#cabin-resolve) resolves it.
 
 ### A name without a requirement
 
@@ -228,61 +247,65 @@ newest release it looks up in the index.  The package must declare each name exc
 requirement or reuse a source from the manifest or workspace dependency tables, `cabin add` leaves
 that check to dependency resolution.
 
-`cabin add` leaves `cabin.lock` unchanged.  A registry dependency enters it once a command that
-[writes the lockfile](lockfile.md#cabin-resolve) resolves it.
+### `cabin remove`
+
+`cabin remove <name>...` deletes the entries from `[dependencies]`, or from the section that
+`--dev`, `--build` or `--platform 'cfg(...)'` selects.  It also deletes what no longer works without
+them:
+
+- a `dep:<name>` entry of `[features]`, unless an optional normal or build declaration is left;
+- a `<name>/<feature>` entry of `[features]`, unless a normal or build declaration is left;
+- the name in a target's `deps`, unless a normal declaration is left, or a dev one for a `test` or
+  `example` target.
+
+A declaration for some platforms counts as one that is left.
+
+A comment directly above a deleted header or entry goes with it.  One that an empty line separates
+from a header stays.  A table that becomes empty is removed, unless that would change the
+[order](target-dependencies.md#order-of-the-conditions) of the `cfg(...)` keys that hold more than
+dependencies.  A removal that would change the order even so is refused.
+
+### What both commands keep
+
+`cabin add` and `cabin remove` keep the formatting and comments of everything they do not remove,
+except the spacing inside a `{ ... }` entry that they update, and the line endings (LF in a file
+that mixes LF and CRLF).  In a dependency table written as `{ ... }` over several lines, `cabin
+remove` can also replace the comment at the end of the line above the entry with that of the deleted
+entry.  Both commands change nothing when they cannot add or find one of the names, and `--dry-run`
+reports the change without writing it.  The [manifest size limit](manifest.md#validation) applies to
+the result, also in a dry run.
 
 ## Package and index metadata
 
-`cabin package` emits a canonical per-version metadata document that round-trips dependency kinds.
-The on-disk shape is:
-
-```json
-{
-  "schema": 1,
-  "name": "demo",
-  "version": "0.1.0",
-  "dependencies":      { "fmt":     ">=10 <11" },
-  "dev-dependencies":  { "gtest":   "^1.14" },
-  "build-dependencies": { "gen":    "^2" },
-  "yanked":   false,
-  "checksum": "sha256:...",
-  "source":   { "type": "archive", "path": "...", "format": "zip" }
-}
-```
-
-Empty kind tables are omitted, so manifests that only use `[dependencies]` produce the exact
-byte-for-byte metadata they always did.
-
-An index version entry carries the document's dependency tables, except that a file registry
-(`cabin publish --registry-dir`) records only `dependencies` and `build-dependencies`, the tables
-resolution follows; the hosted registry keeps `dev-dependencies` as well.  The archive identity also
-moves: an index version entry replaces the document's top-level `checksum` / `source` with the
-per-revision map described in [`package-index.md`](package-index.md#packaging-revisions).
+A package's [metadata document](package-format.md#canonical-metadata) has a table per kind:
+`dependencies`, `dev-dependencies` and `build-dependencies`, the last two only when they are not
+empty.  The hosted registry's index keeps all three.  A file registry (`cabin publish
+--registry-dir`) records only `dependencies` and `build-dependencies`, the ones that resolution
+follows.
 
 ## Optional dependencies
 
-Cabin package dependencies in `[dependencies]` and `[build-dependencies]` may declare
-`optional = true`:
+An entry of `[dependencies]` or `[build-dependencies]` may be optional:
 
 ```toml
 [dependencies]
-openssl = { version = "^3", optional = true }
+"cabin-ports/zlib" = { version = "^1.4", optional = true }
+
+[features]
+compression = ["dep:cabin-ports/zlib"]
 ```
 
-Optional dependencies only enter ordinary resolution / fetch / build when a feature enables them via
-`dep:<name>` or `<name>/<feature>` from `[features]`.  Until then they appear in package / index
-metadata, but the declaration selects, fetches and locks nothing.  Per-edge `features = [...]`
-and `default-features = false` are also supported and are applied additively across all dependency
-edges that include the same package - see [`features.md`](features.md) for the full feature-resolution
-behavior.  Naming an optional dependency in a target's `deps` does not enable it; see
-[Targets that use an optional dependency](features.md#targets-that-use-an-optional-dependency).
+Cabin resolves, fetches, locks and builds it only once a feature enables it, through `dep:<name>` or
+`<name>/<feature>`.  This holds for the optional dependencies of registry packages too.  The
+directory of an optional `path` dependency must exist, with its `cabin.toml`, even when no feature
+enables it.  Naming an optional dependency in a target's `deps` does not enable it: see [Targets
+that use an optional dependency](features.md#targets-that-use-an-optional-dependency).
 
-An optional build dependency is built for the build machine, and offered to the package's
-[build script](build-scripts.md), only once enabled.  `optional = true` is **not** supported on
-`[dev-dependencies]`.  The manifest layer reports the violation as `OptionalNotSupportedForKind`.
+An optional build dependency is built for the build machine, and offered to the package's [build
+script](build-scripts.md), only once enabled.  An entry of `[dev-dependencies]` cannot be optional.
 
-## Scope
-
-- **Registry optional dependencies follow feature requests.** Dependency resolution unifies the
-  feature requests on every selected edge, local or registry, and enables a registry package's
-  optional dependencies exactly when those features do (see [`features.md`](features.md)).
+Every entry also accepts `features = [...]` and `default-features = false`.  When several packages
+depend on the same one, it gets all the features any of them asks for, separately for the program
+and for [build dependencies](#build-dependencies) ([Features](features.md)).  Resolution takes both
+together: a feature that only a build tool asks for can add dependencies to `cabin.lock` and to the
+check of [`links`](manifest.md#links) for the program.
