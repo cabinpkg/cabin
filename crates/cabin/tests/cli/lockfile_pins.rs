@@ -80,6 +80,47 @@ ssl = { version = "^1", optional = true }
 check = "^1"
 "#;
 
+#[test]
+fn verbose_resolution_reports_lockfile_changes_outside_the_json() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join("cabin.toml"), MANIFEST).unwrap();
+    write_index(root, &[("check", "{}"), ("fmt", "{}"), ("ssl", "{}")]);
+
+    let resolve = || {
+        let result = cabin()
+            .current_dir(root)
+            .args([
+                "resolve",
+                "--index-path",
+                "index",
+                "--format",
+                "json",
+                "--verbose",
+            ])
+            .assert()
+            .success();
+        let output = result.get_output();
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["root"]["name"], "app");
+        assert_eq!(value["packages"].as_array().unwrap().len(), 1);
+        assert_eq!(value["packages"][0]["name"], "fmt");
+        assert_eq!(value["packages"][0]["version"], "1.1.0");
+        String::from_utf8(output.stderr.clone()).unwrap()
+    };
+    let wrote = |stderr: &str| {
+        stderr
+            .lines()
+            .any(|line| line.starts_with("cabin: wrote ") && line.ends_with("cabin.lock"))
+    };
+    let first = resolve();
+    assert!(wrote(&first), "{first}");
+    assert!(root.join("cabin.lock").is_file());
+    let second = resolve();
+    assert!(second.contains("cabin.lock is up to date"), "{second}");
+    assert!(!wrote(&second), "{second}");
+}
+
 /// A run without dev dependencies and without the feature `tls` neither
 /// moves nor drops the versions that `cabin test` and a build with the
 /// feature locked, and `--locked` accepts one lockfile for all of them.
