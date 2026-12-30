@@ -5507,8 +5507,8 @@ fn language_neutral_extra_compile_args_reach_both_compile_kinds() {
 
 #[test]
 fn ldflags_appear_on_link_command_only() {
-    // Link-only flags must reach every link command and
-    // never appear on a compile command.
+    // Link-only flags must reach every link command, in order and as
+    // often as given, and never appear on a compile command.
     let package = Package::new(
         pkg_name("mixed"),
         version(),
@@ -5525,6 +5525,10 @@ fn ldflags_appear_on_link_command_only() {
                 &["src/main.cc"],
                 &["mixedlib"],
             ),
+            target("tool", TargetKind::Example, &["examples/tool.c"], &[]),
+            target("shared", TargetKind::SharedLibrary, &["src/lib.c"], &[]),
+            target("plugin", TargetKind::Plugin, &["src/plugin.c"], &[]),
+            target("check", TargetKind::Test, &["tests/check.c"], &[]),
         ],
         Vec::new(),
     )
@@ -5532,29 +5536,32 @@ fn ldflags_appear_on_link_command_only() {
     let graph = single_package_graph(package, "/abs/mixed");
     let tc = toolchain_with_cc();
     let mut map = HashMap::new();
+    let ldflags = ["-Wl,--as-needed", "-la", "-lb", "-lb", "-la"].map(str::to_owned);
     let flags = ResolvedProfileFlags {
-        ldflags: vec!["-Wl,--as-needed".to_owned()],
+        ldflags: ldflags.to_vec(),
         ..ResolvedProfileFlags::default()
     };
     map.insert(0usize, flags);
     let mut req = plan_request(&graph, &tc, "/abs/mixed/build");
     req.build_flags = &map;
+    let linked = ["app", "tool", "shared", "plugin", "check"];
+    req.selected = Some(linked.map(ManifestTargetSelector::parse).to_vec());
     let bg = plan(&req).unwrap();
-    let link = link_action(&bg);
-    assert!(
-        link.arguments.iter().any(|a| a == "-Wl,--as-needed"),
-        "link command must include the link-only flag, got: {:?}",
-        link.arguments
-    );
-    for compile in compile_actions(&bg) {
-        // The link-only flag must not leak anywhere into the
-        // lowered compile argv.
-        let command = lowered(&BuildAction::Compile(compile.clone())).command;
-        assert!(
-            !command.iter().any(|a| a == "-Wl,--as-needed"),
-            "link-only flag must NOT appear on compile, got: {command:?}",
-        );
+    let mut links = 0;
+    for action in &bg.actions {
+        let given: Vec<String> = lowered(action)
+            .command
+            .into_iter()
+            .filter(|arg| ldflags.contains(arg))
+            .collect();
+        if matches!(action, BuildAction::Link(_)) {
+            links += 1;
+            assert_eq!(given, ldflags);
+        } else {
+            assert!(given.is_empty(), "{action:?}");
+        }
     }
+    assert_eq!(links, linked.len());
 }
 
 /// A GNU link says `-fno-lto`, last, unless a profile or environment

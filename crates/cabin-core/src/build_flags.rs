@@ -1382,28 +1382,43 @@ mod tests {
         );
     }
 
+    /// A library or framework counts where it first appears.  A raw flag
+    /// can be the argument of the one before it, so each stays in place.
     #[test]
-    fn link_libs_merge_dedup_preserving_order() {
-        let mut p = ProfileSettings::default();
-        p.general.link_libs = vec!["pthread".into(), "m".into()];
+    fn layers_name_libraries_once_and_keep_every_raw_flag() {
+        let layer = |values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|&value| value.to_owned()).collect();
+            ProfileFlags {
+                link_libs: values.clone(),
+                frameworks: values.clone(),
+                weak_frameworks: values.clone(),
+                cflags: values.clone(),
+                cxxflags: values.clone(),
+                ldflags: values,
+                ..Default::default()
+            }
+        };
+        let mut p = ProfileSettings {
+            general: layer(&["pthread", "m", "m"]),
+            ..Default::default()
+        };
         p.conditional.push(ConditionalProfileFlags {
             condition: Condition::KeyValue {
                 key: ConditionKey::Family,
                 value: "unix".into(),
             },
             profile: None,
-            flags: ProfileFlags {
-                link_libs: vec!["dl".into(), "m".into()],
-                ..Default::default()
-            },
+            flags: layer(&["dl", "m"]),
         });
         let mut host = host_for("linux");
         host.family = "unix".into();
         let r = resolve_without_profile(&p, &ConditionContext::platform_only(&host), true);
-        assert_eq!(
-            r.link_libs,
-            vec!["pthread".to_owned(), "m".to_owned(), "dl".to_owned()]
-        );
+        for named in [r.link_libs, r.frameworks, r.weak_frameworks] {
+            assert_eq!(named, ["pthread", "m", "dl"]);
+        }
+        for raw in [r.cflags, r.cxxflags, r.ldflags] {
+            assert_eq!(raw, ["pthread", "m", "m", "dl", "m"]);
+        }
     }
 
     #[test]

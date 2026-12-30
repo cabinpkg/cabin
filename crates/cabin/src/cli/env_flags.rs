@@ -321,25 +321,50 @@ mod tests {
     fn env_flags_append_after_the_flags_already_there() {
         // The flags a package already has keep their order, which a
         // link line depends on, and the environment's land after them.
+        // A repeated one is not dropped.
         let graph = one_primary_graph();
         let start: HashMap<usize, ResolvedProfileFlags> = HashMap::from_iter([(
             0,
             ResolvedProfileFlags {
                 extra_compile_args: vec!["-pthread".into()],
+                cflags: vec!["-include".into(), "c.h".into()],
+                cxxflags: vec!["-include".into(), "d.h".into()],
                 ldflags: vec!["-L/usr/local/lib".into(), "-lssl".into()],
                 ..Default::default()
             },
         )]);
         let env = env_from(&[
-            ("CPPFLAGS", "-DENV_CPP=1"),
-            ("LDFLAGS", "-L/opt/lib -lextra"),
+            ("CPPFLAGS", "-include a.h -include b.h -Xclang -Xclang"),
+            ("CFLAGS", "-include b.h -Xclang -Xclang"),
+            ("CXXFLAGS", "-include a.h -Xclang -Xclang"),
+            ("LDFLAGS", "-L/opt/lib -lextra -lssl -lssl"),
         ]);
         let out = augment_build_flags_with_env(&graph, start, env, quiet_reporter()).unwrap();
         let entry = out.get(&0).unwrap();
-        assert_eq!(entry.extra_compile_args, vec!["-pthread", "-DENV_CPP=1"],);
+        assert_eq!(
+            entry.extra_compile_args,
+            [
+                "-pthread", "-include", "a.h", "-include", "b.h", "-Xclang", "-Xclang"
+            ],
+        );
+        assert_eq!(
+            entry.cflags,
+            ["-include", "c.h", "-include", "b.h", "-Xclang", "-Xclang"]
+        );
+        assert_eq!(
+            entry.cxxflags,
+            ["-include", "d.h", "-include", "a.h", "-Xclang", "-Xclang"]
+        );
         assert_eq!(
             entry.ldflags,
-            vec!["-L/usr/local/lib", "-lssl", "-L/opt/lib", "-lextra"],
+            [
+                "-L/usr/local/lib",
+                "-lssl",
+                "-L/opt/lib",
+                "-lextra",
+                "-lssl",
+                "-lssl"
+            ],
         );
     }
 
