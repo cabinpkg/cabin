@@ -30,6 +30,11 @@ pub struct IndexEntry {
     pub name: PackageName,
     /// Versions, keyed for fast lookup and deterministic iteration.
     pub versions: BTreeMap<semver::Version, VersionMetadata>,
+    /// The versions whose entry this Cabin cannot read, such as one
+    /// that uses a field of a later release.  Never a candidate, and
+    /// apart from [`Self::versions`] so that no caller can take one for
+    /// a version it knows everything about.
+    pub unreadable: BTreeMap<semver::Version, UnreadableVersion>,
     /// The JSON document the entry was read from, when the index was
     /// opened to keep it (`keep_documents`).  A caller that copies
     /// package metadata copies this one: read again, the document
@@ -38,17 +43,74 @@ pub struct IndexEntry {
 }
 
 impl IndexEntry {
-    /// The version the registry's catalog calls `latest`: the greatest
-    /// one without a pre-release tag, which a `*` requirement selects,
-    /// or the greatest pre-release when there is nothing else.  Yanked
-    /// versions do not count, so `None` means every version is yanked.
-    #[must_use]
-    pub fn latest(&self) -> Option<(&semver::Version, &VersionMetadata)> {
-        self.versions
-            .iter()
-            .filter(|(_, meta)| !meta.yanked)
-            .max_by_key(|(version, _)| (version.pre.is_empty(), *version))
+    /// Every published version, readable or not, and whether it is
+    /// yanked.  In no order.
+    pub fn published(&self) -> impl Iterator<Item = (&semver::Version, bool)> {
+        let readable = self.versions.iter().map(|(v, meta)| (v, meta.yanked));
+        readable.chain(self.unreadable.iter().map(|(v, it)| (v, it.yanked)))
     }
+
+    /// The newest unreadable version `wanted` accepts that is not yanked,
+    /// so that a new selection could have been it.
+    pub fn latest_unreadable(
+        &self,
+        wanted: impl Fn(&semver::Version) -> bool,
+    ) -> Option<(&semver::Version, &UnreadableVersion)> {
+        self.unreadable
+            .iter()
+            .rev()
+            .find(|(version, meta)| !meta.yanked && wanted(version))
+    }
+
+    /// Why this Cabin cannot read what a lockfile pins: `version`, or its
+    /// revision with `checksum`.  `None` also when it is not listed; for a
+    /// revision of an unreadable version, ask [`UnreadableVersion::revisions`].
+    #[must_use]
+    pub fn unreadable_pin(
+        &self,
+        version: &semver::Version,
+        checksum: Option<&cabin_core::Checksum>,
+    ) -> Option<&str> {
+        match self.versions.get(version) {
+            Some(meta) => meta.unreadable_revisions.get(checksum?.revision_id()),
+            None => self.unreadable.get(version).map(|it| &it.reason),
+        }
+        .map(String::as_str)
+    }
+
+    /// Give `version` the resolution metadata of its revision with
+    /// `checksum`, as a lockfile pinning that revision must see it.  An
+    /// unreadable version becomes a readable one by this if that revision
+    /// is readable.  A no-op when the revision is not listed.
+    pub fn select_revision(&mut self, version: &semver::Version, checksum: &cabin_core::Checksum) {
+        if let Some(meta) = self.versions.get_mut(version) {
+            meta.select_revision(checksum);
+        } else if let Some(meta) = self.unreadable.get(version).and_then(|unreadable| {
+            unreadable
+                .superseded
+                .iter()
+                .find(|meta| meta.checksum.as_ref() == Some(checksum))
+        }) {
+            self.versions.insert(version.clone(), meta.clone());
+            self.unreadable.remove(version);
+        }
+    }
+}
+
+/// A version whose current metadata this Cabin cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableVersion {
+    /// What this Cabin does not understand, for diagnostics.
+    pub reason: String,
+    /// The superseded revisions it can read all the same, because each
+    /// carries its own `resolution`: the version as it was when that
+    /// revision was the current one.  Only for a lockfile that pins one.
+    pub superseded: Vec<VersionMetadata>,
+    /// The ids of the packaging revisions this Cabin can tell it has, each
+    /// the start of its archive's digest.
+    pub revisions: Vec<String>,
+    /// Whether it is yanked, so not offered to a new selection anyway.
+    pub yanked: bool,
 }
 
 /// Metadata recorded for one version of a package.
@@ -83,6 +145,9 @@ pub struct VersionMetadata {
     /// of the archive's SHA-256).  A lockfile can still resolve a
     /// listed revision even when the registry blocks its download.
     pub revisions: BTreeMap<String, RevisionMetadata>,
+    /// The superseded revisions this Cabin cannot read, by revision id,
+    /// and why.  Only a lockfile that pins one of them needs it.
+    pub unreadable_revisions: BTreeMap<String, String>,
     /// Digest of the *current* revision's archive - derived by the
     /// loader from [`Self::revisions`] for the many consumers that
     /// only ever want the served revision.  `None` exactly when
@@ -213,7 +278,7 @@ impl VersionMetadata {
     /// `checksum`, as a lockfile pinning that revision must see it.  A
     /// no-op when that revision carries none of its own - it then has
     /// exactly the version's - or is not listed.
-    pub fn select_revision(&mut self, checksum: &cabin_core::Checksum) {
+    pub(crate) fn select_revision(&mut self, checksum: &cabin_core::Checksum) {
         let Some(resolution) = self
             .revisions
             .values()
@@ -234,7 +299,7 @@ impl VersionMetadata {
 /// One packaging revision of a published version: the immutable
 /// `(name, version, revision)` unit's archive identity plus its
 /// publish time.  A lockfile's `checksum` selects one, for fetching and
-/// (through [`VersionMetadata::select_revision`]) for resolution.
+/// (through [`IndexEntry::select_revision`]) for resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionMetadata {
     /// Digest of this revision's archive bytes.  The revision id is

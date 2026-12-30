@@ -784,12 +784,21 @@ fn publish_batch_to_remote_registry(
         // The PL3 baseline is the registry's own view of the already-
         // published versions; a package the registry does not know
         // yet simply has an empty baseline (first publish).
+        // An unreadable version could be that baseline.
         let mut published: Vec<_> = match index.fetch_package(&staged.name) {
-            Ok(entry) => entry
-                .versions
-                .into_iter()
-                .map(|(version, meta)| (version, meta.standards))
-                .collect(),
+            Ok(entry) => {
+                if let Some((version, unreadable)) = entry.unreadable.last_key_value() {
+                    bail!(super::resolve::unreadable_version(
+                        &entry.name,
+                        version,
+                        &unreadable.reason
+                    ));
+                }
+                let versions = entry.versions.into_iter();
+                versions
+                    .map(|(version, meta)| (version, meta.standards))
+                    .collect()
+            }
             Err(cabin_index_http::IndexHttpError::PackageNotFound { .. }) => Vec::new(),
             Err(err) => {
                 return Err(anyhow::Error::from(err).context(format!(

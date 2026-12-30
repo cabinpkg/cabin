@@ -23,7 +23,7 @@ pub use error::IndexError;
 pub use loader::{FileIndex, SourceContext, parse_package_entry};
 pub use model::{
     BuildScript, IndexEntry, IndexPackageDependency, PackageIndex, ResolutionMetadata,
-    RevisionMetadata, SourceKind, SourceLocation, VersionMetadata,
+    RevisionMetadata, SourceKind, SourceLocation, UnreadableVersion, VersionMetadata,
 };
 pub use walk::walk_dependencies;
 // Re-exported so index consumers can name the standard-metadata types

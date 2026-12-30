@@ -96,6 +96,19 @@ pub enum ResolveError {
     )]
     TooManySplitRanges { package: String, limit: usize },
 
+    #[error("this Cabin cannot read the index entry of {name:?} {version}: {reason}")]
+    #[diagnostic(
+        code(cabin::resolver::error),
+        help(
+            "the version may use a feature of a later Cabin: update Cabin, or select another version. `cabin update` moves one that `cabin.lock` pins if it selects the package. If the latest Cabin cannot read the entry either, report it to the registry"
+        )
+    )]
+    UnreadableVersion {
+        name: String,
+        version: String,
+        reason: String,
+    },
+
     #[error("all matching versions of {0:?} are yanked")]
     #[diagnostic(
         code(cabin::resolver::error),

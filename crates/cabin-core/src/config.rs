@@ -60,6 +60,7 @@ pub const DEFAULT_FEATURE_KEY: &str = "default";
 /// byte-identical for packages that only use the local-feature
 /// form.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Features {
     /// Default features.  Empty when there is no `default` entry in
     /// `[features]`.

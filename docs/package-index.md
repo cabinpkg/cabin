@@ -181,7 +181,10 @@ Each version's metadata:
 | `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `empty-files` list, optional `copy` steps (each with an optional `fill` table).  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
 | `license` | yes | - | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one, and a version entry without one fails to load.  A [vendored](vendoring-offline.md) entry records the vendored revision's own license, read from its archived manifest. |
 
-Unknown fields anywhere in the file are rejected.
+A field this Cabin does not know is never ignored.  Beside `versions` it makes the file unreadable,
+and inside a version entry it makes [that version unreadable](#unreadable-versions), or only the
+superseded revision it stands in.  The entry's `profiles`, `toolchain`, `build`, `compiler_wrapper` and
+`language` record how the package itself is built.  Cabin reads none of them, so they can hold anything.
 
 ## Packaging revisions
 
@@ -239,7 +242,7 @@ Each entry of a version's `revisions` map takes this exact shape:
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `checksum` | yes | `sha256:<hex>` digest of this revision's archive bytes, parsed strictly (exactly `sha256:` followed by 64 lowercase hex characters; any other spelling fails index loading).  The revision id must be this digest's leading hex prefix. |
+| `checksum` | yes | `sha256:<hex>` digest of this revision's archive bytes, parsed strictly (exactly `sha256:` followed by 64 lowercase hex characters; any other spelling makes this revision [unreadable](#unreadable-versions)).  The revision id must be this digest's leading hex prefix. |
 | `published-at` | yes | Non-empty timestamp recorded by the registry that accepted this revision.  Carried verbatim; Cabin never orders revisions by it (the `revision` pointer names the current one). |
 | `source` | yes | Where this revision's archive lives.  See [Source artifact](#source-artifact). |
 | `resolution` | no | This revision's `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, and `links`, in the version entry's encoding and with the same omission defaults, when they differ from the version's.  Absent: the revision resolves exactly as the version does.  Schema 2 only, and never on the current revision. |
@@ -395,17 +398,45 @@ Loading fails when the index path is not a directory, or when a document it read
 these rules. In the [saved copy](#offline-and-frozen-runs) of an HTTP index, that matters only once
 the command needs the document:
 
-- the document has unknown fields
+- the document has unknown fields beside `versions`
 - `schema` is neither `1` nor `2`
 - the declared `name` doesn't equal the filename stem
 - a version key is not a valid SemVer string, or carries SemVer build metadata
+
+### Unreadable versions
+
+Every other rule holds for one version entry at a time.  An entry that breaks one is unreadable as a
+whole, never read in part, and the package's other versions load as they would without it.  A package
+therefore stays usable with this Cabin after a later one publishes a version whose metadata this one
+does not know:
+
+- A new selection, as in a first resolution, `cabin update`, `cabin add` or `cabin info`, does not
+  consider the version.  `cabin add` and `cabin info` warn when they would otherwise have taken it.
+  When resolution selects versions anew, a warning on stderr names, for each package it read whose
+  version the lockfile did not keep, the newest such version that is not yanked, unless the one
+  selected is newer.  It does not mean that Cabin would otherwise have selected that version.
+- A lockfile's pin on the version stays, and the run fails with the reason and leaves `cabin.lock` as
+  it was.  As with any pin, a requirement can rule it out as long as the index lists the pinned
+  revision, and `cabin update` moves it if it [selects the package](lockfile.md#updating-omitted-pins).
+- A run fails when no solution goes without the version.  Update Cabin, or require another version.
+
+A superseded [packaging revision](#packaging-revisions) is held to the rules by itself.  An
+unreadable one fails only a run whose lockfile pins it.  One that carries its own `resolution` stays
+readable for such a lockfile when its version is not.  So a registry that adds a field to a version
+entry gives the version's superseded revisions a `resolution`, even one that repeats the entry's.
+
+Cabin 0.18.0 and earlier refuse the whole file for one entry that they cannot read.
+
+These make a version entry, or a superseded revision, unreadable:
+
+- it has unknown fields, or a field has a value this Cabin does not know
 - a version entry has no `license`
 - a dependency requirement is not parseable
 - a dependency’s `target` tests a feature or compiler, even inside `all`, `any`, or `not`
 - a revision id is not exactly 16 lowercase hex characters
 - a revision id is not the leading hex prefix of its own `checksum`
 - a revision's `published-at` is empty
-- `revisions` is present without a `revision` pointer, or the pointer does not name a listed revision
+- `revisions` lists any without a `revision` pointer, or the pointer does not name a listed revision
 - a revision carries `resolution` in a schema-1 file, or the current revision carries one
 - a `source.type` is anything other than `"archive"` or `"recipe"`
 - a `source.format` is anything other than `"zip"`

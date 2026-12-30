@@ -224,11 +224,12 @@ features:
    puts in its place.  No index is read.
 2. The version `cabin.lock` selects.
 3. The newest release: the greatest version without a pre-release tag, or the greatest pre-release
-   when the package has nothing else.  Yanked versions are passed over.
+   when the package has nothing else.  Yanked versions, and those this Cabin
+   [cannot read](package-index.md#unreadable-versions), are passed over.
 
 `cabin info <scope>/<name>@<version>` prints that version instead, even a yanked one.  The version may
-leave out its last parts: `@1.2` is the newest 1.2.z that is not yanked, or the newest one when all of
-them are.  `--index-path` or `--index-url` asks that index even about a local `<scope>/<name>`.
+leave out its last parts: of the versions this Cabin can read, `@1.2` is the newest 1.2.z that is not
+yanked, or the newest one when all of them are.  `--index-path` or `--index-url` asks that index even about a local `<scope>/<name>`.
 
 Outside a package only the last one applies.  The index is the one
 [resolution uses](remote-registry.md#the-default-registry), under the same `[source-replacement]` and

@@ -9,21 +9,44 @@
 use cabin_core::PackageName;
 use cabin_index::{IndexEntry, VersionMetadata};
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::utf8::encode_utf8;
 
 use crate::error::ResolveError;
 use crate::input::LockedVersion;
 
 verus! {
 
-/// Whether resolution may select a version.  A yank stops new
-/// selections, never a lockfile that already pins the version.
-/// `pinned` must reflect the resolve mode: an update drops the pin.
-pub(crate) fn selectable(yanked: bool, pinned: bool) -> (selectable: bool)
+/// Whether resolution may select a version.  A yank, or an index entry
+/// this Cabin cannot read, stops new selections, never a lockfile that
+/// already pins the version.  `pinned` must reflect the resolve mode: an
+/// update drops the pin.
+pub(crate) fn selectable(readable: bool, yanked: bool, pinned: bool) -> (selectable: bool)
     ensures
-        !yanked ==> selectable,
-        yanked ==> selectable == pinned,
+        pinned ==> selectable,
+        !pinned ==> selectable == (readable && !yanked),
 {
-    !yanked || pinned
+    pinned || (readable && !yanked)
+}
+
+/// Whether one of the revision `ids` is the start of an archive's
+/// `digest`, and so names that archive.
+fn lists(ids: &[String], digest: &str) -> (yes: bool)
+    ensures
+        yes == exists|i: int|
+            0 <= i < ids.len() && encode_utf8(#[trigger] ids[i]@).is_prefix_of(encode_utf8(digest@)),
+{
+    for id in seen: ids
+        invariant
+            forall|j: int|
+                0 <= j < seen.index() ==> !encode_utf8(#[trigger] ids[j]@).is_prefix_of(encode_utf8(digest@)),
+    {
+        let id: &str = id;
+        if digest.as_bytes().starts_with(id.as_bytes()) {
+            return true;
+        }
+    }
+    false
 }
 
 } // verus!
@@ -65,11 +88,32 @@ pub(crate) fn check_locked_pin_listed(
     check_locked_revision(name, locked, locked_metadata(name, locked, entry)?)
 }
 
+/// Whether this Cabin cannot read what `locked` pins, for no other
+/// reason to distrust the index: it still lists what is pinned.
+///
+/// Verus has no model of the version-keyed maps this looks into;
+/// `an_unreadable_pin_the_index_dropped_never_moves` covers it.
+pub(crate) fn is_unreadable_but_listed(locked: &LockedVersion, entry: &IndexEntry) -> bool {
+    let checksum = locked.checksum.as_ref();
+    let unreadable = entry.unreadable.get(&locked.version);
+    entry.unreadable_pin(&locked.version, checksum).is_some()
+        && unreadable
+            .zip(checksum)
+            .is_none_or(|(version, checksum)| lists(&version.revisions, checksum.hex()))
+}
+
 fn locked_metadata<'a>(
     name: &PackageName,
     locked: &LockedVersion,
     entry: &'a IndexEntry,
 ) -> Result<&'a VersionMetadata, ResolveError> {
+    if let Some(reason) = entry.unreadable_pin(&locked.version, locked.checksum.as_ref()) {
+        return Err(ResolveError::UnreadableVersion {
+            name: name.as_str().to_owned(),
+            version: locked.version.to_string(),
+            reason: reason.to_owned(),
+        });
+    }
     entry
         .versions
         .get(&locked.version)

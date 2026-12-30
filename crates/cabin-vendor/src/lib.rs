@@ -217,7 +217,7 @@ impl VendorPlan {
                     field,
                 });
             }
-            if entry.index_entry["yanked"] == true {
+            if second["yanked"] == true {
                 kept.index_entry["yanked"] = true.into();
             }
         }
@@ -839,6 +839,15 @@ fn rewrite_vendored_revision(
         .as_object_mut()
         .and_then(|rev| rev.shift_remove("resolution"))
     {
+        // The other version-level fields describe the current revision,
+        // and may be ones only a later Cabin reads.
+        obj.retain(|field, _| field == "yanked" || RESOLUTION_FIELDS.contains(&field.as_str()));
+        // The loader takes a `yanked` it cannot read for a yank.
+        if let Some(yanked) = obj.get_mut("yanked")
+            && !yanked.is_boolean()
+        {
+            *yanked = true.into();
+        }
         for field in RESOLUTION_FIELDS {
             match resolution.get(field) {
                 Some(value) => obj.insert(field.to_owned(), value.clone()),
@@ -1030,7 +1039,8 @@ mod tests {
             "build-dependencies": { "acme/gen": "^1" },
             "build-script": "build.c",
             "features": { "features": { "new": [] } },
-            "yanked": false,
+            "yanked": { "reason": "of a later Cabin" },
+            "later": 1,
             "revision": "bbbbbbbbbbbbbbbb",
             "revisions": {
                 revision: {
@@ -1058,6 +1068,8 @@ mod tests {
         assert!(value.get("build-script").is_none());
         assert!(value.get("features").is_none());
         assert!(value.get("standards").is_none());
+        assert_eq!(value["yanked"], true);
+        assert!(value.get("later").is_none());
         assert!(value["revisions"][revision].get("resolution").is_none());
     }
 
@@ -1140,6 +1152,16 @@ mod tests {
         revisions["bbbbbbbbbbbbbbbb"] = revisions[revision].clone();
         let plan = and(mirrored).unwrap();
         assert_eq!(plan.len(), 2);
+        assert_eq!(plan.iter().next().unwrap().index_entry["yanked"], true);
+
+        // A yank in a form of a later Cabin, beside a pinned revision with
+        // its own `resolution`.
+        let mut superseded = first.clone();
+        superseded.index_entry["revision"] = "bbbbbbbbbbbbbbbb".into();
+        superseded.index_entry["revisions"][revision]["resolution"] = serde_json::json!({});
+        let mut yanked = superseded.clone();
+        yanked.index_entry["yanked"] = serde_json::json!({ "reason": "withdrawn" });
+        let plan = VendorPlan::new(vec![superseded, yanked]).unwrap();
         assert_eq!(plan.iter().next().unwrap().index_entry["yanked"], true);
 
         let mut other = first.clone();

@@ -17,6 +17,7 @@ use cabin_core::{
 use clap::Args;
 use semver::VersionReq;
 
+use super::resolve::{latest_rank, settle_version, unreadable_version};
 use crate::cli::term_verbosity::Reporter;
 
 #[derive(Debug, Args)]
@@ -167,8 +168,12 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
         reporter,
     )?;
     let name = name.as_str();
-    let entry = entry.with_context(|| format!("`{name}` is not in {index}"))?;
-    let latest = entry.latest();
+    let mut entry = entry.with_context(|| format!("`{name}` is not in {index}"))?;
+    if let Some((version, Some(checksum))) = &locked {
+        entry.select_revision(version, checksum);
+    }
+    let ranked = |(version, yanked)| latest_rank(version, yanked);
+    let latest = entry.published().filter_map(ranked).max();
     let (version, meta) = if let Some((locked, checksum)) = &locked {
         entry
             .versions
@@ -177,24 +182,26 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
                 let mut listed = meta.revisions.values().map(|revision| &revision.checksum);
                 checksum.as_ref().is_none_or(|locked| listed.any(|it| it == locked))
             })
-            .with_context(|| format!("{index} does not have the version {locked} of `{name}` that cabin.lock selects; name another with `{name}@<VERSION>`"))?
+            .with_context(|| match entry.unreadable_pin(locked, checksum.as_ref()) {
+                Some(reason) => unreadable_version(&entry.name, locked, reason),
+                None => format!("{index} does not have the version {locked} of `{name}` that cabin.lock selects; name another with `{name}@<VERSION>`"),
+            })?
     } else if let Some(wanted) = &wanted {
-        entry
-            .versions
-            .iter()
-            .filter(|(version, _)| wanted.matches(version))
-            .max_by_key(|(version, meta)| (!meta.yanked, *version))
-            .with_context(|| {
+        // Named, so a yanked one will do when there is no other.
+        settle_version(
+            &entry,
+            |version, yanked| wanted.matches(version).then(|| (!yanked, version.clone())),
+            reporter,
+            || {
                 let version = version.unwrap_or_default();
                 format!("`{name}` has no version {version} in {index}")
-            })?
+            },
+        )?
     } else {
-        latest.with_context(|| format!("{index} has no version of `{name}` that is not yanked"))?
+        settle_version(&entry, latest_rank, reporter, || {
+            format!("{index} has no version of `{name}` that is not yanked")
+        })?
     };
-    let mut meta = meta.clone();
-    if let Some((_, Some(checksum))) = &locked {
-        meta.select_revision(checksum);
-    }
     let mut notes = Vec::new();
     if locked.is_some() {
         notes.push("locked".to_owned());
@@ -202,8 +209,8 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     if meta.yanked {
         notes.push("yanked".to_owned());
     }
-    if let Some((latest, _)) = latest
-        && latest != version
+    if let Some((_, latest)) = latest
+        && latest != *version
     {
         notes.push(format!("latest {latest}"));
     }
@@ -212,7 +219,8 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
         name: &entry.name,
         version,
         notes,
-        license: Some(&meta.license),
+        // Empty for a pinned revision of an unreadable version.
+        license: Some(meta.license.as_str()).filter(|license| !license.is_empty()),
         upstream: meta
             .upstream
             .as_ref()

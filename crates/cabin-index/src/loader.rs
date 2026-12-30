@@ -6,11 +6,12 @@ use cabin_core::registry::{
 };
 use cabin_core::{Condition, PackageName};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use crate::error::IndexError;
 use crate::model::{
     BuildScript, IndexEntry, IndexPackageDependency, PackageIndex, ResolutionMetadata,
-    RevisionMetadata, SourceKind, SourceLocation, VersionMetadata,
+    RevisionMetadata, SourceKind, SourceLocation, UnreadableVersion, VersionMetadata,
 };
 use crate::walk::walk_dependencies;
 
@@ -277,27 +278,23 @@ fn load_package_file(
 /// file on disk it carries that path so [`IndexError`] variants
 /// surface useful context.  HTTP callers may pass `None`.
 ///
+/// Every rule holds for a version entry as a whole: an entry that breaks
+/// one, by a field or a value of a later release for example, is not
+/// read in part.  It becomes an [`UnreadableVersion`] instead of an
+/// error, so a registry can publish what this Cabin does not know
+/// without taking the package's other versions from it.  A superseded
+/// packaging revision is held to the same rules by itself, in
+/// [`VersionMetadata::unreadable_revisions`].
+///
 /// # Errors
-/// Returns [`IndexError::Json`] on malformed JSON,
-/// [`IndexError::UnsupportedSchema`] when `schema` is neither `1` nor
-/// `2`,
-/// [`IndexError::NameMismatch`] when `name_hint` disagrees with the
-/// declared `name`, [`IndexError::InvalidPackageName`] for an invalid
-/// package or dependency name,
-/// [`IndexError::InvalidVersion`] for a non-SemVer version,
+/// Returns [`IndexError::Json`] on malformed JSON or an unknown field
+/// beside `versions`, [`IndexError::UnsupportedSchema`] when `schema`
+/// is neither `1` nor `2`, [`IndexError::NameMismatch`] when
+/// `name_hint` disagrees with the declared `name`,
+/// [`IndexError::InvalidPackageName`] for an invalid package name,
+/// [`IndexError::InvalidVersion`] for a non-SemVer version, and
 /// [`IndexError::VersionBuildMetadata`] for a version carrying build
-/// metadata, [`IndexError::InvalidRequirement`] for an unparsable
-/// dependency requirement, [`IndexError::CompilerConditionedDependency`]
-/// or [`IndexError::FeatureConditionedDependency`] when a dependency
-/// `target` tests the compiler or a feature, [`IndexError::InvalidRevision`]
-/// for an invalid `revision`
-/// / `revisions` pair, and [`IndexError::InvalidLinks`] /
-/// [`IndexError::InvalidFeatures`] for an invalid `links` or
-/// `features` table.  It also propagates the source-artifact errors
-/// ([`IndexError::UnsupportedSourceType`],
-/// [`IndexError::UnsupportedSourceFormat`],
-/// [`IndexError::MissingSourcePath`], and any error returned by the
-/// [`SourceContext::HttpUrl`] resolver).
+/// metadata.
 #[tracing::instrument(level = "debug", skip_all, fields(bytes = body.len()))]
 pub fn parse_package_entry(
     body: &str,
@@ -305,7 +302,7 @@ pub fn parse_package_entry(
     context: &SourceContext<'_>,
     error_path: Option<&Path>,
 ) -> Result<IndexEntry, IndexError> {
-    let raw: RawIndexFile = serde_json::from_str(body).map_err(|error| IndexError::Json {
+    let raw: RawIndexFile<'_> = serde_json::from_str(body).map_err(|error| IndexError::Json {
         path: error_path.map_or_default(Path::to_path_buf),
         error,
     })?;
@@ -332,7 +329,8 @@ pub fn parse_package_entry(
 
     let package_name = validated_package_name(&raw.name)?;
 
-    let mut versions: BTreeMap<semver::Version, VersionMetadata> = BTreeMap::new();
+    let mut versions = BTreeMap::new();
+    let mut unreadable = BTreeMap::new();
     for (ver_str, raw_ver) in raw.versions {
         let version =
             semver::Version::parse(&ver_str).map_err(|source| IndexError::InvalidVersion {
@@ -348,62 +346,278 @@ pub fn parse_package_entry(
                 value: ver_str,
             });
         }
-        let dependencies = parse_kinded_dependencies(&raw.name, &ver_str, raw_ver.dependencies)?;
-        let build_dependencies =
-            parse_kinded_dependencies(&raw.name, &ver_str, raw_ver.build_dependencies)?;
-        let dev_dependencies =
-            parse_kinded_dependencies(&raw.name, &ver_str, raw_ver.dev_dependencies)?;
-        let (revision, revisions) = parse_revisions(
-            &raw.name,
-            &ver_str,
-            raw.schema,
-            raw_ver.revision,
-            raw_ver.revisions,
-            context,
-        )?;
-        let current = revision.as_ref().and_then(|id| revisions.get(id));
-        let checksum = current.map(|rev| rev.checksum.clone());
-        let source = current.map(|rev| rev.source.clone());
-        validate_links(&raw.name, &ver_str, &raw_ver.links, &raw_ver.standards)?;
-        raw_ver
-            .features
-            .validate()
-            .map_err(|err| IndexError::InvalidFeatures {
-                package: raw.name.clone(),
-                version: ver_str.clone(),
-                message: err.to_string(),
-            })?;
-        versions.insert(
-            version,
-            VersionMetadata {
-                dependencies,
-                build_dependencies,
-                dev_dependencies,
-                system_dependencies: raw_ver.system_dependencies.into_keys().collect(),
-                yanked: raw_ver.yanked,
-                revision,
-                revisions,
-                checksum,
-                source,
-                features: raw_ver.features,
-                profiles: raw_ver.profiles,
-                toolchain: raw_ver.toolchain,
-                build: raw_ver.build,
-                compiler_wrapper: raw_ver.compiler_wrapper,
-                language: raw_ver.language,
-                standards: raw_ver.standards,
-                links: raw_ver.links,
-                upstream: raw_ver.upstream,
-                license: raw_ver.license,
-                build_script: raw_ver.build_script,
-            },
-        );
+        let entry = EntryContext {
+            package: &raw.name,
+            version: &ver_str,
+            schema: raw.schema,
+            source: context,
+        };
+        match entry.parse(raw_ver) {
+            Ok(meta) => {
+                versions.insert(version, meta);
+            }
+            Err(error) => {
+                unreadable.insert(version, entry.unreadable(raw_ver, &error));
+            }
+        }
     }
 
     Ok(IndexEntry {
         name: package_name,
         versions,
+        unreadable,
         document: None,
+    })
+}
+
+/// Why a version or revision is unreadable, without the document's path
+/// and a position in it: the reader is told which version it is.
+fn reason(error: &IndexError) -> String {
+    let reason = if let IndexError::Json { error, .. } = error {
+        let position = format!(" at line {} column {}", error.line(), error.column());
+        error.to_string().replace(&position, "")
+    } else if let Some(cause) = std::error::Error::source(error) {
+        format!("{error}: {cause}")
+    } else {
+        error.to_string()
+    };
+    cabin_core::escape_control_chars(&reason)
+}
+
+/// The readable packaging revisions of a version by id, and why each
+/// other one is unreadable.
+type Revisions = (BTreeMap<String, RevisionMetadata>, BTreeMap<String, String>);
+
+/// Where a version entry stands, for its rules and their errors.
+struct EntryContext<'a> {
+    package: &'a str,
+    version: &'a str,
+    schema: u32,
+    source: &'a SourceContext<'a>,
+}
+
+impl EntryContext<'_> {
+    fn parse(&self, raw: &RawValue) -> Result<VersionMetadata, IndexError> {
+        let raw: RawVersion<'_> = from_raw(raw)?;
+        let dependencies = parse_kinded_dependencies(self.package, self.version, raw.dependencies)?;
+        let build_dependencies =
+            parse_kinded_dependencies(self.package, self.version, raw.build_dependencies)?;
+        let dev_dependencies =
+            parse_kinded_dependencies(self.package, self.version, raw.dev_dependencies)?;
+        let (revisions, unreadable_revisions) =
+            self.revisions(raw.revision.as_deref(), &raw.revisions)?;
+        let current = raw.revision.as_ref().and_then(|id| revisions.get(id));
+        let checksum = current.map(|rev| rev.checksum.clone());
+        let source = current.map(|rev| rev.source.clone());
+        validate_links(self.package, self.version, &raw.links, &raw.standards)?;
+        self.validate_features(&raw.features)?;
+        Ok(VersionMetadata {
+            dependencies,
+            build_dependencies,
+            dev_dependencies,
+            system_dependencies: raw.system_dependencies.into_keys().collect(),
+            yanked: raw.yanked,
+            revision: raw.revision,
+            revisions,
+            unreadable_revisions,
+            checksum,
+            source,
+            features: raw.features,
+            profiles: raw.profiles,
+            toolchain: raw.toolchain,
+            build: raw.build,
+            compiler_wrapper: raw.compiler_wrapper,
+            language: raw.language,
+            standards: raw.standards,
+            links: raw.links,
+            upstream: raw.upstream,
+            license: raw.license,
+            build_script: raw.build_script,
+        })
+    }
+
+    /// What can be said of an entry that [`Self::parse`] refused for
+    /// `error`.  The version-level fields, `yanked` apart, describe the
+    /// current revision (`docs/package-index.md`, "Packaging
+    /// revisions"), so nothing in them bears on a superseded revision
+    /// that carries its own `resolution`.  One without resolves as the
+    /// current revision does and is unreadable with it.
+    ///
+    /// All that decides is whether `serde` reads a value, and whether the
+    /// text of `yanked` is `false`.  Verus has no model of `serde`;
+    /// `a_pinned_revision_outlives_an_unreadable_respin` covers both.
+    fn unreadable(&self, raw: &RawValue, error: &IndexError) -> UnreadableVersion {
+        let shell: RawVersionShell<'_> = from_raw(raw).unwrap_or_default();
+        let yanked = shell.yanked.is_some_and(|raw| raw.get() != "false");
+        let current: Option<String> = shell.revision.and_then(|raw| from_raw(raw).ok());
+        let revisions: BTreeMap<String, &RawValue> = shell
+            .revisions
+            .and_then(|raw| from_raw(raw).ok())
+            .unwrap_or_default();
+        let superseded = revisions.iter().filter_map(|(id, raw)| {
+            let mut revision = self.revision(id, raw, current.as_ref() == Some(id)).ok()?;
+            let resolution = revision.resolution.take()?;
+            Some(VersionMetadata {
+                dependencies: resolution.dependencies,
+                build_dependencies: resolution.build_dependencies,
+                build_script: resolution.build_script,
+                features: resolution.features,
+                standards: resolution.standards,
+                links: resolution.links,
+                yanked,
+                // The entry's is the current revision's.
+                license: String::new(),
+                revision: Some(id.clone()),
+                checksum: Some(revision.checksum.clone()),
+                source: Some(revision.source.clone()),
+                revisions: BTreeMap::from([(id.clone(), revision)]),
+                ..VersionMetadata::default()
+            })
+        });
+        UnreadableVersion {
+            reason: reason(error),
+            superseded: superseded.collect(),
+            revisions: revisions.into_keys().collect(),
+            yanked,
+        }
+    }
+
+    fn validate_features(&self, features: &cabin_core::Features) -> Result<(), IndexError> {
+        features
+            .validate()
+            .map_err(|err| IndexError::InvalidFeatures {
+                package: self.package.to_owned(),
+                version: self.version.to_owned(),
+                message: err.to_string(),
+            })
+    }
+
+    fn invalid_revision(&self, message: String) -> IndexError {
+        IndexError::InvalidRevision {
+            package: self.package.to_owned(),
+            version: self.version.to_owned(),
+            message,
+        }
+    }
+
+    /// Parse and validate the packaging-revision axis: the `revision`
+    /// pointer plus the `revisions` map.  Both are absent together (a
+    /// resolver-only fixture that cannot be materialized) or present
+    /// together.  An unreadable superseded revision is set apart with
+    /// its reason; an unreadable current one makes the version so.
+    fn revisions(
+        &self,
+        current: Option<&str>,
+        raw: &BTreeMap<String, &RawValue>,
+    ) -> Result<Revisions, IndexError> {
+        let mut revisions = BTreeMap::new();
+        let mut unreadable = BTreeMap::new();
+        let Some(current) = current else {
+            if raw.is_empty() {
+                return Ok((revisions, unreadable));
+            }
+            return Err(self.invalid_revision(
+                "`revisions` requires a `revision` field naming the current entry".to_owned(),
+            ));
+        };
+        if !raw.contains_key(current) {
+            return Err(self.invalid_revision(format!(
+                "`revision` {current:?} does not name an entry in `revisions`"
+            )));
+        }
+        for (id, raw) in raw {
+            match self.revision(id, raw, id == current) {
+                Ok(revision) => {
+                    revisions.insert(id.clone(), revision);
+                }
+                Err(error) if id == current => return Err(error),
+                Err(error) => {
+                    unreadable.insert(id.clone(), reason(&error));
+                }
+            }
+        }
+        Ok((revisions, unreadable))
+    }
+
+    /// Parse one packaging revision.  Its id must be the leading hex
+    /// prefix of its own `sha256:<hex>` checksum, so an id and the bytes
+    /// it names can never disagree in a loaded index.
+    fn revision(
+        &self,
+        id: &str,
+        raw: &RawValue,
+        current: bool,
+    ) -> Result<RevisionMetadata, IndexError> {
+        let raw: RawRevision = from_raw(raw)?;
+        if !cabin_core::registry::is_valid_packaging_revision(id) {
+            return Err(self.invalid_revision(format!(
+                "revision id {id:?} is not {len} lowercase hex characters",
+                len = cabin_core::registry::PACKAGING_REVISION_HEX_LEN
+            )));
+        }
+        let checksum = cabin_core::Checksum::parse(&raw.checksum)
+            .map_err(|err| self.invalid_revision(format!("revision {id:?}: {err}")))?;
+        if checksum.revision_id() != id {
+            return Err(self.invalid_revision(format!(
+                "revision id {id:?} is not the prefix of its checksum {checksum:?}",
+                checksum = raw.checksum
+            )));
+        }
+        if raw.published_at.is_empty() {
+            return Err(
+                self.invalid_revision(format!("revision {id:?} has an empty `published-at`"))
+            );
+        }
+        let (kind, source) =
+            parse_source_location(raw.source, self.package, self.version, self.source)?;
+        // The current revision's metadata is the version's, and only a
+        // schema-2 document may carry another revision's.
+        let resolution = match raw.resolution {
+            None => None,
+            Some(_) if self.schema == 1 => {
+                return Err(self.invalid_revision(format!(
+                    "revision {id:?} carries `resolution`, which requires `\"schema\": 2`"
+                )));
+            }
+            Some(_) if current => {
+                return Err(self.invalid_revision(format!(
+                    "current revision {id:?} carries `resolution`; its metadata is the version's"
+                )));
+            }
+            Some(resolution) => Some(Box::new(self.resolution(resolution)?)),
+        };
+        Ok(RevisionMetadata {
+            checksum,
+            published_at: raw.published_at,
+            source,
+            kind,
+            resolution,
+        })
+    }
+
+    /// Parse a revision's own resolution metadata under the rules its
+    /// version-level counterparts follow.
+    fn resolution(&self, raw: RawResolution) -> Result<ResolutionMetadata, IndexError> {
+        let dependencies = parse_kinded_dependencies(self.package, self.version, raw.dependencies)?;
+        let build_dependencies =
+            parse_kinded_dependencies(self.package, self.version, raw.build_dependencies)?;
+        validate_links(self.package, self.version, &raw.links, &raw.standards)?;
+        self.validate_features(&raw.features)?;
+        Ok(ResolutionMetadata {
+            dependencies,
+            build_dependencies,
+            build_script: raw.build_script,
+            features: raw.features,
+            standards: raw.standards,
+            links: raw.links,
+        })
+    }
+}
+
+fn from_raw<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, IndexError> {
+    serde_json::from_str(raw.get()).map_err(|error| IndexError::Json {
+        path: PathBuf::new(),
+        error,
     })
 }
 
@@ -557,117 +771,6 @@ fn validate_dependency_condition(
     Ok(())
 }
 
-/// Parse and validate one version entry's packaging-revision axis:
-/// the `revision` pointer plus the `revisions` map.  Both are absent
-/// together (a resolver-only fixture that cannot be materialized) or
-/// present together; each revision id must be the leading hex prefix
-/// of its own `sha256:<hex>` checksum, so an id and the bytes it
-/// names can never disagree in a loaded index.
-fn parse_revisions(
-    package: &str,
-    version: &str,
-    schema: u32,
-    raw_revision: Option<String>,
-    raw_revisions: BTreeMap<String, RawRevision>,
-    context: &SourceContext<'_>,
-) -> Result<(Option<String>, BTreeMap<String, RevisionMetadata>), IndexError> {
-    let invalid = |message: String| IndexError::InvalidRevision {
-        package: package.to_owned(),
-        version: version.to_owned(),
-        message,
-    };
-    let Some(current) = raw_revision else {
-        if raw_revisions.is_empty() {
-            return Ok((None, BTreeMap::new()));
-        }
-        return Err(invalid(
-            "`revisions` requires a `revision` field naming the current entry".to_owned(),
-        ));
-    };
-    if !raw_revisions.contains_key(&current) {
-        return Err(invalid(format!(
-            "`revision` {current:?} does not name an entry in `revisions`"
-        )));
-    }
-    let mut revisions: BTreeMap<String, RevisionMetadata> = BTreeMap::new();
-    for (id, raw) in raw_revisions {
-        if !cabin_core::registry::is_valid_packaging_revision(&id) {
-            return Err(invalid(format!(
-                "revision id {id:?} is not {len} lowercase hex characters",
-                len = cabin_core::registry::PACKAGING_REVISION_HEX_LEN
-            )));
-        }
-        let checksum = cabin_core::Checksum::parse(&raw.checksum)
-            .map_err(|err| invalid(format!("revision {id:?}: {err}")))?;
-        if checksum.revision_id() != id {
-            return Err(invalid(format!(
-                "revision id {id:?} is not the prefix of its checksum {checksum:?}",
-                checksum = raw.checksum
-            )));
-        }
-        if raw.published_at.is_empty() {
-            return Err(invalid(format!(
-                "revision {id:?} has an empty `published-at`"
-            )));
-        }
-        let (kind, source) = parse_source_location(raw.source, package, version, context)?;
-        // The current revision's metadata is the version's, and only a
-        // schema-2 document may carry another revision's.
-        let resolution = match raw.resolution {
-            None => None,
-            Some(_) if schema == 1 => {
-                return Err(invalid(format!(
-                    "revision {id:?} carries `resolution`, which requires `\"schema\": 2`"
-                )));
-            }
-            Some(_) if id == current => {
-                return Err(invalid(format!(
-                    "current revision {id:?} carries `resolution`; its metadata is the version's"
-                )));
-            }
-            Some(resolution) => Some(Box::new(parse_resolution(package, version, resolution)?)),
-        };
-        revisions.insert(
-            id,
-            RevisionMetadata {
-                checksum,
-                published_at: raw.published_at,
-                source,
-                kind,
-                resolution,
-            },
-        );
-    }
-    Ok((Some(current), revisions))
-}
-
-/// Parse a revision's own resolution metadata under the rules its
-/// version-level counterparts follow.
-fn parse_resolution(
-    package: &str,
-    version: &str,
-    raw: RawResolution,
-) -> Result<ResolutionMetadata, IndexError> {
-    let dependencies = parse_kinded_dependencies(package, version, raw.dependencies)?;
-    let build_dependencies = parse_kinded_dependencies(package, version, raw.build_dependencies)?;
-    validate_links(package, version, &raw.links, &raw.standards)?;
-    raw.features
-        .validate()
-        .map_err(|err| IndexError::InvalidFeatures {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            message: err.to_string(),
-        })?;
-    Ok(ResolutionMetadata {
-        dependencies,
-        build_dependencies,
-        build_script: raw.build_script,
-        features: raw.features,
-        standards: raw.standards,
-        links: raw.links,
-    })
-}
-
 /// Parse and resolve a `source` block on an index version entry.
 ///
 /// Validates `type` (`archive` or `recipe`) and `format` (`zip` only),
@@ -734,16 +837,34 @@ fn parse_source_location(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawIndexFile {
+struct RawIndexFile<'a> {
     schema: u32,
     name: String,
-    #[serde(default)]
-    versions: BTreeMap<String, RawVersion>,
+    /// Each a [`RawVersion`], parsed on its own.
+    #[serde(borrow, default)]
+    versions: BTreeMap<String, &'a RawValue>,
+}
+
+/// What an unreadable [`RawVersion`] still has to say about its
+/// superseded revisions.  Accepts unknown fields and any value: the entry
+/// has already been refused, and these are no part of a superseded
+/// revision.  Each field is read apart, so that one in a later form does
+/// not take the others along.
+#[derive(Debug, Default, Deserialize)]
+struct RawVersionShell<'a> {
+    /// Anything but the `false` that offers a version to new selections
+    /// is a yank, an explicit `null` too.
+    #[serde(borrow, default, deserialize_with = "present_field")]
+    yanked: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    revision: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    revisions: Option<&'a RawValue>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawVersion {
+struct RawVersion<'a> {
     /// Normal-kind dependencies.
     #[serde(default)]
     dependencies: BTreeMap<String, RawIndexPackageDep>,
@@ -764,9 +885,10 @@ struct RawVersion {
     /// fixtures.
     #[serde(default)]
     revision: Option<String>,
-    /// Current and superseded packaging revisions, keyed by revision id.
-    #[serde(default)]
-    revisions: BTreeMap<String, RawRevision>,
+    /// Current and superseded packaging revisions, keyed by revision
+    /// id: each a [`RawRevision`], parsed on its own.
+    #[serde(borrow, default)]
+    revisions: BTreeMap<String, &'a RawValue>,
     /// Declared `[features]`.  Optional; older registry
     /// entries that omit the field continue to load.
     #[serde(default)]
@@ -947,6 +1069,183 @@ mod tests {
         FileIndex::open(dir)?.load_package_index(&roots, &BTreeSet::new())
     }
 
+    /// Why this Cabin cannot read the one version `body` lists.
+    fn refusal(body: &str) -> String {
+        let context = SourceContext::LocalDir(Path::new("/registry/packages"));
+        let entry = parse_package_entry(body, None, &context, None).unwrap();
+        assert!(entry.versions.is_empty(), "{:?}", entry.versions);
+        let [unreadable] = Vec::from_iter(entry.unreadable.into_values())
+            .try_into()
+            .unwrap();
+        unreadable.reason
+    }
+
+    /// [`refusal`] of the version in `dir`'s document of `name`.
+    fn refusal_in(dir: &TempDir, name: &str) -> String {
+        refusal(&std::fs::read_to_string(dir.path().join(format!("{name}.json"))).unwrap())
+    }
+
+    const REV_A: &str = "aaaaaaaaaaaaaaaa";
+    const REV_B: &str = "bbbbbbbbbbbbbbbb";
+
+    /// A packaging revision whose id is `digit` sixteen times.
+    fn revision(digit: &str, resolution: Option<serde_json::Value>) -> serde_json::Value {
+        let mut revision = serde_json::json!({
+            "checksum": format!("sha256:{}", digit.repeat(64)),
+            "published-at": "2026-01-01T00:00:00Z",
+            "source": { "type": "archive", "path": format!("{digit}.zip"), "format": "zip" }
+        });
+        if let Some(resolution) = resolution {
+            revision["resolution"] = resolution;
+        }
+        revision
+    }
+
+    fn parse(document: &serde_json::Value) -> Result<IndexEntry, IndexError> {
+        let context = SourceContext::LocalDir(Path::new("/registry/packages"));
+        parse_package_entry(&document.to_string(), None, &context, None)
+    }
+
+    /// What a later Cabin publishes costs a package the version that
+    /// uses it, whole, and nothing else: the others load as they do from
+    /// a document without that version.
+    #[test]
+    fn an_unreadable_version_leaves_the_others_as_they_are() {
+        let old = serde_json::json!({
+            "license": "MIT",
+            "dependencies": { "acme/dep": "^1" },
+            "revision": REV_A,
+            "revisions": { REV_A: revision("a", None) }
+        });
+        let document = |new: Option<&serde_json::Value>| {
+            let mut document =
+                serde_json::json!({ "schema": 2, "name": "fmt", "versions": { "1.0.0": old } });
+            if let Some(new) = new {
+                document["versions"]["1.1.0"] = new.clone();
+            }
+            document
+        };
+        let alone = parse(&document(None)).unwrap();
+        assert!(alone.unreadable.is_empty());
+
+        let mut later = Vec::new();
+        for (pointer, field) in [
+            ("", "min-cabin"),
+            ("/features", "conditional-defaults"),
+            ("/revisions/bbbbbbbbbbbbbbbb", "signature"),
+        ] {
+            let mut new = serde_json::json!({
+                "license": "MIT",
+                "yanked": pointer.is_empty(),
+                "features": { "features": { "simd": [] } },
+                "revision": REV_B,
+                "revisions": { REV_B: revision("b", None) }
+            });
+            assert_eq!(parse(&document(Some(&new))).unwrap().versions.len(), 2);
+            new.pointer_mut(pointer).unwrap()[field] = "x".into();
+            later.push((new, field));
+        }
+        for (new, field) in later {
+            let entry = parse(&document(Some(&new))).unwrap();
+            assert_eq!(entry.versions, alone.versions);
+            let unreadable = &entry.unreadable[&semver::Version::new(1, 1, 0)];
+            assert!(
+                unreadable
+                    .reason
+                    .starts_with(&format!("unknown field `{field}`"))
+            );
+            assert!(unreadable.superseded.is_empty());
+            assert_eq!(unreadable.yanked, field == "min-cabin");
+        }
+
+        // Beside `versions` a field speaks for the whole document.
+        let mut document = document(None);
+        document["min-cabin"] = "1.0.0".into();
+        assert_matches!(parse(&document), Err(IndexError::Json { .. }));
+    }
+
+    /// A pin outlives a respin this Cabin cannot read if its revision
+    /// says itself how it resolves.  The version-level fields belong to
+    /// the respin, so without `resolution` they are the pin's too.
+    #[test]
+    fn a_pinned_revision_outlives_an_unreadable_respin() {
+        let resolution = serde_json::json!({ "dependencies": { "acme/old": "^1" } });
+        let version = semver::Version::new(1, 0, 0);
+        let checksum = |digit: &str| {
+            cabin_core::Checksum::parse(&format!("sha256:{}", digit.repeat(64))).unwrap()
+        };
+        let document = |old: &serde_json::Value| {
+            serde_json::json!({ "schema": 2, "name": "fmt", "versions": { "1.0.0": {
+                "license": "MIT",
+                "dependencies": { "acme/new": "^2" },
+                "min-cabin": "1.0.0",
+                "revision": REV_B,
+                "revisions": { REV_A: old, REV_B: revision("b", None) }
+            } } })
+        };
+        let selected_in = |document: &serde_json::Value, digit: &str| {
+            let mut entry = parse(document).unwrap();
+            assert!(entry.versions.is_empty() && entry.unreadable.contains_key(&version));
+            entry.select_revision(&version, &checksum(digit));
+            assert_ne!(entry.versions.is_empty(), entry.unreadable.is_empty());
+            entry.versions.remove(&version)
+        };
+        let selected = |old: &serde_json::Value, digit: &str| selected_in(&document(old), digit);
+
+        let old = revision("a", Some(resolution.clone()));
+        let pinned = selected(&old, "a").unwrap();
+        // What the document said while the pinned revision was current,
+        // but for the license.
+        let before = serde_json::json!({ "schema": 1, "name": "fmt", "versions": { "1.0.0": {
+            "license": "MIT",
+            "dependencies": resolution["dependencies"],
+            "revision": REV_A,
+            "revisions": { REV_A: revision("a", None) }
+        } } });
+        let mut before = parse(&before).unwrap().versions.remove(&version).unwrap();
+        before.license.clear();
+        assert_eq!(pinned, before);
+
+        // Nothing at the version level bears on it, whatever its form.
+        let mut later = document(&old);
+        later["versions"]["1.0.0"]["license"] = serde_json::json!({ "spdx": "MIT" });
+        for (said, yanked) in [
+            ("false", false),
+            ("null", true),
+            (r#"{"reason": "x"}"#, true),
+        ] {
+            later["versions"]["1.0.0"]["yanked"] = serde_json::from_str(said).unwrap();
+            assert_eq!(
+                selected_in(&later, "a").unwrap(),
+                VersionMetadata {
+                    yanked,
+                    ..pinned.clone()
+                }
+            );
+        }
+
+        // A later form of the revisions leaves the yank and hides them.
+        let mut reshaped = later.clone();
+        reshaped["versions"]["1.0.0"]["revisions"] = serde_json::json!([]);
+        for (document, revisions) in [(&later, &[REV_A, REV_B][..]), (&reshaped, &[])] {
+            let entry = parse(document).unwrap();
+            let unreadable = &entry.unreadable[&version];
+            assert!(unreadable.yanked);
+            assert_eq!(unreadable.revisions, revisions);
+        }
+
+        // Refused for its `resolution`, so not to be had by a pin either.
+        let mut current = document(&old);
+        current["versions"]["1.0.0"]["revision"] = REV_A.into();
+        assert_eq!(selected_in(&current, "a"), None);
+
+        assert_eq!(selected(&old, "b"), None);
+        assert_eq!(selected(&revision("a", None), "a"), None);
+        let mut old = old;
+        old["signature"] = "x".into();
+        assert_eq!(selected(&old, "a"), None);
+    }
+
     /// A local index names no network location on Windows.
     #[test]
     fn a_network_source_path_in_a_local_index_is_refused_on_windows() {
@@ -1025,21 +1324,24 @@ mod tests {
         assert_eq!(pinned.build_script, None);
         // Only the two names are build scripts.
         let aliased = doc(2, rev_b, "^2").replace("build.cpp", "build.cc");
-        let err = parse_package_entry(&aliased, None, &context, None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("unknown variant `build.cc`, expected `build.c` or `build.cpp`"),
-            "{err}"
+        assert_eq!(
+            refusal(&aliased),
+            "unknown variant `build.cc`, expected `build.c` or `build.cpp`"
         );
-
-        let err = parse_package_entry(&doc(2, rev_b, "not a requirement"), None, &context, None)
-            .unwrap_err();
-        assert_matches!(err, IndexError::InvalidRequirement { .. }, "{err}");
         // A schema-1 document cannot carry `resolution`, and neither can
         // the current revision, whose metadata the version fields hold.
-        for bad in [doc(1, rev_b, "^2"), doc(2, rev_a, "^2")] {
-            let err = parse_package_entry(&bad, None, &context, None).unwrap_err();
-            assert_matches!(err, IndexError::InvalidRevision { .. }, "{err}");
+        assert!(refusal(&doc(2, rev_a, "^2")).contains("carries `resolution`"));
+        for (bad, reason) in [
+            (
+                doc(2, rev_b, "not a requirement"),
+                "has invalid requirement",
+            ),
+            (doc(1, rev_b, "^2"), "requires `\"schema\": 2`"),
+        ] {
+            let entry = parse_package_entry(&bad, None, &context, None).unwrap();
+            let meta = &entry.versions[&semver::Version::new(10, 2, 1)];
+            assert_eq!(Vec::from_iter(meta.revisions.keys()), [rev_b]);
+            assert!(meta.unreadable_revisions[rev_a].contains(reason));
         }
     }
 
@@ -1272,7 +1574,7 @@ mod tests {
 
     #[test]
     fn a_dependency_can_request_features_but_not_test_them() {
-        let parse = |target: &str| {
+        let doc = |target: &str| {
             let doc = serde_json::json!({
                 "schema": 1, "name": "demo",
                 "versions": {"1.0.0": {
@@ -1282,32 +1584,27 @@ mod tests {
                     }
                 }}
             });
-            parse_package_entry(
-                &doc.to_string(),
-                None,
-                &SourceContext::LocalDir(Path::new(".")),
-                None,
-            )
+            doc.to_string()
         };
+        let context = SourceContext::LocalDir(Path::new("."));
         let platform = r#"any(os = "linux", not(arch = "aarch64"))"#;
-        let entry = parse(platform).unwrap();
+        let entry = parse_package_entry(&doc(platform), None, &context, None).unwrap();
         let version = &entry.versions[&semver::Version::new(1, 0, 0)];
         let tool = &version.build_dependencies[&PackageName::new("tool").unwrap()];
         assert_eq!(tool.features, ["simd"]);
         assert_eq!(tool.condition.as_ref().unwrap().to_string(), platform);
 
         let target = r#"any(os = "linux", not(feature = "simd"))"#;
-        assert_matches!(
-            parse(target),
-            Err(IndexError::FeatureConditionedDependency { dep, condition, .. })
-                if dep == "tool" && condition == target
-        );
+        assert!(refusal(&doc(target)).contains(&format!(
+            r#"dependency "tool" tests a feature in `target` ({target:?})"#
+        )));
 
         // An entry that tests a platform key this Cabin lacks is refused.
-        parse(r#"endian = "big""#).unwrap();
-        assert_matches!(
-            parse(r#"host_endian = "big""#),
-            Err(IndexError::Json { .. })
+        let known = parse_package_entry(&doc(r#"endian = "big""#), None, &context, None);
+        assert_eq!(known.unwrap().versions.len(), 1);
+        assert_eq!(
+            refusal(&doc(r#"host_endian = "big""#)),
+            "data did not match any variant of untagged enum RawIndexPackageDep"
         );
     }
 
@@ -1331,21 +1628,9 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["spdlog"]).unwrap_err();
-        match err {
-            IndexError::CompilerConditionedDependency {
-                package,
-                version,
-                dep,
-                condition,
-            } => {
-                assert_eq!(package, "spdlog");
-                assert_eq!(version, "1.0.0");
-                assert_eq!(dep, "fmt");
-                assert_eq!(condition, r#"not(cxx = "gcc")"#);
-            }
-            other => panic!("expected CompilerConditionedDependency, got {other:?}"),
-        }
+        assert!(refusal_in(&dir, "spdlog").contains(
+            r#"package "spdlog" version 1.0.0: dependency "fmt" declares a compiler-conditioned `target` ("not(cxx = \"gcc\")")"#
+        ));
     }
 
     #[test]
@@ -1412,22 +1697,14 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["spdlog"]).unwrap_err();
-        match err {
-            IndexError::InvalidRequirement {
-                package,
-                version,
-                dep,
-                requirement,
-                ..
-            } => {
-                assert_eq!(package, "spdlog");
-                assert_eq!(version, "1.0.0");
-                assert_eq!(dep, "fmt");
-                assert_eq!(requirement, ">>>");
-            }
-            other => panic!("expected InvalidRequirement, got {other:?}"),
-        }
+        // The cause is part of the reason, which has no other place for it.
+        let cause = semver::VersionReq::parse(">>>").unwrap_err();
+        assert_eq!(
+            refusal_in(&dir, "spdlog"),
+            format!(
+                r#"invalid index entry for package "spdlog" version 1.0.0: dependency "fmt" has invalid requirement ">>>": {cause}"#
+            )
+        );
     }
 
     #[test]
@@ -1613,19 +1890,10 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        match err {
-            IndexError::UnsupportedSourceType {
-                package,
-                version,
-                value,
-            } => {
-                assert_eq!(package, "fmt");
-                assert_eq!(version, "10.2.1");
-                assert_eq!(value, "http");
-            }
-            other => panic!("expected UnsupportedSourceType, got {other:?}"),
-        }
+        assert!(
+            refusal_in(&dir, "fmt")
+                .starts_with(r#"unsupported source type "http" for package "fmt" version 10.2.1"#)
+        );
     }
 
     #[test]
@@ -1652,11 +1920,7 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        match err {
-            IndexError::UnsupportedSourceFormat { value, .. } => assert_eq!(value, "tar.zst"),
-            other => panic!("expected UnsupportedSourceFormat, got {other:?}"),
-        }
+        assert!(refusal_in(&dir, "fmt").starts_with(r#"unsupported source format "tar.zst""#));
     }
 
     #[test]
@@ -1683,26 +1947,33 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert_matches!(err, IndexError::MissingSourcePath { .. });
+        assert!(refusal_in(&dir, "fmt").starts_with("missing `source.path`"));
     }
 
     // -------------------------------------------------------------------
     // packaging revisions
     // -------------------------------------------------------------------
 
-    fn load_single_version_entry(version_body: &str) -> Result<PackageIndex, IndexError> {
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(&format!(
-                r#"{{
+    fn single_version(version_body: &str) -> String {
+        format!(
+            r#"{{
                 "schema": 1,
                 "name": "fmt",
                 "versions": {{ "10.2.1": {version_body} }}
             }}"#
-            ))
+        )
+    }
+
+    fn load_single_version_entry(version_body: &str) -> Result<PackageIndex, IndexError> {
+        let dir = TempDir::new().unwrap();
+        dir.child("fmt.json")
+            .write_str(&single_version(version_body))
             .unwrap();
         load(dir.path(), &["fmt"])
+    }
+
+    fn refused_entry(version_body: &str) -> String {
+        refusal(&single_version(version_body))
     }
 
     /// Registry versions are plain upstream versions: a version key
@@ -1736,25 +2007,20 @@ mod tests {
     /// current cabin, not translated on read.
     #[test]
     fn previous_release_version_entries_are_rejected() {
-        let err = load_single_version_entry(
+        let err = refused_entry(
             r#"{
                 "license": "MIT",
                 "dependencies": {},
                 "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "source": { "type": "archive", "path": "a.zip", "format": "zip" }
             }"#,
-        )
-        .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::Json { .. },
-            "the legacy fields must fail as ordinary unknown fields: {err}"
         );
+        assert!(err.starts_with("unknown field `checksum`"), "{err}");
     }
 
     #[test]
     fn revisions_without_a_current_pointer_are_rejected() {
-        let err = load_single_version_entry(
+        let err = refused_entry(
             r#"{
                 "license": "MIT",
                 "revisions": {
@@ -1765,25 +2031,14 @@ mod tests {
                     }
                 }
             }"#,
-        )
-        .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::InvalidRevision { message, .. } if message.contains("requires a `revision`"),
-            "{err}"
         );
+        assert!(err.contains("requires a `revision`"), "{err}");
     }
 
     #[test]
     fn current_pointer_must_name_a_listed_revision() {
-        let err =
-            load_single_version_entry(r#"{ "license": "MIT", "revision": "aaaaaaaaaaaaaaaa" }"#)
-                .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::InvalidRevision { message, .. } if message.contains("does not name an entry"),
-            "{err}"
-        );
+        let err = refused_entry(r#"{ "license": "MIT", "revision": "aaaaaaaaaaaaaaaa" }"#);
+        assert!(err.contains("does not name an entry"), "{err}");
     }
 
     /// A revision id must be the leading hex prefix of its own
@@ -1791,7 +2046,7 @@ mod tests {
     /// loadable.
     #[test]
     fn revision_id_must_prefix_its_checksum() {
-        let err = load_single_version_entry(
+        let err = refused_entry(
             r#"{
                 "license": "MIT",
                 "revision": "bbbbbbbbbbbbbbbb",
@@ -1803,19 +2058,14 @@ mod tests {
                     }
                 }
             }"#,
-        )
-        .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::InvalidRevision { message, .. } if message.contains("not the prefix"),
-            "{err}"
         );
+        assert!(err.contains("not the prefix"), "{err}");
     }
 
     #[test]
     fn malformed_revision_ids_and_publish_stamps_are_rejected() {
         // Uppercase / short ids fail the grammar.
-        let err = load_single_version_entry(
+        let err = refused_entry(
             r#"{
                 "license": "MIT",
                 "revision": "AAAAAAAAAAAAAAAA",
@@ -1827,15 +2077,10 @@ mod tests {
                     }
                 }
             }"#,
-        )
-        .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::InvalidRevision { message, .. } if message.contains("lowercase hex"),
-            "{err}"
         );
+        assert!(err.contains("lowercase hex"), "{err}");
 
-        let err = load_single_version_entry(
+        let err = refused_entry(
             r#"{
                 "license": "MIT",
                 "revision": "aaaaaaaaaaaaaaaa",
@@ -1847,13 +2092,8 @@ mod tests {
                     }
                 }
             }"#,
-        )
-        .unwrap_err();
-        assert_matches!(
-            &err,
-            IndexError::InvalidRevision { message, .. } if message.contains("published-at"),
-            "{err}"
         );
+        assert!(err.contains("published-at"), "{err}");
     }
 
     /// Every revision checksum is parsed through the strict
@@ -1870,7 +2110,7 @@ mod tests {
             "sha512:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "",
         ] {
-            let err = load_single_version_entry(&format!(
+            let err = refused_entry(&format!(
                 r#"{{
                     "license": "MIT",
                     "revision": "aaaaaaaaaaaaaaaa",
@@ -1882,12 +2122,9 @@ mod tests {
                         }}
                     }}
                 }}"#,
-            ))
-            .unwrap_err();
-            assert_matches!(
-                &err,
-                IndexError::InvalidRevision { message, .. }
-                    if message.contains("64 lowercase hexadecimal"),
+            ));
+            assert!(
+                err.contains("64 lowercase hexadecimal"),
                 "{checksum:?}: {err}"
             );
         }
@@ -2243,12 +2480,7 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert_matches!(
-            err,
-            IndexError::InvalidFeatures { .. },
-            "unexpected error: {err}"
-        );
+        assert!(refusal_in(&dir, "fmt").starts_with("invalid `features`"));
     }
 
     /// A registry can publish any implication chain; validating one
@@ -2474,12 +2706,11 @@ mod tests {
                 }}"#
                 ))
                 .unwrap();
-            let err = load(dir.path(), &["zlib"]).unwrap_err();
-            assert_matches!(
-                &err,
-                IndexError::InvalidLinks { package, version, message }
-                    if package == "zlib" && version == "1.3.1" && message.contains(reason),
-                "{links}: expected {reason}, got {err:?}"
+            let refusal = refusal_in(&dir, "zlib");
+            assert!(
+                refusal.starts_with(r#"invalid `links` entry for package "zlib" version 1.3.1"#)
+                    && refusal.contains(reason),
+                "{links}: expected {reason}, got {refusal}"
             );
         }
     }
@@ -2588,8 +2819,7 @@ mod tests {
             }}"#
             ))
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(err.to_string().contains("https"), "unexpected error: {err}");
+        assert!(refusal_in(&dir, "fmt").contains("https"));
     }
 
     /// A published `license` loads as written, and an entry without
@@ -2598,36 +2828,16 @@ mod tests {
     /// package unresolvable.
     #[test]
     fn loads_the_declared_license_without_validating_it() {
-        let load_with = |version_fields: &str| {
-            let dir = TempDir::new().unwrap();
-            dir.child("fmt.json")
-                .write_str(&format!(
-                    r#"{{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {{ "10.2.1": {{ "dependencies": {{}}{version_fields} }} }}
-            }}"#
-                ))
-                .unwrap();
-            load(dir.path(), &["fmt"]).map(|index| {
-                let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
-                entry.versions.values().next().unwrap().license.clone()
-            })
-        };
         for license in [
             "Apache-2.0 AND (GPL-3.0-or-later WITH GCC-exception-3.1)",
             "Not-Yet-Listed-1.0",
         ] {
-            assert_eq!(
-                load_with(&format!(r#", "license": "{license}""#)).unwrap(),
-                license
-            );
+            let index =
+                load_single_version_entry(&format!(r#"{{ "license": "{license}" }}"#)).unwrap();
+            let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
+            assert_eq!(entry.versions.values().next().unwrap().license, license);
         }
-        let err = load_with("").unwrap_err();
-        assert!(
-            err.to_string().contains("missing field `license`"),
-            "unexpected error: {err}"
-        );
+        assert_eq!(refused_entry("{}"), "missing field `license`");
     }
 
     /// A populated `max` loads as a bounded requirement; an empty
@@ -2686,18 +2896,7 @@ mod tests {
             }"#,
             )
             .unwrap();
-        let err = load(dir.path(), &["fmt"]).unwrap_err();
-        match err {
-            IndexError::Json { error, .. } => {
-                assert!(
-                    error
-                        .to_string()
-                        .contains("empty C++ interface requirement"),
-                    "unexpected error: {error}"
-                );
-            }
-            other => panic!("expected Json error, got {other:?}"),
-        }
+        assert!(refusal_in(&dir, "fmt").contains("empty C++ interface requirement"));
     }
 
     /// A bare standard string is not a valid cell.
@@ -2719,9 +2918,9 @@ mod tests {
             }"#,
             )
             .unwrap();
-        assert_matches!(
-            load(dir.path(), &["fmt"]).unwrap_err(),
-            IndexError::Json { .. }
+        assert!(
+            refusal_in(&dir, "fmt")
+                .contains("a bare standard string is not a valid requirement cell")
         );
     }
 

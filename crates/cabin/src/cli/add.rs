@@ -318,9 +318,10 @@ fn find_source(
     })?;
     let name = name.as_str();
     let entry = entry.with_context(|| format!("`{name}` is not in {index}"))?;
-    let (version, meta) = entry
-        .latest()
-        .with_context(|| format!("{index} has no version of `{name}` that is not yanked"))?;
+    let (version, meta) =
+        super::resolve::settle_version(&entry, super::resolve::latest_rank, reporter, || {
+            format!("{index} has no version of `{name}` that is not yanked")
+        })?;
     check_features(&entry.name, features, &meta.features)?;
     Ok(NewDependency {
         name: name.to_owned(),
