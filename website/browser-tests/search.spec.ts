@@ -62,6 +62,154 @@ for (const { path, index, results, last, query, match } of [
     });
 }
 
+for (const [path, index, list] of [
+    ["/search/?q=widget", "**/packages.json", "#results"],
+    ["/search/?q=sample&page=2&perPage=5", "**/packages.json", "#results"],
+    [
+        "/docs/search/?q=how+to+build+a+package+with+this",
+        "**/docs-search.json",
+        "#docs-results",
+    ],
+]) {
+    test(`${path} stays in place while it loads`, async ({ page }) => {
+        const scripts = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<void>();
+        // All but the theme, which loads before the page shows.
+        await page.route(/(?<!\/theme\.[^/]*)\.js$/, async (route) => {
+            await scripts.promise;
+            await route.fallback();
+        });
+        await page.route(index, async (route) => {
+            await answer.promise;
+            await route.fallback();
+        });
+        const places = async () =>
+            Object.fromEntries(
+                await Promise.all(
+                    ["#site-search", "h1", "[data-other-search]", list].map(
+                        async (part) => [
+                            part,
+                            await page
+                                .locator(part)
+                                .evaluate((element) =>
+                                    Math.round(
+                                        element.getBoundingClientRect().top,
+                                    ),
+                                ),
+                        ],
+                    ),
+                ),
+            );
+        const status = page.getByRole("status");
+
+        await page.setViewportSize({ width: 320, height: 640 });
+        await page.goto(path, { waitUntil: "commit" });
+        await expect(page.locator("footer")).toBeAttached();
+        await page.waitForFunction(
+            () => performance.getEntriesByName("first-contentful-paint").length,
+        );
+        const first = await places();
+        scripts.resolve();
+        await expect(status).toContainText("Loading");
+        expect(await places()).toEqual(first);
+        answer.resolve();
+        await expect(page.locator(`${list} mark`).first()).toBeVisible();
+        expect(await places()).toEqual(first);
+        // Not pulled up to where the longer list was.
+        await expect(page.locator("footer")).not.toBeInViewport();
+    });
+}
+
+for (const [path, index, list] of [
+    ["/search/", "**/packages.json", "#results"],
+    ["/docs/search/", "**/docs-search.json", "#docs-results"],
+]) {
+    test(`${path} leaves a reader alone who is browsing already`, async ({
+        page,
+    }) => {
+        const answer = Promise.withResolvers<void>();
+        await page.route(index, async (route) => {
+            await answer.promise;
+            await route.fallback();
+        });
+        await page.setViewportSize({ width: 320, height: 640 });
+        await page.goto(path);
+        const link = page.locator(`${list} a`).first();
+        await link.focus();
+        const place = await link.boundingBox();
+        answer.resolve();
+        await expect(page.getByRole("status")).toContainText("Submit");
+        await expect(link).toBeFocused();
+        expect(await link.boundingBox()).toEqual(place);
+    });
+}
+
+for (const { path, index, many, short } of [
+    {
+        path: "/search/",
+        index: "**/packages.json",
+        many: "sample",
+        short: ["zlib", "zzzzqq"],
+    },
+    {
+        path: "/docs/search/",
+        index: "**/docs-search.json",
+        many: "cabin",
+        short: ["zzzzqqxxyy"],
+    },
+]) {
+    test(`${path} shows results from their start to a reader who scrolled`, async ({
+        page,
+    }) => {
+        let answer = Promise.withResolvers<void>();
+        await page.route(index, async (route) => {
+            await answer.promise;
+            await route.fallback();
+        });
+        const scrollTo = (y: number) =>
+            page.evaluate((y) => window.scrollTo(0, y), y);
+        const scrolled = () => page.evaluate(() => window.scrollY);
+        const status = page.getByRole("status");
+
+        // A long list stays where it is, since Back restores the place in it.
+        for (const [query, height, place] of [
+            ...short.flatMap((query) => [
+                [query, 640, 0] as const,
+                [query, 256, 0] as const,
+            ]),
+            [many, 640, 310] as const,
+        ]) {
+            answer = Promise.withResolvers();
+            await page.setViewportSize({ width: 320, height });
+            await page.goto(`${path}?q=${query}`);
+            await scrollTo(310);
+            await expect(status).toContainText("Loading");
+            answer.resolve();
+            await expect(status).not.toContainText("Loading");
+            expect(await scrolled()).toBe(place);
+        }
+
+        // The field stays in view on a wide screen.
+        await page.setViewportSize({ width: 1280, height: 600 });
+        for (const query of [short[0], many]) {
+            await scrollTo(300);
+            await page.locator("#site-search").fill(query);
+            await expect(page).toHaveTitle(new RegExp(`"${query}"`));
+            expect(await scrolled()).toBe(0);
+        }
+        // Nor does it leave a small one, where large text puts it further down.
+        await page.setViewportSize({ width: 320, height: 320 });
+        await page.evaluate(() => {
+            document.documentElement.style.fontSize = "200%";
+        });
+        const search = page.locator("#site-search");
+        await search.scrollIntoViewIfNeeded();
+        await search.fill(short[0]);
+        await expect(page).toHaveTitle(new RegExp(`"${short[0]}"`));
+        await expect(search).toBeInViewport();
+    });
+}
+
 test("package search pages, filters and survives Back", async ({ page }) => {
     await page.goto("/search/");
     const first = page.locator("#results a").first();
@@ -215,7 +363,7 @@ test("docs search leads to the highlighted match and back", async ({
         )
         .toBeGreaterThan(0);
     await page.goBack();
-    await expect(page.locator("#docs-search-title")).toContainText("cabin");
+    await expect(page).toHaveTitle(/"cabin"/);
 });
 
 test("docs search announces each search once and keeps the text and focus", async ({
@@ -246,8 +394,6 @@ test("docs search announces each search once and keeps the text and focus", asyn
     await search.press("Tab");
     await page.locator("#docs-results a").first().focus();
     await page.clock.runFor(1000);
-    await expect(page.locator("#docs-search-title")).toContainText(
-        "build script",
-    );
+    await expect(page).toHaveTitle(/"build script"/);
     await expect(page.locator("#docs-results a").first()).toBeFocused();
 });

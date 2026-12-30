@@ -15,13 +15,13 @@ import {
 import { excerptAround, searchTerms, titleAnswers } from "../lib/matches";
 import { markTerms } from "./mark-terms";
 import { linkOtherSearch } from "./other-search";
+import { showResultsFromStart } from "./results-start";
 import { showSearchFailure } from "./search-failure";
 
 const INPUT_DEBOUNCE_MS = 200;
 
 const input = document.getElementById("site-search");
 const form = input?.closest("form") ?? null;
-const title = document.getElementById("docs-search-title");
 const count = document.getElementById("docs-result-count");
 const results = document.getElementById("docs-results");
 const emptyState = document.getElementById("docs-empty-state");
@@ -49,7 +49,7 @@ if (input instanceof HTMLInputElement) {
     linkOtherSearch(input);
 }
 if (count) {
-    count.textContent = "Loading documentation search…";
+    count.textContent = "Loading docs…";
 }
 
 // Until the index arrives the header search stays a plain GET form, which
@@ -72,8 +72,7 @@ fetchDocsIndex()
         // A slow response can arrive while someone is already browsing.
         if (results?.contains(document.activeElement)) {
             if (count) {
-                count.textContent =
-                    "Browse all pages below or submit a search.";
+                count.textContent = "Submit to filter.";
             }
         } else {
             applyQuery(currentQuery());
@@ -98,12 +97,14 @@ function handleInput() {
 }
 
 function applyQuery(next: string) {
-    if (next !== query) {
+    const isNew = next !== query;
+    if (isNew) {
         query = next;
         history.replaceState(null, "", searchUrl(query));
     }
     updateTitle(query);
     render();
+    showResultsFromStart(results, isNew);
 }
 
 function render() {
@@ -146,11 +147,19 @@ function render() {
     results.replaceChildren(...orderedNodes);
 
     if (count) {
-        count.textContent = getDocsSearchCountLabel(
+        const label = getDocsSearchCountLabel(
             orderedNodes.length,
             total,
             query,
         );
+        // Two searches often find as many pages.  Only different texts are sure
+        // to be read out, and on the screen the field says it already.  Without
+        // a match, the label has the query.
+        const forQuery = document.createElement("span");
+        forQuery.className = "sr-only";
+        forQuery.textContent =
+            query && orderedNodes.length > 0 ? ` for "${query}"` : "";
+        count.replaceChildren(label, forQuery);
     }
 
     if (emptyState && emptyMessage) {
@@ -160,11 +169,7 @@ function render() {
 }
 
 function updateTitle(value: string) {
-    const nextTitle = getDocsSearchTitle(value);
-    if (title) {
-        title.textContent = nextTitle;
-    }
-    document.title = `${nextTitle} | ${SITE_NAME}`;
+    document.title = `${getDocsSearchTitle(value)} | ${SITE_NAME}`;
 }
 
 function searchUrl(value: string): string {

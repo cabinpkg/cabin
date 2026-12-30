@@ -140,7 +140,8 @@ States of a page or list are different messages, each with a next step:
 - **no match**: repeat the query and offer the whole list.
 - **failed**: say what did not work and how to try again. Keep static content.
 - **loading**: ship it as hidden content plus a short status, never an empty
-  frame.
+  frame. What stands above a list keeps its height, so that the list stays in
+  place when its data arrives.
 
 ## Layout
 
