@@ -98,7 +98,7 @@ The supported keys are fixed:
 | `arch`   | the processor architecture                                     | `"x86_64"`, `"aarch64"`               |
 | `family` | the operating system's family                                  | `"unix"`, `"windows"`                 |
 | `env`    | mapped from the host OS (`"unknown"` for an unsupported OS)    | `"gnu"`, `"apple"`, `"msvc"`, `"unknown"` |
-| `abi`    | always `"unknown"` (the host ABI is not detected today)        | `"unknown"`                           |
+| `abi`    | `"unknown"`: Cabin does not detect the build machine's ABI today | `"unknown"`                         |
 | `endian` | the byte order Cabin itself runs with                          | `"big"`, `"little"`                   |
 | `target` | constructed as `arch-family-os` (not a standard target triple) | `"x86_64-unix-linux"`, `"aarch64-unix-macos"` |
 
@@ -110,8 +110,14 @@ does not match.  `cabin metadata --target <triple>` shows the values for a platf
 
 The table describes the build machine.  Under `--target <triple>` the seven values come from the
 triple instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as
-`"macos"`), `env` and `abi` from its environment component (`gnueabihf` reads as `"gnu"` plus
-`"eabihf"`), `endian` from its architecture component, and `target` is the triple as given.
+`"macos"`), `env` and `abi` from its environment component (`env` is `"gnu"` for a Linux triple
+without one), `endian` from its architecture component, and `target` is the triple as given.
+
+So `abi = "unknown"` says nothing about the ABI.  On a hard-float Arm Linux machine, a plain `cabin
+build` has `abi = "unknown"`, while `--target armv7-unknown-linux-gnueabihf` has `env = "gnu"` and
+`abi = "eabihf"`.  To select settings by the ABI, test for the value they need, such as `abi =
+"eabihf"`, rather than for `"unknown"`, and pass `--target` even on that machine.  [Build
+dependencies](dependency-kinds.md#build-dependencies) see the build machine's values all the same.
 
 `endian` tells apart the byte orders that share one `arch`: `powerpc64` is the `arch` of both
 `powerpc64-unknown-linux-gnu` (`"big"`) and `powerpc64le-unknown-linux-gnu` (`"little"`).  It
