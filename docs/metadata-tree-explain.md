@@ -1,17 +1,18 @@
 # Metadata, tree, and explain
 
-Cabin gives you three complementary observability commands for the loaded workspace state:
+Three commands show what Cabin knows about a workspace:
 
-- `cabin metadata` - full deterministic JSON document covering workspace, packages, lockfile,
-  patches, source replacements, profile, toolchain, config, and the resolved build configuration
-  of each selected package that declares features or language standards.  Each local package
-  reports its declared [license](manifest.md#license) and [catalog fields](manifest.md#catalog-fields)
-  in `packages`.  File references are package-relative declarations.  Packaging checks inclusion.
+- `cabin metadata` - a JSON document with everything: workspace, packages, lockfile, patches, source
+  replacements, profile, toolchain, config, and the resolved build configuration of each local
+  package that declares features or language standards.  A path package that only
+  `[dev-dependencies]` name, and that is no workspace member, appears only as a dependency.  Each
+  other local package reports its declared [license](manifest.md#license) and [catalog
+  fields](manifest.md#catalog-fields) in `packages`.  File references are package-relative
+  declarations.  Packaging checks inclusion.
 - `cabin tree` shows dependencies of the selected packages as a Unicode tree (`--format human`, the
   default) or a JSON document. Add `--resolved` to follow registry dependencies too.
-- `cabin explain` - typed answers to "why is X selected?" / "where does X come from?" / "what does
-  the build configuration for X look like?", available as five subcommands: `package`, `target`,
-  `source`, `feature`, `build-config`.
+- `cabin explain` - answers one question, such as why a package is used or where it comes from.  It
+  has five subcommands: `package`, `target`, `source`, `feature`, `build-config`.
 
 All three commands read the current manifests, configuration and active patches. They leave the
 lockfile, artifact cache and working copy unchanged and never contact a registry. Plain `cabin tree`
@@ -38,13 +39,9 @@ the package is not a local one.
 | See the resolved build configuration for a package | `cabin explain build-config <name>` |
 | See a package's license, libraries, and features before depending on it | `cabin info <scope>/<name>` |
 
-`cabin metadata` is the contract for tooling.  A later version of Cabin can add fields to this and
-every other `--format json` document, so ignore the ones you do not know.  Outside the
-[experimental commands](remote-registry.md), a field that is there keeps its name and meaning.
-`cabin tree` and `cabin explain` are layered on top:
-their JSON output shares schema fragments with metadata where appropriate (for example, `cabin
-explain build-config <pkg>` emits exactly the same build-configuration shape that appears under
-a package's `configuration` key in metadata).
+Tools should read `cabin metadata`.  A later version of Cabin can add fields to this and every other
+`--format json` document, so ignore the ones you do not know.  Outside the [experimental
+commands](remote-registry.md), a field that is there keeps its name and meaning.
 
 To find dependencies that declare an [interface standard override](manifest.md#ignore-interface-standard),
 look for `"ignore_interface_standard": true` in `packages[].dependencies[]`.  The field is omitted
@@ -70,21 +67,20 @@ Rules:
   package first appears.  A package that is also a build dependency, or below one, is shown once
   more for the [build for the build machine](target-dependencies.md#evaluation-context), whose
   features can differ.
-- Provenance labels are surfaced in parentheses: `workspace` for workspace members, `local path` for
+- The source of each package is in parentheses: `workspace` for workspace members, `local path` for
   `path = "..."` dependencies outside the workspace, and `patched via <layer>` for active `[patch]`
   overrides. With `--resolved`, registry packages show their selected version and the checksum of
   the locked archive.
 - Edges show their dependency kind in `[brackets]`.  Roots carry no edge label.
 
 `--format json` emits the same forest as a structured document.  Each node carries `name`,
-`version`, `edge_kind` (omitted for roots), `source` (a tagged union matching the human label),
-`repeated` (omitted when false), and `children`.
-[Determinism guarantees](#determinism-guarantees) lists what the output depends on.
+`version`, `edge_kind` (omitted for roots), `source` (an object whose `kind` corresponds to the
+label), `repeated` (omitted when false), and `children`.  [Determinism
+guarantees](#determinism-guarantees) lists what the output depends on.
 
 `--kind {all|normal}` restricts the walk to one edge kind.  `all` (the default) walks every kind.
-Dev edges are declaration-only and never appear in the tree.  Only a command that builds or
-analyzes tests or examples activates dev-dependencies, for the selected primary packages.  The
-filter therefore exposes no `dev` value.
+The tree does not follow dev dependencies, so there is no `dev` value.  No path that `cabin explain`
+prints goes through one either.  `cabin metadata` lists the declarations.
 
 `--invert <name>` (`-i`) roots the tree at the named package instead, and shows the packages that
 depend on it, directly and through others, below it.  They are the ones the tree without `--invert`
@@ -145,27 +141,22 @@ build script.
 
 ## `cabin explain`
 
-`cabin explain` runs the same workspace / config / patch / lockfile preamble `cabin metadata` runs,
-then dispatches to the selected subcommand.  Every subcommand accepts workspace selection
-(`--package`, `--workspace`, `--exclude`), feature selection (`--features`, `--all-features`,
-`--no-default-features`), and `--no-patches`.  `--format human` (the default) prints a concise
-summary; `--format json` prints a tagged document for tooling.
-
-Five subcommands:
+Give workspace selection (`--package`, `--workspace`, `--exclude`) and feature selection
+(`--features`, `--all-features`, `--no-default-features`) before the subcommand, as in `cabin
+explain -p app source fmt`.  `--no-patches` and `--format` can also follow it.  `--format human`
+(the default) prints a concise summary; `--format json` prints a document for tools.
 
 ### `cabin explain package <name>`
 
-Reports the resolved package's source provenance plus the minimal paths from selected roots that
-reach it, through the package dependencies active in each build: once a path takes a build
-dependency, it continues with the features and for the platform of the
-[build for the build machine](target-dependencies.md#evaluation-context).  A path shows that the
-package is available there; a normal dependency is compiled only when a target lists it in
+Reports where the package comes from and the shortest paths from the selected packages to it,
+through the package dependencies active in each build: once a path takes a build dependency, it
+continues with the features and for the platform of the [build for the build
+machine](target-dependencies.md#evaluation-context).  A path shows that the package is available
+there; a normal dependency is compiled only when a target lists it in
 [`deps`](targets.md#manifest-syntax).  Paths are sorted by length, then by their package names
-compared step by step, so the answer is deterministic.  At most 64 shortest paths are kept per
-selected root (diamond-shaped graphs otherwise double the count with every layer); when a root had
-more, the human output says so and the JSON carries `"paths_truncated": true` (the field is omitted
-otherwise).  The `is_selected_root` flag distinguishes "this package is itself a root" from "this
-package was pulled in by a root".
+compared step by step, and at most 64 are shown for each selected package.  When there are more, the
+human output says so and the JSON has `"paths_truncated": true`.  `is_selected_root` is true for a
+package that is selected itself.
 
 The JSON shape is `{ "kind": "package", "name", "version", "source", "paths": [ [ { "name",
 "version", "edge_kind" }, ... ] ], "is_selected_root", "paths_truncated"? }`.
@@ -177,22 +168,18 @@ Reports a target's owning package, kind (the same string the manifest uses: `lib
 declaration order), declared `required-features` (omitted when the target is not feature-gated),
 and three classification flags (`is_buildable`, `is_test`, `is_dev_only`).
 
-The JSON shape uses `"target_kind"` for the target's kind so it does not collide with the outer
-`Explanation` discriminator field `"kind"`.
+In JSON the target's kind is `"target_kind"`, since `"kind"` is `"target"`.
 
-If the name is ambiguous within the selected packages, every declaring package is listed in the
-diagnostic.
+If several selected packages have a target of that name, the error lists them.
 
 ### `cabin explain source <name>`
 
-Reports where a package's source bytes come from.  The provenance shape is the same
-`SourceProvenance` enum `cabin tree` uses.  Active source-replacement entries from the merged
-effective config are listed alongside, since one chain may rewrite many packages.
+Reports where a package's sources come from, with the same labels as `cabin tree`, and lists the
+configured [source replacements](patch-overrides.md#source-replacement-syntax).
 
-With `--no-patches`, `explain source` does not apply source-replacement policy to dependency / index
-inputs, but it still lists the configured source-replacement declarations as observability data.
-Use `cabin metadata --no-patches` when you need a metadata document whose `source_replacements`
-array is empty for that invocation.
+In JSON these are in the array `source_replacements`, which is empty without any.  With
+`--no-patches` they are still listed, but not used, while `cabin metadata --no-patches` prints an
+empty `source_replacements`.
 
 ### `cabin explain feature <package>/<feature>`
 
@@ -206,16 +193,16 @@ The query splits on its *last* `/`, so a scoped package's feature is `fmtlib/fmt
 
 ### `cabin explain build-config <name>`
 
-Reports the resolved build configuration for the package: profile, toolchain (with the same
-per-tool source labels metadata uses, and an explicit sysroot as written), build flags (with profile / manifest / condition overlays),
-enabled features, and the SHA-256 fingerprint of the configuration.  A future cache layer would key
-on this value.  For a package that build dependencies reach,
-[the evaluation context](target-dependencies.md#evaluation-context) says which of its builds the
-configuration describes.
+Reports the resolved build configuration for the package: profile, toolchain (with the source of
+each tool, and an explicit sysroot as written), build flags, enabled features, and the SHA-256
+fingerprint of the configuration.  For a package that build dependencies reach, [the evaluation
+context](target-dependencies.md#evaluation-context) says which of its builds the configuration
+describes.
 
-The JSON shape wraps the per-package `configuration` document under a top-level
-`{"kind": "build-config", "package", "configuration": ...}` envelope so the inner shape matches what
-`cabin metadata` already emits per package.
+The JSON document is `{"kind": "build-config", "package", "configuration"}`, where `configuration`
+has the fields that `cabin metadata` prints for the package.  In the directory of a workspace member
+the values can differ, because `explain` [selects](workspaces.md#default-behavior-with-no-flags)
+that member there, and `metadata` the same packages as at the workspace root.
 
 ## `cabin info`
 
@@ -248,18 +235,6 @@ Outside a package only the last one applies.  The index is the one
 `--offline` rules, and only the package's own entry is read: no archive is downloaded.  A line whose
 value the entry does not record is left out.  `libraries` names the targets a consumer can link,
 with the language standards their headers ask for.
-
-## Interactions with the rest of the toolchain
-
-| Subject | Behavior |
-|---|---|
-| Workspace selection | `--package` / `--workspace` / `--exclude` apply uniformly across `metadata`, `tree`, and `explain` and constrain the closure both commands inspect |
-| Feature selection | Feature flags run the cross-package feature resolver, so unknown features / `dep:` errors surface from `cabin metadata`, `cabin tree`, `cabin explain`, and `cabin build`. |
-| Dependency kinds | Tree's `--kind` filter walks all edges (default) or `normal` edges only; explain's `package` view reports edge kind on each step.  Build edges and the packages they reach show with kind `build`.  Dev edges stay declaration-only - `cabin metadata` lists them, but tree and explain do not walk them |
-| Patches | `[patch]` entries (manifest + config) light up `patched via <layer>` provenance in tree and explain. `--no-patches` disables patch application and source-replacement resolution for package inputs |
-| Source replacements | Surfaced in `cabin explain source` and `cabin metadata`; `explain source --no-patches` still lists configured declarations as observability data |
-| Vendoring / offline | `cabin tree` and `cabin explain` always run offline. [Resolved trees](#inspect-registry-dependencies-offline) can use a local vendor index. |
-| C/C++ | The language summary in `cabin explain target` reports `c`, `cxx`, or both, classified through the same `classify_source` helper Cabin uses elsewhere |
 
 ## Determinism guarantees
 

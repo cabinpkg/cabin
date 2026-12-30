@@ -1,25 +1,30 @@
 # Environment variables
 
-This page lists every runtime `CABIN_*` environment variable Cabin reads and the small fixed set Cabin
-sets on a child process (`cabin run` / `cabin test`).  Cabin itself ignores any other `CABIN_*`
-variable, but a later version may give the name a meaning.  For variables of your own, use another
-prefix.  Of the `CABIN_*` names, only those that start with
+This page lists the environment variables that Cabin reads, and those it sets for the programs that
+`cabin run` and `cabin test` start.  The page on toolchains describes [`CC`, `CXX` and
+`AR`](toolchains.md#environment-variables), and
+[`SDKROOT`](toolchains.md#building-for-another-platform).  `NINJA` names the Ninja executable to use
+([Runtime Requirements](installation.md#runtime-requirements)).  In GitHub Actions, a [verification
+record](package-format.md#verification-records) also needs variables that the runner sets.
+
+Cabin itself ignores any other `CABIN_*` variable, but a later version may give the name a meaning.
+For variables of your own, use another prefix.  Of the `CABIN_*` names, only those that start with
 [`CABIN_SDK_`](#variables-a-build-script-sees) stay yours.
 
 ## Read-side variables
 
 | Name | Default | Meaning |
 |---|---|---|
-| `CABIN_CONFIG` | unset | Path to one explicit config file.  Disables the normal config-discovery walk. |
-| `CABIN_CONFIG_HOME` | platform user config home with `cabin` suffix | Override for the per-user config home.  Used verbatim (no extra `cabin` segment).  When unset, Cabin resolves the user config home via the [`etcetera`](https://crates.io/crates/etcetera) crate (`$XDG_CONFIG_HOME/cabin` / `$HOME/.config/cabin` on Linux and macOS, `%APPDATA%\cabin` on Windows). |
+| `CABIN_CONFIG` | unset | Path of the only [config file](config.md#file-locations) to load. |
+| `CABIN_CONFIG_HOME` | platform user config home with `cabin` suffix | Override for the per-user config home.  Used as given, without a further `cabin` directory.  The default is `$XDG_CONFIG_HOME/cabin` or `$HOME/.config/cabin` on Linux and macOS, and `%APPDATA%\cabin` on Windows. |
 | `CABIN_NO_CONFIG` | unset | When truthy, no config files load at all |
 | `CABIN_BUILD_DIR` | `build` in the workspace root | Build output directory.  A relative value is taken against the current directory. |
 | `CABIN_CACHE_DIR` | unset | Artifact cache directory for this invocation.  Wins over `CABIN_CACHE_HOME` and the platform fallback. |
-| `CABIN_CACHE_HOME` | platform user cache home with `cabin` suffix | Per-user cache home (the directory the global cache lives under).  Used verbatim (no extra `cabin` segment).  When unset, Cabin resolves the user cache home via the `etcetera` crate (`$XDG_CACHE_HOME/cabin` / `$HOME/.cache/cabin` on Linux and macOS, `%LOCALAPPDATA%\cabin` on Windows). |
+| `CABIN_CACHE_HOME` | platform user cache home with `cabin` suffix | Per-user cache home (the directory the global cache lives under).  Used as given, without a further `cabin` directory.  The default is `$XDG_CACHE_HOME/cabin` or `$HOME/.cache/cabin` on Linux and macOS, and `%LOCALAPPDATA%\cabin` on Windows. |
 | `CABIN_NET_OFFLINE` | unset | Forbid network access this invocation |
 | `CABIN_REGISTRY_TOKEN` | unset | Bearer token for registry access.  When set and non-empty it wins over the stored login session for the default hosted registry's origin and for a loopback origin the user chose (`--index-url` or user-level config); other registries - and a loopback origin a checked-out project's config or a `[source-replacement]` hop picked - always use the stored session.  See [`remote-registry.md`](remote-registry.md#environment-override). |
 | `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | set by the GitHub Actions runner | Read (never set) by `cabin publish` to run the [trusted-publishing auto-exchange](remote-registry.md#publishing-from-github-actions) when no explicit token is set.  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is a credential and is scrubbed from spawned tools like `CABIN_REGISTRY_TOKEN`. |
-| `CABIN_GITHUB_OAUTH_URL` | `https://github.com` | Test seam: the GitHub OAuth host `cabin login`'s [device flow](remote-registry.md#cabin-login-and-cabin-logout) contacts; there is no production reason to set it. |
+| `CABIN_GITHUB_OAUTH_URL` | `https://github.com` | For tests only: the host that `cabin login`'s [device flow](remote-registry.md#cabin-login-and-cabin-logout) contacts. |
 | `CABIN_COMPILER_WRAPPER` | unset | Compiler-wrapper executable name or path. `none` (aliases `off`, `disabled`) disables wrapping. |
 | `CABIN_TERM_COLOR` | unset | Terminal-color choice (`auto` / `always` / `never`) |
 | `CABIN_TERM_VERBOSE` | unset | Enable verbose Cabin-owned status output when truthy |
@@ -68,7 +73,7 @@ is `auto`.  `<when>` is one of:
 | `always` | Always emit color, even when output is redirected. |
 | `never` | Never emit color, regardless of terminal detection. |
 
-Invalid values produce a clear error.  Example:
+An empty `CABIN_TERM_COLOR` counts as unset.  Any other value is an error:
 
 ```text
 $ CABIN_TERM_COLOR=sometimes cabin build
@@ -80,31 +85,27 @@ What Cabin relays from Ninja and the compiler during a build has its control cha
 and not `0`, color sequences pass, and a line that holds one ends with a color reset.
 
 Machine-readable output (`cabin metadata --format json`, `cabin tree --format json`, etc.) is always
-emitted without color regardless of the selected mode, so piping into `jq` stays deterministic.
+emitted without color regardless of the selected mode, so you can pipe it into `jq`.
 
 ### Terminal verbosity (`CABIN_TERM_VERBOSE`, `CABIN_TERM_QUIET`, `-v`, and `-q`)
 
 Choose either `-q` / `--quiet` or `-v` / `--verbose`.  They conflict even on opposite sides of
 a command name, as in `cabin -q build -v`.
 
-These flags override `CABIN_TERM_QUIET` and `CABIN_TERM_VERBOSE`, which,
-when truthy, override the user config's [`[term] quiet` and `verbose`](config.md#term); the default
-is normal status output.  The two environment variables use the truthy / falsy spellings listed
-above.  If both are truthy in
-the same invocation, Cabin rejects the conflict instead of guessing which level the user intended.
-CLI flags still take precedence, so `cabin -q build` does not inspect a conflicting
-`CABIN_TERM_VERBOSE`.
+These flags override `CABIN_TERM_QUIET` and `CABIN_TERM_VERBOSE`, which, when truthy, override the
+user config's [`[term] quiet` and `verbose`](config.md#term); the default is normal status output.
+The two environment variables use the truthy / falsy spellings listed above.  Both truthy at once is
+an error, unless one of the flags is given; `cabin metadata` fails even then.
 
 ### Build jobs (`CABIN_BUILD_JOBS` and `--jobs`)
 
-Cabin lets the user cap the number of parallel jobs the build backend runs.  `-j` / `--jobs <N>`
-(on `cabin build`, `cabin check`, `cabin run`, `cabin test`, and `cabin tidy`) overrides
+Cabin lets the user cap the number of parallel jobs the build backend runs.  `-j` / `--jobs <N>` (on
+`cabin build`, `cabin check`, `cabin run`, `cabin test`, and `cabin tidy`) overrides
 `CABIN_BUILD_JOBS`, which overrides [`[build] jobs`](config.md#build); with none of them, Ninja
-picks a count derived from the host's CPU count, and `cabin tidy` leaves it to
-`run-clang-tidy`.  `cabin publish` [verifies](package-format.md#publish-verification) as many
-packages at once as `CABIN_BUILD_JOBS` or `[build] jobs` sets, one per CPU when neither does.
-`<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
-error before spawning anything:
+picks a count derived from the host's CPU count, and `cabin tidy` leaves it to `run-clang-tidy`.
+`cabin publish` [verifies](package-format.md#publish-verification) as many packages at once as
+`CABIN_BUILD_JOBS` or `[build] jobs` sets, one per CPU when neither does.  `<N>` must be a positive
+integer.  Anything else is an error, but an empty `CABIN_BUILD_JOBS` counts as unset:
 
 ```text
 $ cabin build --jobs 0
@@ -113,12 +114,11 @@ $ CABIN_BUILD_JOBS=many cabin build
 error: invalid CABIN_BUILD_JOBS value "many": invalid jobs value "many"; expected a positive integer
 ```
 
-Cabin passes the resolved value to Ninja as `-jN` and does not otherwise modify the parallelism
-story for compilers or linkers, with two exceptions.  The builds `cabin publish` verifies side by
-side also pass Ninja `-l` with the CPU count, on Windows just under one more
-([package format](package-format.md#publish-verification)).  And the compiler flag
-[`-save-temps`](#the-compiler-flag--save-temps) can limit a build to one job at a time.
-For `cabin test` the job count limits the build phase only; how many test executables run at once is
+Cabin passes the value to Ninja as `-jN`, with two exceptions.  The builds `cabin publish` verifies
+side by side also pass Ninja `-l` with the CPU count, on Windows just under one more ([package
+format](package-format.md#publish-verification)).  And the compiler flag
+[`-save-temps`](#the-compiler-flag--save-temps) can limit a build to one job at a time.  For `cabin
+test` the job count limits the build phase only; how many test executables run at once is
 `--test-jobs`, which no environment variable or config setting changes (see
 [testing](testing.md#concurrency-and-timeouts)).
 
@@ -160,132 +160,98 @@ with other flags, in the same file: use another `--build-dir` for each.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 
-Controls whether the resolver orders candidate versions by language-standard compatibility.  The
-value vocabulary is **Cargo's `resolver.incompatible-rust-versions` verbatim**.  The variable
-overrides [`[resolver] incompatible-standards`](config.md#resolver); no flag sets it, and the
-default is `fallback`.
+Chooses whether resolution prefers package versions that support your language standard.  The
+variable overrides [`[resolver] incompatible-standards`](config.md#resolver); no flag sets it, and
+the default is `fallback`.
 
-`<mode>` is `allow` or `fallback`; any other value is rejected before resolution:
-
-```text
-$ CABIN_RESOLVER_INCOMPATIBLE_STANDARDS=warn cabin update
-error: invalid CABIN_RESOLVER_INCOMPATIBLE_STANDARDS value "warn": invalid incompatible-standards value "warn"; expected one of: allow, fallback
-```
-
-`fallback` prefers standard-compatible versions and reports a version it holds back; `allow` makes
-selection a pure function of semver constraints.  See
-[`language-standards.md`](language-standards.md#version-selection) and
-[`config.md`](config.md#resolver) for the full policy.
+`fallback` prefers versions that support it and reports a version it holds back.  `allow` looks at
+the version requirements only.  A blank value counts as unset, and any other value is an error.  See
+[Version selection](language-standards.md#version-selection).
 
 ### `CPPFLAGS` / `CFLAGS` / `CXXFLAGS` / `LDFLAGS`
 
-Cabin honors the conventional C/C++ build-flag environment variables alongside its typed manifest
-`[profile]` fields.  Each variable is read at command start, parsed once, and merged into the
-per-package compile / link command-lines.
+Cabin adds the flags in these variables to those of the manifest:
 
-| Variable | Routes to | Reaches |
-|---|---|---|
-| `CPPFLAGS` | language-neutral compile bucket | every C and every C++ compile command |
-| `CFLAGS` | C-only compile bucket | every C compile command |
-| `CXXFLAGS` | C++-only compile bucket | every C++ compile command |
-| `LDFLAGS` | link bucket | every link command |
-
-Cabin keeps the four buckets strictly separated.  A `CFLAGS` token never reaches a C++ compile line,
-a `CXXFLAGS` token never reaches a C compile line, and neither reaches the link command.  `CPPFLAGS`
-is preprocessor-shaped so it lands on both compile languages, but is never treated as a linker flag.
+| Variable | Reaches |
+|---|---|
+| `CPPFLAGS` | every C and every C++ compile command |
+| `CFLAGS` | every C compile command |
+| `CXXFLAGS` | every C++ compile command |
+| `LDFLAGS` | every link command |
 
 #### Parsing
 
-Each variable's value is split into argv tokens using POSIX shell-style word splitting via the
-[`shlex`] crate.  No shell process is invoked.  Quoted runs (`' ...'` and `" ..."`), backslash
-escapes (`\<char>`), and whitespace separation all behave as a POSIX shell would when reading a
-single command line.
+Cabin splits each value into arguments as a POSIX shell splits words, with quotes and backslash
+escapes, but runs no shell and expands nothing.  Two things differ from a shell: `#` starts no
+comment, and a carriage return outside quotes separates arguments, so a value with Windows line
+endings works.
 
-Two adjustments make the parser fit the flag-env-var role rather than a shell command line:
-
-- an unquoted `#` is preserved as a literal character (it does not start a comment), so a value like
-  `CFLAGS="-DFOO=1 #r1 -O2"` reaches the compiler with every token intact;
-- `\r` outside quotes is treated as a token separator, so CRLF-contaminated values from
-  Windows-formatted tooling do not carry a stray `\r` into an argument.
-
-Empty and whitespace-only variables are no-ops.  Malformed shell words - for example, an
-unterminated quote or a trailing backslash - are rejected with a clear error that names the
-offending variable:
+An empty value adds nothing.  An unfinished quote or a backslash at the end is an error:
 
 ```text
 $ CXXFLAGS="'oops" cabin build
 error: invalid CXXFLAGS: could not parse shell words
 ```
 
-```text
-$ LDFLAGS='-L/lib\' cabin build
-error: invalid LDFLAGS: could not parse shell words
-```
-
-[`shlex`]: https://crates.io/crates/shlex
-
 #### Layer order
 
-Environment flags merge with Cabin's existing build-flag sources in this documented order (later
-layers append to earlier ones; nothing replaces or erases an earlier layer):
+The flags of a command come in this order ([Toolchains](toolchains.md#layer-order) also has
+inherited and conditional named profiles).  A later layer adds to the earlier ones and removes none,
+but the last definition of a name in `defines` counts:
 
-1. Built-in backend defaults (the effective per-target standard flag from the manifest-declared
-   standards, see [Language standards](language-standards.md) - and the profile's `-O ...` /
-   `-g`, ...).
+1. Cabin's own flags: the target's [language standard](language-standards.md) and the profile's
+   `-O`, `-g` and so on.
 2. The package's own `[profile]` table.
 3. The package's matching `[target.'cfg(...)'.profile]` blocks.
 4. The selected profile's `[profile.<name>]` block.
-5. `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS` - the environment layer described above.
+5. `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`.
 
-The order holds within each bucket of the table above.  A command carries the language-neutral
-bucket before the one of its language.  So where the last of two options counts, a `cflags` entry of
-the manifest overrides `CPPFLAGS`, and `CFLAGS` overrides both.
+The order holds separately for the flags of both languages, the flags of one language, and the link
+flags.  A compile command has the flags of both languages before those of its own.  So where the
+last of two options counts, a `cflags` entry of the manifest overrides `CPPFLAGS`, and `CFLAGS`
+overrides both.
 
-Environment flags only contribute to **primary** packages - the workspace members the user owns.
-Registry and path dependencies still observe their own `[profile]` declarations but are not
-augmented by the user's environment, so a `-Werror` in `CXXFLAGS` cannot break a third-party dep.
+The variables apply to **primary** packages only, that is, to your workspace's members.  They do not
+reach registry packages or path dependencies outside the workspace, so a `-Werror` in `CXXFLAGS`
+cannot break those.  With `--target` they do not reach build dependencies and build scripts either.
 
 #### Commands and reproducibility
 
-`cabin build`, `cabin run`, `cabin test`, and `cabin tidy` read the four variables and pass the
-parsed tokens through to the generated `build.ninja` and `compile_commands.json`.  The build
-configuration fingerprint folds in the per-bucket values, so changing a relevant variable moves the
-fingerprint exactly the way changing the matching `[profile]` field would; Ninja rebuilds are driven
-by the changed command lines.
+`cabin build`, `cabin check`, `cabin run`, `cabin test`, `cabin tidy`, and `cabin install` read the
+four variables, and so does the build with which `cabin publish` verifies a package.  The flags are
+part of the build configuration, so a changed value rebuilds what it affects.
 
-`cabin fmt`, `cabin clean`, `cabin new`, and `cabin init` do **not** participate.  These commands
-either do not invoke the C/C++ build at all (`fmt`, `new`, `init`) or only touch the on-disk build
-directory (`clean`), so the four environment variables have no effect on them.
+`cabin fmt`, `cabin clean`, `cabin new`, and `cabin init` ignore them.
 
 #### Output policy
 
-- Quiet and normal modes do not print the env flags in Cabin-owned status output.
-- Verbose mode prints one Cabin-owned line per active variable on stderr with arg counts only (e.g.
-  `cabin: applying CPPFLAGS (2 args)`).
-- Commands that invoke the Ninja backend (`cabin build`, `cabin run`, and `cabin test`) also pass
-  `-v` to Ninja when Cabin verbosity is verbose or higher.  Cabin writes the compile, archive, and
-  link commands that Ninja then shows to stderr.  They can hold tokens contributed by these
-  environment variables.
-- Very-verbose mode additionally prints the parsed argv tokens on stderr before the build backend
-  runs.
-- Be careful: environment flag values can contain local include paths or sensitive tokens.  Treat
-  verbose and very-verbose logs as command-line output.
-- None of this goes to [stdout](cargo-inspired-interface.md#output-streams), so `cabin metadata
-  --format json` stays parseable.  The metadata JSON view reflects the applied flags
-  through the per-package `toolchain.build_flags_per_package` block.
+- At the normal [verbosity](#terminal-verbosity-cabin_term_verbose-cabin_term_quiet--v-and--q), a
+  build prints these flags only when something fails: in the command of the compile or link, or in
+  an error about a flag.  The compiler can print them too, for example when one of them is its own
+  `-v`.
+- With `-v`, `CABIN_TERM_VERBOSE` or `[term] verbose`, it prints how many flags each variable adds,
+  such as `cabin: applying CPPFLAGS (2 args)`, and every command that Ninja runs, flags included
+  unless they are in a [response file](toolchains.md#long-command-lines).
+- With `-vv` it prints the flags of each variable instead of their number.
+- All of this goes to stderr, not to [stdout](cargo-inspired-interface.md#output-streams), so JSON
+  output stays parseable.
+- `cabin metadata` and `cabin explain build-config <name> --format json` print the flags to stdout
+  as part of their result.  `cabin metadata` lists those of each package that has any, under
+  `toolchain.build_flags_per_package`.
+- Every build, at any verbosity, writes the flags into the build directory: into `build.ninja`, and
+  those of compiles into `compile_commands.json` too.
+- Flags can contain local paths or secrets, so check a log, such a result or a build directory
+  before you share it.
 
 #### `LD` is not honored
 
-The conventional `LD` environment variable selects a linker binary.  Cabin does not honor `LD` -
-linker selection would require a linker-command abstraction the C++ backend does not expose.  Use
-`LDFLAGS` to extend the link command line (via the C/C++ driver Cabin already picked); the driver is
-what controls whether the C++ runtime is pulled in.
+Cabin links with the C or C++ compiler and ignores `LD`.  To choose a linker, use the compiler's
+option, such as `LDFLAGS=-fuse-ld=lld` with GCC or Clang.
 
 ## Variables Cabin sets for `cabin run` and `cabin test`
 
-`cabin run` spawns the selected `executable`, and `cabin test` spawns each `test` executable, with
-the user's environment **plus** a small, deterministic, identical `CABIN_*` package-execution
-overlay:
+The program that `cabin run` starts, and each test of `cabin test`, gets your environment and these
+variables:
 
 | Name | Meaning |
 |---|---|
@@ -322,18 +288,14 @@ build may read the directories those name.  Nothing else of your environment rea
 
 ## Why Cabin does not auto-inject `-DCABIN_PACKAGE_*` macros
 
-Cargo's `CARGO_PKG_*` env vars are compile-time constants in Rust because `env!()` reads them during
-compilation.  C/C++ has no equivalent: turning package metadata into compiler `-D` flags would
-change every translation unit's preprocessor state, leak into public headers if surfaced via
-`usage-requirements`, and churn every affected object file whenever the version bumps.
-
-The default is therefore: **run/test executables receive the metadata as env vars; compile commands
-do not receive `-DCABIN_PACKAGE_*` macros**.  Users who want the macro form can add explicit
-`defines` to their target in the manifest.
+In Rust, `env!("CARGO_PKG_VERSION")` reads such a value while it compiles.  C and C++ have no
+equivalent.  A macro in every compile command would rebuild all objects whenever the version
+changes, and could leak into public headers.  Cabin therefore gives these values to the programs it
+runs and not to the compiler.  If your code needs one at compile time, add it to `defines` in the
+manifest.
 
 ## See also
 
-- [`cargo-inspired-interface.md`](cargo-inspired-interface.md) - full Cabin-vs-Cargo audit.
+- [`cargo-inspired-interface.md`](cargo-inspired-interface.md) - how Cabin compares with Cargo.
 - [`config.md`](config.md) - config-file precedence and `[paths] build-dir` syntax.
-- [`toolchains.md`](toolchains.md) - toolchain inputs that participate in the build-configuration
-  fingerprint.
+- [`toolchains.md`](toolchains.md) - how Cabin chooses compilers.
