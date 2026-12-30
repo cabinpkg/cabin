@@ -68,6 +68,10 @@ including upstream archives.  A listed package file belongs to `cabin vendor`: a
 into it since goes with it.  A separate run for a second project would therefore remove what only
 the first one needs: name both projects [in one run](#several-projects-in-one-directory).
 
+A summary with a schema or field that this Cabin does not know, which a later Cabin can have written,
+makes the run remove nothing.  Later runs then remove only files that this run or a later one vendored:
+to drop the others, vendor into a new directory.
+
 A vendor directory reproduces **exactly the [packaging revision](package-index.md#packaging-revisions)
 the lockfile pins**, including one that has since been superseded upstream.  Each vendored version
 entry therefore lists only the fetched revision, as its current one, with `source.path` rewritten to

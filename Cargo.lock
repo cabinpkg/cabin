@@ -859,6 +859,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tracing",
+ "vstd",
 ]
 
 [[package]]
