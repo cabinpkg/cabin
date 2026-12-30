@@ -115,6 +115,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            flag_stamps: std::collections::BTreeMap::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
             compile_commands: vec![CompileCommand {
@@ -203,6 +204,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            flag_stamps: std::collections::BTreeMap::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };

@@ -223,25 +223,49 @@ only if that driver supports `-static` and static versions of every required lib
 After an edit to a file that `cflags`, `cxxflags`, `ldflags`, or the
 [environment's flags](environment-variables.md#cppflags--cflags--cxxflags--ldflags) name, Cabin
 compiles or links again what the flag applies to.  So does `ninja` started by hand in the build
-directory.  Cabin sees a file named in one of these ways, inside `-Wl,` and after `-Xlinker` too:
+directory, within the limits below.  Cabin sees a file named in one of these ways, inside `-Wl,` and
+after `-Xlinker` too:
 
 - as a response file: `@flags.rsp`;
 - as the value of an option that reads a file, such as `-specs=`, `--config=`, `-fprofile-use=`,
-  `-fplugin=`, `--version-script=`, `--dynamic-list=`, `-T`, `/DEF:`, or `/ORDER:@`;
+  `-fsanitize-ignorelist=`, `-fplugin=`, `--version-script=`, `--dynamic-list=`, `-T`, `/DEF:`, or
+  `/ORDER:@`;
 - as a word of its own, such as an object file, or the linker script of `-Wl,-T,layout.ld`.
 
 The tools run in `<build-dir>/<profile>/`, and read a relative path from there.  From the default
 build directory of a package that is its own workspace, `-Wl,-T,../../layout.ld` names a file in the
-package's root.  Under `--target` that directory is two levels deeper.
+package's root.  Under `--target` that directory is two levels deeper.  Cabin looks for a relative
+name only there, not in the directories that a tool searches, such as those of `-I` and `-L`.
 
-Ninja goes by such a file's modification time, as it does for a source.  Saving the file builds
-again even if its content stays the same, and an older file put in its place goes unnoticed.  When
-the file is deleted, `ninja` stops with an error, but `cabin build` keeps what is built already.
+To Cabin, a leading `@` always marks a response file and a leading `-` an option.  If the name of a
+file starts with one of them, put its directory first, as in `--version-script=./@exports.map`.  On
+Windows, do not name a file by its drive without a root, as in `@C:flags.rsp`: Cabin can look for it
+in another directory than the tools and miss its changes.  Write `@flags.rsp` or the full path.
 
-Cabin does not read the files, so it does not see what they name in turn, such as a script that a
-linker script includes.  Nor does it see a library that `-l` finds, a profile that `-fprofile-use=`
-finds in a directory, or the file of a rare option it does not know, such as
-`-fbasic-block-sections=list=`.  A build script can
+Saving such a file builds again even if its content stays the same.  Every Cabin command that
+builds, `cabin check` too, also looks for a regular file under each name.  When a name leads to
+another path, to a file with another modification time or size, or to none, the compiles and links
+with that flag run again once a command needs them.  If the tool needs the missing file, it reports
+an error.  Cabin does not notice when a directory goes away that the name only passes, such as `tmp`
+in `../tmp/../flags.rsp`.  As for source edits, the clock must distinguish a change from the build
+before it.  If a file changes while Cabin runs, Cabin can miss a later change of it.
+
+Do not replace a file below `packages/` or `build-machine/packages/` in `<build-dir>/<profile>/`,
+where Cabin and build scripts put what they make: Cabin may not notice.  Names in
+`<build-dir>/<profile>/` that start with `.cabin-` are Cabin's own, so give no file of yours such a
+name.  If a flag names a file that a target builds and that is not there yet, Cabin does not know to
+build that target first.  Build it on its own before the target with the flag.
+
+`ninja` started by hand knows only the files that the last Cabin command found, and none whose path
+is not UTF-8.  After a build that succeeded it misses an older file put in the place of one, and a
+file that was not there before.  It stops with an error when a file that it knows and cannot build
+is deleted.  Cabin in turn does not know which files that `ninja` read: after it built with an
+edited file, save the file again if you put the old one back with its old time.
+
+Cabin does not read the files, so it can miss changes to what they name in turn, such as a script
+that a linker script includes.  Nor does it see a library that `-l` finds, a linker script that only
+`-L` finds, a profile that `-fprofile-use=` finds in a directory, a file behind `/clang:`, or the
+file of a rare option it does not know, such as `-fbasic-block-sections=list=`.  A build script can
 [watch such a file](build-scripts.md#a-file-the-linker-reads) for the linker.  Otherwise run
 `cabin clean` after changing one.
 
