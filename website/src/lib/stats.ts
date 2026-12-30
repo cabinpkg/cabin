@@ -33,11 +33,7 @@ export async function getRegistryStats(
         return null;
     }
     const { packages, versions, downloads } = body as Record<string, unknown>;
-    if (
-        typeof packages !== "number" ||
-        typeof versions !== "number" ||
-        typeof downloads !== "number"
-    ) {
+    if (!isCount(packages) || !isCount(versions) || !isCount(downloads)) {
         return null;
     }
     return { packages, versions, downloads };

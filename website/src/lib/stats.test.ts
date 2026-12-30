@@ -39,6 +39,12 @@ test("a well-formed 200 yields the stats, from the public endpoint", async () =>
     assert.deepEqual(calls, ["/api/v1/stats"]);
 });
 
+test("zero counts are valid", async () => {
+    const counts = { packages: 0, versions: 0, downloads: 0 };
+    const { fetch } = statsFetch(json(200, JSON.stringify(counts)));
+    assert.deepEqual(await getRegistryStats(fetch), counts);
+});
+
 test("every failure mode settles to null", async () => {
     const failures: Array<[string, Response | Error]> = [
         ["registry unreachable", new TypeError("fetch failed")],
@@ -54,6 +60,21 @@ test("every failure mode settles to null", async () => {
         ["body is not an object", json(200, '"ok"')],
         ["body is null", json(200, "null")],
         ["missing fields", json(200, '{"packages":3}')],
+        [
+            "negative count",
+            json(200, '{"packages":-1,"versions":7,"downloads":42}'),
+        ],
+        [
+            "fractional count",
+            json(200, '{"packages":3,"versions":1.5,"downloads":42}'),
+        ],
+        [
+            "unsafe count",
+            json(
+                200,
+                '{"packages":3,"versions":7,"downloads":9007199254740992}',
+            ),
+        ],
         [
             "non-number fields",
             json(200, '{"packages":"3","versions":7,"downloads":42}'),
