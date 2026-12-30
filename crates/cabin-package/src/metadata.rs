@@ -649,6 +649,19 @@ mod tests {
     }
 
     #[test]
+    fn metadata_keeps_named_features_without_defaults() {
+        let mut proj = package("demo", "0.1.0", Vec::new());
+        proj.features.features.insert("simd".to_owned(), Vec::new());
+        let body =
+            render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value["features"],
+            serde_json::json!({"features": {"simd": []}})
+        );
+    }
+
+    #[test]
     fn metadata_keeps_build_dependencies_in_their_own_table() {
         let build = Dependency {
             kind: cabin_core::DependencyKind::Build,
