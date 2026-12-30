@@ -292,18 +292,19 @@ function renderDirectory(
 }
 
 // The central directory usually rides in the tail read; otherwise it is
-// fetched by its exact span.
+// fetched by its exact span. A failed request carries the same HTTP
+// status as a failure of the initial tail read.
 async function centralDirectory(
     tail: Slice,
     layout: ArchiveLayout,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array | number> {
     const tailStart = tail.size - tail.bytes.length;
     if (layout.cdOffset >= tailStart) {
         const from = layout.cdOffset - tailStart;
         return tail.bytes.subarray(from, from + layout.cdSize);
     }
     const result = await fetchSpan(layout.cdOffset, layout.cdSize);
-    return result.ok ? result.slice.bytes : null;
+    return result.ok ? result.slice.bytes : result.status;
 }
 
 // What stopped an archive from opening: an HTTP status (0 for
@@ -332,8 +333,8 @@ async function openArchive(root: HTMLElement): Promise<OpenFailure | null> {
     try {
         const layout = parseEocd(tail.slice.bytes, tail.slice.size);
         const cd = await centralDirectory(tail.slice, layout);
-        if (cd === null) {
-            return 0;
+        if (typeof cd === "number") {
+            return cd;
         }
         entries = parseCentralDirectory(cd, layout);
     } catch {

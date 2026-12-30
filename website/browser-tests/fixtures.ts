@@ -111,17 +111,17 @@ const STATS: Record<string, unknown> = {
     },
 };
 
-function archive(route: Route) {
+export function archive(route: Route, bytes = ARCHIVE) {
     const [, first, last] =
         /^bytes=(\d*)-(\d+)$/.exec(route.request().headers().range ?? "") ?? [];
     // The registry refuses a range without an end.
     if (!last) return route.fulfill({ status: 416 });
-    const size = ARCHIVE.length;
+    const size = bytes.length;
     const start = first ? Number(first) : Math.max(0, size - Number(last));
     const end = first ? Math.min(Number(last), size - 1) : size - 1;
     return route.fulfill({
         status: 206,
-        body: ARCHIVE.subarray(start, end + 1),
+        body: bytes.subarray(start, end + 1),
         headers: {
             "content-type": "application/zip",
             "content-range": `bytes ${start}-${end}/${size}`,
