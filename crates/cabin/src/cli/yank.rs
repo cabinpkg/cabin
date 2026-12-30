@@ -63,6 +63,7 @@ pub(crate) fn yank(
         "cabin yank",
         "yanked state lives in the remote registry's index",
         false,
+        reporter,
     )?;
     let index_url = index.url;
     if crate::cli::config::effective_offline(false)? {

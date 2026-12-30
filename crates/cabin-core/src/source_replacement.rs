@@ -84,6 +84,29 @@ pub struct SourceReplacementEntry {
     pub base: Utf8PathBuf,
 }
 
+impl SourceReplacementEntry {
+    /// The replacement, a path joined to [`Self::base`].
+    fn target(&self) -> SourceLocator {
+        match &self.replacement {
+            SourceLocator::IndexPath { path } => SourceLocator::IndexPath {
+                path: self.base.join(path),
+            },
+            url @ SourceLocator::IndexUrl { .. } => url.clone(),
+        }
+    }
+}
+
+/// A key that did not apply only because of how it is spelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisspelledKey<'a> {
+    pub entry: &'a SourceReplacementEntry,
+    /// The source of the chain that the key names.
+    pub source: SourceLocator,
+    /// Whether a replacement gives that source, so that the key has to be
+    /// written as in there.
+    pub replaced: bool,
+}
+
 /// Collection of source-replacement entries plus typed
 /// resolution / cycle detection.
 ///
@@ -121,25 +144,106 @@ impl SourceReplacementSettings {
         let mut current = initial.clone();
         let mut visited: BTreeSet<SourceLocator> = BTreeSet::new();
         let mut hops: Vec<SourceLocator> = Vec::new();
-        let mut base: Option<&Utf8Path> = None;
+        let mut last: Option<&SourceReplacementEntry> = None;
         loop {
             if !visited.insert(current.clone()) {
                 hops.push(current);
                 return Err(SourceReplacementError::Cycle { hops });
             }
             let Some(entry) = self.entries.get(&current) else {
-                if let (Some(base), SourceLocator::IndexPath { path }) = (base, &mut current) {
-                    *path = base.join(&*path);
-                }
                 return Ok(SourceReplacementResolution {
-                    resolved: current,
+                    resolved: last.map_or(current, SourceReplacementEntry::target),
                     hops,
                 });
             };
             hops.push(entry.original.clone());
             current = entry.replacement.clone();
-            base = Some(entry.base.as_path());
+            last = Some(entry);
         }
+    }
+
+    /// The keys that `found`, a result of [`Self::resolve`], did not use
+    /// although they name a source of its chain in another spelling, and
+    /// that would lead to another end if written like that source.  A key
+    /// that would lead back into the chain is right as it is, and one that
+    /// would lose to the key in use makes no difference.  A rule that a
+    /// higher config level hides is gone here, so it plays no part.
+    ///
+    /// Verus has no model of the map.
+    /// `only_a_key_that_would_change_the_chain_is_misspelled` and
+    /// `a_path_is_named_by_its_place_and_matched_as_written` cover which
+    /// keys count.
+    pub fn misspelled(&self, found: &SourceReplacementResolution) -> Vec<MisspelledKey<'_>> {
+        let first = found.hops.first().unwrap_or(&found.resolved);
+        // Each source as a key has to spell it, and where it is.
+        let mut sources = vec![(first.clone(), first.clone(), false)];
+        for hop in &found.hops {
+            let entry = &self.entries[hop];
+            sources.push((entry.replacement.clone(), entry.target(), true));
+        }
+        let changes = |entry: &SourceReplacementEntry, source: &SourceLocator| {
+            let mut corrected = self.clone();
+            corrected.entries.remove(&entry.original);
+            let used = corrected.entries.get(source);
+            if used.is_some_and(|used| used.provenance >= entry.provenance) {
+                return false;
+            }
+            corrected.entries.insert(source.clone(), entry.clone());
+            let end = corrected.resolve(first);
+            end.is_ok_and(|end| end.resolved != found.resolved)
+        };
+        let unused = self.entries.values();
+        unused
+            .filter(|entry| !found.hops.contains(&entry.original))
+            .filter_map(|entry| {
+                let (_, source, replaced) = sources.iter().find(|(written, place, _)| {
+                    same_place(&entry.original, &entry.base, place) && changes(entry, written)
+                })?;
+                Some(MisspelledKey {
+                    entry,
+                    source: source.clone(),
+                    replaced: *replaced,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether `key`, from a config file in `base`, names the same index as
+/// `source`.  URLs may differ in the scheme, in the letter case
+/// of the host and in `/` at the end.  A host with other than ASCII
+/// letters is not recognized under a scheme that `url` does not know.  A
+/// relative key starts at `base`, or at the current directory like a
+/// relative `source`.  Paths are compared without looking at the file
+/// system: an untrusted project's config can name a network share, which
+/// must not be opened.
+///
+/// Outside Verus, which has no specification of `Url` or `Path`;
+/// `misspelled_keys_name_the_index_in_another_spelling` covers each part.
+fn same_place(key: &SourceLocator, base: &Utf8Path, source: &SourceLocator) -> bool {
+    match (key, source) {
+        (SourceLocator::IndexUrl { url: key }, SourceLocator::IndexUrl { url }) => {
+            let (Ok(key), Ok(url)) = (url::Url::parse(key), url::Url::parse(url)) else {
+                return false;
+            };
+            // Parsing lowercases only the host of a scheme that it knows.
+            let host = |url: &url::Url| url.host_str().map(str::to_ascii_lowercase);
+            let path = |url: &url::Url| url.path().trim_end_matches('/').to_owned();
+            host(&key) == host(&url)
+                && (key.port() == url.port()
+                    || key.port_or_known_default() == url.port_or_known_default())
+                && path(&key) == path(&url)
+                && key.query() == url.query()
+        }
+        (SourceLocator::IndexPath { path: key }, SourceLocator::IndexPath { path }) => {
+            let place = |path: &Utf8Path| {
+                let path = std::path::absolute(path).ok()?;
+                Some(cabin_fs::without_dot_dots(&path))
+            };
+            let index = place(path);
+            place(&base.join(key)) == index || path.is_relative() && place(key) == index
+        }
+        _ => false,
     }
 }
 
@@ -153,6 +257,14 @@ pub struct SourceReplacementResolution {
     /// Every `original` Cabin walked through, in order.  Empty
     /// when `initial` was already terminal.
     pub hops: Vec<SourceLocator>,
+}
+
+impl SourceReplacementResolution {
+    /// Whether the key of `entry` names the terminal source, however it
+    /// is spelled.
+    pub fn is_named_by(&self, entry: &SourceReplacementEntry) -> bool {
+        same_place(&entry.original, &entry.base, &self.resolved)
+    }
 }
 
 /// Errors produced while parsing / resolving source
@@ -306,6 +418,150 @@ mod tests {
             .insert(a.clone(), entry(a.clone(), a.clone()));
         let err = settings.resolve(&a).unwrap_err();
         assert_matches!(err, SourceReplacementError::Cycle { .. });
+    }
+
+    #[test]
+    fn misspelled_keys_name_the_index_in_another_spelling() {
+        let index = "https://example.com/index";
+        let here = |name| {
+            let path = std::path::absolute(name).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        for (key, source, misspelled) in [
+            (url("https://example.com/index/"), url(index), true),
+            (url(index), url("https://example.com/index/"), true),
+            (url("https://Example.COM/index"), url(index), true),
+            (url("http://example.com/index"), url(index), true),
+            (url("htps://Example.com/index"), url(index), true),
+            (url("https://example.com/index?a"), url(index), false),
+            (url("https://example.com/Index"), url(index), false),
+            (url("https://example.com/"), url(index), false),
+            (url("https://example.com:8080/index"), url(index), false),
+            (url("http://example.com:80/index"), url(index), true),
+            (
+                url("https://example.com:80/index"),
+                url("http://example.com:80/index"),
+                true,
+            ),
+            (url("http://example.com:443/index"), url(index), true),
+            (url("https://example.org/index"), url(index), false),
+            (url("https:/not a host"), url("https:/not a host/"), false),
+            (path("../reg"), path("/ws/.cabin/../reg"), true),
+            (path("/ws/reg"), path("/ws/.cabin/../reg"), true),
+            (path("./reg"), path("reg"), true),
+            // It names that directory only for a run from here.
+            (path("reg"), path(&here("reg")), false),
+            (path("../other"), path("/ws/.cabin/../reg"), false),
+            (path("index"), url(index), false),
+        ] {
+            let mut settings = SourceReplacementSettings::default();
+            let rule = entry(key.clone(), url("https://mirror.example.com"));
+            settings.entries.insert(key.clone(), rule.clone());
+            let found = settings.resolve(&source).unwrap();
+            assert_eq!(found.hops, [], "{key} is not {source} as written");
+            let expected = MisspelledKey {
+                entry: &rule,
+                source: source.clone(),
+                replaced: false,
+            };
+            let expected = if misspelled { vec![expected] } else { vec![] };
+            assert_eq!(settings.misspelled(&found), expected, "{key} for {source}");
+        }
+    }
+
+    /// The chain of the user's config is `b`, `a`, `a/`.
+    #[test]
+    fn only_a_key_that_would_change_the_chain_is_misspelled() {
+        let at = |name: &str| url(&format!("https://example.com/{name}"));
+        let http = |name: &str| url(&format!("http://example.com/{name}"));
+        let (user, workspace, project) = (
+            ConfigValueSource::UserConfig,
+            ConfigValueSource::WorkspaceConfig,
+            ConfigValueSource::PackageConfig,
+        );
+        for (level, rules, names) in [
+            // It leads to the end, back into the chain, or there later.
+            (user, vec![(at("a//"), at("a/"))], None),
+            (user, vec![(at("a//"), at("b"))], None),
+            (user, vec![(at("a//"), at("c")), (at("c"), at("a"))], None),
+            // It names no source of the chain.
+            (project, vec![(at("c"), at("d"))], None),
+            // It leads on, even to a place that only looks the same.
+            (user, vec![(at("a//"), at("c"))], Some((at("a/"), true))),
+            (user, vec![(http("a/"), at("a//"))], Some((at("a/"), true))),
+            (user, vec![(http("a/"), http("a/"))], Some((at("a/"), true))),
+            // Written like `b`, it loses to that key or takes its place.
+            (user, vec![(at("b/"), at("c"))], None),
+            (project, vec![(at("b/"), at("c"))], Some((at("b"), false))),
+            (workspace, vec![(at("b/"), at("c"))], Some((at("b"), false))),
+            (project, vec![(at("b/"), at("a"))], None),
+            (project, vec![(at("a//"), at("c"))], Some((at("a"), true))),
+        ] {
+            let mut settings = SourceReplacementSettings::default();
+            let chain = [(at("b"), at("a")), (at("a"), at("a/"))].map(|rule| (user, rule));
+            let rules = rules.into_iter().map(|rule| (level, rule));
+            for (provenance, (key, to)) in chain.into_iter().chain(rules.clone()) {
+                let rule = SourceReplacementEntry {
+                    provenance,
+                    ..entry(key.clone(), to)
+                };
+                settings.entries.insert(key, rule);
+            }
+            let found = settings.resolve(&at("b")).unwrap();
+            assert_eq!((&found.resolved, found.hops.len()), (&at("a/"), 2));
+            let rules: Vec<_> = rules.map(|(_, rule)| rule).collect();
+            let expected = names.map(|(source, replaced)| (&rules[0].0, source, replaced));
+            let keys = settings.misspelled(&found).into_iter();
+            let keys: Vec<_> = keys
+                .map(|it| (&it.entry.original, it.source, it.replaced))
+                .collect();
+            assert_eq!(keys, Vec::from_iter(expected), "{rules:?}");
+        }
+
+        // One that applied names the end, which it does not lead to.
+        let mut settings = SourceReplacementSettings::default();
+        for (key, to) in [(at("a"), at("c")), (at("c"), at("a/"))] {
+            settings.entries.insert(key.clone(), entry(key, to));
+        }
+        let found = settings.resolve(&at("a")).unwrap();
+        assert_eq!(settings.misspelled(&found), []);
+    }
+
+    /// A key matches a path as the replacement gives it, but it names the
+    /// place where the directory of that config file puts it.
+    #[test]
+    fn a_path_is_named_by_its_place_and_matched_as_written() {
+        let mut settings = SourceReplacementSettings::default();
+        let index = url("https://example.com/index");
+        for (key, to, base) in [
+            (index.clone(), path("vendor"), "/home/.config/cabin"),
+            (path("./vendor"), path("../mirror"), "/home/.config/cabin"),
+            (
+                path("/home/.config/cabin/vendor"),
+                path("../mirror"),
+                "/ws/.cabin",
+            ),
+            // Written like the replacement, it would lead to itself.
+            (path("x/../vendor"), path("vendor"), "/home/.config/cabin"),
+            // Another place.
+            (path("x/../../vendor"), path("../mirror"), "/ws/.cabin"),
+            (
+                path(std::path::absolute("vendor").unwrap().to_str().unwrap()),
+                path("../mirror"),
+                "/ws/.cabin",
+            ),
+        ] {
+            let rule = SourceReplacementEntry {
+                base: base.into(),
+                ..entry(key.clone(), to)
+            };
+            settings.entries.insert(key, rule);
+        }
+        let found = settings.resolve(&index).unwrap();
+        assert_eq!(found.resolved, path("/home/.config/cabin/vendor"));
+        let keys = settings.misspelled(&found).into_iter();
+        let keys: Vec<_> = keys.map(|it| it.entry.original.display()).collect();
+        assert_eq!(keys, ["/home/.config/cabin/vendor", "./vendor"]);
     }
 
     #[test]

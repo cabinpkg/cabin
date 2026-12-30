@@ -150,7 +150,22 @@ The key is the index that Cabin would otherwise use, spelled the same:
   keeps the `..` in it: `../reg` in `/home/me/app/.cabin/config.toml` is
   `/home/me/app/.cabin/../reg`.
 
-Cabin gives no message for a key that matches nothing.
+Cabin warns, before it opens the index, about two likely mistakes:
+
+- a key that names an index of the chain, but in another spelling, so that it does not apply: a URL
+  with another scheme, letter case in the host, spelling of the default port or `/` at the end, or a
+  path written another way, such as one relative to the config file;
+- keys in the project's configuration that all name some other index, when nothing replaces the one
+  in use and neither `--index-path`, `--index-url` nor the user's configuration chose it.
+
+A key that leads to that index is no mistake, nor is one that, spelled like the index, would make no
+difference or lead into a cycle.  Cabin does not warn about a path with a `:` in it either, the
+directories above it included and the `:` of a Windows drive aside: that is most likely a URL given
+by mistake, which fails with an error of its own.
+
+A warning changes nothing about which index Cabin uses, and of a URL it shows only the scheme, the
+host and the port.  A key in the user's configuration for some other index gets no warning, because
+other projects may need it.
 
 **A replacement also redirects writes.**  When the registry comes from the configuration, `cabin
 publish` and `cabin yank` with [`-Z remote-registry`](remote-registry.md) go to its replacement, and

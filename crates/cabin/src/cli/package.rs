@@ -152,6 +152,7 @@ pub(super) fn publish(
                 args.index_url.as_deref(),
                 features.is_enabled(ExperimentalFeature::RemoteRegistry),
                 &selections,
+                reporter,
             )?
             else {
                 if args.verified.is_some() {
@@ -266,6 +267,7 @@ pub(super) fn publish(
                 PublishTarget::Staging(_) => Some(build_index_source(
                     args.index_url.as_deref(),
                     root_manifest,
+                    reporter,
                 )?),
                 PublishTarget::Remote(index) => Some(crate::cli::config::ResolvedIndexSource {
                     kind: crate::cli::config::IndexSourceKind::Url(index.url.clone()),
@@ -443,6 +445,7 @@ fn ci_run() -> Result<Option<cabin_publish::CiRun>> {
 fn effective_publish_index_url(
     cli_index_url: Option<&str>,
     root_manifest: &Path,
+    reporter: Reporter,
 ) -> Result<Option<crate::cli::login::EffectiveRegistryIndex>> {
     let config = if cli_index_url.is_some() {
         cabin_config::EffectiveConfig::default()
@@ -453,10 +456,8 @@ fn effective_publish_index_url(
     else {
         return Ok(None);
     };
-    let locator = crate::cli::config::index_source_kind_to_locator(&source.kind);
-    let resolution =
-        crate::cli::patch::apply_source_replacement(locator, source.from_project, &config, false)?;
-    let user_chosen = crate::cli::config::index_origin_user_chosen(&source, &resolution);
+    let (resolution, user_chosen) =
+        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
     match resolution.resolved {
         cabin_core::SourceLocator::IndexPath { .. } => Ok(None),
         cabin_core::SourceLocator::IndexUrl { url } => {
@@ -477,6 +478,7 @@ fn effective_publish_index_url(
 fn build_index_source(
     cli_index_url: Option<&str>,
     root_manifest: &Path,
+    reporter: Reporter,
 ) -> Result<crate::cli::config::ResolvedIndexSource> {
     let config = if cli_index_url.is_some() {
         cabin_config::EffectiveConfig::default()
@@ -489,11 +491,11 @@ fn build_index_source(
         match crate::cli::config::resolve_index_source(None, cli_index_url, &config)? {
             Some(source) => {
                 let (resolution, user_chosen) =
-                    crate::cli::config::resolve_index_locator(&source, &config, false)?;
+                    crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
                 (resolution.resolved, user_chosen)
             }
             None => (
-                crate::cli::config::default_index_locator(&config, false)?,
+                crate::cli::config::default_index_locator(&config, false, reporter)?,
                 false,
             ),
         };
@@ -537,9 +539,10 @@ fn effective_batch_index_url(
     cli_index_url: Option<&str>,
     remote_enabled: bool,
     selections: &[SinglePackage],
+    reporter: Reporter,
 ) -> Result<Option<crate::cli::login::EffectiveRegistryIndex>> {
     if cli_index_url.is_some() {
-        return effective_publish_index_url(cli_index_url, &selections[0].root_manifest);
+        return effective_publish_index_url(cli_index_url, &selections[0].root_manifest, reporter);
     }
     let mut remote: Option<(&Path, crate::cli::login::EffectiveRegistryIndex)> = None;
     let mut unresolved: Option<&Path> = None;
@@ -549,7 +552,7 @@ fn effective_batch_index_url(
         ..
     } in selections
     {
-        match effective_publish_index_url(None, root_manifest)? {
+        match effective_publish_index_url(None, root_manifest, reporter)? {
             Some(index) => match &mut remote {
                 None => remote = Some((manifest_path, index)),
                 Some((first_path, first)) => {

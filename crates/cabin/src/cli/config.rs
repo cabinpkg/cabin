@@ -24,6 +24,8 @@ use cabin_core::{
 use cabin_toolchain::{ConfigToolEntry, ConfigToolchainLayer, ConfigWrapperLayer};
 use cabin_workspace::PackageGraph;
 
+use super::term_verbosity::Reporter;
+
 /// Discover and merge config files for a command running against
 /// `graph`.  Wraps the pure cabin-config API with the workspace
 /// layout pulled out of the loaded graph.
@@ -264,12 +266,13 @@ pub(crate) fn default_index_source() -> ResolvedIndexSource {
 pub(crate) fn default_index_locator(
     effective_config: &EffectiveConfig,
     no_patches: bool,
+    reporter: Reporter,
 ) -> Result<cabin_core::SourceLocator> {
     let resolution = crate::cli::patch::apply_source_replacement(
-        index_source_kind_to_locator(&default_index_source().kind),
-        false,
+        &default_index_source(),
         effective_config,
         no_patches,
+        reporter,
     )?;
     Ok(resolution.resolved)
 }
@@ -308,12 +311,13 @@ pub(crate) fn resolve_index_locator(
     source: &ResolvedIndexSource,
     effective_config: &EffectiveConfig,
     no_patches: bool,
+    reporter: Reporter,
 ) -> Result<(cabin_core::SourceReplacementResolution, bool)> {
     let resolved = crate::cli::patch::apply_source_replacement(
-        index_source_kind_to_locator(&source.kind),
-        source.from_project,
+        source,
         effective_config,
         no_patches,
+        reporter,
     )?;
     let user_chosen = index_origin_user_chosen(source, &resolved);
     Ok((resolved, user_chosen))
@@ -348,22 +352,24 @@ pub(crate) fn resolve_pipeline_inputs(
     effective_config: &EffectiveConfig,
     resolved_cache_dir: Option<&(PathBuf, ConfigValueSource)>,
     workspace_root: &Path,
-    locked: bool,
-    frozen: bool,
+    policy: crate::cli::LockPolicy,
     no_patches: bool,
+    reporter: Reporter,
 ) -> Result<PipelineInputs> {
-    let policy = crate::cli::LockPolicy::from_flags(locked, frozen);
     let cache = artifact_cache(effective_config, resolved_cache_dir, Some(workspace_root))?;
     let (index_source, index_user_chosen) = match index_source {
         Some(source) => {
             let (resolved_locator, user_chosen) =
-                resolve_index_locator(source, effective_config, no_patches)?;
+                resolve_index_locator(source, effective_config, no_patches, reporter)?;
             (resolved_locator.resolved, user_chosen)
         }
         // The default hosted registry passes the override gate on
         // origin equality, so it needs no provenance of its own - and
         // a replacement that rewrites it onto loopback must not.
-        None => (default_index_locator(effective_config, no_patches)?, false),
+        None => (
+            default_index_locator(effective_config, no_patches, reporter)?,
+            false,
+        ),
     };
     Ok(PipelineInputs {
         policy,

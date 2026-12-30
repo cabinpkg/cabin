@@ -1153,6 +1153,267 @@ index-url = "https://example.com/index"
     );
 }
 
+/// A `[source-replacement]` key that names the index in use in another
+/// spelling gets a warning, and so do a project's keys if none matches the
+/// index that the project or Cabin chose.  Keys that a chain used, that a
+/// user's config keeps for other projects, or that the user overrode get
+/// none.  A warning shows of a URL only the origin.
+#[test]
+fn keys_that_match_no_source_are_warned_about() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("app");
+    write_root_manifest(
+        &root,
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "10.2.1"
+"#,
+    );
+    let user_home = TempDir::new().unwrap();
+    let check = |project: &str, user: &str, args: &[&str], expected: &str| {
+        write_workspace_config(&root, project);
+        assert_fs::fixture::ChildPath::new(user_home.path().join("config.toml"))
+            .write_str(&format!("{user}\n{}", trust_table(&root)))
+            .unwrap();
+        // Offline, every case fails at the missing index, past the warning.
+        let assertion = cabin_with_config()
+            .args(["resolve", "--offline", "--manifest-path"])
+            .arg(root.join("cabin.toml"))
+            .args(args)
+            .env("CABIN_CONFIG_HOME", user_home.path())
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("cabin: warning: "))
+            .collect();
+        let case = format!("{project}{user}{args:?}: {stderr}");
+        assert_eq!(warnings.len(), usize::from(!expected.is_empty()), "{case}");
+        for warning in warnings {
+            assert!(warning.contains(expected), "{case}");
+            assert!(!warning.contains("s3cret"), "{case}");
+        }
+    };
+    let to = |key: &str, url: &str| {
+        format!("source-replacement.\"{key}\" = {{ index-url = \"{url}\" }}\n")
+    };
+    let index = "https://example.com/s3cret";
+    let choose = ["--index-url", index];
+    let default = "https://registry.cabinpkg.com";
+    let mirror = "https://mirror.example.com";
+    let slash = to("https://example.com/s3cret/", mirror);
+    let other = to("https://other.example.com", mirror);
+    let vendor = "registry.index-path = \"../vendor\"\n".to_owned();
+
+    // `..` cancels what precedes it only when the URL is parsed.
+    let hidden = to("https://registry.cabinpkg.com/s3cret/..", mirror);
+    check(
+        "",
+        &hidden,
+        &[],
+        "names the index `https://registry.cabinpkg.com`",
+    );
+
+    // The same index in another spelling, in either config.
+    check(
+        &slash,
+        "",
+        &choose,
+        "not written exactly as the command line or the config file gives it",
+    );
+    check(
+        "",
+        &slash,
+        &choose,
+        "not written exactly as the command line or the config file gives it",
+    );
+    let query = to("https://example.com:8443/?s3cret", mirror);
+    let args = ["--index-url", "https://example.com:8443?s3cret"];
+    let expected = "names the index `https://example.com:8443/...` but is not written exactly as";
+    check(&query, "", &args, expected);
+    let relative = vendor.clone() + &to("../vendor", mirror);
+    check(&relative, "", &[], "not written exactly like that");
+    let two_lines = vendor.clone() + &to(r"../old\nline/../vendor", mirror);
+    check(&two_lines, "", &[], r"key `../old\nline/../vendor` of");
+    let default_slash = to("https://registry.cabinpkg.com/", mirror);
+    let default_slash_back = to("https://registry.cabinpkg.com/", default);
+    for project in [&default_slash, &(default_slash.clone() + &other)] {
+        check(project, "", &[], "not written exactly like that");
+    }
+    for key in [
+        "https://registry.cabinpkg.com/",
+        "https://Registry.cabinpkg.com",
+        "htps://registry.cabinpkg.com",
+    ] {
+        let expected = format!("key `{key}` of the config file in");
+        check("", &to(key, mirror), &[], &expected);
+    }
+    let chain_end = to(index, mirror) + &to("https://mirror.example.com/", default);
+    let expected = "not written as in the replacement that leads there";
+    check("", &chain_end, &choose, expected);
+    // The user's key applies in place of the project's.
+    let expected = "names the index `https://registry.cabinpkg.com` but";
+    check(&default_slash, &to(default, index), &[], expected);
+
+    // Only unrelated keys: the project's are for the index that it or
+    // Cabin chose, the user's may be for other projects.
+    let expected = ".cabin` matches the index";
+    check(&other, "", &[], expected);
+    check(&(vendor.clone() + &other), "", &[], expected);
+    // The mistake is an invalid URL, or a URL given as a path.
+    for mistaken in [
+        "index-url = \"https://exa mple",
+        "index-url = \"data:example.com",
+        "index-path = \"HTTPS://example.com",
+        "index-path = \"https:example.com",
+        "index-path = \"ftp://example.com",
+    ] {
+        let mistaken = format!("registry.{mistaken}/s3cret\"\n");
+        let relative = to("./https:example.com/s3cret", mirror);
+        check(&(mistaken + &relative + &other), "", &[], "");
+    }
+    check(&other, "", &choose, "");
+    check(
+        &other,
+        &format!("registry.index-url = \"{index}\"\n"),
+        &[],
+        "",
+    );
+    check("", &other, &[], "");
+
+    // A key that leads to the index already does not vouch for another,
+    // and a loop leads nowhere.
+    let [one, two] = ["https://one.example.com", "https://two.example.com"];
+    let expected = ".cabin` matches the index";
+    check(&(to(one, default) + &other), "", &[], expected);
+    check(&(to(one, two) + &to(two, one)), "", &[], expected);
+
+    // One of the project's keys names the index, though it would lead into
+    // a loop, or leads to it already.
+    let around = to("https://registry.cabinpkg.com/", mirror) + &to(mirror, mirror);
+    check(&around, "", &[], "");
+    let vendored =
+        "source-replacement.\"https://other.example.com\" = { index-path = \"../vendor\" }\n";
+    check(&(vendor.clone() + vendored), "", &[], "");
+
+    // A key that applied or was shadowed, one that leads back to the
+    // index or into the chain, a cycle, and no replacements.
+    check(&default_slash_back, "", &[], "");
+    for back in [mirror, index] {
+        let alias = to(index, mirror) + &to("http://mirror.example.com", back);
+        check("", &alias, &choose, "");
+    }
+    let chain = to(index, default) + &to(default, mirror) + &slash + &other;
+    check(&chain, "", &choose, "");
+    check(&to(default, mirror), &to(default, index), &[], "");
+    check(&to(default, mirror), &default_slash, &[], "");
+    check(&(to(index, index) + &slash), "", &choose, "");
+    check(&slash, "", &[&choose[..], &["--no-patches"]].concat(), "");
+}
+
+/// The run that warns about a misspelled key succeeds with the same
+/// packages.  The lockfile records the key as written, like every one.
+#[test]
+fn a_misspelled_key_changes_nothing_but_the_warnings() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("app");
+    write_root_manifest(
+        &root,
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "10.2.1"
+"#,
+    );
+    for index in ["index", "mirror"] {
+        write_index_entry_no_source(&root.join(index), "fmt", "10.2.1", &"a".repeat(64));
+    }
+    let chain = r#"source-replacement."https://example.com/index" = { index-path = "../mirror" }"#;
+    let misspelled = r#"source-replacement."../index" = { index-path = "../unused" }"#;
+    let run = |config: String, args: &[&str]| {
+        write_workspace_config(&root, &config);
+        let _ = fs::remove_file(root.join("cabin.lock"));
+        let assertion = cabin_with_config()
+            .args(["resolve", "--format", "json", "--manifest-path"])
+            .arg(root.join("cabin.toml"))
+            .args(args)
+            .assert()
+            .success();
+        let output = assertion.get_output();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["packages"][0]["name"], "fmt", "{json}");
+        let lock = fs::read_to_string(root.join("cabin.lock")).unwrap();
+        let (packages, replacements) = lock
+            .split_once("[[source-replacement]]")
+            .unwrap_or((&lock, ""));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let warnings = stderr.matches("cabin: warning: ").count();
+        (
+            (json, packages.to_owned()),
+            replacements.to_owned(),
+            warnings,
+        )
+    };
+    let index = "registry.index-path = \"../index\"\n";
+    let url = ["--index-url", "https://example.com/index"];
+    let end = r#"source-replacement."./../mirror" = { index-path = "../unused" }"#;
+    for (config, key, original, args) in [
+        (index, misspelled, "../index", &[][..]),
+        (chain, end, "./../mirror", &url),
+    ] {
+        let (packages, _, warnings) = run(config.to_owned(), args);
+        assert_eq!(warnings, 0, "{config}");
+        let (same, replacements, warnings) = run(format!("{config}\n{key}"), args);
+        assert_eq!((same, warnings), (packages, 1), "{key}");
+        let recorded = format!("original = \"{original}\"");
+        assert!(replacements.contains(&recorded), "{replacements}");
+    }
+}
+
+/// `cabin publish` picks the index anew for each package of a batch, here
+/// one that no key of the workspace's config is for.
+#[test]
+fn a_batch_warns_about_a_key_once() {
+    let root = TempDir::new().unwrap();
+    write_root_manifest(root.path(), "[workspace]\nmembers = [\"a\", \"b\"]\n");
+    write_workspace_config(
+        root.path(),
+        r#"[source-replacement]
+"https://other.example.com" = { index-path = "../mirror" }
+"#,
+    );
+    let mut command = cabin_with_config();
+    command.args(["publish", "--dry-run"]);
+    for name in ["a", "b"] {
+        let member = root.path().join(name);
+        write_root_manifest(
+            &member,
+            &format!(
+                r#"[package]
+name = "acme/{name}"
+version = "0.1.0"
+license = "MIT"
+"#
+            ),
+        );
+        command
+            .arg("--manifest-path")
+            .arg(member.join("cabin.toml"));
+    }
+    // Neither has a target to verify, so this needs no compiler.
+    let assertion = command.current_dir(root.path()).assert().failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let warning = "cabin: warning: no `[source-replacement]` key of the config file in";
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+}
+
 /// A project's own config cannot choose the package index for the
 /// user it does not trust: not with `[registry]` (with `--no-patches`
 /// too, which drops only replacements), and not with a
