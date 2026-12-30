@@ -76,7 +76,7 @@ const toggleClass = joinClasses(
 
 <header class="site-header z-50 border-b border-line bg-canvas">
     <nav
-        class="container-shell flex flex-wrap items-center gap-y-1 pb-3 pt-1 [reading-flow:flex-visual] md:min-h-16 md:justify-end md:gap-x-2 md:py-1"
+        class="container-shell flex flex-wrap items-center gap-y-1 pb-3 pt-1 [reading-flow:flex-visual] md:min-h-16 md:flex-nowrap md:justify-end md:gap-x-2 md:py-1"
         aria-label="Main navigation"
     >
         <a
@@ -110,13 +110,13 @@ const toggleClass = joinClasses(
             action={search.action}
             method="get"
             role="search"
-            class="order-last w-full min-w-0 md:order-none md:w-auto md:min-w-56 md:max-w-xl md:flex-1 md:pl-4"
+            class="order-last w-full min-w-0 md:order-none md:w-auto md:max-w-xl md:flex-1 md:pl-4"
             data-search-mode={searchMode}
             data-typeahead={typeahead ? "on" : "off"}
         >
             <div class="relative">
                 <div
-                    class="flex min-h-11 flex-wrap rounded-sm border border-line-strong bg-surface focus-within:border-accent focus-within:outline-2 focus-within:outline-accent md:min-h-10"
+                    class="flex min-h-11 flex-wrap rounded-sm border border-line-strong bg-surface md:flex-nowrap focus-within:border-accent focus-within:outline-2 focus-within:outline-accent md:min-h-10"
                     data-search-field
                 >
                     <label

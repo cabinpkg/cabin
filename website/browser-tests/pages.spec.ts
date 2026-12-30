@@ -226,6 +226,10 @@ test.describe("the header on a phone", () => {
                         );
                     }
                 }
+                // From here on it sticks, and the page keeps 4rem free for it.
+                await page.setViewportSize({ width: 768, height: 640 });
+                const header = await page.locator("header").boundingBox();
+                expect(header?.height).toBeLessThanOrEqual(65);
             });
         });
     }
