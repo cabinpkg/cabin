@@ -17,21 +17,18 @@ export interface DocsNavSection {
     items: DocsNavLink[];
 }
 
-export const DOCS_HOME: DocsNavLink = { label: "Home", slug: "" };
+export const DOCS_HOME: DocsNavLink = { label: "Overview", slug: "" };
 
 export const DOCS_NAV: DocsNavSection[] = [
     {
         title: "Getting started",
-        items: [{ label: "Installation", slug: "installation" }],
-    },
-    {
-        title: "Overview",
         items: [
+            { label: "Installation", slug: "installation" },
+            { label: "Creating a new package", slug: "new-and-init" },
             {
                 label: "Cargo-inspired interface",
                 slug: "cargo-inspired-interface",
             },
-            { label: "Creating a new package", slug: "new-and-init" },
         ],
     },
     {
@@ -112,6 +109,13 @@ export const DOCS_PAGES: DocsNavLink[] = [
     DOCS_HOME,
     ...DOCS_NAV.flatMap((section) => section.items),
 ];
+
+/** The title of the navigation section that lists the page, if one does. */
+export function getDocSection(slug: string): string | undefined {
+    return DOCS_NAV.find(({ items }) =>
+        items.some((item) => item.slug === slug),
+    )?.title;
+}
 
 const DOCS_EDIT_BASE = "https://github.com/cabinpkg/cabin/edit/main/docs";
 

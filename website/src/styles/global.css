@@ -98,6 +98,11 @@ html {
         position: sticky;
         top: 0;
     }
+    /* The header is always in view, so the page need not scroll to show what
+       has the focus in it. */
+    html:has(.site-header:focus-within) {
+        scroll-padding-top: 0;
+    }
 }
 
 body {
@@ -337,9 +342,28 @@ body {
     pointer-events: none;
 }
 
-/* Docs: active on-page TOC entry (set by src/scripts/docs.ts). */
-.toc-link-active {
+/* Docs: an entry of the navigation beside an article. */
+.rail-link {
+    display: flex;
+    align-items: center;
+    border-inline-start: 2px solid transparent;
+    padding: 0.375rem 0.5rem 0.375rem 0.875rem;
+    color: var(--color-ink-muted);
+    font-size: var(--text-ui);
+    line-height: var(--text-ui--line-height);
+    overflow-wrap: anywhere;
+    transition: color 160ms ease;
+}
+/* Inside, because the list around it scrolls and would cut the ring. */
+.rail-link:focus-visible {
+    outline-offset: -2px;
+}
+.rail-link[aria-current] {
     border-color: var(--color-accent);
+    color: var(--color-link);
+    font-weight: 600;
+}
+.rail-link:hover {
     color: var(--color-ink);
 }
 
@@ -379,12 +403,79 @@ body {
     overflow-wrap: break-word;
     font-family: var(--local-sans);
 }
-.prose h1,
-.prose h1 strong {
+.prose h1 {
+    margin-block-end: 1.5rem;
+    font-size: var(--text-title);
     font-weight: 700;
+    line-height: var(--text-title--line-height);
+}
+.prose h2 {
+    margin-block: 3rem 1rem;
+    border-block-start: 1px solid var(--color-line);
+    padding-block-start: 1.5rem;
+    font-size: var(--text-heading);
+    line-height: var(--text-heading--line-height);
+}
+.prose h3 {
+    margin-block: 2rem 0.5rem;
+    font-size: var(--text-subheading);
+    line-height: var(--text-subheading--line-height);
+}
+.prose h4 {
+    margin-block: 1.5rem 0.5rem;
+}
+.prose a {
+    text-underline-offset: 0.2em;
+}
+.prose a:hover {
+    color: var(--color-ink);
 }
 .prose :is(code, pre, samp) {
     font-family: var(--local-mono);
+}
+/* A tint marks inline code, where the plugin would print backticks. */
+.prose :not(pre) > code {
+    border-radius: 0.25rem;
+    padding: 0.125em 0.3em;
+    background: var(--color-surface-raised);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+/* Short code stays on one line.  In a table, where that would squeeze the other
+   columns, it may break, but a flag may not. */
+.prose td .short-code {
+    overflow-wrap: normal;
+}
+/* A window too narrow for the reader's font keeps the break. */
+@media (width >= 20rem) {
+    .prose .short-code:not(td *),
+    .flag {
+        white-space: nowrap;
+    }
+}
+.prose :not(pre) > code::before,
+.prose :not(pre) > code::after {
+    content: none;
+}
+.prose :is(h1, h2, h3, h4) > code {
+    padding: 0;
+    background: none;
+    font-weight: inherit;
+}
+.prose pre {
+    border: 1px solid var(--color-line);
+    border-radius: 0.375rem;
+}
+.prose :is(th, td) {
+    padding: 0.5rem 0.75rem;
+    vertical-align: top;
+}
+/* The text of a table starts and ends where the text around it does. */
+.prose :is(th, td):first-child {
+    padding-inline-start: 0;
+}
+.prose :is(th, td):last-child {
+    padding-inline-end: 0;
 }
 
 /* Shiki inlines its theme background on each <pre>; pin it to the surface
@@ -449,6 +540,10 @@ body {
     .prose table {
         display: block;
         overflow-x: auto;
+    }
+    /* Long code widens its column here instead of squeezing every other one. */
+    .prose td code {
+        overflow-wrap: break-word;
     }
 }
 
