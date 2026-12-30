@@ -19,10 +19,11 @@ use clap::Args;
 use clap_complete::Shell;
 
 use cabin_build::{BuildAction, ManifestTargetSelector};
-use cabin_core::TargetKind;
+use cabin_core::{BuiltinProfile, TargetKind};
 use cabin_install::{Dependency, Root, Source, Toolchain};
 use cabin_manifest::edit::{self, DepTable, NewDependency};
 use cabin_workspace::PackageKind;
+use vstd::prelude::*;
 
 use crate::cli::build_prep::{
     DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace,
@@ -66,8 +67,8 @@ pub(crate) struct InstallArgs {
     #[arg(long)]
     pub list: bool,
 
-    /// Build profile (`dev`, `release`, or any custom profile
-    /// declared in `[profile.<name>]`).  Defaults to `release`.
+    /// Build profile (`dev`, `release`, or with `--path` any custom
+    /// profile declared in `[profile.<name>]`).  Defaults to `release`.
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
 
@@ -115,6 +116,19 @@ pub(crate) struct UninstallArgs {
     pub root: Option<PathBuf>,
 }
 
+verus! {
+
+/// Whether to refuse the chosen profile: a registry package is built as
+/// a dependency, where the profiles its manifest defines do not apply.
+fn refuses_profile(registry: bool, builtin: bool) -> (refuses: bool)
+    ensures
+        refuses == (registry && !builtin),
+{
+    registry && !builtin
+}
+
+} // verus!
+
 pub(crate) fn install(
     args: &InstallArgs,
     reporter: Reporter,
@@ -123,6 +137,14 @@ pub(crate) fn install(
     let root = root(args.root.as_deref())?;
     if args.list {
         return list(&root);
+    }
+    if let Some(profile) = &args.profile
+        && refuses_profile(
+            args.package.is_some(),
+            BuiltinProfile::from_name(profile).is_some(),
+        )
+    {
+        return Err(cabin_install::Error::Profile(profile.clone()).into());
     }
     // Dropped, and so deleted, after everything that holds a file in it.
     let scratch = tempfile::Builder::new()
@@ -197,10 +219,16 @@ pub(crate) fn install(
         reporter,
     )?;
     let index = match &registry {
-        Some(name) => prepared
-            .graph
-            .index_of(name)
-            .expect("resolution gave the dependent its dependency"),
+        Some(name) => {
+            let index = prepared
+                .graph
+                .index_of(name)
+                .expect("resolution gave the dependent its dependency");
+            // Built as a dependency, it would lose them silently.
+            let package = &prepared.graph.packages[index];
+            cabin_workspace::reject_root_only_tables(&package.package, &package.manifest_path)?;
+            index
+        }
         None => prepared.resolved_selection.packages[0],
     };
     let package = &prepared.graph.packages[index];

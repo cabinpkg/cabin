@@ -152,6 +152,10 @@ pub enum Error {
     },
     #[error("`{0}` does not name a file below the root's `bin`, `lib`, or `include`")]
     Outside(String),
+    #[error(
+        "a registry package is installed with the profile `dev` or `release`, not `{0}`; for a profile that the package defines, install it from a copy of its sources with `--path`"
+    )]
+    Profile(String),
     #[error("package `{0}` is not installed")]
     NotInstalled(String),
     #[error("package `{package}` did not install `{file}`")]

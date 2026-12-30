@@ -209,10 +209,10 @@ how Cabin splits them and which commands and packages they apply to.
 
 The workspace root manifest may have a `[toolchain]` table, and `[target.'cfg(...)'.toolchain]`
 tables for some platforms.  In a member or a path dependency they are an error: `toolchain selection
-may only appear in the workspace root manifest`.  As with `--cxx`, a relative tool path resolves
-against the current directory.  Like a project's `.cabin/config.toml`, the manifest may name a tool
-by path only when the user [trusts the project](config.md#trust); a bare name is looked up on
-`PATH`.
+may only appear in the workspace root manifest`.  In a dependency from a registry they have no
+effect.  As with `--cxx`, a relative tool path resolves against the current directory.  Like a
+project's `.cabin/config.toml`, the manifest may name a tool by path only when the user [trusts the
+project](config.md#trust); a bare name is looked up on `PATH`.
 
 ```toml
 [toolchain]
@@ -546,9 +546,10 @@ A published package keeps the `[toolchain]` and `[profile]` tables of its manife
 metadata and the index hold them too.  **What you choose in the environment or on the command line
 is never published.**  The resolver ignores these tables.
 
-Leave the `[toolchain]` tables, `[profile.<name>]` and `[build] compiler-wrapper` out of a library
-that you publish: they are for the package or workspace at the root of a build.  Your [config
-files](config.md#toolchain) can hold a toolchain and a wrapper for your own builds.
+Leave the `[toolchain]` tables, `[profile.<name>]` and `[build] compiler-wrapper` out of a package
+that you publish: they are for the package or workspace at the root of a build, and `cabin install`
+refuses a package from a registry that has them.  Your [config files](config.md#toolchain) can hold
+a toolchain and a wrapper for your own builds.
 
 ## Windows / MSVC
 

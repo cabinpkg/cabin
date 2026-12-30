@@ -1,5 +1,5 @@
 use super::*;
-use crate::NoWorkspace;
+use crate::{NoWorkspace, RootSettings};
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use std::assert_matches;
@@ -807,6 +807,81 @@ version = "10.1.0"
     )
     .unwrap_err();
     assert_matches!(err, WorkspaceError::RegistryPackageMismatch { .. });
+}
+
+/// The tables that only the root's manifest decides with do not make a
+/// published package unusable as a dependency, and have no effect there.
+/// In a path dependency or a patch they are an error that its owner can
+/// fix.
+#[test]
+fn a_registry_package_may_hold_tables_that_only_a_root_uses() {
+    for table in [
+        r"[profile.release]
+opt-level = 1",
+        r#"[toolchain]
+cxx = "no-such-compiler""#,
+        r#"[target.'cfg(os = "linux")'.toolchain]
+cxx = "no-such-compiler""#,
+        r#"[build]
+compiler-wrapper = "ccache""#,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let fmt = dir.child("fmt/cabin.toml");
+        fmt.write_str(&format!(
+            r#"[package]
+name = "fmt"
+version = "1.0.0"
+
+{table}
+"#
+        ))
+        .unwrap();
+        let load = |dependency, registry: &[_], patches: &[_]| {
+            dir.child("app/cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = {dependency}
+"#
+                ))
+                .unwrap();
+            load_workspace_with_options(
+                dir.path().join("app/cabin.toml"),
+                &WorkspaceLoadOptions {
+                    registry,
+                    patches,
+                    registry_policy: RegistryPolicy::Strict,
+                    include_dev_for: &BTreeSet::new(),
+                },
+            )
+        };
+        let registry = RegistryPackageSource {
+            name: pkg("fmt"),
+            version: ver("1.0.0"),
+            manifest_path: fmt.path().to_owned(),
+        };
+        let graph = load(r#""1""#, &[registry], &[]).unwrap();
+        assert_eq!(graph.packages.len(), 2);
+        assert_eq!(graph.root_settings, RootSettings::default(), "{table}");
+        let patch = PatchedPackageSource {
+            name: pkg("fmt"),
+            version: ver("1.0.0"),
+            manifest_path: fmt.path().to_owned(),
+        };
+        for local in [
+            load(r#"{ path = "../fmt" }"#, &[], &[]),
+            load(r#""1""#, &[], &[patch]),
+        ] {
+            let error = local.unwrap_err().to_string();
+            assert!(
+                error.contains("may only appear in the workspace root manifest"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

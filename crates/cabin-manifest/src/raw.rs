@@ -56,10 +56,11 @@ pub(crate) struct RawManifest {
     /// knobs (`opt-level`, `debug`, …) plus flag lists appended
     /// after the base and inherited layers.  The parser converts each
     /// `[profile.<name>]` to a `cabin_core::ProfileDefinition`.
-    /// Only the workspace root manifest may declare
-    /// `[profile.<name>]` tables; the workspace loader rejects them on
-    /// member and path-dependency manifests so a single workspace key
-    /// cannot mean different things in different members.
+    /// Only the workspace root manifest's `[profile.<name>]` tables
+    /// apply; the workspace loader rejects them on member and
+    /// path-dependency manifests so a single workspace key cannot mean
+    /// different things in different members, and ignores a registry
+    /// package's.
     #[serde(default, deserialize_with = "optional_table")]
     pub(crate) profile: Option<RawProfileTable>,
     /// `[build]` - workspace-root compiler execution settings.

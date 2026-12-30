@@ -350,10 +350,11 @@ Keep such flags out of profiles that others inherit from.
 ### Workspace scope
 
 Only the workspace root's `cabin.toml` may define `[profile.<name>]` tables.  In a member or a path
-dependency they are an error: `profile tables may only appear in the workspace root manifest`.
-Flags in them reach every package in the build, registry dependencies included, so keep
-warnings-as-errors and other strict flags out of them.  Leave the tables out of a library that you
-publish: they are for the package or workspace at the root of a build.
+dependency they are an error: `profile tables may only appear in the workspace root manifest`.  In a
+dependency from a registry they have no effect.  Flags in the root's tables reach every package in
+the build, registry dependencies included, so keep warnings-as-errors and other strict flags out of
+them.  Leave the tables out of a library that you publish: they are for the package or workspace at
+the root of a build.
 
 `[profile]`, `[target.'cfg(...)'.profile]`, and `[target.'cfg(...)'.profile.<name>]` belong to a
 package: each package may have its own.  A workspace root without `[package]` has no sources, so

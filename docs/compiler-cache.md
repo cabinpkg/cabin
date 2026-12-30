@@ -41,6 +41,7 @@ from the manifest or a project's `.cabin/config.toml` only when the user
 
 `[build] compiler-wrapper` is workspace-root-only. Member and path-dependency
 manifests cannot choose a different wrapper for the same build invocation.
+In a dependency from a registry the setting has no effect.
 Target-conditional wrapper selection is not supported.
 
 Cabin config files use the same direct field:
