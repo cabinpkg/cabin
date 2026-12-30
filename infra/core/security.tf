@@ -73,23 +73,13 @@ resource "cloudflare_ruleset" "custom_rules" {
       # Machine clients must never meet a challenge: the registry routes under
       # /api/, the catalog record the cron reads, the README's demo image, the
       # BIMI logo mailbox providers fetch and the notices the assets link to.
+      # Nor may a reader without scripts who looks for the rules or a contact:
+      # the policies, at the address the links use and the one it redirects to,
+      # and security.txt. crates/xtask-registry-guard/tests/waf.rs runs it.
       ref         = "93574d4e3c424ff191967725ac92dfc4"
       description = "challenge-website-traffic"
       action      = "managed_challenge"
-      expression = chomp(<<-EOT
-        http.host eq "cabinpkg.com"
-        and not cf.client.bot
-        and not (
-            starts_with(http.request.uri.path, "/api/")
-            or http.request.uri.path in {
-              "/demo.gif"
-              "/bimi.svg"
-              "/catalog-provenance.json"
-              "/third-party-notices.txt"
-            }
-        )
-        EOT
-      )
+      expression  = chomp(file("${path.module}/rules/challenge-website-traffic.txt"))
     },
   ]
 }

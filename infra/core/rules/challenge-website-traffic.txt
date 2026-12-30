@@ -1,0 +1,19 @@
+http.host eq "cabinpkg.com"
+and not cf.client.bot
+and not (
+    starts_with(http.request.uri.path, "/api/")
+    or http.request.uri.path in {
+      "/demo.gif"
+      "/bimi.svg"
+      "/catalog-provenance.json"
+      "/third-party-notices.txt"
+    }
+    or (
+      http.request.method in {"GET" "HEAD"}
+      and http.request.uri.path in {
+        "/policies"
+        "/policies/"
+        "/.well-known/security.txt"
+      }
+    )
+)
