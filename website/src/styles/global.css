@@ -179,8 +179,13 @@ body {
    src/scripts/docs.ts copies the deep link on click. */
 /* The padding makes the target large enough beside the smallest heading. */
 .heading-anchor {
-    padding: 0.125rem 0.5rem;
+    display: inline-block;
+    /* Large enough to hit with every font. */
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    padding-inline: 0.5rem;
     color: var(--color-ink-muted);
+    text-align: center;
     text-decoration: none;
     font-weight: 400;
 }
@@ -205,7 +210,6 @@ body {
     content: "#";
     display: inline-block;
     width: 1ch;
-    text-align: center;
 }
 .heading-anchor[data-copied]::after {
     content: "✓";

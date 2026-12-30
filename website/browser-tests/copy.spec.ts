@@ -100,6 +100,19 @@ test("only the last copy shows its result", async ({ page }) => {
     await expect(second).toHaveText("Failed");
     await expect(first).toHaveText("Copy");
     await expect(page.locator("[data-copy-status]")).toContainText("failed");
+
+    // An answer that comes after the reader has gone on is nobody's.
+    const selected = () => page.evaluate(() => getSelection()?.toString());
+    const before = await selected();
+    for (const next of [second, first]) {
+        await first.click();
+        await next.click();
+        await answer(false);
+        await expect(first).toHaveText("Copy");
+        expect(await selected()).toBe(before);
+        await answer(true);
+        await expect(next).toHaveText("Copied");
+    }
 });
 
 test("the message of a failed copy gets out of the way", async ({ page }) => {
@@ -184,14 +197,22 @@ test("the copy controls take no room that was not reserved", async ({
 
 test("the link of a heading is large enough to hit", async ({ page }) => {
     await page.goto("/docs/targets/");
-    const small = await page.locator("a.heading-anchor").evaluateAll(
-        (links) =>
-            links.filter((link) => {
-                const { width, height } = link.getBoundingClientRect();
-                return width < 24 || height < 24;
-            }).length,
-    );
-    expect(small).toBe(0);
+    // Whatever font the reader's system has.
+    for (const font of ["sans-serif", "Liberation Sans", "monospace"]) {
+        const small = await page
+            .locator("a.heading-anchor")
+            .evaluateAll((links, font) => {
+                document.documentElement.style.setProperty(
+                    "--local-sans",
+                    font,
+                );
+                return links.filter((link) => {
+                    const { width, height } = link.getBoundingClientRect();
+                    return width < 24 || height < 24;
+                }).length;
+            }, font);
+        expect(small, font).toBe(0);
+    }
 });
 
 test("a copy button never lies on the code", async ({ page }) => {
