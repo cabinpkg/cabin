@@ -9653,6 +9653,78 @@ fn clang_cl_header_units_are_named_on_the_command_and_have_no_object() {
     assert_eq!(link.inputs, std::slice::from_ref(&source.object));
 }
 
+#[test]
+fn each_msvc_archive_contains_the_objects_of_shared_header_units() {
+    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
+
+    let library = |name: &str, source: &str| {
+        let mut lib = target(name, TargetKind::Library, &[source], &[]);
+        lib.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+        lib.header_units = BTreeMap::from([
+            (source.into(), vec!["outer.h".into()]),
+            ("outer.h".into(), vec!["inner.h".into()]),
+        ]);
+        lib
+    };
+    let mut plain = library("plain", "plain.cc");
+    plain.header_units.clear();
+    let libs = vec![
+        library("left", "left.cc"),
+        library("right", "right.cc"),
+        plain,
+    ];
+    let package = Package::new(pkg_name("libs"), version(), libs, vec![]).unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let msvc = cabin_core::CompilerIdentity {
+        kind: CompilerKind::Msvc,
+        ..parse_cxx_version_output("clang version 19.44.35230")
+    };
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.dialect = Dialect::Msvc;
+    req.cxx_identity = Some(&msvc);
+    let bg = plan(&req).unwrap();
+
+    let compiles = compile_actions(&bg);
+    assert_eq!(compiles.len(), 5);
+    let linked = |header: &str| {
+        let unit = compiles
+            .iter()
+            .find(|c| c.source.ends_with(header))
+            .unwrap();
+        let CompileMode::HeaderUnit {
+            linked: Some(object),
+            ..
+        } = &unit.mode
+        else {
+            panic!("missing object for {header}");
+        };
+        object.clone()
+    };
+    for (source, library) in [
+        ("left.cc", "left.lib"),
+        ("right.cc", "right.lib"),
+        ("plain.cc", "plain.lib"),
+    ] {
+        let inputs = bg
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                BuildAction::Archive(archive) if archive.output.ends_with(library) => {
+                    Some(&archive.inputs)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let own = compile_for(&bg, source);
+        let mut expected = vec![own.object.clone()];
+        if source != "plain.cc" {
+            expected.extend([linked("outer.h"), linked("inner.h")]);
+        }
+        assert_eq!(sorted(inputs), sorted(&expected));
+    }
+}
+
 /// cl writes an object beside each unit, which the target links once, and
 /// does not report which file a system name is.
 #[test]
