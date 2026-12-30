@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use assert_fs::TempDir;
 use cabin_build::layout::BUILD_SCRIPT_STAMP;
@@ -19,7 +19,10 @@ use cabin_core::{Package, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::result::{self, Invalid};
-use crate::{Error, OWNED, Script, find, load, loads_at_run_time, remove_unfinished, run};
+use crate::{
+    Error, OWNED, Script, find, load, loads_at_run_time, remove_unfinished, run, saved_since,
+    walk_from,
+};
 
 const ACTION: &str = "CABIN_SDK_ACTION";
 const SECRET: &str = "secret-marker";
@@ -118,6 +121,11 @@ impl Fixture {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(&base, root.join("led")).unwrap();
+        walk_from(base.as_std_path(), &mut |path, _| {
+            age(path);
+            Ok(true)
+        })
+        .unwrap();
         let secret = |name: &str| (name.into(), SECRET.into());
         let mut inherited = vec![
             (ACTION.into(), action.into()),
@@ -299,6 +307,24 @@ rerun-if-changed {table}
             fs::create_dir(out.join("a")).unwrap();
             fs::create_dir(out.join("b")).unwrap();
         }
+        // Reads an input, and works until the test has changed it and,
+        // which gives the file its time on Windows, closed it.
+        action @ ("slow" | "slow and named" | "slow and gone") => {
+            let input = match action {
+                "slow and gone" => root.join("optional"),
+                _ => table,
+            };
+            let first = fs::read_to_string(&input).unwrap_or_default();
+            fs::write(out.join("same.h"), "").unwrap();
+            if first == "1\n" {
+                wait_until(|| out.join("changed").exists());
+            }
+            fs::write(out.join("read"), first).unwrap();
+            if action == "slow and named" {
+                let report = format!("rerun-if-changed {}\n", input.display());
+                fs::write(result, report).unwrap();
+            }
+        }
         // A link in the output directory, or for the result file.
         action @ ("link" | "result link") => {
             let link = if action == "link" {
@@ -416,8 +442,10 @@ fn a_script_reports_through_its_result_file_from_inside_its_grants() {
     assert_eq!(format!("{reloaded:?}"), format!("{outputs:?}"));
     fs::write(fixture.root.join("src").join("demo.c"), "int changed;\n").unwrap();
     assert!(load(&script).is_some());
-    fs::write(fixture.root.join("src").join("table.def"), "2\n").unwrap();
+    let table = fixture.root.join("src").join("table.def");
+    fs::write(&table, "2\n").unwrap();
     assert!(load(&script).is_none());
+    age(table);
     run(&script).unwrap();
     assert!(load(&script).is_some());
     fs::write(&fixture.tools[0].1, "generator 2\n").unwrap();
@@ -607,7 +635,8 @@ fn an_unchanged_output_keeps_its_time_and_any_file_the_script_reads_reruns_one_t
     let modified = |file: &Utf8Path| fs::metadata(file).unwrap().modified().unwrap();
     let earlier = modified(&same);
     let table = fixture.root.join("src").join("table.def");
-    fs::write(table, "2\n").unwrap();
+    fs::write(&table, "2\n").unwrap();
+    age(table);
 
     run(&script).unwrap();
     assert_eq!(modified(&same), earlier);
@@ -655,6 +684,91 @@ fn an_unchanged_output_keeps_its_time_and_any_file_the_script_reads_reruns_one_t
     let nested = fixture.root.join("src").join("dist").join("nested.def");
     fs::write(nested, "changed").unwrap();
     assert!(load(&script).is_none());
+}
+
+/// Make `path` older than any run, however coarse the filesystem's
+/// clock is.
+fn age(path: impl AsRef<Path>) {
+    date(path, SystemTime::now() - Duration::from_hours(1));
+}
+
+fn date(path: impl AsRef<Path>, time: SystemTime) {
+    fs::set_times_nofollow(path, fs::FileTimes::new().set_modified(time)).unwrap();
+}
+
+fn wait_until(happened: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while !happened() {
+        assert!(Instant::now() < deadline, "waited for a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_input_that_changes_while_the_script_runs_runs_it_again() {
+    for (action, input, then) in [
+        ("slow", "src/table.def", Some("2\n")),
+        ("slow and named", "src/table.def", Some("2\n")),
+        ("slow and gone", "optional", None),
+    ] {
+        let Some(fixture) = Fixture::new(action) else {
+            return;
+        };
+        let script = fixture.script();
+        let input = fixture.root.join(input);
+        fs::write(&input, "1\n").unwrap();
+        let out = fixture.out();
+        let [same, read, changed] = ["same.h", "read", "changed"].map(|name| out.join(name));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                wait_until(|| same.exists());
+                match then {
+                    Some(text) => fs::write(&input, text).unwrap(),
+                    None => fs::remove_file(&input).unwrap(),
+                }
+                fs::create_dir(changed).unwrap();
+            });
+            run(&script).unwrap();
+        });
+        assert_eq!(fs::read_to_string(&read).unwrap(), "1\n", "{action}");
+        assert!(load(&script).is_none(), "{action}");
+        let modified = || fs::metadata(&same).unwrap().modified().unwrap();
+        let earlier = modified();
+        let new = if then.is_some() {
+            &input
+        } else {
+            &fixture.root
+        };
+        age(new);
+        run(&script).unwrap();
+        assert_eq!(fs::read_to_string(&read).unwrap(), then.unwrap_or(""));
+        assert_eq!(modified(), earlier);
+        assert!(load(&script).is_some(), "{action}");
+    }
+}
+
+#[test]
+fn an_input_is_saved_from_the_start_of_the_run_until_now() {
+    let Some(fixture) = Fixture::new("same") else {
+        return;
+    };
+    let (_, regions) = fixture.script().prepare().unwrap();
+    let source = fixture.root.join("src");
+    let [first, last] = ["demo.c", "table.def"].map(|name| source.join(name).into_std_path_buf());
+    let inputs = [first.clone(), last.clone()];
+    let now = SystemTime::now();
+    date(&first, now - Duration::from_mins(1));
+    // As the filesystem keeps it.
+    let made = fs::metadata(&first).unwrap().modified().unwrap();
+    let saved = |inputs: &[PathBuf]| saved_since(made, &regions, inputs);
+    assert!(saved(&inputs).unwrap());
+    assert!(saved(&[]).unwrap());
+    assert!(!saved(&inputs[1..]).unwrap());
+    // A time still to come would run the script in every build.
+    date(&first, now + Duration::from_hours(1));
+    assert!(!saved(&inputs).unwrap());
+    fs::remove_file(last).unwrap();
+    assert!(saved(&inputs).is_err());
 }
 
 #[test]

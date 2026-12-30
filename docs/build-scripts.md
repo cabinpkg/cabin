@@ -301,6 +301,12 @@ Once a script has succeeded, later builds reuse its result until something it de
   only on what they name, compared by content; a directory stands for every file beneath it, and
   for where each symbolic link beneath it points, not for what the link leads to.
 
+If you save an input while the script runs, the script may have read it before.  The next build then
+runs the script again, if the file's new time lies within the run.  It may not if you put an older
+file in place, make a link in the path lead to one, or keep the file or the build directory on
+another machine, whose clock differs.  Then build with a new `--build-dir`, or run `cabin clean`,
+with the `--build-dir` of your build if it has one.
+
 Cabin checks generated files by size and modification time until the script runs again.  If you
 replace one while keeping both, run `cabin clean`.  When the script runs again, Cabin checks
 the contents and times against the last successful run before restoring the times of files the

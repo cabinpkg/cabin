@@ -35,7 +35,7 @@
 //! Beside those four, [`Script::dir`] holds what the script cannot
 //! open: `stdout` and `stderr`, what the last run printed, and `stamp`,
 //! the last successful run's result under the key of what that run
-//! depended on.
+//! depended on, or under none if an input was saved meanwhile.
 //!
 //! Limits:
 //!
@@ -86,7 +86,7 @@ use thiserror::Error;
 use vstd::pervasive::FnWithRequiresEnsures as _;
 use vstd::prelude::verus;
 #[cfg(verus_only)]
-use vstd::prelude::{SpecAdd, SpecOrd, View, int};
+use vstd::prelude::{Seq, SpecAdd, SpecOrd, View, int};
 
 use result::{Invalid, Regions, left_out};
 
@@ -268,16 +268,33 @@ fn matches_key(stamp: &[u8], end: usize, key: &[u8]) -> (reuse: bool)
     same
 }
 
+/// The key for the stamp of a run.  If an input was `saved` while the
+/// script ran, `key` is of content that the script may not have read.
+/// An input that cannot be looked at, as when it is gone by now, counts
+/// as saved.  The empty line kept then never [`matches_key`], so
+/// [`load`] has no answer, but the next run still knows the times of the
+/// outputs.
+fn key_to_keep<'a, E>(key: &'a [u8], saved: &Result<bool, E>) -> (kept: &'a [u8])
+    ensures
+        kept@ == if *saved matches Ok(false) { key@ } else { Seq::empty() },
+{
+    match saved {
+        Ok(false) => key,
+        _ => &[],
+    }
+}
+
 } // verus!
 
 /// What `script` reported when it last ran, while that still holds:
-/// the run succeeded, and since then neither Cabin, the script's
+/// the run succeeded, and since it started neither Cabin, the script's
 /// executable, its environment, an executable it may run, the compilers
 /// and archiver it is told, a file it read, nor its output has changed.  The files it read are those its
 /// `rerun-if-changed` lines named, compared by content, or with none,
 /// all it may read of the package, compared by size and modification
-/// time as its output is, and where each symlink there leads.  The
-/// result is checked again as after the run.
+/// time as its output is, and where each symlink there leads.  Only a
+/// file's time tells that it changed while the script ran.  The result
+/// is checked again as after the run.
 pub fn load(script: &Script<'_>) -> Option<Outputs> {
     let stamp = fs::read(script.dir.join(BUILD_SCRIPT_STAMP)).ok()?;
     let (outputs, stamp) = split_stamp(&stamp)?;
@@ -298,7 +315,7 @@ pub fn load(script: &Script<'_>) -> Option<Outputs> {
 }
 
 /// Run `script` confined and return what it reported.  [`load`] answers
-/// from this run afterwards.
+/// from this run afterwards, unless an input was saved during it.
 ///
 /// # Errors
 /// [`Error::Sandbox`] when the script cannot be confined or started,
@@ -331,6 +348,10 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
     for path in &owned {
         fs::create_dir(path).map_err(failed("create", path))?;
     }
+    // A time before the start, by the clock that dates files, which can
+    // be behind [`SystemTime::now`].
+    let new = fs::metadata(&regions.out).and_then(|new| new.modified());
+    let made = new.map_err(failed("read the modification time of", &regions.out))?;
     let [stdout, stderr] = ["stdout", "stderr"].map(|name| dir.join(name));
     let create = |path: &Path| File::create(path).map_err(failed("write", path));
     let confinement = Confinement {
@@ -358,7 +379,7 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
                     log: stderr,
                 });
             }
-            accept(script, &env, &regions, &before, started)
+            accept(script, &env, &regions, &before, made, started)
         });
     match finished {
         // No stamp keeps a compile from naming a file that stays.
@@ -374,12 +395,14 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
 }
 
 /// Check what a script that exited successfully left, and keep its
-/// result.
+/// result.  The directories it wrote were `made` right before it
+/// `started`.
 fn accept(
     script: &Script<'_>,
     env: &BTreeMap<String, OsString>,
     regions: &Regions,
     before: &Snapshot,
+    made: SystemTime,
     started: SystemTime,
 ) -> Result<Outputs, Error> {
     let owned = OWNED.map(|name| regions.dir.join(name));
@@ -407,8 +430,12 @@ fn accept(
         outputs.as_bytes(),
         &text,
     )?;
+    // Asked after the key was taken: what is saved from here on does
+    // not match it.
+    let saved = saved_since(made, regions, &report.inputs);
+    let key = key_to_keep(key.as_bytes(), &saved);
     let stamp = regions.dir.join(BUILD_SCRIPT_STAMP);
-    let record = [outputs.as_bytes(), b"\n", key.as_bytes(), b"\n", &text].concat();
+    let record = [outputs.as_bytes(), b"\n", key, b"\n", &text].concat();
     cabin_fs::write_atomic(&stamp, record).map_err(failed("write", &stamp))?;
     Ok(report.targets)
 }
@@ -596,6 +623,16 @@ impl Regions {
             .collect())
     }
 
+    /// What a run depends on that named `inputs`: these, or with none
+    /// all [`Self::entries`].
+    fn read_by_run(&self, inputs: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
+        if !inputs.is_empty() {
+            return Ok(inputs.to_vec());
+        }
+        let entries = self.entries()?.into_iter();
+        Ok(entries.map(|(path, _)| path).collect())
+    }
+
     /// The paths the script may read.  A `CABIN_SDK_*` directory is
     /// one, but for these:
     ///
@@ -674,15 +711,8 @@ fn key(
     for program in std::iter::once(&regions.executable).chain(&regions.tools) {
         add(&mut key, hash(program)?);
     }
-    let entries: Vec<_>;
     let named = !inputs.is_empty();
-    let read = if named {
-        inputs
-    } else {
-        let all = regions.entries()?.into_iter();
-        entries = all.map(|(path, _)| path).collect();
-        &entries
-    };
+    let read = regions.read_by_run(inputs)?;
     let watched = read.iter().map(|path| (path, named));
     for (path, by_content) in watched.chain([(&regions.out, false)]) {
         let mut entry = |path: &Path, metadata: &Metadata| {
@@ -711,17 +741,41 @@ fn key(
             }
             Ok(true)
         };
-        let metadata = fs::symlink_metadata(path).map_err(failed("read", path))?;
-        entry(path, &metadata)?;
-        if metadata.is_dir() {
-            walk(path, &mut entry)?;
-        }
+        walk_from(path, &mut entry)?;
     }
     // A changed or truncated report can still parse and name the same
     // inputs. Bind its exact bytes to the run. With a fixed-width suffix,
     // distinct reports require distinct keys absent a SHA-256 collision.
     key.update(Sha256::digest(report));
     Ok(hex_digest(&key.finalize()))
+}
+
+/// Whether an input was saved since `made`, by its time.  A time still to
+/// come is not of a save: it would run the script in every build.  A
+/// script that names no input also depends on what the root lists, where
+/// an entry that is gone shows only in the time of the root.
+///
+/// Tested, not proven: Verus has no specification of `SystemTime`,
+/// `Metadata` or a walk that looks at one entry after the other.  Assumes
+/// that the filesystems of the inputs and of the build directory date
+/// files by this system's clock, in equal steps, and that a save gives a
+/// file a new time.
+fn saved_since(made: SystemTime, regions: &Regions, inputs: &[PathBuf]) -> Result<bool, Error> {
+    let mut saved = false;
+    let mut look = |path: &Path, metadata: &Metadata| {
+        let time = metadata.modified();
+        let time = time.map_err(failed("read the modification time of", path))?;
+        saved |= made <= time && time <= SystemTime::now();
+        Ok(true)
+    };
+    if inputs.is_empty() {
+        let root = &regions.root;
+        look(root, &fs::metadata(root).map_err(failed("read", root))?)?;
+    }
+    for path in regions.read_by_run(inputs)? {
+        walk_from(&path, &mut look)?;
+    }
+    Ok(saved)
 }
 
 /// Add one field to a key, closed by the byte no path or variable holds.
@@ -750,6 +804,19 @@ fn hash(path: &Path) -> Result<String, Error> {
     File::open(path)
         .and_then(hash_reader)
         .map_err(failed("read", path))
+}
+
+/// Visit `path`, and if it is a directory what [`walk`] does.
+fn walk_from(
+    path: &Path,
+    visit: &mut dyn FnMut(&Path, &Metadata) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let metadata = fs::symlink_metadata(path).map_err(failed("read", path))?;
+    visit(path, &metadata)?;
+    if metadata.is_dir() {
+        walk(path, visit)?;
+    }
+    Ok(())
 }
 
 /// Visit everything beneath `dir` in name order, each with the metadata
