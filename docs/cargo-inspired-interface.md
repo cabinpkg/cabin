@@ -1,45 +1,110 @@
 # Cargo-inspired interface
 
-Cabin is *Cargo-inspired*, not Cargo-compatible.  The interface borrows Cargo's vocabulary where the
-semantics line up - so a Cargo user picks Cabin up quickly - and deliberately diverges where Cargo's
-terminology would be misleading for C/C++.
+Cabin borrows Cargo's commands, flags and words where they mean the same for C and C++, so what you
+know from Cargo mostly carries over.  It is not Cargo-compatible.  This page starts with the
+differences that can surprise a Cargo user, then compares the commands and flags one by one.
 
-This page is the audit checkpoint for that contract: it lists what Cabin adopts, what it renames,
-what it intentionally leaves out, and where to look for the rule when in doubt.
+## What Cabin deliberately diverges on
+
+### Targets and members are declared
+
+Cargo finds the targets in `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, and `examples/*.rs` by
+itself. Cabin finds only a [build script](build-scripts.md) by its name; every other target is
+declared in [`cabin.toml`](targets.md). A new file under `tests/` needs a `[target.<name>]` entry
+before `cabin test` runs it. A path dependency below the workspace root is likewise no member until
+[`members`](workspaces.md) names it, where Cargo makes it one.
+
+### Linking is explicit
+
+A dependency in `[dependencies]` is available to the package, but a target links it only when its
+[`deps`](manifest.md#target-dependencies) list names it, or when a target named there needs it.
+Enabling a feature never adds an entry to a target's `deps`.  A target with
+[`required-features`](features.md#feature-gated-targets) is available only with those features: a
+command that builds several targets skips one whose features are off.  Naming such a target is an
+error, but `--all-targets` ignores the names beside it.
+
+### `--build-dir` instead of `--target-dir`
+
+In Cabin, *target* on the command line is the platform to build for, such as
+`x86_64-unknown-linux-gnu`.  The output directory is `--build-dir`, `[paths] build-dir` in the
+config, or `CABIN_BUILD_DIR`, and defaults to `build/` in the workspace root.
+
+### No `--target` overload for manifest-target selection
+
+`--target <triple>` names [the platform to build for](toolchains.md#building-for-another-platform),
+as in `cargo build --target`.  To pick a target of the manifest, use `--bin`, `--lib`, `--test` or
+`--example` with its name ([Flags](#flags--options)).  `--bins`, `--tests`, `--examples` and
+`--all-targets` pick all of a kind, or all.  Without any of these flags, `cabin build` builds every
+`library`, `shared-library`, `plugin`, `header-only` and `executable` target of the selected
+packages, and leaves out `test` and `example` targets.  A command given `--test`, `--tests`,
+`--example`, `--examples` or `--all-targets` also uses the packages' `[dev-dependencies]`, as `cabin
+test` does.
+
+### Per-language separation
+
+C and C++ have a compiler and flags each: `CC` and `CFLAGS`, `CXX` and `CXXFLAGS`.  Neither language
+sees the other's, whether they come from the manifest, a profile or the environment, where Rust has
+one `RUSTFLAGS`.
+
+### Package metadata as compile-time macros
+
+Cargo gives Rust code its package's metadata at compile time, as in `env!("CARGO_PKG_VERSION")`.
+Cabin [defines no such
+macros](environment-variables.md#why-cabin-does-not-auto-inject--dcabin_package_-macros).  `cabin
+run` and `cabin test` pass the package's name and version to the program [as environment
+variables](environment-variables.md#variables-cabin-sets-for-cabin-run-and-cabin-test).
+
+### Compiler warnings appear once
+
+Cargo prints the compiler's warnings about an unchanged local crate again on every build.  Cabin
+shows them only when it compiles the file.  To see every warning again, run `cabin clean` first,
+with the `--build-dir` of the build if it has one.
+
+### An unused `[patch]` entry is silent
+
+Cargo warns about a [`[patch]`](patch-overrides.md) entry that nothing uses. Cabin does not, so
+check yourself that an entry is still needed when you change the dependencies around it.
+
+### `links` is per-target and uniqueness-only
+
+Cargo's `links` is a key of the package, and passes metadata between build scripts.  Cabin's
+[`links`](manifest.md#links) is a key of the `library` or `shared-library` target that holds the
+native library, and all it does is let one target supply a given library: a second one, in the same
+package or another, is an error.  The program and its [build
+tools](dependency-kinds.md#build-dependencies) are checked separately, so each can use another
+provider.
 
 ## What Cabin adopts from Cargo
 
 ### Subcommands
 
-| Cabin command | Cargo analogue | Notes |
+| Cabin | Cargo | What differs in Cabin |
 |---|---|---|
-| `cabin init` | `cargo init` | Create a [binary or library](new-and-init.md) in the current directory. C++17 is the default. Use `--c` for C17 or `--modules` for a C++20 module on `main`. |
-| `cabin new` | `cargo new` | Create a [binary or library](new-and-init.md) in a new directory with the same options as `cabin init`. |
-| `cabin add` | `cargo add` | Adds dependencies to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`), local path dependencies (`--path`), and [a name alone](dependency-kinds.md#a-name-without-a-requirement), whose source is looked up in the workspace and then the index.  A registry package is always `<scope>/<name>`.  With `--path`, give no name: Cabin takes it from the package there. |
-| `cabin remove` | `cargo remove` | Removes `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entries from `cabin.toml`, or with `--platform` those for some platforms, and the [features and target `deps`](dependency-kinds.md) that no longer work without them. |
-| `cabin build` | `cargo build` | Plans + invokes Ninja |
-| [`cabin check`](check.md) | `cargo check` | Checks C, C++ and Objective-C sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
-| `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
-| `cabin run` | `cargo run` | Builds and runs an `executable` target, or an `example` with `--example`; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
-| [`cabin test`](testing.md) | `cargo test` | Builds + runs `test` targets; `--` forwards args to each. A target is one test: `--test <name>` picks targets, and only the test's own framework can pick cases in it. All selected targets run even when one fails, and having none is an error without `--allow-no-tests`. |
-| `cabin install` | `cargo install` | Builds a package's `executable` targets and copies them into `<root>/bin`, with the `shared-library` targets they load: a registry package by name, or the package in `--path <dir>`.  `--lib <name>` installs a library with its headers into `<root>/lib` and `<root>/include`, with a CMake package and a pkg-config file that find it, which Cargo has no counterpart for.  `acme/tool@1.2.0` picks the newest compatible version, where `cargo install tool@1.2.0` picks exactly 1.2.0; write `acme/tool@=1.2.0` for that.  See [`installing-programs.md`](installing-programs.md). |
-| `cabin uninstall` | `cargo uninstall` | Removes the files `cabin install` put there |
-| `cabin fetch` | `cargo fetch` | Downloads + verifies registry artifacts |
-| [`cabin update`](lockfile.md#cabin-update) | `cargo update` | Re-resolves, refreshes lockfile. To refresh one dependency write `--package <name>` ([which it takes](lockfile.md#cabin-update---package-name)): the name alone and `-p` are errors. |
-| `cabin metadata` | `cargo metadata` | Deterministic JSON state, in a [format of its own](metadata-tree-explain.md) |
-| [`cabin tree`](metadata-tree-explain.md#cabin-tree) | `cargo tree` | Shows the selected packages, path dependencies and patches. Add `--resolved` to follow cached registry dependencies. Both views omit dev-dependencies. |
-| [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
-| [`cabin search`](remote-registry.md#search) | `cargo search` | Lists the registry's packages whose name or description contains a text |
-| [`cabin explain`](metadata-tree-explain.md) | (no direct analogue) | Typed answers about packages, targets, sources, features and the build configuration |
-| [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index; `--sync` adds more projects |
-| `cabin package` | `cargo package` | Source-archive + canonical metadata. Unlike Cargo, it does not build the archive to check it; `cabin publish` does. |
-| `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
-| `cabin fmt` | `cargo fmt` | Formats the selected packages' C/C++ sources with `clang-format` |
-| `cabin tidy` | `cargo clippy` | Lints the selected packages' C/C++ sources with `run-clang-tidy` via `compile_commands.json`.  See [`tidy.md`](tidy.md). |
-| `cabin version` | `cargo version` | `cabin version`, `cabin --version` and `cabin -V` print one line. Add `-v` for the `release` and `os` fields. The version flags conflict with subcommands and `--list`. Use `cabin run -- --version` or `cabin test -- --version` to pass the flag to a program. |
-
-The built-in aliases are `b`, `r` and `t`. Cabin has no `[alias]` table for others, and does not
-run a `cabin-<name>` program as a subcommand.
+| [`cabin new`](new-and-init.md), [`cabin init`](new-and-init.md) | `cargo new`, `cargo init` | Creates a C++17 program unless you pass `--lib`, `--c` or `--modules`; 0.18.0 has only `--lib`.  `cabin init` keeps an existing [`main.cc`, `main.c` or similar](new-and-init.md) in `src/` or beside `cabin.toml`, and declares C17 for a C one; it finds no other name.  0.18.0 finds only `src/main.cc` and otherwise writes that file. |
+| [`cabin add`](dependency-kinds.md) | `cargo add` | A registry package is always `<scope>/<name>`, with an optional `@<req>`.  Cabin looks up [a name alone](dependency-kinds.md#a-name-without-a-requirement) in the workspace and then the index.  With `--path`, give no name. |
+| [`cabin remove`](dependency-kinds.md) | `cargo remove` | Also removes the entries of features and target `deps` that no longer work.  Without a flag it takes the entry from `[dependencies]`: pass `--dev` or `--build` for the other kinds, and `--platform` too for an entry of some platforms only. |
+| `cabin build` | `cargo build` | Runs Ninja. |
+| [`cabin check`](check.md) | `cargo check` | Does not link the targets you check.  It can still compile module interfaces, and build and run build scripts. |
+| `cabin clean` | `cargo clean` | [`--gc`](profiles.md#unused-build-outputs) removes only outputs that have been unused for a while. |
+| `cabin run` | `cargo run` | If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names both on stderr and exits with 1. |
+| [`cabin test`](testing.md) | `cargo test` | One `test` target is one test, and `--test <name>` picks targets.  Only the test's own framework can pick cases in it.  All selected targets run even when one fails.  Having none is an error without `--allow-no-tests`. |
+| [`cabin install`](installing-programs.md) | `cargo install` | `acme/tool@1.2.0` picks the newest compatible version, where Cargo picks exactly 1.2.0; write `acme/tool@=1.2.0` for that.  `--lib <name>` installs a library with its headers, a CMake package and a pkg-config file. |
+| [`cabin uninstall`](installing-programs.md) | `cargo uninstall` | |
+| [`cabin fetch`](artifacts.md#cabin-fetch) | `cargo fetch` | |
+| [`cabin update`](lockfile.md#cabin-update) | `cargo update` | To refresh one dependency write [`--package <name>`](lockfile.md#cabin-update---package-name): the name alone and `-p` are errors. |
+| [`cabin metadata`](metadata-tree-explain.md) | `cargo metadata` | The JSON has a format of its own. |
+| [`cabin tree`](metadata-tree-explain.md#cabin-tree) | `cargo tree` | Shows local packages and patches.  Add `--resolved` to follow cached registry dependencies.  Dev-dependencies are left out. |
+| [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Downloads no archive. |
+| [`cabin search`](remote-registry.md#search) | `cargo search` | |
+| [`cabin explain`](metadata-tree-explain.md) | none | Answers one question about a package, target, source, feature or the build configuration.  Leaves out registry packages, like plain `cabin tree`. |
+| [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Writes a file registry, to use with `--index-path`. |
+| [`cabin package`](package-format.md) | `cargo package` | Does not compile the archived sources to check them.  `cabin publish` does. |
+| [`cabin publish`](package-format.md#file-registry-publish) | `cargo publish` | Publishes to a local file registry.  Publishing to a [remote one](remote-registry.md#publishing-from-the-client) is experimental and needs `-Z remote-registry`. |
+| [`cabin login`, `cabin logout`](remote-registry.md#cabin-login-and-cabin-logout) | `cargo login`, `cargo logout` | Signs in to an existing account on the hosted registry through GitHub.  There is no token to create or paste. |
+| [`cabin yank`](remote-registry.md#yank) | `cargo yank` | Experimental: needs `-Z remote-registry`. |
+| [`cabin fmt`](fmt.md) | `cargo fmt` | Runs `clang-format`. |
+| [`cabin tidy`](tidy.md) | `cargo clippy` | Runs `run-clang-tidy`. |
+| `cabin version` | `cargo version` | `cabin version`, `cabin --version` and `cabin -V` print one line, and `-v` adds the `release` and `os` fields.  To pass the flag to a program, write `cabin run -- --version`. |
 
 ### Flags / options
 
@@ -63,7 +128,7 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
 | `--platform <cfg>` | Edit the dependencies for the platforms that match `cfg(...)` (`cabin add` / `cabin remove`) | `cargo add --target`; in Cabin, `--target` only names the platform to build for |
 | `--offline` | Forbid network access | same flag; [`cabin fetch`](package-index.md#offline-and-frozen-runs) with the network, or [vendor](vendoring-offline.md) and pass `--index-path`, first |
-| `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
+| `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `--bin` |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
 | `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |
 | `--lib <name>` | Build or check only the named `library` / `shared-library` / `plugin` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable), or install a `library` / `shared-library` / `header-only` target with its headers (`cabin install`) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
@@ -91,139 +156,35 @@ incomplete.
 
 ### Environment variables
 
-Read-side and write-side `CABIN_*` env vars mirror Cargo's `CARGO_*` shape (see
-[`environment-variables.md`](environment-variables.md) for the full list).  Highlights:
-
-- `CABIN_BUILD_DIR` analogous to `CARGO_TARGET_DIR`, but spelled with Cabin's own name to match the
-  `--build-dir` flag.
-- `CABIN_NET_OFFLINE` analogous to `CARGO_NET_OFFLINE`.
-- `CABIN_TERM_COLOR` analogous to `CARGO_TERM_COLOR`.
+Cabin's own [environment variables](environment-variables.md) start with `CABIN_`, often with
+Cargo's name after it: `CABIN_NET_OFFLINE` and `CABIN_TERM_COLOR`, for example.  `CARGO_TARGET_DIR`
+is `CABIN_BUILD_DIR`, after the `--build-dir` flag.
 
 ### Workspace inheritance
 
-Cabin adopts Cargo's per-field `{ workspace = true }` opt-in for shared workspace values: `dep = {
-workspace = true }` against `[workspace.dependencies]` from each of the three dependency tables,
-the [shared package fields](workspaces.md#workspace-package-fields) against `[workspace.package]`,
-and the four language-standard fields (`c-standard`, `cxx-standard`, `interface-c-standard`,
-`interface-cxx-standard`) against literals declared directly on `[workspace]`.  The shared standard
-values stay on the `[workspace]` table itself, not in `[workspace.package]`.  As in Cargo, a path
-dependency takes them from
-[its own workspace](workspaces.md#the-workspace-a-package-inherits-from).  Two details differ.  In
-nested workspaces that is the nearest root, unless the loaded workspace lists the package, where
-Cargo prefers a root it has already read.  And Cabin looks above the place that symlinks lead to,
-where Cargo goes by the path as written.  As with Cargo's manifest normalization, `cabin package`
-rewrites the archived manifest so published packages are self-contained: `{ workspace = true }`
-dependency entries and the marker-bearing `[package]` fields are rewritten to the workspace literals,
-with the dependency requirement spelling preserved exactly as the workspace table wrote it - as Cargo
-does.
-There is no `Cargo.toml.orig` analog.  See [`language-standards.md`](language-standards.md) and
-[`workspaces.md`](workspaces.md).
+`{ workspace = true }` works per field, as in Cargo:
 
-## What Cabin deliberately diverges on
+- for a dependency in any of the three dependency tables, from `[workspace.dependencies]`;
+- for the [shared package fields](workspaces.md#workspace-package-fields), from
+  `[workspace.package]`;
+- for the four [language standards](workspaces.md#workspace-standard-defaults), from `[workspace]`
+  itself.
 
-### Targets and members are declared
+A path dependency takes the values from [its own
+workspace](workspaces.md#the-workspace-a-package-inherits-from).  In nested workspaces that is the
+nearest root, unless the loaded workspace lists the package, where Cargo prefers a root it has
+already read.  Cabin looks above the place that symlinks lead to, where Cargo goes by the path as
+written.
 
-Cargo finds the targets in `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, and `examples/*.rs` by
-itself. Cabin finds only a [build script](build-scripts.md) by its name; every other target is
-declared in [`cabin.toml`](targets.md). A new file under `tests/` needs a `[target.<name>]` entry
-before `cabin test` runs it. A path dependency below the workspace root is likewise no member until
-[`members`](workspaces.md) names it, where Cargo makes it one.
-
-### Compiler warnings appear once
-
-Cargo prints the compiler's warnings about an unchanged local crate again on every build.  Cabin
-shows the compiler's output when it compiles a file, and a later build that has nothing to compile
-shows none of it.  To see every warning again, run `cabin clean` first, with the `--build-dir` of
-the build if it has one.
-
-### An unused `[patch]` entry is silent
-
-Cargo warns about a [`[patch]`](patch-overrides.md) entry that nothing uses. Cabin does not, so
-check yourself that an entry is still needed when you change the dependencies around it.
-
-### `--build-dir` instead of `--target-dir`
-
-Cabin keeps the word *target* for **platform / toolchain targets** (`x86_64-unknown-linux-gnu`,
-...).  Cargo's `--target-dir` would be ambiguous in C/C++ where "target" also means a
-manifest-declared library / executable target.  The build output directory flag is therefore
-`--build-dir`, the config key is `[paths] build-dir`, and the env var is `CABIN_BUILD_DIR`.
-
-Default build directory: `build/` in the workspace root.
-
-### No `--target` overload for manifest-target selection
-
-Cargo overloads `--target` for binary selection in some contexts.  Cabin does not offer a `--target
-<name>` manifest-target selector on any command: `--target <triple>` names the platform to build
-for, as `cargo build --target` does (see
-[Building for another platform](toolchains.md#building-for-another-platform)).
-
-Selection works through three other surfaces:
-
-- **`cabin run --bin <name>`** picks an `executable` to build and run, and **`cabin run --example
-  <name>`** an `example` - the same shapes Cargo uses for `cargo run`.
-- **`cabin test`** builds every `test` target in the selected packages by default; **`cabin test
-  --test <name>`** (repeatable) narrows the run to the named `test` targets - the same shape Cargo
-  uses for `cargo test --test`.  Package selection narrows where the names are looked up.
-- **`cabin build`** builds every default-buildable target (`library`, `shared-library`, `plugin`,
-  `header-only`, `executable`) in the selected packages.  Dev-only kinds (`test`, `example`) are
-  excluded from this default.  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and
-  **`--example <name>`** (each repeatable, and combinable) build only the named targets instead,
-  **`--bins`**, **`--tests`**, and **`--examples`** every target of their kind, and
-  **`--all-targets`** every kind; `cabin check` takes the same flags.
-
-Each explicit-kind selector uses a distinct flag name (`--lib`, `--bin`, `--test`, `--example`),
-keeping `--target` for the platform triple.  A name is looked up in the selected packages, and a
-command given `--test`, `--tests`, `--example`, `--examples`, or `--all-targets` activates their
-`[dev-dependencies]`, as `cabin test` does.
-
-Targets may declare `required-features` - the same feature-gating knob Cargo puts on `[[bin]]` /
-`[[test]]` sections.  Enumeration skips a gated target; explicitly selecting one without its
-features is a hard error (see [Feature-gated targets](features.md#feature-gated-targets)).  One
-deliberate difference from Cargo: linking is always explicit through each target's `deps` list, so
-enabling a feature never changes what a consumer links - it only makes the gated target available
-to name.
-
-### Per-language separation
-
-Cabin keeps CC vs.  CXX, and CFLAGS vs.  CXXFLAGS (whether passed via manifest, profile, or env
-vars) strictly separated.  Cargo's `RUSTFLAGS` is single-language by definition; C/C++ has two
-language slots and they do not share argv space.  The fingerprint distinguishes the two, so a flag
-moved between slots has a distinct build identity even when the argv string is identical.
-
-### Package-metadata as compile-time macros
-
-Cargo exposes `CARGO_PKG_*` to Rust code as compile-time env vars through `env!()`.  C/C++ has no
-`env!()`: turning package metadata into compiler `-D` flags by default would (a) leak into public
-headers, (b) change ABI when the version bumps, and (c) churn every affected object file.  Cabin's
-default is therefore **no automatic `-DCABIN_PACKAGE_*` macros**.  `cabin run` and `cabin test`
-receive a scoped subset of the metadata as env vars; compile commands stay clean.
-
-### `cabin explain`
-
-`cabin explain` has no direct Cargo equivalent.  Its `package`, `target`, `source`, `feature` and
-`build-config` queries each [describe one thing](metadata-tree-explain.md).  Like plain `cabin tree`, they
-leave out registry packages.
-
-### `links` is per-target and uniqueness-only
-
-Cargo's `links` is a package-level key coupled to build scripts: it feeds `DEP_<LINKS>_*` metadata
-between build scripts and gates who may wrap a native library.  Cabin's [`links`](manifest.md#links)
-is declared on the `library` or `shared-library` target that embodies the native library (a package
-may carry several libraries).  The program and its [build tools](dependency-kinds.md#build-dependencies)
-can use different providers of the same native library.  Within each context, only one package may
-claim a given identity, even through private dependencies.  The key passes no metadata between
-[build scripts](build-scripts.md).
+`cabin package` writes the inherited values into the archived manifest, so a published package needs
+no workspace.  Cabin keeps no copy of the original, where Cargo adds `Cargo.toml.orig`.
 
 ## What Cabin intentionally does not have
 
-These are Cargo / Rust concepts that do not (yet) translate to Cabin's C/C++ scope:
-
-- `cargo doc` - Cabin has no doc generator yet; rustdoc has no C/C++ equivalent that would justify
-  the surface.
-- `cargo owner` - the hosted registry's [scopes](remote-registry.md#scopes) carry ownership.
-  (`cabin login` / `cabin logout` are stable; `cabin yank` exists behind the experimental
-  `-Z remote-registry` flag; see [`remote-registry.md`](remote-registry.md).)
-- `cargo rustc` / `cargo rustdoc` / `cargo fix` - Rust-specific.
-- `cargo bench` - Cabin has no benchmark target kind and no benchmark harness model.  Users who need
-  to time a binary declare an `executable` and run it themselves.
-- Doctest / book / fix / miri analogues.
+- `cargo doc`: Cabin generates no documentation.
+- `cargo bench`: there is no benchmark target.  Declare an `executable` and time it yourself.
+- `cargo owner`: the hosted registry's [scopes](remote-registry.md#scopes) say who may publish a
+  package.
+- `cargo rustc`, `cargo rustdoc`, `cargo fix`, `cargo miri` and doctests are specific to Rust.
+- `[alias]` tables and external subcommands: the only aliases are `b`, `r` and `t`, and Cabin does
+  not run a `cabin-<name>` program as a subcommand.
