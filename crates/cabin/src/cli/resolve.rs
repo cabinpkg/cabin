@@ -292,7 +292,7 @@ fn resolve_input(
     graph: &PackageGraph,
     seed: &ResolutionSeed,
     patches: &cabin_workspace::ActivePatchSet,
-    root_deps: BTreeMap<PackageName, semver::VersionReq>,
+    root_deps: BTreeMap<PackageName, Vec<semver::VersionReq>>,
     lockfile: Option<&Lockfile>,
     mode: ResolveMode,
 ) -> ResolveInput {
@@ -627,7 +627,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         active_patches,
         dev_for: &dev_for,
     })?;
-    let root_deps = seed.root_deps()?;
+    let root_deps = seed.root_deps();
     let lockfile_path = lockfile_path_for(&manifest_path);
 
     // Validate `cabin update --package` before the empty-resolution
@@ -1317,7 +1317,7 @@ pub(crate) fn run_artifact_pipeline(
     // and fetches the patched manifest's transitive registry edges; a
     // patch reached only through a registry edge resolves to its
     // fork's local entry.
-    let root_deps = seed.root_deps()?;
+    let root_deps = seed.root_deps();
     if root_deps.is_empty() {
         return Ok(ArtifactPipeline {
             fetched: Vec::new(),
@@ -2027,15 +2027,8 @@ fn lockfile_from_resolution<'g>(
         (pkg.name.as_str(), meta)
     }));
     let previous_packages = previous.map_or(&[][..], |previous| &previous.packages);
-    let retention = unselected_entries(
-        previous_packages,
-        &resolved,
-        input,
-        graph,
-        complete,
-        output,
-        index,
-    );
+    let retention =
+        unselected_entries(previous_packages, &resolved, input, graph, complete, output);
     let kept: BTreeMap<&PackageName, &LockedPackage> = previous_packages
         .iter()
         .enumerate()
@@ -2120,7 +2113,10 @@ fn supply(
 /// dev path, compare its canonical manifest with the one actually read
 /// under that name. This filesystem check uses the loader's path rules
 /// and assumes stable paths. See the mixed selections and same-name
-/// helper in `lockfile_pins`.
+/// helper in `lockfile_pins`. Each declaration of a registry package has
+/// to admit a pin or a fork by itself;
+/// `an_omitted_prerelease_needs_both_kinds_of_a_registry_package_to_ask_for_it`
+/// covers both.
 fn unselected_entries<'g>(
     locked: &[LockedPackage],
     resolved: &BTreeMap<&str, Option<&VersionMetadata>>,
@@ -2128,11 +2124,10 @@ fn unselected_entries<'g>(
     graph: impl FnOnce() -> &'g PackageGraph,
     complete: bool,
     output: &ResolveOutput,
-    index: &PackageIndex,
 ) -> cabin_workspace::Retention {
     use cabin_workspace::selection::{
         PinGroup, PinSource, consider_disconnected_patches, local_pin_sources, locked_entry,
-        needs_feature_check, pin_group_matches, registry_pin_source,
+        pin_group_matches, registry_pin_source,
     };
 
     let updating = input.mode.is_update();
@@ -2166,25 +2161,21 @@ fn unselected_entries<'g>(
     // only need to know whether a version was declared anywhere.
     let mut referenced = updating.then(BTreeSet::new);
     for meta in resolved.values().flatten() {
-        for (name, edge) in meta.resolved_dependencies(|_, _| true) {
+        for (name, declared) in meta.resolved_dependencies(|_, _| true) {
+            let admitted = |version| declared.iter().all(|dep| dep.req.matches(version));
             if let Some(names) = &mut referenced
                 && let Some(local) = input.local_packages.get(name)
                 && registry_pin_source(
                     input.patched_packages.contains(name),
                     meta.dependencies.get(name).map(|d| d.optional),
                     meta.build_dependencies.get(name).map(|d| d.optional),
-                    local
-                        .versions
-                        .keys()
-                        .any(|version| edge.req.matches(version)),
+                    local.versions.keys().any(admitted),
                 )
             {
                 names.insert(name);
             }
             if let Some(&i) = indices.get(name) {
-                entries[i]
-                    .requirements
-                    .push(edge.req.matches(&locked[i].version));
+                entries[i].requirements.push(admitted(&locked[i].version));
             }
         }
     }
@@ -2194,10 +2185,6 @@ fn unselected_entries<'g>(
         .map(|pkg| (&pkg.package.name, &pkg.manifest_path))
         .collect();
     let mut loaded = Vec::new();
-    // Project the provider's exact path requirements only for mixed
-    // path and version declarations or a joint pre-release activation.
-    let locals = std::cell::LazyCell::new(|| super::seed::local_packages(graph));
-    let obligations = std::cell::LazyCell::new(|| output.feature_obligations(index));
     let sources = referenced.map(|names| {
         local_pin_sources(
             graph,
@@ -2206,15 +2193,6 @@ fn unselected_entries<'g>(
             output.registry_versions().collect(),
             |name| input.local_packages.contains_key(name),
             |name| indices.contains_key(name),
-            |parent, name, version| {
-                locals.get(parent).is_some_and(|entry| {
-                    entry.versions.values().any(|meta| {
-                        meta.resolved_dependencies(|dep, _| dep == name)
-                            .into_values()
-                            .any(|edge| edge.req.matches(version))
-                    })
-                })
-            },
         )
     });
     let mut disconnected = Vec::new();
@@ -2233,38 +2211,17 @@ fn unselected_entries<'g>(
             let Some(&i) = indices.get(name) else {
                 continue;
             };
-            let Some(fits) = req.joined_matches(&locked[i].version) else {
+            let Some(fits) = req.admit(&locked[i].version) else {
                 continue;
             };
             let source = sources
                 .as_ref()
                 .map_or(PinSource::Workspace, |s| s.claim(idx, group, name));
-            let required = groups.get(&(name, PinGroup::Required));
-            let independent = needs_feature_check(
-                source,
-                group,
-                entries[i].eligible,
-                required.and_then(|req| req.joined_matches(&locked[i].version)),
-                fits,
-                !locked[i].version.pre.is_empty(),
-            ) && sources.as_ref().is_some_and(|sources| {
-                cabin_feature::allows_workspace_opt_in(graph, sources, idx, name, |added, check| {
-                    if added.is_empty() {
-                        return obligations.probe(input, input, check);
-                    }
-                    let mut probe = input.clone();
-                    for &name in added {
-                        probe
-                            .local_packages
-                            .insert(name.clone(), locals[name].clone());
-                    }
-                    obligations.probe(input, &probe, check)
-                })
-            });
+            let required = groups.contains_key(&(name, PinGroup::Required));
             let accepts = pin_group_matches(
                 group,
-                matches!(source, PinSource::Workspace) || independent,
-                required.is_some(),
+                matches!(source, PinSource::Workspace),
+                required,
                 fits,
             );
             match source {

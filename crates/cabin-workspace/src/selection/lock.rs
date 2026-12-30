@@ -50,7 +50,7 @@ pub fn locked_entry(supply: Supply, dependencies: Vec<usize>) -> (node: PinNode)
 /// A registry edge links to a local package only via a patch. A
 /// successful solve has already selected each mandatory edge, even
 /// if enabling its optional sibling would rule the fork out. For an
-/// optional-only name the caller checks the joint version requirement.
+/// optional-only name the caller checks every version requirement.
 pub fn registry_pin_source(
     patched: bool, normal_optional: Option<bool>, build_optional: Option<bool>, fits: bool,
 ) -> (source: bool)
@@ -76,26 +76,20 @@ pub(super) struct LocalRoutes {
     pub provider: bool,
 }
 
-/// Local patches must meet every active version requirement. A path
-/// adds an exact version comparator in resolver metadata only. Thus a
-/// path can opt a sibling into a pre-release there, but cannot do so in
-/// the version requirements collected directly from the workspace.
-pub(super) fn local_routes(
-    patched: bool, path: bool, combined: Option<bool>, individual: &[bool], mixed: bool,
-) -> (routes: LocalRoutes)
+/// Local packages must meet every active version requirement.
+/// `admitted` is `None` without one; otherwise it says whether each of
+/// them admits the package.
+pub(super) fn local_routes(patched: bool, path: bool, admitted: Option<bool>) -> (routes: LocalRoutes)
     ensures
-        routes.workspace == (if patched { !individual@.contains(false) }
-            else { path && combined != Some(false) }),
-        routes.resolver_root == (!patched && combined == Some(true)),
-        routes.provider == (if patched { !individual@.contains(false) }
-            else if path && combined is Some { mixed } else { combined != Some(false) }),
+        routes.workspace == ((patched || path) && admitted != Some(false)),
+        routes.resolver_root == (!patched && admitted == Some(true)),
+        routes.provider == (admitted != Some(false)),
 {
-    let fits = !individual.contains(&false);
-    let compatible = !matches!(combined, Some(false));
+    let compatible = !matches!(admitted, Some(false));
     LocalRoutes {
-        workspace: if patched { fits } else { path && compatible },
-        resolver_root: !patched && matches!(combined, Some(true)),
-        provider: if patched { fits } else if path && combined.is_some() { mixed } else { compatible },
+        workspace: (patched || path) && compatible,
+        resolver_root: !patched && matches!(admitted, Some(true)),
+        provider: compatible,
     }
 }
 
@@ -230,9 +224,9 @@ pub(super) fn active_version<'a, V>(local: Option<&'a V>, registry: Option<&'a V
     }
 }
 
-/// The same workspace may supply a pre-release opt-in from another
-/// request. This only helps when the comparators themselves match.
-/// A patch must satisfy every declaration on its own.
+/// Whether a request's requirement admits a pre-release alone or only
+/// with an opt-in from another one. Without a caller; see
+/// `local_pin_sources`.
 #[derive(Clone, Copy)]
 pub(super) enum Admission {
     Rejected,
@@ -241,8 +235,9 @@ pub(super) enum Admission {
     Needs,
 }
 
-/// `joint` is present exactly for a pre-release with a potential
-/// opt-in. Its value says whether the joined comparators fit.
+/// `joint` is present exactly for a pre-release that some declaration
+/// accepts and another rejects. Its value says whether this request's
+/// requirement and that of the accepting one each admit the version.
 pub(super) fn admission(
     patched: bool, direct: bool, joint: Option<bool>,
 ) -> (result: Admission)
@@ -296,8 +291,9 @@ pub(super) fn claim_source(
     }
 }
 
-/// Only a pre-release can require an optional sibling's opt-in.
-/// Check actual requests when both routes can reach the declaration.
+/// Check actual requests when both routes can reach a declaration
+/// that admits a pre-release only together with its optional sibling.
+/// None does, since each requirement has to admit it by itself.
 pub fn needs_feature_check(
     source: PinSource, group: PinGroup, eligible: bool, required: Option<bool>, fits: bool, prerelease: bool,
 ) -> (check: bool)
@@ -308,8 +304,7 @@ pub fn needs_feature_check(
         && eligible && matches!(required, Some(false)) && fits && prerelease
 }
 
-/// Workspace declarations can opt into a pre-release jointly. A
-/// package also required by the provider must pass the resolver's
+/// A package that the provider also requires must pass the resolver's
 /// separate mandatory constraint. In that case the required group alone
 /// decides whether the pin can stay, even for a bare wildcard.
 pub fn pin_group_matches(
@@ -399,9 +394,9 @@ pub open spec fn follows(entries: Seq<PinNode>, i: int, j: usize) -> bool {
     &&& entries[j as int].eligible
 }
 
-/// A path and a version declaration may require another workspace
-/// declaration to opt into a pre-release. Both declaring manifests
-/// must be reachable. Neither can activate a disconnected fork alone.
+/// An edge that needs both a path and a version declaration, from
+/// manifests that must both be reachable. Neither can activate a
+/// disconnected fork alone.
 pub struct WorkspaceJoin {
     pub target: usize,
     pub paths: Vec<usize>,

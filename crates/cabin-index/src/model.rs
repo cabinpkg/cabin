@@ -1,6 +1,4 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::path::PathBuf;
 
 use cabin_core::{Condition, PackageName};
@@ -319,33 +317,21 @@ impl BuildScript {
 }
 
 impl VersionMetadata {
-    /// The edges this version resolves with, from the normal and build
-    /// declarations `active` accepts.  Two declarations of one name
-    /// join into one edge: one version satisfies both requirements, a
-    /// pre-release either opts into stays admitted, the feature
-    /// requests unite, and the edge is `optional` when either is.
+    /// The normal and build declarations that `active` accepts, by the
+    /// name they depend on.  Two declarations of one name share one
+    /// version, which each requirement must admit by itself: neither
+    /// opts into a pre-release for the other.
+    ///
+    /// Verus has no model of maps; the resolver test
+    /// `a_name_in_both_kinds_satisfies_its_active_declarations` covers it.
     pub fn resolved_dependencies(
         &self,
         active: impl Fn(&PackageName, &IndexPackageDependency) -> bool,
-    ) -> BTreeMap<&PackageName, Cow<'_, IndexPackageDependency>> {
-        let mut edges = BTreeMap::new();
+    ) -> BTreeMap<&PackageName, Vec<&IndexPackageDependency>> {
+        let mut edges = BTreeMap::<_, Vec<_>>::new();
         for (name, dep) in self.dependencies.iter().chain(&self.build_dependencies) {
-            if !active(name, dep) {
-                continue;
-            }
-            match edges.entry(name) {
-                Entry::Vacant(slot) => {
-                    slot.insert(Cow::Borrowed(dep));
-                }
-                Entry::Occupied(mut slot) => {
-                    let edge = slot.get_mut().to_mut();
-                    edge.req
-                        .comparators
-                        .extend(dep.req.comparators.iter().cloned());
-                    edge.optional |= dep.optional;
-                    edge.features.extend(dep.features.iter().cloned());
-                    edge.default_features |= dep.default_features;
-                }
+            if active(name, dep) {
+                edges.entry(name).or_default().push(dep);
             }
         }
         edges

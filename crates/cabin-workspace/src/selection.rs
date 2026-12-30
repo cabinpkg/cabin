@@ -39,19 +39,15 @@ pub struct PinRequirements<'a> {
 }
 
 impl PinRequirements<'_> {
-    /// A path alone cannot justify an old registry pin. Join typed
-    /// comparators as in the resolver so pre-release opt-in applies to
-    /// the whole group, even past the parser's limit for one string.
-    pub fn joined_matches(&self, version: &semver::Version) -> Option<bool> {
-        let (&first, rest) = self.versions.split_first()?;
-        if rest.is_empty() {
-            return Some(first.matches(version));
-        }
-        let mut joined = first.clone();
-        for req in rest {
-            joined.comparators.extend(req.comparators.iter().cloned());
-        }
-        Some(joined.matches(version))
+    /// Whether every version requirement of the group admits `version` by
+    /// itself, as resolution demands: one never opts into a pre-release
+    /// for another.  `None` for a path alone, which cannot justify an old
+    /// registry pin.
+    ///
+    /// Verus has no model of `semver` requirements;
+    /// `a_group_admits_what_each_of_its_requirements_admits` covers it.
+    pub fn admit(&self, version: &semver::Version) -> Option<bool> {
+        (!self.versions.is_empty()).then(|| self.versions.iter().all(|req| req.matches(version)))
     }
 }
 
@@ -152,8 +148,8 @@ impl PinSources<'_> {
     /// Check versions known in this exact selection. A matching
     /// comparator in another manifest shows that the other constraints
     /// can fit. Its feature must still be activated in the same scope.
-    /// Supply the target/build union for these dev roots. See the
-    /// `SemVer` and pre-release cases in `lockfile_pins`.
+    /// Supply the target/build union for these dev roots.  Without a
+    /// caller; see [`local_pin_sources`].
     pub fn pin_activation<'a>(
         &self,
         graph: &'a PackageGraph,
@@ -186,7 +182,7 @@ impl PinSources<'_> {
                         versions: vec![req, *other],
                         paths: Vec::new(),
                     };
-                    group.joined_matches(version) == Some(true)
+                    group.admit(version) == Some(true)
                 });
                 match lock::admission(self.is_patched(&dep.name), direct, joint) {
                     lock::Admission::Rejected => return None,
@@ -260,17 +256,22 @@ fn dev_owners(
 }
 
 /// Classify the local manifests and their registry claims.
-/// The workspace combines requirements before resolution. A dormant
-/// fork can also enter through a registry dependency, whose constraints
-/// apply independently. Follow disabled edges in both cases.
+/// A dormant fork can also enter through a registry dependency.
+/// Follow disabled edges in both cases.
+///
+/// Each requirement admits a version by itself, so a package's enabled
+/// declarations admit nothing that its required ones reject.  Hence no
+/// `WorkspaceJoin` arises and nothing calls [`needs_feature_check`],
+/// [`PinSources::pin_activation`] and what serves that.  They stay in
+/// place because `cargo verify` lets no guarded module, here `lock`,
+/// drop a function.
 ///
 /// Verus proves the closures, root rules and edge eligibility.
 /// It cannot inspect `PackageGraph` or the maps. The local graph must
 /// contain the paths and patches of this solve, with unique names
 /// and stable indices. Supply the forks that selected registry versions
-/// can reach. Match each requirement against the loaded version and
-/// use the provider's metadata for a path and version together. See the
-/// mixed patch and optional registry cases in `lockfile_pins`.
+/// can reach. Match each requirement against the loaded version. See
+/// the optional registry cases in `lockfile_pins`.
 /// `registry` includes only versions in the selected solution.
 /// `present` identifies local names in the solve before loading dev paths.
 /// `pinned` covers every name that will be queried by `claim`.
@@ -281,7 +282,6 @@ pub fn local_pin_sources<'a>(
     registry: BTreeMap<&'a cabin_core::PackageName, &'a semver::Version>,
     present: impl Fn(&cabin_core::PackageName) -> bool,
     pinned: impl Fn(&cabin_core::PackageName) -> bool,
-    mixed_matches: impl Fn(&cabin_core::PackageName, &cabin_core::PackageName, &semver::Version) -> bool,
 ) -> PinSources<'a> {
     let indices: BTreeMap<_, _> = graph
         .packages
@@ -310,14 +310,9 @@ pub fn local_pin_sources<'a>(
                 if !lock::available(owners.get(name).map_or(&[], Vec::as_slice), excluded) {
                     continue;
                 }
-                let version = &graph.packages[target].package.version;
-                let individual: Vec<_> = req.versions.iter().map(|r| r.matches(version)).collect();
                 let path = !req.paths.is_empty();
-                let combined = req.joined_matches(version);
-                let mixed =
-                    path && combined.is_some() && mixed_matches(&pkg.package.name, name, version);
-                let routes =
-                    lock::local_routes(patches.contains(name), path, combined, &individual, mixed);
+                let admitted = req.admit(&graph.packages[target].package.version);
+                let routes = lock::local_routes(patches.contains(name), path, admitted);
                 if routes.workspace {
                     local.push(target);
                 } else if lock::path_needs_opt_in(path, &routes) {
@@ -408,10 +403,10 @@ fn pin_declarations(
     })
 }
 
-/// A version requirement accepting a pre-release supplies the opt-in
-/// for its exact major, minor and patch. Joining any such witness tests
-/// the other comparators without relying on which feature enables it.
-/// Use declarations for reverse edges. A dev patch can supply the opt-in
+/// The declarations that accept a pre-release which another one rejects,
+/// one for each version: a search for those that could opt in for others.
+/// None can any more, so this only serves [`PinSources::pin_activation`].
+/// Use declarations for reverse edges. A dev patch can accept one
 /// via a helper even when the loader left the dev edge inactive.
 fn possible_opt_ins<'a>(
     graph: &'a PackageGraph,
@@ -827,43 +822,17 @@ fn exclude_indices(
     Ok(out)
 }
 
-/// Combine several version-requirement strings into one
-/// [`semver::VersionReq`] by joining them with `, ` (the comma form
-/// semver reads as an AND of comparators) and re-parsing.  On a parse
-/// failure the joined string is returned alongside the error so each
-/// caller can build its own diagnostic.  This is the single
-/// join-on-collision kernel shared by the closure and patch
-/// requirement aggregators and the CLI's root-dep merge.
+/// Add `req` to the requirements on one name, unless an equal one is
+/// there.  They are never joined into one: semver reads the pre-release
+/// opt-in of any comparator as one for the whole requirement, and each
+/// declaration has to admit the selected version by itself
+/// (docs/lockfile.md, "Pre-release versions").
 ///
-/// Each input is a [`semver::VersionReq`] display string, so a bare
-/// wildcard is always spelled `*`.  It has no comparators, and semver
-/// refuses to join it with any, so it is dropped from the join.  It adds
-/// no bound, so the result admits a pre-release when another input opts
-/// in to it, as any joined requirement does (docs/lockfile.md,
-/// "Pre-release versions").
-///
-/// # Errors
-/// Returns `Err((joined, source))` - the comma-joined requirement
-/// string paired with the [`semver::Error`] - when the joined form
-/// is not a valid [`semver::VersionReq`]: for inputs that each parse,
-/// only when the total exceeds 32 comparators.  Disjoint ranges such
-/// as `>=2` and `<1` join into a valid requirement that no version
-/// satisfies; resolution reports those.
-pub fn combine_version_reqs(
-    reqs: &[String],
-) -> Result<semver::VersionReq, (String, semver::Error)> {
-    let joined = reqs
-        .iter()
-        .map(String::as_str)
-        .filter(|req| *req != "*")
-        .collect::<Vec<_>>()
-        .join(", ");
-    if joined.is_empty() {
-        return Ok(semver::VersionReq::STAR);
-    }
-    match semver::VersionReq::parse(&joined) {
-        Ok(req) => Ok(req),
-        Err(source) => Err((joined, source)),
+/// Verus has no model of `semver` requirements;
+/// `requirements_on_one_name_stay_apart_and_are_listed_once` covers it.
+pub fn add_version_req(reqs: &mut Vec<semver::VersionReq>, req: &semver::VersionReq) {
+    if !reqs.contains(req) {
+        reqs.push(req.clone());
     }
 }
 
@@ -918,7 +887,7 @@ where
 /// deps the user asked for.
 ///
 /// Requirements for the same name (across different packages or
-/// kinds) are intersected with [`combine_version_reqs`].
+/// kinds) stay apart ([`add_version_req`]).
 ///
 /// `excluded_names` drops every dependency name in the set -
 /// typically used by the artifact pipeline to skip patched
@@ -929,10 +898,6 @@ where
 /// # Errors
 /// Returns [`WorkspaceError::PatchRequirement`] if an active edge
 /// requires a different version of a local fork.
-/// Returns [`WorkspaceError::UncombinableRequirements`] when the
-/// requirements collected for a single dependency name cannot be
-/// combined into one [`semver::VersionReq`] (see
-/// [`combine_version_reqs`]).
 pub fn collect_closure_versioned_deps_excluding_with_dev<F>(
     graph: &PackageGraph,
     closure: &BTreeSet<usize>,
@@ -943,7 +908,7 @@ pub fn collect_closure_versioned_deps_excluding_with_dev<F>(
 where
     F: Fn(usize, &str) -> bool,
 {
-    let mut combined: BTreeMap<cabin_core::PackageName, Vec<String>> = BTreeMap::new();
+    let mut deps: BTreeMap<cabin_core::PackageName, Vec<semver::VersionReq>> = BTreeMap::new();
     let mut referenced_excluded: BTreeSet<String> = BTreeSet::new();
     // Exclusion is applied here, not inside the eligibility
     // predicate, so an otherwise-active edge onto an excluded
@@ -985,39 +950,23 @@ where
                     referenced_excluded.insert(dep.name.as_str().to_owned());
                     continue;
                 }
-                combined
-                    .entry(dep.name.clone())
-                    .or_default()
-                    .push(req.to_string());
+                add_version_req(deps.entry(dep.name.clone()).or_default(), req);
             }
         }
     }
-    let mut out = BTreeMap::new();
-    for (name, mut reqs) in combined {
-        reqs.sort();
-        reqs.dedup();
-        let parsed = combine_version_reqs(&reqs).map_err(|(requirements, source)| {
-            WorkspaceError::UncombinableRequirements {
-                name: name.as_str().to_owned(),
-                requirements,
-                source,
-            }
-        })?;
-        out.insert(name, parsed);
-    }
     Ok(ClosureVersionedDeps {
-        deps: out,
+        deps,
         referenced_excluded,
     })
 }
 
 /// [`collect_closure_versioned_deps_excluding_with_dev`]'s result:
-/// the combined requirements plus the excluded (patched) names the
+/// the requirements on each name plus the excluded (patched) names the
 /// walk actually reached on active edges - the set that decides
 /// which patches' own dependencies join resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureVersionedDeps {
-    pub deps: BTreeMap<cabin_core::PackageName, semver::VersionReq>,
+    pub deps: BTreeMap<cabin_core::PackageName, Vec<semver::VersionReq>>,
     pub referenced_excluded: BTreeSet<String>,
 }
 
@@ -1042,14 +991,36 @@ mod tests {
     use assert_fs::prelude::*;
 
     #[test]
-    fn combine_version_reqs_accepts_a_wildcard_beside_a_range() {
-        let combined = combine_version_reqs(&["*".into(), "^10".into()]).unwrap();
-        assert_eq!(combined, semver::VersionReq::parse("^10").unwrap());
-        let star = combine_version_reqs(&["*".into()]).unwrap();
-        assert_eq!(star, semver::VersionReq::STAR);
-        // A wildcard adds no bound: another input's pre-release opt-in applies.
-        let combined = combine_version_reqs(&["*".into(), "=1.0.0-alpha".into()]).unwrap();
-        assert!(combined.matches(&semver::Version::parse("1.0.0-alpha").unwrap()));
+    fn requirements_on_one_name_stay_apart_and_are_listed_once() {
+        let mut reqs = Vec::new();
+        for req in ["^1", "^1.2.0-beta.1", "^1"] {
+            add_version_req(&mut reqs, &semver::VersionReq::parse(req).unwrap());
+        }
+        let reqs: Vec<_> = reqs.iter().map(ToString::to_string).collect();
+        assert_eq!(reqs, ["^1", "^1.2.0-beta.1"]);
+    }
+
+    #[test]
+    fn a_group_admits_what_each_of_its_requirements_admits() {
+        let beta = semver::Version::parse("1.2.0-beta.3").unwrap();
+        for (paths, reqs, admitted) in [
+            (1, &[][..], None),
+            (0, &["^1.2.0-beta.1", "=1.2.0-beta.3"], Some(true)),
+            (0, &["^1.2.0-beta.1", "^1"], Some(false)),
+            // Neither a path nor another requirement asks for the beta.
+            (1, &["*"], Some(false)),
+            (1, &["*", "^1.2.0-beta.1"], Some(false)),
+        ] {
+            let parsed: Vec<_> = reqs
+                .iter()
+                .map(|req| semver::VersionReq::parse(req).unwrap())
+                .collect();
+            let group = PinRequirements {
+                paths: vec![std::path::Path::new("fmt"); paths],
+                versions: parsed.iter().collect(),
+            };
+            assert_eq!(group.admit(&beta), admitted, "{paths} {reqs:?}");
+        }
     }
 
     fn workspace_with_two_members(default_members: Option<&str>) -> TempDir {

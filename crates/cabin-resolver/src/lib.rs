@@ -45,13 +45,11 @@ use semver::Version;
 pub use error::{ResolveError, ResolverConstraint};
 pub use input::{LinkDomain, LinksClaim, LockedVersion, ResolveInput, ResolveMode};
 pub use output::{BlockedRequirement, HeldBack, ResolveOutput, ResolvedPackage, ResolvedSource};
-pub use provider::FeatureObligations;
 
 use crate::explanation::explain_no_solution;
 use crate::output::{active_dependency, selected_dependencies_to_output};
 use crate::preflight::{effective_locked, preflight_root_dependencies};
-use crate::provider::{Node, Provider, version_metadata, without_rejected_prereleases};
-use crate::range::req_to_range;
+use crate::provider::{Node, Provider, admitted_range, version_metadata};
 
 /// Give every version `input`'s lockfile keeps under its mode the
 /// resolution metadata of the pinned packaging revision, so an old pin
@@ -536,6 +534,10 @@ fn held_back_report(
 /// active dependency edge the resolved packages place on `package` -
 /// under the same numeric-range *and* pre-release rules the provider
 /// applies when selecting.
+///
+/// Verus has no model of `semver` requirements or index metadata;
+/// `a_prerelease_the_required_declaration_rejects_is_not_held_back`
+/// covers which declarations count and that each has to admit it.
 fn admissible_under(
     package: &PackageName,
     version: &Version,
@@ -544,10 +546,9 @@ fn admissible_under(
     solution: &[ResolvedPackage],
 ) -> bool {
     let mut range = Ranges::full();
-    if let Some(req) = input.root_dependencies.get(package)
-        && let Ok(root_range) = req_to_range(req)
+    if let Some(reqs) = input.root_dependencies.get(package)
+        && let Ok(root_range) = admitted_range(input, index, package, reqs)
     {
-        let root_range = without_rejected_prereleases(input, index, package, req, root_range);
         range = range.intersection(&root_range);
     }
     // Features other packages request on `package` hold it to versions
@@ -570,20 +571,13 @@ fn admissible_under(
         let Some(meta) = version_metadata(input, index, &resolved.name, &resolved.version) else {
             continue;
         };
-        // The provider's two edges: the package requires its
-        // declarations that are not optional, its features the active.
-        let required = meta.resolved_dependencies(|_, dep| !dep.optional);
         let active = meta.resolved_dependencies(active_dependency(meta, &resolved.features));
-        for dep in [required, active]
-            .iter()
-            .filter_map(|edges| edges.get(package))
-        {
-            if let Ok(dep_range) = req_to_range(&dep.req) {
-                let dep_range =
-                    without_rejected_prereleases(input, index, package, &dep.req, dep_range);
+        if let Some(declared) = active.get(package) {
+            let reqs = declared.iter().map(|dep| &dep.req);
+            if let Ok(dep_range) = admitted_range(input, index, package, reqs) {
                 range = range.intersection(&dep_range);
             }
-            requested.extend(dep.features.iter().cloned());
+            requested.extend(declared.iter().flat_map(|dep| &dep.features).cloned());
         }
         for enabled in &resolved.features {
             for raw in meta.features.features.get(enabled).into_iter().flatten() {
@@ -600,12 +594,7 @@ fn admissible_under(
             feature == DEFAULT_FEATURE_KEY || meta.features.features.contains_key(feature)
         })
     });
-    // Match the provider's own admissibility, pre-release rule included,
-    // so a pre-release the fallback constraints would reject is not
-    // reported as a standard hold.
-    declares_features
-        && range.contains(version)
-        && crate::provider::candidate_admits_prerelease(&range, version)
+    declares_features && range.contains(version)
 }
 
 /// The interface requirements of a version the consumer fails to
@@ -646,8 +635,8 @@ fn accepted_display<S: cabin_core::StandardLevel>(requirement: Requirement<S>) -
     }
 }
 
-/// Translate every root requirement to its `PubGrub` range, trimmed
-/// like an edge's ([`without_rejected_prereleases`]), mapping the
+/// Translate the requirements on every root dependency to one
+/// `PubGrub` range ([`admitted_range`]), mapping the
 /// crate-internal [`range::RangeConversionError`] to
 /// [`ResolveError::UnsupportedVersionRequirement`] with the
 /// package the requirement was attached to.
@@ -658,12 +647,9 @@ fn convert_root_dependencies(
     input
         .root_dependencies
         .iter()
-        .map(|(name, req)| {
-            req_to_range(req)
-                .map(|range| {
-                    let range = without_rejected_prereleases(input, index, name, req, range);
-                    (name.clone(), range)
-                })
+        .map(|(name, reqs)| {
+            admitted_range(input, index, name, reqs)
+                .map(|range| (name.clone(), range))
                 .map_err(|err| ResolveError::UnsupportedVersionRequirement {
                     package: name.as_str().to_owned(),
                     requirement: err.requirement,
@@ -761,9 +747,9 @@ mod tests {
     }
 
     fn make_input(root_deps: Vec<(&str, &str)>) -> ResolveInput {
-        let mut deps = BTreeMap::new();
+        let mut deps = BTreeMap::<_, Vec<_>>::new();
         for (n, r) in root_deps {
-            deps.insert(pkg_name(n), req(r));
+            deps.entry(pkg_name(n)).or_default().push(req(r));
         }
         ResolveInput::new(pkg_name("app"), version("0.1.0"), deps)
     }
@@ -1277,14 +1263,7 @@ mod tests {
             "1.0.0", "1.0.1-a", "1.0.1-b", "1.0.1-c", "1.0.1", "1.0.2-a",
         ])]);
         let input = make_input(vec![]);
-        let requirement = req("^1");
-        let range = without_rejected_prereleases(
-            &input,
-            &index,
-            &pkg_name("lib"),
-            &requirement,
-            crate::range::req_to_range(&requirement).unwrap(),
-        );
+        let range = admitted_range(&input, &index, &pkg_name("lib"), [&req("^1")]).unwrap();
         assert_eq!(range.iter().count(), 3, "{range}");
         for (v, kept) in [
             ("1.0.0", true),
@@ -1335,14 +1314,7 @@ mod tests {
             pkg_name("lib"),
             ["a", "b"].map(str::to_owned).into_iter().collect(),
         );
-        let requirement = req("^1");
-        let range = without_rejected_prereleases(
-            &input,
-            &index,
-            &pkg_name("lib"),
-            &requirement,
-            crate::range::req_to_range(&requirement).unwrap(),
-        );
+        let range = admitted_range(&input, &index, &pkg_name("lib"), [&req("^1")]).unwrap();
         let provider = Provider::new(
             &input,
             &index,
@@ -1731,7 +1703,7 @@ mod tests {
         input.mode = ResolveMode::PreferLocked;
         input
             .root_dependencies
-            .insert(pkg_name("fmt"), req("<10.2"));
+            .insert(pkg_name("fmt"), vec![req("<10.2")]);
         index
             .packages
             .get_mut(&pkg_name("fmt"))
@@ -1996,12 +1968,10 @@ mod tests {
     // -----------------------------------------------------------------
     // Pre-release boundary
     //
-    // Pre-release versions are excluded from candidate selection
-    // unless the requirement opts in: a comparator names the
-    // candidate's `major.minor.patch` with a pre-release tag, or the
-    // range is the singleton containing it.  This pins the boundary
-    // so future resolver work cannot silently expand the supported
-    // syntax.
+    // A requirement admits a pre-release only when one of its
+    // comparators names the same `major.minor.patch` with a pre-release
+    // tag.  This pins the boundary so future resolver work cannot
+    // silently expand the supported syntax.
     // -----------------------------------------------------------------
 
     #[test]
@@ -2170,9 +2140,7 @@ mod tests {
             .iter()
             .find(|p| p.name.as_str() == "fmt")
             .unwrap();
-        // `1.0.0-beta` is the newest pre-release strictly less
-        // than `1.0.0`.  Without the bound-aware pre-release
-        // filter, the resolver would reject every candidate.
+        // The newest pre-release strictly less than `1.0.0`.
         assert_eq!(fmt.version, version("1.0.0-beta"));
     }
 
@@ -2264,23 +2232,162 @@ mod tests {
         ])
     }
 
-    /// A pre-release one requirement admits and another rejects is
-    /// never selected, whichever requirement `PubGrub` sees first -
-    /// with no release left (`1.0.0` misses `^1.2.0-beta.1`), nothing
-    /// satisfies both.
+    /// Every requirement has to admit a pre-release by itself, wherever
+    /// the two are declared and in whichever order: by local packages,
+    /// by registry packages, by one of each, or by one package under
+    /// both of its dependency kinds.
     #[test]
     fn prerelease_must_satisfy_every_requirement_in_either_order() {
-        for fmt in [&["1.2.0-beta.3"][..], &["1.0.0", "1.2.0-beta.3"]] {
-            for (direct, nested) in SPLIT_REQUIREMENTS {
-                let index = split_edges_index(direct, nested, fmt);
-                let result = resolve(&make_input(vec![("aaa", "*"), ("bbb", "*")]), &index);
-                assert_matches!(
-                    result,
-                    Err(ResolveError::Conflict { .. }),
-                    "{fmt:?}, direct {direct}, nested {nested}: {result:?}"
-                );
+        let opted_in = "^1.2.0-beta.1";
+        for (one, other, fmt, expected) in [
+            ("^1.0", opted_in, &["1.2.0-beta.3"][..], None),
+            ("^1.0", opted_in, &["1.0.0", "1.2.0-beta.3"], None),
+            ("^1.0", opted_in, &["1.2.0-beta.3", "1.2.0"], Some("1.2.0")),
+            (
+                opted_in,
+                "^1.2.0-beta.2",
+                &["1.2.0-beta.3"],
+                Some("1.2.0-beta.3"),
+            ),
+            ("*", "=1.2.0-beta.3", &["1.2.0-beta.3"], None),
+            // The parts of one requirement count together.
+            (
+                opted_in,
+                ">=1.2.0-beta.1, <1.2.0",
+                &["1.2.0-beta.3", "1.2.0"],
+                Some("1.2.0-beta.3"),
+            ),
+            ("=1.1.0", ">=1.2.0-0", &["1.1.0", "1.2.0-beta.3"], None),
+        ] {
+            for (one, other) in [(one, other), (other, one)] {
+                let index = split_edges_index(one, other, fmt);
+                let mut both_kinds = index.clone();
+                let mut lib = featured_version(vec![("fmt", edge(one))], &[], &[]);
+                lib.build_dependencies = BTreeMap::from([(pkg_name("fmt"), edge(other))]);
+                both_kinds
+                    .packages
+                    .insert(pkg_name("lib"), featured("lib", vec![("1.0.0", lib)]));
+                for (roots, index) in [
+                    (vec![("fmt", one), ("fmt", other)], &index),
+                    (vec![("aaa", "*"), ("bbb", "*")], &index),
+                    (vec![("aaa", "*"), ("fmt", other)], &index),
+                    (vec![("lib", "*")], &both_kinds),
+                ] {
+                    let result = resolve(&make_input(roots.clone()), index);
+                    let selected = result
+                        .as_ref()
+                        .ok()
+                        .map(|out| selected(out, "fmt").version.clone());
+                    assert_eq!(
+                        selected,
+                        expected.map(version),
+                        "{one} and {other} on {fmt:?} from {roots:?}: {result:?}"
+                    );
+                    // Two requirements of the workspace itself are named
+                    // before anything is solved.
+                    let direct = roots.iter().filter(|(name, _)| *name == "fmt").count();
+                    match result {
+                        Ok(_) => {}
+                        Err(ResolveError::NoMatchingVersion { constraints, .. }) => {
+                            assert_eq!(constraints.len(), direct, "{constraints:?}");
+                        }
+                        Err(ResolveError::Conflict { .. }) if direct < 2 => {}
+                        Err(err) => panic!("{one} and {other} from {roots:?}: {err}"),
+                    }
+                }
             }
         }
+    }
+
+    /// A pre-release that some of the local requirements reject is
+    /// refused as a pin by `--locked`, which names those requirements, and
+    /// gives way to the release without it.
+    #[test]
+    fn a_pin_that_one_root_requirement_rejects_is_not_kept() {
+        let index = build_index(vec![entry(
+            "fmt",
+            vec![("1.2.0-beta.3", vec![], false), ("1.2.0", vec![], false)],
+        )]);
+        for (one, other) in SPLIT_REQUIREMENTS {
+            let mut input = input_with_locked(
+                vec![("fmt", one), ("fmt", other), ("fmt", "*")],
+                vec![("fmt", "1.2.0-beta.3")],
+                ResolveMode::Locked,
+            );
+            assert_matches!(
+                resolve(&input, &index),
+                Err(ResolveError::LockedVersionViolatesConstraint { constraints, .. })
+                    if constraints.iter().map(|c| c.requirement.to_string()).eq(["^1.0", "*"])
+            );
+            input.mode = ResolveMode::PreferLocked;
+            let out = resolve(&input, &index).unwrap();
+            assert_eq!(fmt_version(&out), version("1.2.0"));
+        }
+    }
+
+    /// `--locked` names each requirement of a registry package that
+    /// rejects the pin, whichever of its tables has it, and no other.
+    #[test]
+    fn a_locked_edge_names_each_requirement_that_rejects_the_pin() {
+        for (one, other, rejecting) in [
+            ("^1.2.0-beta.1", "^1", &["^1"][..]),
+            ("^1", "^1.2.0-beta.1", &["^1"]),
+            ("^1", "*", &["^1", "*"]),
+            ("^1", "^1", &["^1", "^1"]),
+        ] {
+            let mut lib = featured_version(vec![("fmt", edge(one))], &[], &[]);
+            lib.build_dependencies = BTreeMap::from([(pkg_name("fmt"), edge(other))]);
+            let index = build_index(vec![
+                featured("lib", vec![("1.0.0", lib)]),
+                entry("fmt", vec![("1.2.0-beta.3", vec![], false)]),
+            ]);
+            let input = input_with_locked(
+                vec![("lib", "^1")],
+                vec![("lib", "1.0.0"), ("fmt", "1.2.0-beta.3")],
+                ResolveMode::Locked,
+            );
+            let result = resolve(&input, &index);
+            let text = result.as_ref().unwrap_err().to_string();
+            let stated: BTreeSet<_> = rejecting.iter().collect();
+            assert_eq!(text.matches("lib requires").count(), stated.len(), "{text}");
+            let Err(ResolveError::LockedVersionViolatesConstraint { constraints, .. }) = result
+            else {
+                panic!("{one} and {other}: {result:?}");
+            };
+            let named = constraints.iter().map(|c| c.requirement.to_string());
+            assert_eq!(named.collect::<Vec<_>>(), rejecting);
+            assert!(constraints.iter().all(|c| c.origin == pkg_name("lib")));
+        }
+    }
+
+    /// `aaa 1.1.0` rejects the only usable `fmt`, so the solver has to
+    /// go back to `aaa 1.0.0`, whose solution needs nothing but the
+    /// opt-in of the root.
+    #[test]
+    fn a_rejected_prerelease_of_one_parent_stays_open_to_an_older_one() {
+        let mut picky = featured_version(vec![("fmt", edge(">1.2.0"))], &[], &[]);
+        picky.build_dependencies = BTreeMap::from([(pkg_name("fmt"), edge("<1.2.1-rc"))]);
+        let index = build_index(vec![
+            featured(
+                "aaa",
+                vec![
+                    ("1.0.0", featured_version(vec![], &[], &[])),
+                    ("1.1.0", picky),
+                ],
+            ),
+            entry(
+                "fmt",
+                vec![
+                    ("1.0.0", vec![], true),
+                    ("1.1.0", vec![], true),
+                    ("1.2.1-0", vec![], false),
+                ],
+            ),
+        ]);
+        let roots = vec![("aaa", "*"), ("fmt", "<1.2.1-beta")];
+        let out = resolve(&make_input(roots), &index).unwrap();
+        assert_eq!(selected(&out, "aaa").version, version("1.0.0"));
+        assert_eq!(selected(&out, "fmt").version, version("1.2.1-0"));
     }
 
     /// Trimming the newer `1.3.0-beta.1`, which only the second
@@ -2942,55 +3049,149 @@ mod tests {
         assert!(detail.contains("local bbb 1.1.0-alpha"), "{detail}");
     }
 
-    fn local_prerelease_input(source: VersionMetadata) -> ResolveInput {
-        let mut input = make_input(vec![("source", "^1")]);
-        input.local_packages = BTreeMap::from([
-            (
-                pkg_name("source"),
-                featured("source", vec![("1.0.0", source)]),
-            ),
-            (
-                pkg_name("base"),
-                entry("base", vec![("1.2.0-beta.1", vec![], false)]),
+    /// A path pins the version of the package it loads, but it does not
+    /// ask for a pre-release on behalf of a version requirement on the
+    /// same name.  An optional declaration only counts once enabled.
+    #[test]
+    fn a_local_prerelease_must_satisfy_every_active_declaration() {
+        let index = build_index(vec![]);
+        let base = "1.2.0-beta.1";
+        let path = format!("={base}");
+        // Without the feature only the first requirement of a pair is active.
+        for (normal, build, alone, both) in [
+            (path.as_str(), "^1.2.0-beta.1", "", ""),
+            (&path, "^1", "", "^1"),
+            (&path, "*", "", "*"),
+            ("^1", "^2", "^1", "^1 and ^2"),
+            ("^1", "^1", "^1", "^1"),
+        ] {
+            let mut source = featured_version(
+                vec![("base", edge(normal))],
+                &[],
+                &[("tool", &["dep:base"])],
+            );
+            source
+                .build_dependencies
+                .insert(pkg_name("base"), optional(build));
+            let mut input = make_input(vec![("source", "^1")]);
+            input.local_packages = BTreeMap::from([
+                (
+                    pkg_name("source"),
+                    featured("source", vec![("1.0.0", source)]),
+                ),
+                (pkg_name("base"), entry("base", vec![(base, vec![], false)])),
+            ]);
+            for (features, rejecting) in [(&[][..], alone), (&["tool"], both)] {
+                request(&mut input, "source", features);
+                let result = resolve(&input, &index);
+                if rejecting.is_empty() {
+                    assert_eq!(selected(&result.unwrap(), "base").version, version(base));
+                    continue;
+                }
+                let Err(ResolveError::Conflict { detail, .. }) = result else {
+                    panic!("{build}: expected a conflict, got {result:?}");
+                };
+                let expected = format!(
+                    "requires base {rejecting}, which the local base {base} does not satisfy"
+                );
+                assert!(detail.contains(&expected), "{detail}");
+            }
+        }
+    }
+
+    /// A conflict over what `lib 2` requires of `fmt` gives the normal and
+    /// the build requirement of its newest version as declared, if both are
+    /// active and they differ, also if `lib` or `fmt` is local, but not if
+    /// both are: then one of the two can be a path.  An older `lib` still
+    /// resolves.
+    #[test]
+    fn a_package_whose_two_kinds_disagree_is_named_with_both() {
+        for (normal, build, enables, others, named) in [
+            (edge("*"), edge("=1.2.0-beta.3"), &[][..], &[][..], true),
+            (edge("=1.2.0-beta.3"), edge("*"), &[], &[], true),
+            (edge("^1"), edge("^2"), &[], &[], true),
+            (optional("^1"), optional("^2"), &["dep:fmt"], &[], true),
+            (edge("^1"), optional("^2"), &[], &[("fmt", "^2")], false),
+            (edge("^1"), edge("^1"), &[], &[("fmt", "^2")], false),
+        ] {
+            let note = format!(
+                "\n\nnote: where a package states several requirements on another, one version has to satisfy all of them: lib 2.1.0 requires fmt {} and {}",
+                normal.req, build.req
+            );
+            let mut lib = featured_version(vec![("fmt", normal)], &[], &[("rt", enables)]);
+            lib.build_dependencies = BTreeMap::from([(pkg_name("fmt"), build)]);
+            let old = featured_version(vec![], &[], &[("rt", &[])]);
+            // Yanked or out of range below, so no part of the conflict.
+            let mut other = featured_version(vec![("fmt", edge("=7"))], &[], &[("rt", &[])]);
+            other.build_dependencies = BTreeMap::from([(pkg_name("fmt"), edge("=8"))]);
+            let yanked = VersionMetadata {
+                yanked: true,
+                ..other.clone()
+            };
+            let fmt = ["1.1.0", "1.2.0-beta.3", "2.0.0"].map(|v| (v, vec![], false));
+            let local = featured("lib", vec![("2.3.0", lib.clone())]);
+            let lib = [
+                ("1.0.0", old),
+                ("2.0.0", lib.clone()),
+                ("2.1.0", lib),
+                ("2.2.0", yanked),
+                ("3.0.0", other),
+            ];
+            let lib = featured("lib", lib.to_vec());
+            let index = build_index(vec![lib, entry("fmt", fmt.to_vec())]);
+            let mut input = make_input([&[("lib", "^2")], others].concat());
+            request(&mut input, "lib", &["rt"]);
+            let result = resolve(&input, &index);
+            let Err(ResolveError::Conflict { detail, .. }) = result else {
+                panic!("{note}: expected a conflict, got {result:?}");
+            };
+            assert_eq!(detail.ends_with(&note), named, "{detail}");
+            assert_eq!(detail.contains("note:"), named, "{detail}");
+
+            let lib = (pkg_name("lib"), local);
+            let fmt = entry("fmt", vec![("3.0.0", vec![], false)]);
+            let fmt = (pkg_name("fmt"), fmt);
+            for (local, version, named) in [
+                (vec![lib.clone()], "2.3.0", named),
+                (vec![fmt.clone()], "2.1.0", named),
+                (vec![lib, fmt], "", false),
+            ] {
+                let note = note.replace("2.1.0", version);
+                input.local_packages = BTreeMap::from_iter(local);
+                let err = resolve(&input, &index).unwrap_err().to_string();
+                assert_eq!(err.ends_with(&note), named, "{err}");
+                assert_eq!(err.contains("one version has to"), named, "{err}");
+            }
+
+            let mut input = make_input([&[("lib", "*")], others].concat());
+            request(&mut input, "lib", &["rt"]);
+            let out = resolve(&input, &index).unwrap();
+            assert_eq!(selected(&out, "lib").version, version("1.0.0"));
+        }
+    }
+
+    /// Neither requirement of the root fails by itself, and the range that
+    /// they share does not show them.
+    #[test]
+    fn the_requirements_of_the_root_are_named_one_by_one() {
+        let consumer = vec![("fmt", "=1.2.0-beta.3")];
+        let index = build_index(vec![
+            entry("consumer", vec![("1.0.0", consumer, false)]),
+            entry(
+                "fmt",
+                vec![("1.2.0-beta.3", vec![], false), ("1.2.0", vec![], false)],
             ),
         ]);
-        input
-    }
-
-    #[test]
-    fn unpatched_workspace_declarations_share_prerelease_opt_in() {
-        let mut source = featured_version(vec![("base", edge("^1"))], &[], &[]);
-        source
-            .build_dependencies
-            .insert(pkg_name("base"), edge("^1.2.0-beta.1"));
-        let input = local_prerelease_input(source);
-        let output = resolve(&input, &build_index(vec![])).unwrap();
-        assert_eq!(selected(&output, "base").version, version("1.2.0-beta.1"));
-    }
-
-    #[test]
-    fn optional_requirement_constrains_a_prerelease_patch_only_when_enabled() {
-        let mut source = featured_version(
-            vec![("base", optional("^1"))],
-            &[],
-            &[("use-base", &["dep:base"])],
-        );
-        source
-            .build_dependencies
-            .insert(pkg_name("base"), edge("=1.2.0-beta.1"));
-        let mut input = local_prerelease_input(source);
-        input.patched_packages.insert(pkg_name("base"));
-        let index = build_index(vec![]);
-        let output = resolve(&input, &index).unwrap();
-        assert_eq!(selected(&output, "base").version, version("1.2.0-beta.1"));
-
-        request(&mut input, "source", &["use-base"]);
-        let err = resolve(&input, &index).unwrap_err();
-        let ResolveError::Conflict { detail, .. } = err else {
-            panic!("expected a conflict, got {err:?}");
-        };
-        assert!(detail.contains("base ^1"), "{detail}");
-        assert!(detail.contains("local base 1.2.0-beta.1"), "{detail}");
+        let note = "\n\nnote: where a package states several requirements on another, one version has to satisfy all of them: app requires fmt ";
+        for (reqs, named) in [
+            (&["*", "^1.2.0-beta.1"][..], Some("* and ^1.2.0-beta.1")),
+            (&["*"], None),
+        ] {
+            let fmt = reqs.iter().map(|&req| ("fmt", req));
+            let input = make_input(fmt.chain([("consumer", "^1")]).collect());
+            let err = resolve(&input, &index).unwrap_err().to_string();
+            assert_eq!(err.split_once(note).map(|(_, reqs)| reqs), named, "{err}");
+        }
     }
 
     /// The same package reported through both `local_links` and the
@@ -3422,7 +3623,9 @@ mod tests {
             input.consumer_standards = consumer;
             let alone = resolve(&input, &index).unwrap();
             assert_eq!(selected(&alone, "b").version, version("1.0.0"));
-            input.root_dependencies.insert(pkg_name("c"), req("*"));
+            input
+                .root_dependencies
+                .insert(pkg_name("c"), vec![req("*")]);
             let together = resolve(&input, &index).unwrap();
             assert_eq!(selected(&together, "b").version, version("2.0.0"));
             assert_eq!(selected(&together, "d").version, version("2.0.0"));
@@ -3731,31 +3934,40 @@ mod tests {
     /// build dependency on `b` is `*`, `b 2.1.0-alpha` is out of range.
     #[test]
     fn a_prerelease_the_required_declaration_rejects_is_not_held_back() {
-        let a = |build: &str| {
-            let mut meta = featured_version(
-                vec![("b", optional("<=2.1.0-alpha"))],
-                &[],
-                &[("rt", &["dep:b"])],
-            );
+        const OPTED_IN: &str = "<=2.1.0-alpha";
+        let a = |rt: &str, build: &str| {
+            let mut meta = featured_version(vec![("b", optional(rt))], &[], &[("rt", &["dep:b"])]);
             meta.build_dependencies = BTreeMap::from([(pkg_name("b"), edge(build))]);
             meta
         };
         let b = || featured_version(vec![], &[], &[]);
-        let mut index = build_index(vec![
-            featured("a", vec![("1.0.0", a("*")), ("1.1.0", a("=2.1.0-alpha"))]),
-            featured("b", vec![("1.0.0", b()), ("2.1.0-alpha", b())]),
-        ]);
-        for (pkg, old, new) in [("a", "1.0.0", "1.1.0"), ("b", "1.0.0", "2.1.0-alpha")] {
-            let table = |cxx| cxx_table(Requirement::Min(cxx));
-            set_standards(&mut index, pkg, old, table(CxxStandard::Cxx17));
-            set_standards(&mut index, pkg, new, table(CxxStandard::Cxx20));
+        for (rt, build, enabled, expected) in [
+            (OPTED_IN, "*", true, &["a"][..]),
+            ("*", OPTED_IN, true, &["a"]),
+            ("*", OPTED_IN, false, &["a", "b"]),
+        ] {
+            let mut index = build_index(vec![
+                featured(
+                    "a",
+                    vec![
+                        ("1.0.0", a(rt, build)),
+                        ("1.1.0", a(OPTED_IN, "=2.1.0-alpha")),
+                    ],
+                ),
+                featured("b", vec![("1.0.0", b()), ("2.1.0-alpha", b())]),
+            ]);
+            for (pkg, old, new) in [("a", "1.0.0", "1.1.0"), ("b", "1.0.0", "2.1.0-alpha")] {
+                let table = |cxx| cxx_table(Requirement::Min(cxx));
+                set_standards(&mut index, pkg, old, table(CxxStandard::Cxx17));
+                set_standards(&mut index, pkg, new, table(CxxStandard::Cxx20));
+            }
+            let mut input = cxx_consumer_input(vec![("a", "^1")], CxxStandard::Cxx17);
+            request(&mut input, "a", if enabled { &["rt"] } else { &[] });
+            let out = resolve(&input, &index).unwrap();
+            assert_eq!(selected(&out, "b").version, version("1.0.0"));
+            let held: Vec<&str> = out.held_back.iter().map(|h| h.name.as_str()).collect();
+            assert_eq!(held, expected, "{rt} {build} {enabled}");
         }
-        let mut input = cxx_consumer_input(vec![("a", "^1")], CxxStandard::Cxx17);
-        request(&mut input, "a", &["rt"]);
-        let out = resolve(&input, &index).unwrap();
-        assert_eq!(selected(&out, "b").version, version("1.0.0"));
-        let held: Vec<&str> = out.held_back.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(held, ["a"]);
     }
 
     /// When `fallback` and `allow` diverge at a parent, the child's
@@ -4023,88 +4235,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pin_obligations_follow_many_features_of_an_omitted_child() {
-        let selected = format!("1.0.0-{}", "b".repeat(4096));
-        let mut input = make_input(vec![("fmt", &format!("={selected}"))]);
-        input.lazy_index = true;
-        let name = "z".repeat(4096);
-        let mut edge = optional(&format!(">=1.0.0-{}", "a".repeat(4096)));
-        edge.features = (0..256).map(|i| format!("f{i}")).collect();
-        let fmt = featured_version(
-            vec![(&name, edge)],
-            &[],
-            &[
-                ("extra", &["local", "local", &format!("dep:{name}")]),
-                ("local", &[]),
-            ],
-        );
-        let index = build_index(vec![featured("fmt", vec![(&selected, fmt)])]);
-        let out = resolve(&input, &index).unwrap();
-        out.feature_obligations(&index)
-            .probe(&input, &input, |offered, expand| {
-                let extra = offered
-                    .iter()
-                    .find(|(_, feature)| *feature == Some("extra"))
-                    .unwrap();
-                let children = expand(*extra).unwrap();
-                let local: Vec<_> = children
-                    .iter()
-                    .filter(|(child, _)| child.as_str() == "fmt")
-                    .map(|(_, feature)| feature.as_deref())
-                    .collect();
-                assert_eq!(local, [None, Some("local")]);
-                let requested: BTreeSet<_> = children
-                    .iter()
-                    .filter(|(child, _)| child.as_str() == name)
-                    .map(|(_, feature)| feature.as_deref())
-                    .collect();
-                assert_eq!(requested.len(), 257);
-                assert!(requested.contains(&None));
-                assert!(requested.contains(&Some("f255")));
-            });
-    }
-
-    #[test]
-    fn pin_obligations_ignore_incidental_registry_metadata() {
-        let mut input = make_input(vec![("fmt", "1")]);
-        input.lazy_index = true;
-        let fmt = featured_version(
-            vec![("opt", optional("1"))],
-            &[],
-            &[("extra", &["dep:opt"])],
-        );
-        let mut index = build_index(vec![featured("fmt", vec![("1.0.0", fmt)])]);
-        let out = resolve(&input, &index).unwrap();
-        let obligations = |index: &PackageIndex| {
-            out.feature_obligations(index)
-                .probe(&input, &input, |offered, expand| {
-                    offered
-                        .iter()
-                        .map(|&(name, feature)| {
-                            let request = (name.clone(), feature.map(str::to_owned));
-                            let children = expand((name, feature))
-                                .unwrap()
-                                .into_iter()
-                                .map(|(name, feature)| (name.clone(), feature))
-                                .collect::<Vec<_>>();
-                            (request, children)
-                        })
-                        .collect::<BTreeMap<_, _>>()
-                })
-        };
-        let rules = obligations(&index);
-        let extra = (pkg_name("fmt"), Some("extra".to_owned()));
-        assert!(rules[&extra].contains(&(pkg_name("opt"), None)));
-
-        let opt = featured_version(vec![], &["enabled"], &[("enabled", &[])]);
-        index.packages.insert(
-            pkg_name("opt"),
-            featured("opt", vec![("1.0.0", opt.clone()), ("1.1.0-alpha", opt)]),
-        );
-        assert_eq!(rules, obligations(&index));
-    }
-
     fn plain(name: &str) -> IndexEntry {
         featured(name, vec![("1.0.0", featured_version(vec![], &[], &[]))])
     }
@@ -4242,42 +4372,63 @@ mod tests {
         assert_eq!(names(&out), ["gen", "shared", "simd", "tool"]);
     }
 
-    /// One name declared as a normal and as a build dependency joins
-    /// its active declarations: the optional one binds no version and
-    /// requests no feature until a feature enables it, and one
-    /// declaration's pre-release opt-in admits it for both.
+    /// One name declared as a normal and as a build dependency has one
+    /// version for its active declarations: the optional one binds no
+    /// version and requests no feature until a feature enables it.
     #[test]
-    fn a_name_in_both_kinds_joins_its_active_declarations() {
+    fn a_name_in_both_kinds_satisfies_its_active_declarations() {
         let runtime = cabin_index::IndexPackageDependency {
             features: vec!["net".to_owned()],
+            default_features: true,
             ..optional("<2")
         };
-        let mut lib = featured_version(vec![("proto", runtime)], &[], &[("rt", &["dep:proto"])]);
-        lib.build_dependencies = BTreeMap::from([(pkg_name("proto"), edge("*"))]);
-        let proto = || featured_version(vec![], &[], &[("net", &[])]);
+        let build = cabin_index::IndexPackageDependency {
+            features: vec!["tool".to_owned()],
+            default_features: false,
+            ..edge("*")
+        };
+        let entries: &[(&str, &[&str])] = &[
+            ("rt", &["dep:proto"]),
+            ("via", &["proto/extra"]),
+            ("wrong", &["dep:needed"]),
+        ];
+        let mut lib = featured_version(vec![("proto", runtime)], &[], entries);
+        lib.build_dependencies =
+            BTreeMap::from([(pkg_name("proto"), build), (pkg_name("needed"), edge("*"))]);
+        let mut swapped = lib.clone();
+        std::mem::swap(&mut swapped.dependencies, &mut swapped.build_dependencies);
+        let features: &[(&str, &[&str])] =
+            &[("net", &[]), ("tool", &[]), ("extra", &[]), ("base", &[])];
+        let proto = || featured_version(vec![], &["base"], features);
         let index = build_index(vec![
-            featured("lib", vec![("1.0.0", lib)]),
+            featured("lib", vec![("1.0.0", lib), ("2.0.0", swapped)]),
             featured("proto", vec![("1.0.0", proto()), ("2.0.0", proto())]),
+            plain("needed"),
         ]);
-        let mut input = make_input(vec![("lib", "^1")]);
-        let out = resolve(&input, &index).unwrap();
-        assert_eq!(selected(&out, "proto").version, version("2.0.0"));
-        assert!(selected(&out, "proto").features.is_empty());
+        for lib in ["=1.0.0", "=2.0.0"] {
+            for (requested, expected, active) in [
+                (None, "2.0.0", &["tool"][..]),
+                (Some("rt"), "1.0.0", &["base", "net", "tool"]),
+                (Some("via"), "1.0.0", &["base", "extra", "net", "tool"]),
+            ] {
+                let mut input = make_input(vec![("lib", lib)]);
+                request(&mut input, "lib", requested.as_slice());
+                let out = resolve(&input, &index).unwrap();
+                let proto = selected(&out, "proto");
+                assert_eq!(proto.version, version(expected), "{lib} {requested:?}");
+                let mut found = proto.features.clone();
+                found.remove(DEFAULT_FEATURE_KEY);
+                assert_eq!(found, set(active.iter().copied()), "{lib} {requested:?}");
+            }
 
-        request(&mut input, "lib", &["rt"]);
-        let out = resolve(&input, &index).unwrap();
-        assert_eq!(selected(&out, "proto").version, version("1.0.0"));
-        assert_eq!(selected(&out, "proto").features, set(["net"]));
-
-        let mut lib = featured_version(vec![("proto", edge("*"))], &[], &[]);
-        lib.build_dependencies = BTreeMap::from([(pkg_name("proto"), edge("=1.0.0-alpha"))]);
-        let proto = || featured_version(vec![], &[], &[]);
-        let index = build_index(vec![
-            featured("lib", vec![("1.0.0", lib)]),
-            featured("proto", vec![("0.9.0", proto()), ("1.0.0-alpha", proto())]),
-        ]);
-        let out = resolve(&make_input(vec![("lib", "^1")]), &index).unwrap();
-        assert_eq!(selected(&out, "proto").version, version("1.0.0-alpha"));
+            let mut input = make_input(vec![("lib", lib)]);
+            request(&mut input, "lib", &["wrong"]);
+            assert_matches!(
+                resolve(&input, &index),
+                Err(ResolveError::Conflict { detail, .. })
+                    if detail.contains("which is not optional")
+            );
+        }
     }
 
     /// A registry package's build dependency links into its build

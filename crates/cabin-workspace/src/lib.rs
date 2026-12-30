@@ -39,7 +39,7 @@ pub use patch::{
 };
 pub use selection::{
     ClosureVersionedDeps, OnePackage, PackageSelection, PinGroup, PinNode, ResolvedSelection,
-    Retention, SelectionMode, Supply, collect_closure_versioned_deps_excluding_with_dev,
-    combine_version_reqs, dependency_applies, entry_stays, keeps_edge, keeps_unselected_entries,
-    lists_dependency, needs_dev_path, resolve_package_selection,
+    Retention, SelectionMode, Supply, add_version_req,
+    collect_closure_versioned_deps_excluding_with_dev, dependency_applies, entry_stays, keeps_edge,
+    keeps_unselected_entries, lists_dependency, needs_dev_path, resolve_package_selection,
 };

@@ -113,7 +113,7 @@ fn index_and_resolver(c: &mut Criterion) {
         .map(|i| {
             (
                 name(&fixture::WIDE.name(i)),
-                semver::VersionReq::parse("^1").unwrap(),
+                vec![semver::VersionReq::parse("^1").unwrap()],
             )
         })
         .collect();
@@ -130,7 +130,7 @@ fn index_and_resolver(c: &mut Criterion) {
     let mut group = c.benchmark_group("resolver");
     let deep = BTreeMap::from([(
         name(&fixture::DEEP.name(0)),
-        semver::VersionReq::parse("^1").unwrap(),
+        vec![semver::VersionReq::parse("^1").unwrap()],
     )]);
     for (label, roots) in [("wide", wide), ("deep", deep)] {
         group.bench_function(label, |b| {

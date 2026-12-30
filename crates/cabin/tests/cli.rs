@@ -2416,6 +2416,9 @@ mod sparse_http;
 #[path = "cli/lockfile_pins.rs"]
 mod lockfile_pins;
 
+#[path = "cli/prereleases.rs"]
+mod prereleases;
+
 #[path = "cli/registry_ports.rs"]
 mod registry_ports;
 

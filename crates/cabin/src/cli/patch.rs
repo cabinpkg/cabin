@@ -57,8 +57,8 @@ pub(crate) fn load_active_patches(
     Ok(load_patch_manifests(&inputs)?)
 }
 
-/// Check local declarations individually. Registry declarations use the
-/// resolver's combined requirements instead.
+/// Check the declarations of local packages.  The resolver checks those
+/// of registry packages.
 pub(crate) fn validate_patch_versions<'a>(
     graph: &PackageGraph,
     patches: &ActivePatchSet,

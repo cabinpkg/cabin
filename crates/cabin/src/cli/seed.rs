@@ -64,9 +64,9 @@ pub(crate) struct ResolutionSeed {
 impl ResolutionSeed {
     /// Compute the seed.  Fails on an invalid selection, a feature
     /// resolution error (for the selection or an activated fork
-    /// island), conflicting version requirements inside the closure
-    /// or the activated forks, or a local-vs-local `links` collision
-    /// - all before any caller consults an index.
+    /// island), a patch that an active requirement rejects, or a
+    /// local-vs-local `links` collision - all before any caller
+    /// consults an index.
     pub(crate) fn compute(inputs: &SeedInputs<'_>) -> Result<Self> {
         let resolved_selection =
             cabin_workspace::resolve_package_selection(inputs.graph, inputs.selection)?;
@@ -92,7 +92,7 @@ impl ResolutionSeed {
             inputs.active_patches,
             inputs.patched_names,
             &closure_deps.referenced_excluded,
-        )?;
+        );
         // The full pre-resolution seed claims, per link domain: the
         // included local packages' plus the activated forks' - a
         // purely-local patched chain still links its forks, so their
@@ -181,14 +181,18 @@ impl ResolutionSeed {
         !self.patched_deps.deps.is_empty() || !self.closure_deps.deps.is_empty()
     }
 
-    /// The resolver's root requirement set: the closure deps joined
-    /// with the activated forks' deps.  Joined on demand so a
-    /// requirement-join failure surfaces where the pipelines raise
-    /// it, after their own preflight checks.
-    pub(crate) fn root_deps(&self) -> Result<BTreeMap<PackageName, semver::VersionReq>> {
+    /// The resolver's root requirement set: the closure deps with the
+    /// activated forks' deps.  The two overlap on the own deps of a
+    /// fork that a selected package reaches locally.
+    pub(crate) fn root_deps(&self) -> BTreeMap<PackageName, Vec<semver::VersionReq>> {
         let mut root_deps = self.closure_deps.deps.clone();
-        merge_versioned_deps(&mut root_deps, self.patched_deps.deps.clone())?;
-        Ok(root_deps)
+        for (name, reqs) in &self.patched_deps.deps {
+            let merged = root_deps.entry(name.clone()).or_default();
+            for req in reqs {
+                cabin_workspace::add_version_req(merged, req);
+            }
+        }
+        root_deps
     }
 }
 
@@ -454,46 +458,6 @@ fn exact_req(version: &semver::Version) -> semver::VersionReq {
     }
 }
 
-/// Merge `extra` into `into`, joining version requirements for
-/// names that appear in both so the resolver sees a single
-/// requirement per package.  Mirrors the join-and-reparse pattern
-/// the workspace closure walker uses.
-pub(crate) fn merge_versioned_deps(
-    into: &mut BTreeMap<PackageName, semver::VersionReq>,
-    extra: BTreeMap<PackageName, semver::VersionReq>,
-) -> Result<()> {
-    for (name, req) in extra {
-        match into.entry(name.clone()) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(req);
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                // The closure walk and the patched-manifest fold
-                // overlap on a locally reached fork's own deps; an
-                // identical requirement adds nothing and must not
-                // grow into ">=1, >=1".
-                if slot.get() == &req {
-                    continue;
-                }
-                let parsed = cabin_workspace::combine_version_reqs(&[
-                    slot.get().to_string(),
-                    req.to_string(),
-                ])
-                .map_err(|(joined, err)| {
-                    anyhow::anyhow!(
-                        "conflicting dependency requirements for {}: {}: {}",
-                        name.as_str(),
-                        joined,
-                        err
-                    )
-                })?;
-                slot.insert(parsed);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -656,7 +620,7 @@ zlib = ">=1"
         let dir = assert_fs::TempDir::new().unwrap();
         let (graph, patches) = patched_app(dir.path());
         let seed = seed(&graph, &patches, SelectionMode::CurrentPackage, &[]).unwrap();
-        let root_deps = seed.root_deps().unwrap();
+        let root_deps = seed.root_deps();
         let names: Vec<&str> = root_deps.keys().map(PackageName::as_str).collect();
         assert_eq!(names, ["spdlog"]);
     }
@@ -906,11 +870,11 @@ util = { version = ">=1.2", features = ["b"] }
             .next()
             .unwrap();
         let resolved = app.resolved_dependencies(|_, _| true);
-        let util = &resolved[&PackageName::new("util").unwrap()];
-        assert!(util.req.matches(&semver::Version::new(1, 2, 0)));
-        assert!(!util.req.matches(&semver::Version::new(1, 1, 0)));
-        assert!(!util.req.matches(&semver::Version::new(2, 0, 0)));
-        assert_eq!(util.features, ["a", "b"]);
+        let util = resolved[&PackageName::new("util").unwrap()]
+            .iter()
+            .map(|dep| (dep.req.to_string(), dep.features[0].as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(util, [("^1".into(), "a"), (">=1.2".into(), "b")]);
     }
 
     #[test]

@@ -18,7 +18,11 @@ use cabin_index::IndexEntry;
 pub struct ResolveInput {
     pub root_name: PackageName,
     pub root_version: semver::Version,
-    pub root_dependencies: BTreeMap<PackageName, semver::VersionReq>,
+    /// Each name with the requirements that active local declarations
+    /// place on it.  They stay apart because each has to admit the
+    /// selected version by itself: only a requirement that asks for a
+    /// pre-release accepts one, whoever else asks.
+    pub root_dependencies: BTreeMap<PackageName, Vec<semver::VersionReq>>,
     /// Previously resolved versions, keyed by package name.  Used as
     /// preferences in [`ResolveMode::PreferLocked`] and as the only
     /// allowed candidates in [`ResolveMode::Locked`].
@@ -65,8 +69,8 @@ pub struct ResolveInput {
     /// edge that reaches the name, is exempt from the lockfile, and
     /// is reported as [`ResolvedSource::Local`](crate::ResolvedSource::Local).
     pub local_packages: BTreeMap<PackageName, IndexEntry>,
-    /// Local `[patch]` destinations. Each versioned declaration in
-    /// a local manifest must independently admit the patched version.
+    /// Names that a `[patch]` supplies.  The solver treats them like
+    /// any local package; the caller tells their registry edges apart.
     pub patched_packages: BTreeSet<PackageName>,
     /// Whether `index` holds only the metadata read so far, as Cabin's
     /// file and sparse HTTP sources load it.  A name missing from such
@@ -83,7 +87,7 @@ impl ResolveInput {
     pub fn new(
         root_name: PackageName,
         root_version: semver::Version,
-        root_dependencies: BTreeMap<PackageName, semver::VersionReq>,
+        root_dependencies: BTreeMap<PackageName, Vec<semver::VersionReq>>,
     ) -> Self {
         Self {
             root_name,

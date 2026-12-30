@@ -189,18 +189,12 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
 /// entries, false `links` collisions).  A referenced patch whose
 /// own deps reach another patched name activates that patch too
 /// (chains resolve to a fixed point).
-///
-/// # Errors
-/// Returns [`crate::WorkspaceError::UncombinableRequirements`] when
-/// the requirements collected for a single dependency name cannot be
-/// combined into one [`semver::VersionReq`] (see
-/// [`crate::selection::combine_version_reqs`]).
 pub fn collect_patched_versioned_deps(
     active_patches: &ActivePatchSet,
     excluded_names: &BTreeSet<String>,
     referenced_names: &BTreeSet<String>,
-) -> Result<PatchedVersionedDeps, crate::WorkspaceError> {
-    let mut combined: BTreeMap<PackageName, Vec<String>> = BTreeMap::new();
+) -> PatchedVersionedDeps {
+    let mut deps: BTreeMap<PackageName, Vec<semver::VersionReq>> = BTreeMap::new();
 
     let mut worklist: Vec<&ActivePatch> = active_patches
         .into_iter()
@@ -222,40 +216,12 @@ pub fn collect_patched_versioned_deps(
                 }
                 continue;
             }
-            combined
-                .entry(dep.name.clone())
-                .or_default()
-                .push(req.to_string());
+            crate::selection::add_version_req(deps.entry(dep.name.clone()).or_default(), req);
         }
     }
     let activated: BTreeSet<String> = folded.into_iter().map(str::to_owned).collect();
 
-    Ok(PatchedVersionedDeps {
-        deps: combine_folded_reqs(combined)?,
-        activated,
-    })
-}
-
-/// Combine the per-name requirement lists a fold collected into
-/// single [`semver::VersionReq`]s.
-fn combine_folded_reqs(
-    combined: BTreeMap<PackageName, Vec<String>>,
-) -> Result<BTreeMap<PackageName, semver::VersionReq>, crate::WorkspaceError> {
-    let mut out = BTreeMap::new();
-    for (name, mut reqs) in combined {
-        reqs.sort();
-        reqs.dedup();
-        let parsed =
-            crate::selection::combine_version_reqs(&reqs).map_err(|(requirements, source)| {
-                crate::WorkspaceError::UncombinableRequirements {
-                    name: name.as_str().to_owned(),
-                    requirements,
-                    source,
-                }
-            })?;
-        out.insert(name, parsed);
-    }
-    Ok(out)
+    PatchedVersionedDeps { deps, activated }
 }
 
 /// [`collect_patched_versioned_deps`]'s result: the folded
@@ -266,7 +232,7 @@ fn combine_folded_reqs(
 /// `activated`, not the seed, or a chained fork's claims vanish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchedVersionedDeps {
-    pub deps: BTreeMap<PackageName, semver::VersionReq>,
+    pub deps: BTreeMap<PackageName, Vec<semver::VersionReq>>,
     pub activated: BTreeSet<String>,
 }
 
@@ -824,7 +790,7 @@ optional-lib = { path = "../optional-lib" }
         let excluded = patches.owned_patched_names();
 
         let referenced = BTreeSet::from(["fmt".to_owned()]);
-        let collected = collect_patched_versioned_deps(&patches, &excluded, &referenced).unwrap();
+        let collected = collect_patched_versioned_deps(&patches, &excluded, &referenced);
         assert_eq!(
             collected.activated,
             BTreeSet::from(["fmt".to_owned(), "logging".to_owned()])
@@ -832,14 +798,19 @@ optional-lib = { path = "../optional-lib" }
         let rendered: BTreeMap<_, _> = collected
             .deps
             .iter()
-            .map(|(name, req)| (name.as_str().to_owned(), req.to_string()))
+            .map(|(name, reqs)| {
+                (
+                    name.as_str(),
+                    reqs.iter().map(ToString::to_string).collect(),
+                )
+            })
             .collect();
 
         assert_eq!(
             rendered,
             BTreeMap::from([
-                ("spdlog".to_owned(), "^1.13".to_owned()),
-                ("target-only".to_owned(), "^1".to_owned()),
+                ("spdlog", vec!["^1.13".to_owned()]),
+                ("target-only", vec!["^1".to_owned()]),
             ])
         );
     }

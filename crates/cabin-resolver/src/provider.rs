@@ -31,8 +31,7 @@
 //! `ErrorRetrievingDependencies` or `ErrorChoosingVersion` as their
 //! original [`ResolveError`].
 
-use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,10 +49,11 @@ use pubgrub::{Dependencies, DependencyProvider, PackageResolutionStatistics, Ran
 use semver::{Version, VersionReq};
 use vstd::prelude::*;
 
-use crate::error::{ResolveError, ResolverConstraint};
+use crate::error::ResolveError;
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
 use crate::locked::{selectable, validate_locked_metadata};
-use crate::range::req_to_range;
+use crate::preflight::constraints_of;
+use crate::range::{RangeConversionError, req_to_range};
 
 /// A `PubGrub` package.  Feature requests are solver packages of
 /// their own, so feature unification and version selection are one
@@ -170,22 +170,6 @@ enum EdgeError<E = ResolveError> {
     Unavailable(String),
 }
 
-impl<E> EdgeError<E> {
-    /// An unavailable version rules out this activation. A failed
-    /// lookup or a provider limit gives no information about its edges.
-    #[verus_spec(result =>
-        ensures
-            result is None <==> self is Unavailable,
-            result is Some ==> result.unwrap()@.len() == 0,
-    )]
-    fn probe_edges<'a>(&self) -> Option<Vec<Request<'a>>> {
-        match self {
-            Self::Unavailable(_) => None,
-            Self::Fatal(_) => Some(Vec::new()),
-        }
-    }
-}
-
 impl From<ResolveError> for EdgeError {
     fn from(err: ResolveError) -> Self {
         EdgeError::Fatal(err)
@@ -204,27 +188,6 @@ const MAX_SPLIT_INTERVALS: usize = 1_000_000;
 /// requests on an edge until `PubGrub` needs owned constraints. Checking
 /// a disabled edge need not copy long bounds for each requested feature.
 type Constraints<'a> = BTreeMap<Node<&'a PackageName>, Rc<Ranges<Version>>>;
-
-/// A probe can expand many features of the same offered version.
-/// Build its singleton range only once, when a feature needs it.
-struct Candidate<'a> {
-    version: &'a Version,
-    exact: OnceCell<Rc<Ranges<Version>>>,
-}
-
-impl<'a> Candidate<'a> {
-    fn new(version: &'a Version) -> Self {
-        Self {
-            version,
-            exact: OnceCell::new(),
-        }
-    }
-
-    fn exact(&self) -> &Rc<Ranges<Version>> {
-        self.exact
-            .get_or_init(|| Rc::new(Ranges::singleton(self.version.clone())))
-    }
-}
 
 /// `PubGrub` [`DependencyProvider`] implementation used by
 /// [`crate::resolve`].
@@ -346,13 +309,17 @@ impl<'a> Provider<'a> {
         }))
     }
 
-    /// In `Locked` mode, match the edge `parent` places on `dep_name`
-    /// against the locked version.
+    /// In `Locked` mode, match each of `declared`, the active
+    /// declarations of `dep_name` in `parent`, against the locked version.
+    ///
+    /// Verus has no model of `semver` requirements;
+    /// `a_locked_edge_names_each_requirement_that_rejects_the_pin` covers
+    /// it.
     fn check_locked_edge(
         &self,
         parent: &PackageName,
         dep_name: &PackageName,
-        dep: &IndexPackageDependency,
+        declared: &[&IndexPackageDependency],
     ) -> Result<(), EdgeError> {
         // Matched per edge, not when `dep_name` is decided: an edge
         // arriving after that decision would conflict with it, and
@@ -360,18 +327,19 @@ impl<'a> Provider<'a> {
         if matches!(self.input.mode, ResolveMode::Locked)
             && let Some(locked) = self.locked.get(dep_name)
             && !self.is_local(dep_name)
-            && !dep.req.matches(&locked.version)
         {
-            return Err(EdgeError::Fatal(
-                ResolveError::LockedVersionViolatesConstraint {
-                    name: dep_name.as_str().to_owned(),
-                    version: locked.version.to_string(),
-                    constraints: vec![ResolverConstraint {
-                        origin: parent.clone(),
-                        requirement: dep.req.clone(),
-                    }],
-                },
-            ));
+            let violated = declared.iter().map(|dep| &dep.req);
+            let violated = violated.filter(|req| !req.matches(&locked.version));
+            let constraints = constraints_of(parent, violated);
+            if !constraints.is_empty() {
+                return Err(EdgeError::Fatal(
+                    ResolveError::LockedVersionViolatesConstraint {
+                        name: dep_name.as_str().to_owned(),
+                        version: locked.version.to_string(),
+                        constraints,
+                    },
+                ));
+            }
         }
         Ok(())
     }
@@ -404,52 +372,82 @@ impl<'a> Provider<'a> {
         Ok(())
     }
 
+    /// The range of one dependency edge of `parent@version`: the
+    /// versions of `dep_name` that each of `declared`, the active
+    /// declarations of that name, admits by itself.
+    ///
+    /// An unsupported requirement syntax on a transitive dep is a
+    /// backtrackable miss, not a fatal error: an older version of
+    /// `parent` may declare the same dep with a syntax this build
+    /// understands.  The root path catches unsupported syntax up front,
+    /// where the error names the user-authored requirement.
+    ///
+    /// Verus has no model of `semver` requirements;
+    /// `a_local_prerelease_must_satisfy_every_active_declaration` covers
+    /// the check of a local version.
+    fn edge_range(
+        &self,
+        parent: &PackageName,
+        version: &Version,
+        dep_name: &PackageName,
+        declared: &[&IndexPackageDependency],
+    ) -> Result<Rc<Ranges<Version>>, EdgeError> {
+        self.check_locked_edge(parent, dep_name, declared)?;
+        // The range already excludes a local pre-release that one of the
+        // requirements rejects; failing the edge here names the local
+        // version in the conflict instead of a range with a hole.
+        if let Some(local) = self.input.local_packages.get(dep_name)
+            && let Some(local_version) = local.versions.keys().find(|v| !v.pre.is_empty())
+        {
+            let reqs = declared.iter().map(|dep| &dep.req);
+            let mut rejecting: Vec<String> = reqs
+                .filter(|req| !req.matches(local_version))
+                .map(ToString::to_string)
+                .collect();
+            rejecting.dedup();
+            if !rejecting.is_empty() {
+                return Err(EdgeError::Unavailable(format!(
+                    "{parent} {version} requires {dep_name} {}, which the local {dep_name} {local_version} does not satisfy",
+                    rejecting.join(" and ")
+                )));
+            }
+        }
+        let reqs = declared.iter().map(|dep| &dep.req);
+        admitted_range(self.input, self.index, dep_name, reqs)
+            .map(Rc::new)
+            .map_err(|err| {
+                EdgeError::Unavailable(format!(
+                    "{parent} {version} declares an unsupported version requirement for {dep_name}: {}",
+                    err.requirement,
+                ))
+            })
+    }
+
     /// Require one active dependency edge of `parent@version`: the
-    /// package itself plus the features the edge requests.  Returns the
-    /// edge's range.
+    /// package itself plus the features that any of the `declared` ones
+    /// requests.  Returns the edge's range.
+    ///
+    /// Verus has no model of index metadata;
+    /// `a_name_in_both_kinds_satisfies_its_active_declarations` covers it.
     fn require_edge<'n>(
         &self,
         deps: &mut Constraints<'n>,
         parent: &PackageName,
         version: &Version,
-        meta: &VersionMetadata,
         dep_name: &'n PackageName,
-        dep: &IndexPackageDependency,
+        declared: &[&IndexPackageDependency],
     ) -> Result<Rc<Ranges<Version>>, EdgeError> {
-        self.check_locked_edge(parent, dep_name, dep)?;
-        if let Some(local) = self.input.local_packages.get(dep_name)
-            && let Some(local_version) = local.versions.keys().find(|v| !v.pre.is_empty())
+        let range = self.edge_range(parent, version, dep_name, declared)?;
+        if declared.iter().any(|dep| dep.default_features)
+            && self.declares_default_features(dep_name, &range)?
         {
-            // Local declarations must each admit the fork. Joining them
-            // could let a path's exact version opt in for a versioned edge.
-            let rejected =
-                if self.is_local(parent) && self.input.patched_packages.contains(dep_name) {
-                    meta.dependencies
-                        .get(dep_name)
-                        .into_iter()
-                        .chain(meta.build_dependencies.get(dep_name))
-                        // Only a feature edge includes optional declarations.
-                        .filter(|decl| !decl.optional || dep.optional)
-                        .find(|decl| !decl.req.matches(local_version))
-                } else {
-                    (!dep.req.matches(local_version)).then_some(dep)
-                };
-            if let Some(rejected) = rejected {
-                return Err(EdgeError::Unavailable(format!(
-                    "{parent} {version} requires {dep_name} {}, which the local {dep_name} {local_version} does not satisfy",
-                    rejected.req
-                )));
-            }
-        }
-        let range = edge_range(self.input, self.index, parent, version, dep_name, dep)?;
-        if dep.default_features && self.declares_default_features(dep_name, &range)? {
             self.require_range(
                 deps,
                 Node::Feature(dep_name, DEFAULT_FEATURE_KEY.to_owned()),
                 &range,
             )?;
         }
-        for feature in &dep.features {
+        for feature in declared.iter().flat_map(|dep| &dep.features) {
             self.require_range(deps, Node::Feature(dep_name, feature.clone()), &range)?;
         }
         self.require_range(deps, Node::Package(dep_name), &range)?;
@@ -491,16 +489,15 @@ impl<'a> Provider<'a> {
             Node::Feature(name, feature) => (name, Some(feature.as_str())),
         };
 
-        self.package_constraints(name, feature, &Candidate::new(version))
+        self.package_constraints(name, feature, version)
     }
 
     fn package_constraints<'n>(
         &'n self,
         name: &'n PackageName,
         feature: Option<&str>,
-        candidate: &Candidate<'_>,
+        version: &Version,
     ) -> Result<Constraints<'n>, EdgeError> {
-        let version = candidate.version;
         let mut deps = Constraints::default();
         let entry = self
             .entry(name)?
@@ -509,7 +506,8 @@ impl<'a> Provider<'a> {
         // solution, so no lockfile is written without that.
         if self.unreadable_pin(entry) == Some(version) {
             if feature.is_some() {
-                self.require_range(&mut deps, Node::Package(name), candidate.exact())?;
+                let exact = Rc::new(Ranges::singleton(version.clone()));
+                self.require_range(&mut deps, Node::Package(name), &exact)?;
             }
             return Ok(deps);
         }
@@ -523,28 +521,30 @@ impl<'a> Provider<'a> {
             // Optional edges join through the features that enable
             // them.  A `cfg(...)`-gated edge participates whatever
             // its predicate: the lockfile serves every platform.
-            for (dep_name, dep) in meta.resolved_dependencies(|_, dep| !dep.optional) {
-                self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
+            for (dep_name, declared) in meta.resolved_dependencies(|_, dep| !dep.optional) {
+                self.require_edge(&mut deps, name, version, dep_name, &declared)?;
             }
             return Ok(deps);
         };
 
-        self.require_feature(&mut deps, name, candidate, meta, feature)?;
+        self.require_feature(&mut deps, name, version, meta, feature)?;
         Ok(deps)
     }
 
     /// Require what `feature` of `name@version` enables, besides that
     /// version of the package.
+    ///
+    /// Verus has no model of index metadata;
+    /// `a_name_in_both_kinds_satisfies_its_active_declarations` covers it.
     fn require_feature<'n>(
         &self,
         deps: &mut Constraints<'n>,
         name: &'n PackageName,
-        candidate: &Candidate<'_>,
+        version: &Version,
         meta: &'n VersionMetadata,
         feature: &str,
     ) -> Result<(), EdgeError> {
-        let version = candidate.version;
-        let exact = candidate.exact();
+        let exact = &Rc::new(Ranges::singleton(version.clone()));
         self.require_range(deps, Node::Package(name), exact)?;
         if feature == DEFAULT_FEATURE_KEY {
             for implied in &meta.features.default {
@@ -572,29 +572,32 @@ impl<'a> Provider<'a> {
                     self.require_range(deps, Node::Feature(name, implied), exact)?;
                 }
                 FeatureEntry::OptionalDep(dep_name) => {
-                    let (dep_name, dep) = declared_dep(name, version, feature, meta, &dep_name)?;
-                    if !dep.optional {
+                    let (dep_name, declared) =
+                        declared_dep(name, version, feature, meta, &dep_name)?;
+                    if !declared.iter().any(|dep| dep.optional) {
                         return Err(EdgeError::Unavailable(format!(
                             "{name} {version} feature {feature:?} enables {dep_name}, which is not optional"
                         )));
                     }
                     if let Entry::Vacant(slot) = edges.entry(dep_name) {
-                        slot.insert(self.require_edge(deps, name, version, meta, dep_name, &dep)?);
+                        slot.insert(self.require_edge(deps, name, version, dep_name, &declared)?);
                     }
                 }
                 FeatureEntry::DepFeature {
                     dep: dep_name,
                     feature: requested,
                 } => {
-                    let (dep_name, dep) = declared_dep(name, version, feature, meta, &dep_name)?;
+                    let (dep_name, declared) =
+                        declared_dep(name, version, feature, meta, &dep_name)?;
                     let range = match edges.entry(dep_name) {
                         Entry::Occupied(slot) => slot.into_mut(),
-                        Entry::Vacant(slot) => slot.insert(if dep.optional {
-                            self.require_edge(deps, name, version, meta, dep_name, &dep)?
-                        } else {
-                            self.check_locked_edge(name, dep_name, &dep)?;
-                            edge_range(self.input, self.index, name, version, dep_name, &dep)?
-                        }),
+                        Entry::Vacant(slot) => {
+                            slot.insert(if declared.iter().any(|dep| dep.optional) {
+                                self.require_edge(deps, name, version, dep_name, &declared)?
+                            } else {
+                                self.edge_range(name, version, dep_name, &declared)?
+                            })
+                        }
                     };
                     self.require_range(deps, Node::Feature(dep_name, requested), range)?;
                 }
@@ -602,17 +605,6 @@ impl<'a> Provider<'a> {
         }
         Ok(())
     }
-}
-
-/// Requests for a package (None) or a feature of that package, and
-/// what each request obliges the provider to check.
-type Request<'a> = (&'a PackageName, Option<String>);
-type Offered<'a> = (&'a PackageName, Option<&'a str>);
-
-/// Registry metadata for the revisions the update selected. Incidental
-/// records in a lazy index give no evidence about omitted dependencies.
-pub struct FeatureObligations {
-    index: PackageIndex,
 }
 
 impl crate::ResolveOutput {
@@ -624,111 +616,10 @@ impl crate::ResolveOutput {
             .filter(|p| p.source.is_index())
             .map(|p| (&p.name, &p.version))
     }
-
-    /// Supply the same index with locked revisions selected as for
-    /// this solve. Local test helpers can vary between probes.
-    pub fn feature_obligations(&self, index: &PackageIndex) -> FeatureObligations {
-        // Provider constraints also inspect dependency metadata for
-        // defaults and pre-releases. A version rejected by the solve
-        // can have pulled in documents the result never selected.
-        let mut packages = BTreeMap::new();
-        for (name, version) in self.registry_versions() {
-            let Some(meta) = index
-                .package(name)
-                .and_then(|entry| entry.versions.get(version))
-            else {
-                continue;
-            };
-            packages.insert(
-                name.clone(),
-                IndexEntry {
-                    name: name.clone(),
-                    versions: BTreeMap::from([(version.clone(), meta.clone())]),
-                    unreadable: BTreeMap::new(),
-                    document: None,
-                },
-            );
-        }
-        FeatureObligations {
-            index: PackageIndex {
-                root: index.root.clone(),
-                packages,
-            },
-        }
-    }
 }
 
-impl FeatureObligations {
-    /// Inspect the available package and feature names. Expand only
-    /// requests the caller reaches. Expansion returns None when the
-    /// provider rejects the request. Many unused features can name
-    /// the same dependency with a long list of requested features.
-    ///
-    /// Supply the original solve and a probe adding only the selected
-    /// dev paths. Registry parents keep their original edges even when
-    /// a local helper of the same name as a child makes an edge invalid.
-    /// Only local parents can use the helper. Both kinds of parent have
-    /// one version here. The probe must use the same local manifests.
-    ///
-    /// Verus cannot inspect `PubGrub` ranges or the metadata maps.
-    /// See the selected-revision and helper cases in `lockfile_pins`.
-    pub fn probe<T>(
-        &self,
-        input: &ResolveInput,
-        probe: &ResolveInput,
-        inspect: impl for<'s> FnOnce(
-            &[Offered<'s>],
-            &'s dyn Fn(Offered<'s>) -> Option<Vec<Request<'s>>>,
-        ) -> T,
-    ) -> T {
-        let registry = Provider::new(input, &self.index, BTreeMap::new(), Vec::new());
-        let workspace = Provider::new(probe, &self.index, BTreeMap::new(), Vec::new());
-        let selected = self
-            .index
-            .packages
-            .iter()
-            .filter(|(name, _)| !workspace.is_local(name));
-        // Missing children have no known version. Avoid constructing
-        // a lazy-index diagnostic for each requested feature.
-        let mut candidates = BTreeMap::new();
-        let mut offered = Vec::new();
-        for (name, entry) in probe.local_packages.iter().chain(selected) {
-            for (version, meta) in &entry.versions {
-                candidates.insert(name, Candidate::new(version));
-                offered.push((name, None));
-                let features = std::iter::once(DEFAULT_FEATURE_KEY)
-                    .chain(meta.features.features.keys().map(String::as_str));
-                offered.extend(features.map(|f| (name, Some(f))));
-            }
-        }
-        inspect(&offered, &|(name, feature)| {
-            let provider = if workspace.is_local(name) {
-                &workspace
-            } else {
-                &registry
-            };
-            let Some(candidate) = candidates.get(name) else {
-                return Some(Vec::new());
-            };
-            match provider.package_constraints(name, feature, candidate) {
-                Ok(deps) => deps
-                    .into_iter()
-                    .map(|(child, range)| {
-                        let fits = candidates
-                            .get(child.package_name())
-                            .map(|v| range.contains(v.version));
-                        child.request(fits)
-                    })
-                    .collect(),
-                Err(err) => err.probe_edges(),
-            }
-        })
-    }
-}
-
-impl<'a> Node<&'a PackageName> {
-    /// Only the solver stores owned keys. A pin probe can follow many
-    /// features on the same inactive edge without copying the name.
+impl Node<&PackageName> {
+    /// Only the solver stores owned keys.
     #[verus_spec(result =>
         ensures result == match self {
             Node::Root(name) => Node::Root(*name),
@@ -743,52 +634,25 @@ impl<'a> Node<&'a PackageName> {
             Self::Feature(name, feature) => Node::Feature(name.clone(), feature),
         }
     }
-
-    /// A known supply has to satisfy every provider range separately.
-    /// No range check is possible for an omitted registry version.
-    #[verus_spec(result =>
-        ensures result == if fits == Some(false) { None } else {
-            Some(match self {
-                Node::Package(name) | Node::Root(name) => (name, None),
-                Node::Feature(name, feature) => (name, Some(feature)),
-            })
-        },
-    )]
-    fn request(self, fits: Option<bool>) -> Option<Request<'a>> {
-        if matches!(fits, Some(false)) {
-            return None;
-        }
-        Some(match self {
-            Self::Package(name) | Self::Root(name) => (name, None),
-            Self::Feature(name, feature) => (name, Some(feature)),
-        })
-    }
 }
 
-/// The `PubGrub` range of one dependency edge, trimmed by
-/// [`without_rejected_prereleases`].  An unsupported
-/// requirement syntax on a transitive dep is a backtrackable miss,
-/// not a fatal error: an older version of `parent` may declare the
-/// same dep with a syntax this build understands.  The root path
-/// catches unsupported syntax up front, where the error names the
-/// user-authored requirement.
-fn edge_range(
+/// The versions of `name` that every one of `reqs` admits by itself,
+/// each trimmed by [`without_rejected_prereleases`].
+///
+/// Verus has no model of `PubGrub` ranges;
+/// `prerelease_must_satisfy_every_requirement_in_either_order` covers it.
+pub(crate) fn admitted_range<'r>(
     input: &ResolveInput,
     index: &PackageIndex,
-    parent: &PackageName,
-    version: &Version,
-    dep_name: &PackageName,
-    dep: &IndexPackageDependency,
-) -> Result<Rc<Ranges<Version>>, EdgeError> {
-    let range = req_to_range(&dep.req).map_err(|err| {
-        EdgeError::Unavailable(format!(
-            "{parent} {version} declares an unsupported version requirement for {dep_name}: {}",
-            err.requirement,
-        ))
-    })?;
-    Ok(Rc::new(without_rejected_prereleases(
-        input, index, dep_name, &dep.req, range,
-    )))
+    name: &PackageName,
+    reqs: impl IntoIterator<Item = &'r VersionReq>,
+) -> Result<Ranges<Version>, RangeConversionError> {
+    let mut admitted = Ranges::full();
+    for req in reqs {
+        let range = without_rejected_prereleases(input, index, name, req, req_to_range(req)?);
+        admitted = admitted.intersection(&range);
+    }
+    Ok(admitted)
 }
 
 /// `range`, the numeric range of `req` on `name`, without each
@@ -800,7 +664,7 @@ fn edge_range(
 /// a lazily loaded index has not fetched keeps its whole range: a
 /// round that reaches it stops for its metadata before it can
 /// succeed, and the next round trims it.
-pub(crate) fn without_rejected_prereleases(
+fn without_rejected_prereleases(
     input: &ResolveInput,
     index: &PackageIndex,
     name: &PackageName,
@@ -846,21 +710,17 @@ pub(crate) fn without_rejected_prereleases(
     range.intersection(&lower.zip(upper).collect())
 }
 
-/// The dependency, among the `edges` of `name@version`, that a feature
-/// entry names.  An undeclared one makes the version unusable: index
-/// metadata is not validated against its own dependency tables.
 /// The edge a feature entry naming `dep_name` enables: every
-/// declaration of that name, the optional ones included.  The package
-/// itself has already required the edge of the declarations that are
-/// not optional, so a pre-release only an optional one opts into is
-/// not admitted for them.
+/// declaration of that name, the optional ones included.  An undeclared
+/// one makes the version unusable: index metadata is not validated
+/// against its own dependency tables.
 fn declared_dep<'m>(
     name: &PackageName,
     version: &Version,
     feature: &str,
     meta: &'m VersionMetadata,
     dep_name: &str,
-) -> Result<(&'m PackageName, Cow<'m, IndexPackageDependency>), EdgeError> {
+) -> Result<(&'m PackageName, Vec<&'m IndexPackageDependency>), EdgeError> {
     meta.resolved_dependencies(|declared, _| declared.as_str() == dep_name)
         .pop_first()
         .ok_or_else(|| {
@@ -914,11 +774,7 @@ impl DependencyProvider for Provider<'_> {
             return Ok(entry
                 .versions
                 .iter()
-                .find(|(v, meta)| {
-                    range.contains(v)
-                        && candidate_admits_prerelease(range, v)
-                        && declares(meta, feature)
-                })
+                .find(|(v, meta)| range.contains(v) && declares(meta, feature))
                 .map(|(v, _)| v.clone()));
         }
 
@@ -943,7 +799,6 @@ impl DependencyProvider for Provider<'_> {
 
         if let Some(pin) = self.unreadable_pin(entry)
             && range.contains(pin)
-            && candidate_admits_prerelease(range, pin)
         {
             return Ok(Some(pin.clone()));
         }
@@ -1021,7 +876,7 @@ impl Provider<'_> {
         feature: Option<&str>,
     ) -> Option<Version> {
         let locked = self.locked.get(package).map(|pin| &pin.version);
-        let mut candidates: Vec<&Version> = entry
+        let candidates: Vec<&Version> = entry
             .versions
             .iter()
             .filter(|(v, meta)| {
@@ -1035,15 +890,9 @@ impl Provider<'_> {
             return None;
         }
 
-        candidates.retain(|v| candidate_admits_prerelease(range, v));
-        if candidates.is_empty() {
-            return None;
-        }
-
-        // Lockfile stability wins: a locked
-        // version that still qualifies is kept regardless of standards,
-        // and never counts as a hold-back - metadata alone never churns
-        // a lockfile.
+        // Lockfile stability wins: a locked version that still
+        // qualifies is kept regardless of standards, and never counts as
+        // a hold-back - metadata alone never churns a lockfile.
         if let Some(locked) = locked
             && candidates.contains(&locked)
         {
@@ -1123,58 +972,4 @@ fn classify(consumer: ConsumerStandards, standards: &StandardsMetadata) -> Stand
     } else {
         StandardTier::DeclaredIncompatible
     }
-}
-
-/// Decide whether `candidate` is admissible under `range`'s
-/// pre-release rule.
-///
-/// Pre-release versions are excluded by default, mirroring
-/// [`semver::VersionReq::matches`].  A pre-release is admitted
-/// only when one of the comparator-derived bounds defining `range`
-/// shares its `major.minor.patch` with a non-empty `pre` tag (the
-/// `>=1.0.0-alpha, <1.0.0` style opt-in semver expects; the exact
-/// form `= 1.0.0-alpha` carries the tag on its lower bound), or
-/// when the range is exactly that singleton.
-///
-/// A lockfile-pinned pre-release is *not* bypassed here: if the
-/// manifest constraint no longer admits it, `PreferLocked` must
-/// fall back to a compatible release rather than carry the lock
-/// forward in violation of the constraint.
-pub(crate) fn candidate_admits_prerelease(range: &Ranges<Version>, candidate: &Version) -> bool {
-    candidate.pre.is_empty()
-        || range.as_singleton() == Some(candidate)
-        || range_admits_prerelease_of(range, candidate)
-}
-
-/// Return `true` if `range` has a bound whose value shares
-/// `candidate`'s `major.minor.patch` and carries a non-empty
-/// pre-release tag.
-///
-/// This mirrors semver's `pre_is_compatible` rule: a pre-release
-/// version is admissible against a requirement only when one of
-/// its comparators names the same triple with a non-empty `pre`
-/// field. [`req_to_range`] preserves that opt-in even at a release's
-/// synthetic successor. On an intersection of requirements this could
-/// admit a pre-release any one of them opts into (`^1.2.0-beta.1`
-/// and `^1.0` together admit `1.2.0-beta.3`), so each requirement's
-/// range first drops the published pre-releases it rejects
-/// ([`without_rejected_prereleases`]).
-///
-/// Bounds with non-empty build metadata are synthetic successors
-/// (`range::just_above_all_builds`) - a comparator has no build
-/// field, so no user-authored requirement produces one.  Their
-/// pre-release tag encodes an interval boundary, not a comparator's
-/// opt-in, so they must not admit pre-release candidates.
-fn range_admits_prerelease_of(range: &Ranges<Version>, candidate: &Version) -> bool {
-    let matches = |bound: &Bound<Version>| match bound {
-        Bound::Included(v) | Bound::Excluded(v) => {
-            v.build.is_empty()
-                && !v.pre.is_empty()
-                && v.major == candidate.major
-                && v.minor == candidate.minor
-                && v.patch == candidate.patch
-        }
-        Bound::Unbounded => false,
-    };
-    range.iter().any(|(lo, hi)| matches(lo) || matches(hi))
 }

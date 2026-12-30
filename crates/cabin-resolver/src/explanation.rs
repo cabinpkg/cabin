@@ -40,12 +40,17 @@ const COLLAPSE_LIMIT: u64 = 100_000;
 /// runs.  A conflict involving a locally supplied package ends with
 /// a note naming its one version, which no requirement can move, and
 /// one involving a package with unreadable versions with a note naming
-/// them, whether or not one of them would have been a way out.
+/// them, whether or not one of them would have been a way out.  The
+/// report shows several requirements of one package on another as the
+/// range they share, so a last note gives each of them.
 pub(crate) fn explain_no_solution(
     mut tree: Tree,
     input: &ResolveInput,
     index: &PackageIndex,
 ) -> ResolveError {
+    // Collapsing widens an edge by versions that have no part in it.
+    let mut shared = BTreeSet::new();
+    collect_shared(&tree, input, index, &mut HashSet::new(), &mut shared);
     if tree_size(&tree, &mut HashMap::new()) <= COLLAPSE_LIMIT {
         tree.collapse_no_versions();
     }
@@ -80,6 +85,10 @@ pub(crate) fn explain_no_solution(
         detail += "\n\nnote: this Cabin cannot read the index entries of these versions, so none of them can be selected: ";
         detail += &unreadable.join(", ");
     }
+    if !shared.is_empty() {
+        detail += "\n\nnote: where a package states several requirements on another, one version has to satisfy all of them: ";
+        detail += &Vec::from_iter(shared).join("; ");
+    }
     ResolveError::Conflict {
         package: names
             .first()
@@ -110,6 +119,69 @@ fn tree_size(tree: &Tree, sizes: &mut HashMap<*const Tree, u64>) -> u64 {
             };
             total.saturating_add(size)
         })
+}
+
+/// The requirements that one package places on another where they differ:
+/// those of the root, or the normal and the build one of the newest
+/// version that a cause of the conflict is about.  Walks each shared
+/// derivation once.
+///
+/// Verus has no model of the tree or of index metadata;
+/// `a_package_whose_two_kinds_disagree_is_named_with_both` and
+/// `the_requirements_of_the_root_are_named_one_by_one` cover it.
+fn collect_shared(
+    tree: &Tree,
+    input: &ResolveInput,
+    index: &PackageIndex,
+    walked: &mut HashSet<*const Tree>,
+    shared: &mut BTreeSet<String>,
+) {
+    let (parent, versions, dep) = match tree {
+        DerivationTree::External(External::FromDependencyOf(parent, versions, dep, _)) => {
+            (parent, versions, dep.package_name())
+        }
+        DerivationTree::External(_) => return,
+        DerivationTree::Derived(derived) => {
+            for cause in [&derived.cause1, &derived.cause2] {
+                if walked.insert(Arc::as_ptr(cause)) {
+                    collect_shared(cause, input, index, walked, shared);
+                }
+            }
+            return;
+        }
+    };
+    let name = parent.package_name();
+    let local = input.local_packages.get(name);
+    // Between local packages, one of the two can be a path, which requires
+    // no version.
+    if local.is_some() && input.local_packages.contains_key(dep) {
+        return;
+    }
+    let stated = if matches!(parent, Node::Root(_)) {
+        let reqs = input.root_dependencies.get(dep);
+        reqs.map(|reqs| (name.to_string(), reqs.iter().collect::<Vec<_>>()))
+    } else {
+        let entry = local.or_else(|| index.package(name));
+        let newest_first = entry
+            .into_iter()
+            .flat_map(|entry| entry.versions.iter().rev());
+        let mut in_range = newest_first.filter(|(version, _)| versions.contains(version));
+        in_range.find_map(|(version, meta)| {
+            let by_feature = matches!(parent, Node::Feature(..));
+            let declared = meta.resolved_dependencies(|_, it| by_feature || !it.optional);
+            let [normal, build] = declared.get(dep)?.as_slice() else {
+                return None;
+            };
+            let differ = normal.req != build.req;
+            differ.then(|| (format!("{name} {version}"), vec![&normal.req, &build.req]))
+        })
+    };
+    if let Some((parent, reqs)) = stated
+        && reqs.len() > 1
+    {
+        let reqs: Vec<String> = reqs.into_iter().map(ToString::to_string).collect();
+        shared.insert(format!("{parent} requires {dep} {}", reqs.join(" and ")));
+    }
 }
 
 /// Every node the derivation graph mentions, walking each shared
