@@ -8,6 +8,7 @@
 //! drive prefixes, and `\` differently from POSIX, so the path rules
 //! must hold on both.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -132,5 +133,84 @@ fn every_example_round_trips_with_wide_margin_under_the_caps() {
                 file.rel_path
             );
         }
+    }
+}
+
+/// Every file below `root`, whether or not Cabin would package it.
+fn files_under(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            files.insert(
+                name.replace(std::path::MAIN_SEPARATOR, "/"),
+                fs::read(&path).unwrap(),
+            );
+        }
+    }
+    files
+}
+
+/// A published archive never changes, so a rule that newer extractors
+/// add must still let it through.  `cabin package` wrote this one before
+/// 0.19.0, with names close to those the rules refuse: never write it
+/// again.  Packing its files again must keep each of them, too.
+#[test]
+fn an_archive_written_by_an_earlier_cabin_still_extracts_whole() {
+    let every_byte: Vec<u8> = (0..=255).collect();
+    let manifest = r#"[package]
+name = "example/frozen"
+version = "0.1.0"
+license = "MIT"
+c-standard = "c11"
+
+[target.frozen]
+type = "library"
+sources = ["src/frozen.c"]
+include-dirs = ["include"]
+"#;
+    let expected: [(&str, &[u8]); 20] = [
+        (".clang-format", b"BasedOnStyle: LLVM\n"),
+        (".gitignore", b"near an excluded name\n"),
+        ("Build/notes.txt", b"near an excluded name\n"),
+        ("LICENSE", b"MIT\n"),
+        ("buildx/a/b/c/d/e/.hidden.d", b"near an excluded name\n"),
+        ("buildx/build.ninja.in", b"near an excluded name\n"),
+        ("cabin.toml", manifest.as_bytes()),
+        ("data/COM10.txt", b"near a reserved name\n"),
+        ("data/a+b=c@1,2;(x)&'~!$%#[]{}^`.txt", b"punctuation\n"),
+        ("data/auxiliary.c", b"\n"),
+        ("data/bytes.bin", &every_byte),
+        ("data/cabin~1.toml", b"near a short name\n"),
+        ("data/crlf.txt", b"a\r\nb\r\n"),
+        ("data/empty", b""),
+        ("data/notes.aux", b"near a reserved name\n"),
+        // Names that no filesystem spells another way.
+        ("data/stra\u{df}e \u{65e5}\u{672c}.txt", b"not ascii\n"),
+        ("docs/read me.txt", b"a space\n"),
+        ("include/a.gch.h", b"\n"),
+        ("include/frozen/frozen.h", b"int frozen(void);\n"),
+        ("src/frozen.c", b"int frozen(void) { return 1; }\n"),
+    ];
+    let expected = BTreeMap::from(expected.map(|(name, body)| (name.to_owned(), body.to_vec())));
+
+    let mut archive = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/example-frozen-0.1.0.zip"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("package.zip");
+        let dest = dir.path().join("out");
+        fs::write(&file, &archive).unwrap();
+        safe_extract_zip(&file, &dest, SafeExtractOptions::default()).unwrap();
+        assert_eq!(files_under(&dest), expected);
+        archive = build_zip(&collect_package_files(&dest, None, &[]).unwrap(), None).unwrap();
     }
 }
