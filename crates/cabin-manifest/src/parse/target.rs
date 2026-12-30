@@ -1,5 +1,6 @@
 use crate::error::ManifestError;
 use crate::raw::{RawDependency, RawStandardField, RawTarget};
+use cabin_core::table::{Table, optional_table};
 use cabin_core::{
     Condition, ConditionalInterfaceDefines, ConditionalSources, FpContract, Target, TargetKind,
     TargetName,
@@ -521,7 +522,7 @@ struct RawConditionalTargetTable {
     dev_dependencies: BTreeMap<String, RawDependency>,
     #[serde(default, rename = "build-dependencies")]
     build_dependencies: BTreeMap<String, RawDependency>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     toolchain: Option<crate::raw::RawToolchain>,
     #[serde(default)]
     profile: Option<toml::Table>,
@@ -551,7 +552,7 @@ pub(super) fn parse_conditional_target_entry(
             source,
         }
     })?;
-    let typed: RawConditionalTargetTable =
+    let Table::<RawConditionalTargetTable>(typed) =
         raw_value.try_into().map_err(|err: toml::de::Error| {
             ManifestError::InvalidConditionalTargetTable {
                 raw: raw_target_name.to_owned(),
@@ -671,7 +672,7 @@ pub(super) fn parse_target_table(
 ) -> Result<BTreeMap<String, RawTarget>, ManifestError> {
     let mut out = BTreeMap::new();
     for (name, value) in raw {
-        let typed: RawTarget = value.try_into().map_err(ManifestError::from)?;
+        let Table::<RawTarget>(typed) = value.try_into().map_err(ManifestError::from)?;
         out.insert(name, typed);
     }
     Ok(out)

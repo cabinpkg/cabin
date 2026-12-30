@@ -4,6 +4,7 @@ use crate::raw::{
 };
 #[cfg(verus_only)]
 use cabin_core::condition::{mentions, platform_only};
+use cabin_core::table::Table;
 use cabin_core::{Dependency, DependencyKind, Package, PackageName};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -302,7 +303,7 @@ fn split_profile_table(
     table: Option<crate::raw::RawProfileTable>,
 ) -> (
     crate::raw::RawProfileFlags,
-    BTreeMap<String, crate::raw::RawProfile>,
+    BTreeMap<String, Table<crate::raw::RawProfile>>,
 ) {
     let Some(t) = table else {
         return (crate::raw::RawProfileFlags::default(), BTreeMap::new());

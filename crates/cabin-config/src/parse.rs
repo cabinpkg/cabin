@@ -11,6 +11,7 @@ use std::num::NonZeroU32;
 
 use camino::Utf8PathBuf;
 
+use cabin_core::table::Table;
 use cabin_core::{
     ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName, PatchSource,
     SourceLocator, ToolSpec, Verbosity, hide_credentials, redact_userinfo,
@@ -487,13 +488,13 @@ fn parse_tool_spec(raw: &str, key: &'static str) -> Result<ToolSpec, ConfigParse
 }
 
 fn parsed_patches_from_raw(
-    rows: BTreeMap<String, RawConfigPatch>,
+    rows: BTreeMap<String, Table<RawConfigPatch>>,
 ) -> Result<BTreeMap<PackageName, PatchSource>, ConfigParseError> {
     let mut out = BTreeMap::new();
     for (raw_name, row) in rows {
         let package = PackageName::new(raw_name)
             .map_err(|err| ConfigParseError::InvalidPatchPackageName(err.to_string()))?;
-        let RawConfigPatch { path } = row;
+        let Table(RawConfigPatch { path }) = row;
         let source = PatchSource::from_path_field(package.as_str(), path).map_err(|source| {
             ConfigParseError::InvalidPatch {
                 package: package.as_str().to_owned(),
@@ -506,7 +507,7 @@ fn parsed_patches_from_raw(
 }
 
 fn parsed_source_replacements_from_raw(
-    rows: BTreeMap<String, RawConfigSourceReplacement>,
+    rows: BTreeMap<String, Table<RawConfigSourceReplacement>>,
 ) -> Result<BTreeMap<SourceLocator, SourceLocator>, ConfigParseError> {
     let mut out = BTreeMap::new();
     for (raw_original, row) in rows {
@@ -514,10 +515,10 @@ fn parsed_source_replacements_from_raw(
         if let SourceLocator::IndexUrl { url } = &original {
             reject_credentials_in_url(url, url)?;
         }
-        let RawConfigSourceReplacement {
+        let Table(RawConfigSourceReplacement {
             index_path,
             index_url,
-        } = row;
+        }) = row;
         let replacement = match (index_path, index_url) {
             (Some(_), Some(_)) => {
                 return Err(ConfigParseError::InvalidSourceReplacement {
@@ -966,6 +967,34 @@ mod tests {
         // Mirror is not a known field on `[registry]`; the
         // serde-level rejection surfaces as a Toml error.
         assert_matches!(err, ConfigParseError::Toml(_));
+    }
+
+    /// See [`cabin_core::table`].
+    #[test]
+    fn an_array_is_no_table() {
+        let row = r#"[patch]
+"acme/fmt" = ["../fmt"]"#;
+        let replacement = r#"[source-replacement]
+"https://example.com/index" = ["/mirror"]"#;
+        for input in [
+            r#"registry = ["/index"]"#,
+            r#"paths = ["cache"]"#,
+            r#"build = ["release"]"#,
+            r#"resolver = ["allow"]"#,
+            "gc = [true]",
+            r#"toolchain = ["gcc"]"#,
+            r#"term = ["always"]"#,
+            r#"trust = [["/projects"]]"#,
+            r#"upstream = [["https://example.com/{sha256}"]]"#,
+            row,
+            replacement,
+        ] {
+            let err = parse_config_str(input).unwrap_err().to_string();
+            assert!(
+                err.contains("invalid type: sequence, expected a table"),
+                "{input}: {err}"
+            );
+        }
     }
 
     #[test]

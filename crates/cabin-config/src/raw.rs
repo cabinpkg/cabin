@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use cabin_core::table::{Table, optional_table};
 use camino::Utf8PathBuf;
 
 use serde::Deserialize;
@@ -51,30 +52,30 @@ pub(crate) struct RawConfigSourceReplacement {
 /// points users to the package manifest.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct RawConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) registry: Option<RawRegistry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) paths: Option<RawPaths>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) build: Option<RawBuild>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) resolver: Option<RawResolver>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) gc: Option<RawGc>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) toolchain: Option<RawToolchain>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) term: Option<RawTerm>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) trust: Option<RawTrust>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_table")]
     pub(crate) upstream: Option<RawUpstream>,
     #[serde(default)]
     pub(crate) target: Option<BTreeMap<String, toml::Value>>,
     #[serde(default)]
-    pub(crate) patch: Option<BTreeMap<String, RawConfigPatch>>,
+    pub(crate) patch: Option<BTreeMap<String, Table<RawConfigPatch>>>,
     #[serde(default, rename = "source-replacement")]
-    pub(crate) source_replacement: Option<BTreeMap<String, RawConfigSourceReplacement>>,
+    pub(crate) source_replacement: Option<BTreeMap<String, Table<RawConfigSourceReplacement>>>,
     /// `[runner]`: `<triple> = ["program", "arg", ...]`.
     #[serde(default)]
     pub(crate) runner: Option<BTreeMap<String, Vec<String>>>,

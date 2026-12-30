@@ -1,4 +1,5 @@
 use crate::error::ManifestError;
+use cabin_core::table::Table;
 use cabin_core::{Features, PackageName};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
@@ -6,10 +7,10 @@ use vstd::prelude::*;
 /// Validate every `[profile.<name>]` table and convert it into a
 /// typed [`cabin_core::ProfileDefinition`].
 pub(super) fn profiles_from_raw(
-    raw: BTreeMap<String, crate::raw::RawProfile>,
+    raw: BTreeMap<String, Table<crate::raw::RawProfile>>,
 ) -> Result<BTreeMap<cabin_core::ProfileName, cabin_core::ProfileDefinition>, ManifestError> {
     let mut out = BTreeMap::new();
-    for (name, raw_profile) in raw {
+    for (name, Table(raw_profile)) in raw {
         let pname = cabin_core::ProfileName::new(name.clone())
             .map_err(ManifestError::InvalidProfileName)?;
         let inherits = raw_profile
@@ -138,14 +139,13 @@ pub(super) fn build_flags_decl_from_raw_ref(
 /// source kind is `path = "..."`; every other key is rejected
 /// by `deny_unknown_fields` on [`crate::raw::RawPatch`].
 pub(super) fn patch_settings_from_raw(
-    raw: BTreeMap<String, crate::raw::RawPatch>,
+    raw: BTreeMap<String, Table<crate::raw::RawPatch>>,
 ) -> Result<cabin_core::PatchManifestSettings, ManifestError> {
     use cabin_core::PatchSource;
 
     let mut entries = BTreeMap::new();
-    for (name, row) in raw {
+    for (name, Table(crate::raw::RawPatch { path })) in raw {
         let package = PackageName::new(name).map_err(ManifestError::Validation)?;
-        let crate::raw::RawPatch { path } = row;
         local_path(path.as_deref().unwrap_or_default().trim())?;
         let source = PatchSource::from_path_field(package.as_str(), path).map_err(|source| {
             ManifestError::InvalidPatch {
