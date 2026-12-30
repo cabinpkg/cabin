@@ -1,4 +1,5 @@
 ---
+import Mark from "./Mark.astro";
 import {
     EXTERNAL_URLS,
     NAV_LINKS,
@@ -20,7 +21,7 @@ const links = [
         class="container-shell flex flex-col gap-x-12 gap-y-4 py-8 lg:flex-row lg:items-center lg:justify-between"
     >
         <div class="flex items-center gap-3">
-            <img src="/mark-steel.svg" alt="" width="32" height="32" class="h-8 w-8 shrink-0" />
+            <Mark />
             <p>
                 {SITE_DESCRIPTION}.
                 <span class="block">

@@ -103,7 +103,7 @@ function initHeaderTypeahead() {
         item.setAttribute("role", "option");
         item.dataset.href = suggestion.href;
         item.className =
-            "group aria-selected:bg-accent/15 hover:bg-surface-raised";
+            "group aria-selected:bg-accent/15 hover:bg-surface-raised forced-colors:aria-selected:outline-2 -outline-offset-2";
 
         const link = document.createElement("a");
         link.href = suggestion.href;
@@ -113,7 +113,7 @@ function initHeaderTypeahead() {
             "block border-l-3 border-transparent px-3.5 py-2 text-ui text-ink transition-colors group-aria-selected:border-accent";
 
         const name = document.createElement("span");
-        name.className = "block truncate font-semibold";
+        name.className = "block wrap-anywhere font-semibold";
         name.textContent = suggestion.title;
         link.appendChild(name);
 

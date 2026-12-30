@@ -76,19 +76,19 @@ const toggleClass = joinClasses(
 
 <header class="site-header z-50 border-b border-line bg-canvas">
     <nav
-        class="container-shell flex flex-wrap items-center gap-x-1 gap-y-1 pb-3 pt-1 md:h-16 md:flex-nowrap md:gap-x-2 md:py-0"
+        class="container-shell flex flex-wrap items-center gap-y-1 pb-3 pt-1 [reading-flow:flex-visual] md:min-h-16 md:flex-nowrap md:justify-end md:gap-x-2 md:py-1"
         aria-label="Main navigation"
     >
         <a
             href="/"
-            class="mr-1 flex min-h-11 shrink-0 items-center md:mr-4"
+            class="flex min-h-11 shrink-0 items-center md:mr-4"
             aria-label="Cabin home"
         >
             <Logo />
         </a>
 
         {
-            links.map((link) => (
+            links.map((link, at) => (
                 <a
                     href={link.href}
                     aria-current={
@@ -98,7 +98,7 @@ const toggleClass = joinClasses(
                                 : "true"
                             : undefined
                     }
-                    class={joinClasses("nav-link", link.class)}
+                    class={joinClasses("nav-link", link.class, at === links.length - 1 && "md:mr-auto")}
                 >
                     {link.label}
                 </a>
@@ -110,18 +110,18 @@ const toggleClass = joinClasses(
             action={search.action}
             method="get"
             role="search"
-            class="order-last w-full min-w-0 md:order-none md:ml-auto md:w-auto md:max-w-xl md:flex-1 md:pl-4"
+            class="order-last w-full min-w-0 md:order-none md:w-auto md:max-w-xl md:flex-1 md:pl-4"
             data-search-mode={searchMode}
             data-typeahead={typeahead ? "on" : "off"}
         >
             <div class="relative">
                 <div
-                    class="flex h-11 items-center rounded-sm border border-line-strong bg-surface focus-within:border-accent focus-within:outline-2 focus-within:outline-accent md:h-10"
+                    class="flex min-h-11 flex-wrap rounded-sm border border-line-strong bg-surface md:flex-nowrap focus-within:border-accent focus-within:outline-2 focus-within:outline-accent md:min-h-10"
                     data-search-field
                 >
                     <label
                         for="site-search"
-                        class="flex h-full shrink-0 items-center gap-2 border-r border-line px-3 text-ui text-ink-muted"
+                        class="flex shrink-0 items-center gap-2 border-r border-line px-3 py-1.5 text-ui text-ink-muted"
                     >
                         <Icon name="search" class="h-4 w-4" />
                         <span class="sr-only">Search</span>
@@ -132,7 +132,7 @@ const toggleClass = joinClasses(
                         name="q"
                         type="search"
                         placeholder={search.placeholder}
-                        class="h-full w-full min-w-0 bg-transparent px-3 text-body text-ink outline-none placeholder:text-ink-muted md:text-ui"
+                        class="min-w-0 flex-1 basis-32 bg-transparent px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-muted md:text-ui"
                     />
                 </div>
                 <ul
@@ -160,73 +160,101 @@ const toggleClass = joinClasses(
             <BrandIcon name="github" class="h-5 w-5 shrink-0" />
         </Button>
 
-        {/* The static default is signed-out; account-nav.ts swaps in the
-            account menu when the session probe says so, and leaves this
-            untouched with the registry unreachable. The account pages need
-            scripts, so without them there is no sign-in to offer. */}
-        <div class="-mr-2 ml-auto flex shrink-0 items-center md:ml-0 noscript:hidden" data-account-nav>
-            <details class="relative" data-account-signed-out>
-                <summary class={toggleClass}>
-                    Sign in
-                    <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-muted max-sm:hidden" />
+        {/* Kept together at the right edge, from which their panels hang on a
+            phone, so that neither panel leaves the window with large text. */}
+        <div class="relative -mr-2 ml-auto flex shrink-0 items-center md:ml-0 md:gap-x-2">
+            <details class="md:relative" data-theme-menu>
+                <summary class={joinClasses(toggleClass, "min-w-10")}>
+                    <Icon name="contrast" class="h-5 w-5" />
+                    <span class="sr-only">Theme</span>
                 </summary>
-                <div
-                    class={joinClasses(
-                        popoverClass,
-                        "right-0 w-80 max-w-[calc(100vw-2rem)] space-y-3 px-4 py-4 text-ui text-ink-soft",
-                    )}
-                >
-                    <p class="font-semibold text-ink">{SIGNIN_RESTRICTION}</p>
-                    <p>{SIGNIN_GITHUB_REASON}</p>
-                    {/* prefetch opt-out: the sign-in link is the Worker's
-                        stateful OAuth route (mints the state cookie), never a
-                        static page. */}
-                    <Button
-                        href={ACCOUNT_URLS.signIn}
-                        variant="secondary"
-                        class="w-full"
-                        data-astro-prefetch="false"
+                <fieldset class={joinClasses(popoverClass, "right-0 w-40 max-w-[calc(100vw-2rem)]")}>
+                    <legend class="sr-only">Theme</legend>
+                    {
+                        ["System", "Light", "Dark"].map((label) => (
+                            <label class="menu-item flex! cursor-pointer items-center gap-3">
+                                <input
+                                    type="radio"
+                                    name="theme"
+                                    value={label.toLowerCase()}
+                                    autocomplete="off"
+                                    class="h-4 w-4 accent-accent"
+                                />
+                                {label}
+                            </label>
+                        ))
+                    }
+                </fieldset>
+            </details>
+
+            {/* The static default is signed-out; account-nav.ts swaps in the
+                account menu when the session probe says so, and leaves this
+                untouched with the registry unreachable. The account pages need
+                scripts, so without them there is no sign-in to offer. */}
+            <div class="flex items-center noscript:hidden" data-account-nav>
+                <details class="md:relative" data-account-signed-out>
+                    <summary class={toggleClass}>
+                        Sign in
+                        <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-muted max-sm:hidden" />
+                    </summary>
+                    <div
+                        class={joinClasses(
+                            popoverClass,
+                            "right-0 w-80 max-w-[calc(100vw-2rem)] space-y-3 px-4 py-4 text-ui text-ink-soft",
+                        )}
                     >
-                        <BrandIcon name="github" class="h-4 w-4 shrink-0" />
-                        Sign in with GitHub
-                    </Button>
-                </div>
-            </details>
-            <details class="relative" data-account-signed-in hidden>
-                <summary class={toggleClass} data-account-menu-button>
-                    {/* Fixed-size wrapper so swapping the fallback icon
-                        for the loaded avatar never shifts the layout. */}
-                    <span class="flex h-6 w-6 shrink-0 items-center justify-center">
-                        <span data-avatar-fallback>
-                            <Icon name="user" class="h-4 w-4" />
+                        <p class="font-semibold text-ink">{SIGNIN_RESTRICTION}</p>
+                        <p>{SIGNIN_GITHUB_REASON}</p>
+                        {/* prefetch opt-out: the sign-in link is the Worker's
+                            stateful OAuth route (mints the state cookie), never a
+                            static page. */}
+                        <Button
+                            href={ACCOUNT_URLS.signIn}
+                            variant="secondary"
+                            class="w-full px-3!"
+                            data-astro-prefetch="false"
+                        >
+                            <BrandIcon name="github" class="h-4 w-4 shrink-0" />
+                            Sign in with GitHub
+                        </Button>
+                    </div>
+                </details>
+                <details class="md:relative" data-account-signed-in hidden>
+                    <summary class={toggleClass} data-account-menu-button>
+                        {/* Fixed-size wrapper so swapping the fallback icon
+                            for the loaded avatar never shifts the layout. */}
+                        <span class="flex h-6 w-6 shrink-0 items-center justify-center">
+                            <span data-avatar-fallback>
+                                <Icon name="user" class="h-4 w-4" />
+                            </span>
+                            <img
+                                data-avatar-image
+                                alt=""
+                                class="h-6 w-6 rounded-full"
+                                referrerpolicy="no-referrer"
+                                hidden
+                            />
                         </span>
-                        <img
-                            data-avatar-image
-                            alt=""
-                            class="h-6 w-6 rounded-full"
-                            referrerpolicy="no-referrer"
-                            hidden
-                        />
-                    </span>
-                    <span class="sr-only">Account</span>
-                    <span
-                        class="truncate max-lg:sr-only lg:max-w-48"
-                        data-account-login
-                    ></span>
-                    <Icon name="chevron-down" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                </summary>
-                <div
-                    id="account-menu"
-                    class={joinClasses(popoverClass, "right-0 w-48")}
-                >
-                    <a href={ACCOUNT_URLS.dashboard} class="menu-item">Dashboard</a>
-                    <a href={ACCOUNT_URLS.profile} class="menu-item">Profile</a>
-                    <div class="my-2 h-px bg-line"></div>
-                    <button type="button" class="menu-item" data-account-signout>
-                        Sign out
-                    </button>
-                </div>
-            </details>
+                        <span class="sr-only">Account</span>
+                        <span
+                            class="truncate max-lg:sr-only lg:max-w-48"
+                            data-account-login
+                        ></span>
+                        <Icon name="chevron-down" class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                    </summary>
+                    <div
+                        id="account-menu"
+                        class={joinClasses(popoverClass, "right-0 w-48 max-w-[calc(100vw-2rem)]")}
+                    >
+                        <a href={ACCOUNT_URLS.dashboard} class="menu-item">Dashboard</a>
+                        <a href={ACCOUNT_URLS.profile} class="menu-item">Profile</a>
+                        <div class="my-2 h-px bg-line"></div>
+                        <button type="button" class="menu-item" data-account-signout>
+                            Sign out
+                        </button>
+                    </div>
+                </details>
+            </div>
         </div>
     </nav>
     <script src="../scripts/header-typeahead.ts"></script>

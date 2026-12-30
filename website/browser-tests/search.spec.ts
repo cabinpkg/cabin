@@ -49,7 +49,8 @@ for (const { path, index, results, last, query, match } of [
         const typed = new Promise<void>((resolve) => {
             release = resolve;
         });
-        await page.route("**/*.js", async (route) => {
+        // All but the theme, which loads before the page shows.
+        await page.route(/(?<!\/theme\.[^/]*)\.js$/, async (route) => {
             await typed;
             await route.fallback();
         });

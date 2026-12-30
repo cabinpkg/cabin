@@ -35,6 +35,18 @@ const cutOff = (page: Page) =>
             .map((element) => element.outerHTML.slice(0, 120));
     });
 
+/** The reader's own font size in the settings of the browser. */
+async function largeText(page: Page, standard: number) {
+    test.skip(
+        page.context().browser()?.browserType().name() !== "chromium",
+        "a test can change this setting only in Chromium",
+    );
+    const session = await page.context().newCDPSession(page);
+    await session.send("Page.setFontSizes", {
+        fontSizes: { standard, fixed: standard },
+    });
+}
+
 for (const path of PAGES) {
     test(`${path} loads and fits`, async ({ page }) => {
         await page.setViewportSize(WIDE);
@@ -96,12 +108,36 @@ test.describe("accessibility rules", () => {
             for (const viewport of [WIDE, PHONE]) {
                 await page.setViewportSize(viewport);
                 expect(await cutOff(page)).toEqual([]);
-                const { violations } = await new AccessibilityScan({ page })
-                    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-                    .analyze();
-                expect(
-                    violations.map(({ id, nodes }) => [id, nodes[0].html]),
-                ).toEqual([]);
+                for (const colorScheme of ["light", "dark"] as const) {
+                    await page.emulateMedia({ colorScheme });
+                    // Some colors fade from one theme to the other.
+                    const fading = () =>
+                        page.evaluate(
+                            () =>
+                                document.getAnimations().filter(
+                                    ({ effect, playState }) =>
+                                        playState === "running" &&
+                                        // Firefox never ends one that it does
+                                        // not render.
+                                        (
+                                            effect as KeyframeEffect
+                                        ).target?.checkVisibility(),
+                                ).length,
+                        );
+                    await expect.poll(fading).toBe(0);
+                    const { violations } = await new AccessibilityScan({ page })
+                        .withTags([
+                            "wcag2a",
+                            "wcag2aa",
+                            "wcag21a",
+                            "wcag21aa",
+                            "wcag22aa",
+                        ])
+                        .analyze();
+                    expect(
+                        violations.map(({ id, nodes }) => [id, nodes[0].html]),
+                    ).toEqual([]);
+                }
             }
         });
     }
@@ -180,13 +216,20 @@ test.describe("the header on a phone", () => {
                     const box = await item.boundingBox();
                     return box ? Math.round(box.y + box.height / 2) : -1;
                 };
-                const account = nav.locator("summary:visible");
+                const menus = nav.locator("summary:visible");
+                await expect(menus).toHaveCount(2);
                 for (const width of [320, 360, 383, 384, 430]) {
                     await page.setViewportSize({ width, height: 640 });
-                    expect(await middle(account), `${width}px`).toBe(
-                        await middle(docs),
-                    );
+                    for (const menu of await menus.all()) {
+                        expect(await middle(menu), `${width}px`).toBe(
+                            await middle(docs),
+                        );
+                    }
                 }
+                // From here on it sticks, and the page keeps 4rem free for it.
+                await page.setViewportSize({ width: 768, height: 640 });
+                const header = await page.locator("header").boundingBox();
+                expect(header?.height).toBeLessThanOrEqual(65);
             });
         });
     }
@@ -199,7 +242,7 @@ test.describe("sign-in", () => {
         await page.goto("/");
         const github = page.locator('header a[href^="/api/auth/"]');
         await expect(github).toBeHidden();
-        await page.locator("header summary:visible").tap();
+        await page.locator("[data-account-nav] summary:visible").tap();
         await expect(github).toBeVisible();
         await expect(
             page.locator("header").getByText(/cannot sign in/),
@@ -252,8 +295,9 @@ test.describe("without JavaScript", () => {
         page,
     }) => {
         await page.goto("/");
-        await expect(page.locator("header summary")).toHaveCount(2);
-        await expect(page.locator("header summary:visible")).toHaveCount(0);
+        const menus = page.locator("header summary");
+        await expect(menus).toHaveCount(3);
+        await expect(menus.filter({ visible: true })).toHaveCount(0);
     });
 
     test("the header search still submits", async ({ page }) => {
@@ -294,11 +338,48 @@ test.describe("without a catalog", () => {
 test("the sign-in link can be reached in a low window", async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 200 });
     await page.goto("/");
-    await page.locator("header summary:visible").click();
+    await page.locator("[data-account-nav] summary:visible").click();
     const link = page.getByRole("link", { name: "Sign in with GitHub" });
     await link.focus();
     // Engines round the end of the page differently.
     await expect(link).toBeInViewport({ ratio: 0.99 });
+});
+
+for (const width of [320, 768])
+    test(`large text leaves the header usable, ${width}px`, async ({
+        page,
+    }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await largeText(page, 32);
+        await page.goto("/packages/acme/widget/", { waitUntil: "networkidle" });
+        await expect(page.locator("html")).toHaveCSS("font-size", "32px");
+        const fits = (selector: string) =>
+            page.locator(selector).evaluateAll((all) =>
+                all.every((one) => {
+                    const { left, right } = one.getBoundingClientRect();
+                    return left >= 0 && right <= innerWidth;
+                }),
+            );
+        for (const menu of ["[data-theme-menu]", "[data-account-signed-out]"]) {
+            await page.locator(`${menu} > summary`).click();
+            expect(await fits(`${menu} > :last-child`), menu).toBe(true);
+            await page.keyboard.press("Escape");
+        }
+        expect(await fits("body *:visible:not(svg *, .sr-only)")).toBe(true);
+        const field = await page.locator("#site-search").boundingBox();
+        expect(field?.width).toBeGreaterThan(150);
+    });
+
+test("large text leaves wide tables inside the page", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await largeText(page, 28);
+    await page.goto("/docs/profiles/");
+    expect(await cutOff(page)).toEqual([]);
+    const { width, view } = await page.evaluate(() => ({
+        width: document.documentElement.scrollWidth,
+        view: innerWidth,
+    }));
+    expect(width).toBe(view);
 });
 
 test("the page stays where it is while the header is used", async ({

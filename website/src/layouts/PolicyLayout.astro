@@ -22,7 +22,7 @@ const sections = headings.filter((heading) => heading.depth === 2);
 >
     <div class="min-w-0">
         <OnThisPage headings={sections} class="mb-8 lg:hidden" />
-        <article class="prose prose-invert max-w-[72ch]">
+        <article class="prose max-w-[72ch]">
             <slot />
         </article>
     </div>

@@ -14,7 +14,8 @@ function closeLikeMenu(menu: HTMLDetailsElement): void {
             menu.open = false;
         }
     };
-    document.addEventListener("click", closeOutside);
+    // Safari on a phone sends no click for a tap on plain text.
+    document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     document.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && menu.open) {
@@ -42,11 +43,14 @@ function wireSignOut(nav: HTMLElement): void {
     }
 }
 
+for (const menu of document.querySelectorAll<HTMLDetailsElement>(
+    "header details",
+)) {
+    closeLikeMenu(menu);
+}
+
 const nav = document.querySelector("[data-account-nav]");
 if (nav instanceof HTMLElement) {
-    for (const menu of nav.querySelectorAll("details")) {
-        closeLikeMenu(menu);
-    }
     sharedAuth().then((auth) => {
         if (auth.state !== "signed-in") {
             return;

@@ -93,7 +93,7 @@ const slot = (name: string) => ({ [`data-usage-${name}`]: "" });
                                         aria-valuemax="100"
                                         {...slot(`${key}-bar`)}
                                     >
-                                        <div class="h-full w-0 bg-accent" data-fill />
+                                        <div class="h-full w-0 bg-accent [print-color-adjust:exact] forced-colors:bg-[CanvasText]" data-fill />
                                     </div>
                                 </dd>
                             </div>
