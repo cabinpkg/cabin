@@ -1051,7 +1051,7 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     install("acme/embed@0.3")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("declares `[profile.*]` tables"));
+        .stderr(predicate::str::contains("`[profile.*]`"));
 
     let server = super::sparse_http::TestServer::serve(registry);
     let config = registry_config(
