@@ -94,6 +94,47 @@ spdlog = "^1"
     assert_eq!(active("spdlog"), false);
 }
 
+/// The build machine's ABI is not detected, whatever it is; only a triple
+/// names one.  Metadata and conditions see the same value.
+#[test]
+fn only_a_target_triple_names_an_abi() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[target.'cfg(abi = "unknown")'.dependencies]
+fmt = "10"
+
+[target.'cfg(all(env = "gnu", abi = "eabihf"))'.dependencies]
+spdlog = "1"
+"#,
+        )
+        .unwrap();
+    let hard_float = ["--target", "armv7-unknown-linux-gnueabihf"];
+    for (args, abi, [fmt, spdlog]) in [
+        (&[][..], "unknown", [true, false]),
+        (&hard_float, "eabihf", [false, true]),
+    ] {
+        let value = run_json(
+            cabin()
+                .args(["metadata", "--manifest-path"])
+                .arg(dir.path().join("cabin.toml"))
+                .args(args),
+        );
+        assert_eq!(value["target_platform"]["abi"], abi);
+        let deps = value["packages"][0]["dependencies"].as_array().unwrap();
+        let active = |name: &str| &deps.iter().find(|d| d["name"] == name).unwrap()["active"];
+        assert_eq!(
+            (active("fmt"), active("spdlog")),
+            (&fmt.into(), &spdlog.into()),
+            "{abi}"
+        );
+    }
+}
+
 #[test]
 fn a_flag_table_follows_the_target_triples_byte_order() {
     let dir = TempDir::new().unwrap();
