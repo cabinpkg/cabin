@@ -773,9 +773,10 @@ name = "fmt"
 version = "0.1.0"
 
 [dependencies]
-spdlog = "^1.13"
+logging = "^1"
 fmt = "^99"
 optional-lib = { version = "^2", optional = true }
+optional-registry = { version = "^3", optional = true }
 
 [dev-dependencies]
 testkit = "^1"
@@ -785,6 +786,22 @@ target-only = "^1"
 "#,
             )
             .unwrap();
+        for (name, version, dependency) in [
+            ("logging", "1.0.0", "spdlog"),
+            ("optional-lib", "2.0.0", "unused"),
+        ] {
+            dir.child(format!("{name}/cabin.toml"))
+                .write_str(&format!(
+                    r#"[package]
+name = "{name}"
+version = "{version}"
+
+[dependencies]
+{dependency} = "^1.13"
+"#
+                ))
+                .unwrap();
+        }
         dir.child("app/cabin.toml")
             .write_str(
                 r#"[package]
@@ -796,6 +813,8 @@ fmt = ">=0.1"
 
 [patch]
 fmt = { path = "../fmt" }
+logging = { path = "../logging" }
+optional-lib = { path = "../optional-lib" }
 "#,
             )
             .unwrap();
@@ -806,7 +825,10 @@ fmt = { path = "../fmt" }
 
         let referenced = BTreeSet::from(["fmt".to_owned()]);
         let collected = collect_patched_versioned_deps(&patches, &excluded, &referenced).unwrap();
-        assert_eq!(collected.activated, referenced);
+        assert_eq!(
+            collected.activated,
+            BTreeSet::from(["fmt".to_owned(), "logging".to_owned()])
+        );
         let rendered: BTreeMap<_, _> = collected
             .deps
             .iter()
