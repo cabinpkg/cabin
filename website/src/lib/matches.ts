@@ -16,6 +16,17 @@ export function searchTerms(query: string): string[] {
     ];
 }
 
+const FILLERS = new Set(
+    "an and are by can do does for from how in is it my of on or the to what when where why with".split(
+        " ",
+    ),
+);
+
+/** The words that say what a query, perhaps a question, is looking for. */
+export function tellingTerms(query: string): string[] {
+    return searchTerms(query).filter((term) => !FILLERS.has(term));
+}
+
 /** Whether a title has the whole query, so that its page is the answer. */
 export function titleAnswers(title: string, query: string): boolean {
     return query.trim() !== "" && termPattern([query.trim()]).test(title);
@@ -23,18 +34,18 @@ export function titleAnswers(title: string, query: string): boolean {
 
 /**
  * The place in a text, from `start` on, that answers a query best: the whole
- * query, else the first of its words, that of the language last, being nearly
- * everywhere.
+ * query, else the first of its telling words, that of the language last, being
+ * nearly everywhere.
  */
 export function findQuery(
     text: string,
     query: string,
     start = 0,
 ): RegExpExecArray | null {
-    const terms = searchTerms(query);
-    if (terms.length === 0) {
+    if (searchTerms(query).length === 0) {
         return null;
     }
+    const terms = tellingTerms(query);
     for (const part of [
         query.trim(),
         ...terms.filter((term) => term !== "c"),
