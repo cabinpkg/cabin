@@ -2,6 +2,7 @@
 // `script-src 'self'`.
 
 import { DOCS_HIGHLIGHT_PARAM } from "../lib/constants";
+import { copy, enableCopyButton } from "../lib/copy";
 
 setupHeadingAnchors();
 setupTocScrollSpy();
@@ -27,33 +28,14 @@ function setupHeadingAnchors(): void {
             event.preventDefault();
             const url = new URL(href, window.location.href).href;
             window.history.replaceState(null, "", href);
-            navigator.clipboard.writeText(url).then(
-                () => flashCopied(anchor),
-                () => {},
+            void copy(
+                anchor,
+                url,
+                "Link",
+                "The address bar has the link to this section.",
             );
         });
     }
-}
-
-function flashCopied(anchor: HTMLAnchorElement): void {
-    anchor.classList.add("heading-anchor-copied");
-    announce("Link copied");
-    window.setTimeout(() => {
-        anchor.classList.remove("heading-anchor-copied");
-    }, 1200);
-}
-
-// Mirror the visual "Link copied" affordance into a live region so screen
-// readers announce the copy.
-function announce(message: string): void {
-    const status = document.querySelector("[data-copy-status]");
-    if (!status) {
-        return;
-    }
-    status.textContent = message;
-    window.setTimeout(() => {
-        status.textContent = "";
-    }, 1200);
 }
 
 function setupTocScrollSpy(): void {
@@ -273,12 +255,10 @@ function scrollRangeIntoView(range: Range): void {
     });
 }
 
-// Add a "Copy" button to every code block.  The button lives in a wrapper next
-// to the <pre> (not inside it) so it stays put while the code scrolls.
+// Fill the bar above every code block: the language and a "Copy" button.  They
+// live in a wrapper next to the <pre> (not inside it) so that they stay put
+// while the code scrolls.
 function setupCodeCopyButtons(): void {
-    if (!navigator.clipboard) {
-        return;
-    }
     for (const pre of document.querySelectorAll<HTMLPreElement>(".prose pre")) {
         const code = pre.querySelector("code");
         if (!code) {
@@ -286,33 +266,26 @@ function setupCodeCopyButtons(): void {
         }
         const wrapper = document.createElement("div");
         wrapper.className = "code-block";
+        const language = pre.dataset.language ?? "";
+        wrapper.dataset.language = /^(plain)?text$/.test(language)
+            ? ""
+            : language;
         pre.replaceWith(wrapper);
         wrapper.append(pre);
 
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "code-copy";
+        button.className = "copy-button";
+        button.hidden = true;
         button.textContent = "Copy";
-        button.setAttribute("aria-label", "Copy code to clipboard");
+        button.setAttribute("aria-label", "Copy code");
         wrapper.append(button);
 
-        button.addEventListener("click", () => {
-            const lines = code.querySelectorAll(".line");
-            const text =
-                lines.length > 0
-                    ? Array.from(lines, (line) => line.textContent).join("\n")
-                    : (code.textContent ?? "");
-            navigator.clipboard.writeText(text).then(
-                () => {
-                    button.textContent = "Copied";
-                    button.classList.add("code-copy-done");
-                    window.setTimeout(() => {
-                        button.textContent = "Copy";
-                        button.classList.remove("code-copy-done");
-                    }, 1200);
-                },
-                () => {},
-            );
-        });
+        const lines = code.querySelectorAll(".line");
+        const text =
+            lines.length > 0
+                ? Array.from(lines, (line) => line.textContent).join("\n")
+                : (code.textContent ?? "");
+        enableCopyButton(button, code, text, "Code");
     }
 }

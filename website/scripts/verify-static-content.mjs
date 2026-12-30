@@ -436,7 +436,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     "offers just this version's dependency line for copying",
                 );
                 detail.expect(
-                    shipsHidden(detail.html, "data-copy-dependency") === true,
+                    shipsHidden(detail.html, "data-copy-from") === true,
                     "keeps the copy button hidden until the clipboard is available",
                 );
                 detail.expect(

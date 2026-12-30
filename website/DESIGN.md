@@ -95,7 +95,7 @@ Prefer the native element. A primitive exists where the site repeats itself.
 | an alternative to it              | `Button` `secondary`; `ghost` in toolbars                  |
 | a state of a thing                | `Badge` with the tone below                                |
 | a self-contained object in a list | `Card`; not for a page section                             |
-| a literal line to copy            | `CodeBlock`                                                |
+| a literal line to copy            | `CodeBlock` and a `copy-button`                            |
 | something to open and close       | `<details>`, or a button with `aria-expanded`              |
 
 Badge tones: `success` for verified, `warning` for something that still works
@@ -103,6 +103,14 @@ but needs attention (yanked), `danger` for something that failed (rejected),
 `muted` for a neutral fact (pending, latest, a feature name), `default` for the
 stage of the registry. An error message uses the `danger` colors and
 `role="alert"`.
+
+A copy button ([`src/lib/copy.ts`](src/lib/copy.ts)) copies exactly the text
+below it, ships hidden, and appears once a script can serve it. It says "Copied"
+only after the clipboard has the text. When that fails, it says so, selects the
+text and shows how to copy it, above the button and so never over the text.
+Nothing moves in either case. The page has one `data-copy-status` region for
+screen readers, a polite `role="status"`, because the reader has just acted
+there and the focus stays.
 
 Every control has a visible hover, focus, selected and disabled state. The focus
 ring is global: do not remove an outline without putting a visible one in its
