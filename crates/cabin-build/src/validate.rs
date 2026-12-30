@@ -380,15 +380,19 @@ pub fn validate_compile_standards(graph: &crate::BuildGraph) -> (result: Result<
 /// input is fine; every output has exactly one writer.  Runs on the
 /// final graph before any output or Ninja file is written, so a
 /// collision fails the command instead of letting one output overwrite
-/// another.
+/// another.  Nor may Clang keep the text of two module interfaces or
+/// header units in one file, since their importers read it.
 ///
 /// # Errors
-/// [`BuildError::OutputPathConflict`] naming the first such pair.
+/// [`BuildError::OutputPathConflict`] naming the first such pair, or
+/// [`BuildError::SharedInterfaceTemps`] for two kept texts.
 pub fn validate_output_paths(
     graph: &crate::BuildGraph,
     profile_dir: &std::path::Path,
 ) -> Result<(), BuildError> {
-    validate_output_paths_folding(graph, cabin_fs::ignores_case(profile_dir))
+    let ignores_case = cabin_fs::ignores_case(profile_dir);
+    validate_output_paths_folding(graph, ignores_case)?;
+    crate::saved_temps::validate_kept_interfaces(graph, ignores_case.unwrap_or(true))
 }
 
 verus! {

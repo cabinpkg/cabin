@@ -10,6 +10,10 @@
 //!
 //! The text that a compiler keeps of a header has lost the macros the
 //! header defines, so no header is precompiled with this flag.
+//!
+//! What Clang compiles from a module interface or a header unit refers
+//! to the text it kept, which each importer reads again.  One job at a
+//! time does not help there, so no two of them may share that file.
 
 use std::collections::HashSet;
 
@@ -17,7 +21,8 @@ use std::collections::HashSet;
 use cabin_core::language_standard::language_of;
 use cabin_core::{CompilerKind, SourceLanguage, ToolchainDetectionReport};
 use cabin_driver::{
-    BuildAction, CompileAction, CompileArguments, CompileMode, PchFormat, path_str, with_file_name,
+    BuildAction, CompileAction, CompileArguments, CompileMode, ModuleFormat, PchFormat, path_str,
+    with_file_name,
 };
 #[cfg(verus_only)]
 use cabin_driver::{file_stem, lower::words, path_text, sibling};
@@ -84,7 +89,12 @@ fn starts_with(bytes: &[u8], start: &[u8]) -> (starts: bool)
 
 /// Whether `flag` asks for the directory of the object.
 pub open spec fn flag_saves_beside(flag: Seq<char>) -> bool {
-    flag == "-save-temps=obj"@ || flag == "--save-temps=obj"@
+    ||| flag == "-save-temps=obj"@
+    ||| flag == "--save-temps=obj"@
+    ||| flag == "/clang:-save-temps=obj"@
+    ||| flag == "/clang:--save-temps=obj"@
+    ||| flag == "-clang:-save-temps=obj"@
+    ||| flag == "-clang:--save-temps=obj"@
 }
 
 /// The last spelling of `-save-temps` in `flags`, which is the one that
@@ -148,8 +158,12 @@ pub open spec fn saves_beside(c: CompileAction) -> Option<bool> {
 fn compile_saves_beside(c: &CompileAction) -> (beside: Option<bool>)
     ensures beside == saves_beside(*c),
 {
-    let flag = save_temps_flag(c)?;
-    Some(flag.as_str() == "-save-temps=obj" || flag.as_str() == "--save-temps=obj")
+    let flag = save_temps_flag(c)?.as_str();
+    Some(
+        flag == "-save-temps=obj" || flag == "--save-temps=obj" || flag == "/clang:-save-temps=obj"
+            || flag == "/clang:--save-temps=obj" || flag == "-clang:-save-temps=obj" || flag
+            == "-clang:--save-temps=obj",
+    )
 }
 
 /// The header that `action` precompiles without the macros it defines,
@@ -355,23 +369,50 @@ fn name_action(report: &ToolchainDetectionReport, action: BuildAction) -> (after
     }
 }
 
-/// Where a compile without names of its own keeps its files, up to their
-/// extensions, or `None` if it keeps none: at the source's file name in
-/// the working directory, or beside the object.  `clang-cl` always takes
-/// the working directory.  In lowercase, because a file system can
-/// ignore the case.
+/// Where `c` keeps its files if it has no name of its own for them, up
+/// to their extensions, or `None` if it keeps none: at the source's file
+/// name in the working directory, or beside the object.  `clang-cl`
+/// takes a directory from `-o` alone, which only a header unit gets.
+pub open spec fn kept_name(c: CompileAction) -> Option<Seq<char>> {
+    let stem = match file_stem(borrowed(&c.source)) {
+        Some(stem) => stem,
+        None => ""@,
+    };
+    match saves_beside(c) {
+        None => None,
+        Some(true) if c.mode is HeaderUnit || c.mode is Object && !c.clang_cl => Some(
+            path_text(sibling(borrowed(&c.object), stem)),
+        ),
+        _ => Some(stem),
+    }
+}
+
+fn kept_name_of(c: &CompileAction) -> (name: Option<String>)
+    ensures name.deep_view() == kept_name(*c),
+{
+    let beside = compile_saves_beside(c)?;
+    let stem = c.source.as_path().file_stem().unwrap_or("");
+    let own_directory = match c.mode {
+        CompileMode::HeaderUnit { .. } => true,
+        CompileMode::Object => !c.clang_cl,
+        _ => false,
+    };
+    Some(
+        if beside && own_directory {
+            path_str(&with_file_name(c.object.as_path(), stem)).to_owned()
+        } else {
+            stem.to_owned()
+        },
+    )
+}
+
+/// The [`kept_name`] of a compile without names of its own.  In
+/// lowercase, because a file system can ignore the case.
 pub open spec fn shared_name(action: BuildAction) -> Option<Seq<char>> {
     match action {
-        BuildAction::Compile(c) if saves_beside(c) is Some && !has_name(c) => {
-            let stem = match file_stem(borrowed(&c.source)) {
-                Some(stem) => stem,
-                None => ""@,
-            };
-            Some(lowercase(if saves_beside(c) == Some(true) && c.mode is Object && !c.clang_cl {
-                path_text(sibling(borrowed(&c.object), stem))
-            } else {
-                stem
-            }))
+        BuildAction::Compile(c) if !has_name(c) => match kept_name(c) {
+            Some(name) => Some(lowercase(name)),
+            None => None,
         },
         _ => None,
     }
@@ -384,15 +425,113 @@ fn shared_name_of(action: &BuildAction) -> (name: Option<String>)
     if compile_has_name(c) {
         return None;
     }
-    let beside = compile_saves_beside(c)?;
-    let stem = c.source.as_path().file_stem().unwrap_or("");
-    Some(
-        if beside && matches!(c.mode, CompileMode::Object) && !c.clang_cl {
-            fold(path_str(&with_file_name(c.object.as_path(), stem)))
-        } else {
-            fold(stem)
+    Some(fold(&kept_name_of(c)?))
+}
+
+/// The extension of the text that the importers of what `c` compiles
+/// read, or `None` if they read none.  GCC and `cl`, which alone give a
+/// header unit a map or an object, do not refer to that text.
+pub open spec fn kept_extension(c: CompileAction) -> Option<Seq<char>> {
+    match (c.mode, c.modules) {
+        (CompileMode::HeaderUnit { linked: None, .. }, _) if c.header_map is None => Some(".iih"@),
+        (_, Some(modules)) if modules.interface is Some && (modules.format is Clang
+            || modules.format is ClangCl) => Some(".iim"@),
+        _ => None,
+    }
+}
+
+fn extension_of(c: &CompileAction) -> (extension: Option<&'static str>)
+    ensures extension.deep_view() == kept_extension(*c),
+{
+    match (&c.mode, &c.modules) {
+        (CompileMode::HeaderUnit { linked: None, .. }, _) if c.header_map.is_none() => Some(".iih"),
+        (_, Some(modules)) if modules.interface.is_some()
+            && matches!(modules.format, ModuleFormat::Clang | ModuleFormat::ClangCl) => Some(".iim"),
+        _ => None,
+    }
+}
+
+/// The file that `action` leaves for its importers to read, as a file
+/// system that ignores the case if `fold_case` finds it.
+pub open spec fn kept_interface(action: BuildAction, fold_case: bool) -> Option<Seq<char>> {
+    match action {
+        BuildAction::Compile(c) => match (kept_name(c), kept_extension(c)) {
+            (Some(name), Some(extension)) => {
+                let file = name + extension;
+                Some(if fold_case { lowercase(file) } else { file })
+            },
+            _ => None,
         },
-    )
+        _ => None,
+    }
+}
+
+fn interface_file(action: &BuildAction, fold_case: bool) -> (file: Option<String>)
+    ensures file.deep_view() == kept_interface(*action, fold_case),
+{
+    let BuildAction::Compile(c) = action else { return None };
+    let extension = extension_of(c)?;
+    let mut file = kept_name_of(c)?;
+    file.push_str(extension);
+    Some(if fold_case { fold(&file) } else { file })
+}
+
+/// Whether the actions at `i` and `j` leave one [`kept_interface`].
+pub open spec fn share_interface(actions: Seq<BuildAction>, fold_case: bool, i: int, j: int) -> bool {
+    &&& 0 <= i < j < actions.len()
+    &&& kept_interface(actions[i], fold_case) is Some
+    &&& kept_interface(actions[i], fold_case) == kept_interface(actions[j], fold_case)
+}
+
+/// Refuse a graph with two interfaces that keep their text in one file.
+///
+/// # Errors
+/// [`BuildError::SharedInterfaceTemps`] for two such interfaces.
+#[verifier::loop_isolation(false)]
+pub(crate) fn validate_kept_interfaces(graph: &BuildGraph, fold_case: bool) -> (result: Result<(), BuildError>)
+    ensures
+        match result {
+            Ok(()) => forall|i: int, j: int| !#[trigger] share_interface(graph.actions@, fold_case, i, j),
+            Err(error) => {
+                &&& error matches BuildError::SharedInterfaceTemps { first, second, flag }
+                &&& exists|i: int, j: int| #[trigger] share_interface(graph.actions@, fold_case, i, j)
+                    && (graph.actions@[i] matches BuildAction::Compile(c) && c.source == first)
+                    && (graph.actions@[j] matches BuildAction::Compile(c) && c.source == second
+                        && saving_flag(c) == Some(flag@))
+            },
+        },
+{
+    let mut files: Vec<(Option<String>, &BuildAction)> = Vec::new();
+    for action in seen: &graph.actions
+        invariant
+            files@.len() == seen.index(),
+            forall|i: int| 0 <= i < files@.len() ==> *(#[trigger] files@[i]).1 == graph.actions@[i]
+                && files@[i].0.deep_view() == kept_interface(graph.actions@[i], fold_case),
+            forall|i: int, j: int| j < seen.index()
+                ==> !#[trigger] share_interface(graph.actions@, fold_case, i, j),
+    {
+        let file = interface_file(action, fold_case);
+        if let (Some(file), BuildAction::Compile(second)) = (&file, action) {
+            for earlier in before: &files
+                invariant forall|i: int| i < before.index()
+                    ==> !#[trigger] share_interface(graph.actions@, fold_case, i, seen.index() as int),
+            {
+                let (Some(other), BuildAction::Compile(first)) = (&earlier.0, earlier.1) else { continue };
+                if let (true, Some(flag)) = (other == file, save_temps_flag(second)) {
+                    assert(share_interface(graph.actions@, fold_case, before.index() as int, seen.index() as int));
+                    return Err(
+                        BuildError::SharedInterfaceTemps {
+                            first: first.source.clone(),
+                            second: second.source.clone(),
+                            flag: flag.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        files.push((file, action));
+    }
+    Ok(())
 }
 
 /// Whether two of `actions` keep files at one [`shared_name`].
