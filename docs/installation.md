@@ -59,10 +59,8 @@ build steps.  Use this when you need an unreleased revision or want to verify a 
 - macOS (Clang / Apple Clang)
 - Windows (MSVC - `cl.exe` / `lib.exe`; MinGW-w64 GCC with `--target x86_64-w64-mingw32`)
 
-On Windows the default toolchain is MSVC.  MinGW-w64 GCC is tested through `--target
-x86_64-w64-mingw32`; other GCC/Clang-style toolchains there are best-effort (see
-[toolchains.md](toolchains.md#windows--msvc) for the dialect model, what is supported, and the
-known limitations).
+On Windows the default toolchain is MSVC.  `clang-cl` and MinGW-w64 GCC work too; other GCC and
+Clang toolchains are untested there (see [Windows / MSVC](toolchains.md#windows--msvc)).
 
 ## Runtime Requirements
 
@@ -75,39 +73,36 @@ The prebuilt binaries need:
   Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which
   Visual Studio and its Build Tools install with the C++ toolset.
 
-Install the tools needed by your commands on `$PATH`.
+Install the tools needed by your commands on `$PATH`.  In the table, the build commands are `cabin
+build`, `check`, `run`, `test`, `tidy`, `install` except with `--list`, and `publish` unless
+[`--no-verify` or `--verified`](package-format.md#publish-verification) makes it skip the build.
+The sources that count are those of the targets that you build and of every library that they
+[use](manifest.md#target-dependencies), also from other packages, and for `check` and `tidy` too.
+The [build scripts](build-scripts.md#how-a-script-is-built) of these packages, and what the scripts
+use, count as well, except for `tidy`: a `build.cpp` needs a C++ compiler.
 
 | Tool | Required by | Override |
 | --- | --- | --- |
-| C++ compiler - GCC/Clang (`c++`, `clang++`, `g++`) on Unix; MSVC (`cl`) on Windows | `cabin build` / `cabin run` / `cabin test` / `cabin tidy` when the selected targets contain C++ sources, or [Objective-C++](targets.md) with a compatible driver | `CXX` |
-| C compiler - GCC/Clang (`cc`, `clang`, `gcc`) on Unix; MSVC (`cl`) on Windows | the same commands for `.c` sources, or [Objective-C](targets.md) with a compatible driver | `CC` |
-| Static-library archiver - `ar` on Unix; `lib` on Windows | `cabin build` / `cabin run` / `cabin test` / `cabin tidy` / `cabin metadata` / `cabin explain build-config` | `AR` |
-| Ninja (≥ 1.10; ≥ 1.11 to build [C++ modules](targets.md#c-modules)) | `cabin build` / `cabin run` / `cabin test` | `NINJA` |
+| C++ compiler - GCC/Clang (`c++`, `clang++`, `g++`) on Unix; MSVC (`cl`) on Windows | the build commands, when there are C++ sources, or [Objective-C++](targets.md) with a compatible driver | `CXX` |
+| C compiler - GCC/Clang (`cc`, `clang`, `gcc`) on Unix; MSVC (`cl`) on Windows | the build commands, when there are `.c` sources, or [Objective-C](targets.md) with a compatible driver | `CC` |
+| At least one of the two compilers | the build commands even for a header-only library, `cabin metadata` and `cabin explain build-config` | |
+| Static-library archiver - `ar` on Unix; `lib` on Windows | the build commands even for a header-only library, `cabin metadata` and `cabin explain build-config` | `AR` |
+| Ninja (≥ 1.10; ≥ 1.11 to build [C++ modules](targets.md#c-modules)) | the build commands except `cabin tidy` | `NINJA` |
 | `pkg-config` | builds in which a build script reports a [`pkg-config` line](system-dependencies.md) | `CABIN_PKG_CONFIG` |
 | `clang-format` | [`cabin fmt`](fmt.md) | `CABIN_FMT` |
 | Git | `cabin package` and `cabin publish` with [default file selection](package-format.md#include--exclude-policy) in a Git checkout | — |
 | `run-clang-tidy` | [`cabin tidy`](tidy.md) | `CABIN_TIDY` |
 
-Cabin 0.18.0 stops when it finds no C++ compiler, even if a project has only C sources.  To
-build such a project without one, set `CXX` to the C compiler, for example `CXX=cc`.
+Cabin 0.18.0 stops when it finds no C++ compiler, even if a project has only C sources.  To build
+such a project without one, set `CXX` to the C compiler, for example `CXX=cc`.  That release has no
+`cabin install`, and its `cabin publish` never builds the package, not even with `--dry-run`.
 
-On **Windows**, Cabin defaults to the MSVC toolchain and **auto-discovers** it: if `cl.exe` /
-`lib.exe` and the `INCLUDE` / `LIB` environment are not already present, Cabin locates the installed
-Visual Studio toolchain (via the [`find-msvc-tools`](https://crates.io/crates/find-msvc-tools)
-crate) and supplies them for the build.  A stock Visual Studio / Build Tools install therefore works
-**without** a Developer Command Prompt.  You may still run from a *Developer Command Prompt* or a
-shell activated by `vcvarsall.bat` (or the
-[`ilammy/msvc-dev-cmd`](https://github.com/ilammy/msvc-dev-cmd) GitHub Action) to pin a specific
-toolset - Cabin uses an already-active environment as-is.  `cabin fmt` and `cabin tidy` still shell
-out to `clang-format` / `run-clang-tidy` from an LLVM install, exactly as on Unix.
+On **Windows**, Cabin finds an installed Visual Studio or its Build Tools by itself, so you need no
+Developer Command Prompt.  In one, Cabin uses the toolset that it selects (see [Toolchain
+discovery](toolchains.md#toolchain-discovery)).  `cabin fmt` and `cabin tidy` need LLVM's
+`clang-format` and `run-clang-tidy`, as on other systems.  Windows cannot start `run-clang-tidy` by
+its name, because it is a Python script: set `CABIN_TIDY` to an executable that starts it.
 
-`cabin resolve`, `cabin update`, `cabin tree`, and the graph-only `cabin explain` subcommands
-(`package`, `target`, `source`, and `feature`) do not require a compiler, archiver, or Ninja.
-
-The archiver and at least one compiler (C or C++) are resolved when Cabin renders or plans a build
-configuration.  Each compiler becomes required only when a build compiles sources of its language,
-so a C-only project needs no C++ compiler.  `cabin metadata` and `cabin explain build-config` report toolchain details, so they need
-the required tool slots for that build configuration to be resolvable; their `--version` capability
-probes are fail-soft after resolution succeeds.  Ninja is only invoked by commands that run the
-Ninja backend.  See [toolchains.md](toolchains.md) for compiler selection precedence and capability
-detection.
+`cabin resolve`, `cabin update`, `cabin tree`, and `cabin explain` for a `package`, `target`,
+`source`, or `feature` need no compiler, archiver, or Ninja.  See [Toolchains](toolchains.md) for
+how Cabin chooses the compiler.

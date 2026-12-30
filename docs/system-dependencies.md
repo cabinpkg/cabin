@@ -1,10 +1,9 @@
 # System dependencies
 
-A system dependency is a library Cabin does not fetch, build, or install.  The machine holds it
-already, from an OS package manager or any other installation.  A build takes one through a package
-whose [build script](build-scripts.md#supplying-a-library) finds the library, by asking
-`pkg-config` or by reading a directory it is pointed at, and reports it to Cabin in place of a
-library built from sources.
+A system dependency is a library that is already installed on the machine, for example by its
+package manager.  Cabin does not install it.  A build uses one through a package whose [build
+script](build-scripts.md#supplying-a-library) finds the library, with `pkg-config` or in a directory
+that you name, and reports it to Cabin.
 
 Cabin 0.18.0 has no build scripts.  With that release, set the
 [`system` key](#the-removed-system-key) on a dependency entry instead, as [its
@@ -94,13 +93,10 @@ For each `pkg-config` line of a build script that ran, Cabin invokes `pkg-config
 
 What depends on the library compiles and links with those flags:
 
-- Include directories from `--cflags` reach the compile commands as `-isystem <dir>`, so
-  diagnostics inside the system library's headers stay quiet (see
-  [System include directories](toolchains.md#system-include-directories)).  The compiler's default
-  search directories (`/usr/include`, `/usr/local/include`) are the one exception: GCC documents
-  that re-spelling them `-isystem` reorders the system include chain and breaks `#include_next` in
-  libc headers, so when a `.pc` file forces one through it stays a plain `-I`, which the compiler
-  then ignores for directories it already searches.
+- Include directories from `--cflags` reach the compile commands as `-isystem <dir>`, so the
+  compiler does not warn about the library's headers (see [System include
+  directories](toolchains.md#system-include-directories)).  `/usr/include` and `/usr/local/include`
+  stay a plain `-I`, which the compiler ignores for directories it already searches.
 - Every other `--cflags` token is passed to those compile commands as written, and every `--libs`
   token to the link, in the order `pkg-config` emitted them.
 - In a target with both C and C++ sources, the `--cflags` of a library reach only the sources that
@@ -115,9 +111,8 @@ compiler looks by itself.
 
 ## Version requirements
 
-The requirement of a `pkg-config` line is written as a Cabin version requirement.  Cabin tries to
-convert each Cabin / npm-flavored SemVer requirement into a list of `pkg-config`-native operator
-pairs:
+Write the requirement of a `pkg-config` line like any version requirement in Cabin.  Cabin converts
+it to comparisons for `pkg-config`, which compares the versions:
 
 | Cabin requirement | pkg-config form                |
 |-------------------|--------------------------------|
@@ -129,25 +124,18 @@ pairs:
 | `>1.2`            | `>= 1.3`                       |
 | `<=1.2`           | `< 1.3`                        |
 
-A partial version names its whole series, as in SemVer: `=1.2` accepts `1.2.12`, and `>1.2`
-does not.  Cabin reads an installed version with fewer segments as zero-padded (`1.2` is
-`1.2.0`).  `pkg-config` sorts `2` below `2.0` below `2.0.0`, so each `>=` and `<` bound is
-written without trailing zeros: `< 2` rejects an installed `2.0`, which `< 2.0.0` would accept,
-and `>= 1.2` admits an installed `1.2`, which `>= 1.2.0` would reject.  An exact `=1.2.0` stays
-`= 1.2.0`, so an installed `1.2` does not satisfy it: any range around both spellings would also
-admit `1.2rc1`, which `pkg-config` sorts between them.  A pre-release in a requirement is compared
-as written, because `pkg-config` has no SemVer pre-release ordering.
+A partial version names its whole series, as in SemVer: `=1.2` accepts `1.2.12`, and `>1.2` does
+not.  Cabin reads an installed version with fewer segments as zero-padded (`1.2` is `1.2.0`).  For
+that, it drops trailing zeros from `>=` and `<` bounds, because `pkg-config` sorts `1.2` below
+`1.2.0`: `>=1.2.0` becomes `>= 1.2`.  An exact `=1.2.0` stays as it is, and an installed `1.2` does
+not satisfy it.  A pre-release in a requirement is compared as written, because `pkg-config` does
+not order pre-releases as SemVer does.
 
 Requirements that do not parse as SemVer are forwarded to `pkg-config` as one or more explicit
 `operator version` pairs, with the module name repeated before each pair (`>= 1.0.1f < 3.0.0z`
-becomes `name >= 1.0.1f name < 3.0.0z`).  Tokens that do not form such pairs - a bare non-SemVer
-token (e.g.  `vendor-special`), a dangling operator, a pair that does not start with a
-`pkg-config` comparison operator, or a version that does not start with an ASCII letter or digit
-or holds a character other than those, `.`, `_`, `+`, `-`, and `~` (`pkg-config` could read it as
-an option, or after a comma as another module) - produce a clear error rather than being silently
-dropped.
-
-`pkg-config` itself does the version comparison.
+becomes `name >= 1.0.1f name < 3.0.0z`).  The operator is `=`, `!=`, `<`, `<=`, `>` or `>=`, and the
+version starts with an ASCII letter or digit, and contains only those and `.`, `_`, `+`, `-`, and
+`~`.  Anything else is an error, such as a version without an operator (`vendor-special`).
 
 ## Building for another machine
 
@@ -160,23 +148,18 @@ and Cabin assumes `gnu` for every Linux build machine: on a musl host, an explic
 
 ## Executable resolution
 
-Cabin uses the `pkg-config` executable from `PATH` by default.  The `CABIN_PKG_CONFIG` environment
-variable overrides the default with a verbatim executable path or command name:
+Cabin runs the `pkg-config` on `PATH`.  Set `CABIN_PKG_CONFIG` to use another path or command name:
 
 ```sh
 CABIN_PKG_CONFIG=/opt/pkgconf/bin/pkg-config cabin build
 ```
 
-A build in which no build script reports a `pkg-config` line never spawns `pkg-config`, and the
-executable is not required.  When one does and the executable is missing, Cabin produces a single
-diagnostic suggesting the install / override fix.
+Only builds in which a build script reports a `pkg-config` line need it.
 
 ## Pkg-config environment
 
-Cabin does not sanitize the standard `pkg-config` environment.  Variables `PKG_CONFIG_PATH`,
-`PKG_CONFIG_LIBDIR`, and `PKG_CONFIG_SYSROOT_DIR` are inherited by the child process, so users can
-point Cabin at custom `.pc` search paths the same way they would for any other `pkg-config`
-consumer.
+`PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, and `PKG_CONFIG_SYSROOT_DIR` work as usual, for example to
+add a directory with `.pc` files.
 
 ## Diagnostics
 
@@ -231,9 +214,9 @@ read, by the error above.
 
 ## The removed `[system-provided]` table
 
-Cabin used to read a `[system-provided]` table, in the workspace root manifest and in config files,
-that made a build take a registry package from a pkg-config module.  It no longer does, and a
-manifest or config file that still carries the table is an error.  Remove the table.
+Cabin 0.18.0 reads a `[system-provided]` table, in the workspace root manifest and in config files,
+that takes a registry package from a pkg-config module.  Current Cabin does not, and a manifest or
+config file that has the table is an error.  Remove the table.
 
 A package now offers the system's copy of its library itself, as
 [A package for a system library](build-scripts.md#a-package-for-a-system-library) describes, and a
@@ -253,9 +236,7 @@ differs from the table:
 
 ## What Cabin does not do
 
-Cabin does not install system packages.  Use your OS package manager (`apt`, `dnf`, `brew`,
-`pacman`, ...), an external toolchain manager, or a manual install.  Cabin does not bundle or wrap
-any third-party package manager.
-
-Cabin does not integrate with vcpkg, Conan, or Cargo-style system probes beyond the `pkg-config`
-query path described above.
+Cabin does not install system packages: use your package manager (`apt`, `dnf`, `brew`, `pacman`,
+...) for that.  It has no integration with vcpkg or Conan, but can use a library that they
+installed, through its `.pc` file (see [Pkg-config environment](#pkg-config-environment)) or its
+directory.
