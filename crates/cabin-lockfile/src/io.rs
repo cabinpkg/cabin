@@ -38,12 +38,26 @@ pub fn read_lockfile(path: impl AsRef<Path>) -> Result<Lockfile, LockfileError> 
 /// [`LockfileError::UnknownSourceLocatorKind`]) and any structural error
 /// from [`validate`].
 pub fn parse_lockfile_str(input: &str) -> Result<Lockfile, LockfileError> {
-    // The parser quotes the file.
-    let raw: RawLockfile = toml::from_str(input)
-        .map_err(|err| LockfileError::Toml(hide_credentials(&err.to_string())))?;
-    let lockfile = lockfile_from_raw(raw)?;
+    // An unsupported version wins over every field-level diagnosis: a later
+    // one may add fields and change their grammar, so a field error would
+    // misread a version skew as corruption and hand out the wrong recovery
+    // advice.  Verus has no model of `toml`, which is assumed to skip the
+    // other fields; `unsupported_version_wins_over_field_diagnosis` covers it.
+    let VersionOnly { version } = from_toml(input)?;
+    if version != crate::model::LOCKFILE_VERSION {
+        return Err(LockfileError::UnsupportedVersion {
+            version,
+            expected: crate::model::LOCKFILE_VERSION,
+        });
+    }
+    let lockfile = lockfile_from_raw(from_toml(input)?)?;
     validate(&lockfile)?;
     Ok(lockfile)
+}
+
+fn from_toml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, LockfileError> {
+    // The parser quotes the file.
+    toml::from_str(input).map_err(|err| LockfileError::Toml(hide_credentials(&err.to_string())))
 }
 
 /// Serialize `lockfile` and write it to `path`.  Existing contents are
@@ -212,18 +226,6 @@ fn lockfile_from_raw(raw: RawLockfile) -> Result<Lockfile, LockfileError> {
         source_replacements,
     } = raw;
 
-    // An unsupported schema version wins over every field-level
-    // diagnosis: a future schema may legitimately change field
-    // grammars (checksum algorithms included), so a per-field error
-    // would misread a version skew as corruption and hand out the
-    // wrong recovery advice.
-    if version != crate::model::LOCKFILE_VERSION {
-        return Err(LockfileError::UnsupportedVersion {
-            version,
-            expected: crate::model::LOCKFILE_VERSION,
-        });
-    }
-
     let packages = packages
         .into_iter()
         .map(package_from_raw)
@@ -372,6 +374,12 @@ fn package_from_raw(raw: RawPackage) -> Result<LockedPackage, LockfileError> {
 // ---------------------------------------------------------------------------
 // raw serde-shaped types - kept private to this crate.
 // ---------------------------------------------------------------------------
+
+/// What every version of the format has.
+#[derive(Deserialize)]
+struct VersionOnly {
+    version: u32,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -624,17 +632,25 @@ dependencies = {deps}
 
     #[test]
     fn unsupported_version_wins_over_field_diagnosis() {
-        let body = r#"
-            version = 2
+        for body in [
+            r#"
+                version = 2
 
-            [[package]]
-            name = "fmt"
-            version = "10.2.1"
-            source = "index"
-            checksum = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        "#;
-        let err = parse_lockfile_str(body).unwrap_err();
-        assert_matches!(err, LockfileError::UnsupportedVersion { version: 2, .. });
+                [[package]]
+                name = "fmt"
+                version = "10.2.1"
+                source = "index"
+                checksum = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            "#,
+            r#"
+                version = 2
+                later = true
+                package = { fmt = "10.2.1" }
+            "#,
+        ] {
+            let err = parse_lockfile_str(body).unwrap_err();
+            assert_matches!(err, LockfileError::UnsupportedVersion { version: 2, .. });
+        }
     }
 
     /// A recorded checksum must be the canonical `sha256:<64
