@@ -15,7 +15,8 @@ source is supported for users who need an unreleased revision or want to verify 
 
 These build Cabin itself.  The C/C++ toolchains, Ninja, and the format / static-analysis helpers
 that `cabin build` / `cabin fmt` / `cabin tidy` drive are separate runtime requirements, documented
-in [Installation: Runtime Requirements](https://cabinpkg.com/docs/installation/).
+in [Installation: Runtime
+Requirements](https://cabinpkg.com/docs/installation/#runtime-requirements).
 
 ## Build
 
