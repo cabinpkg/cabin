@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cabin_core::PackageName;
-use cabin_core::registry::{REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, relative_subdir_is_safe};
+use cabin_core::registry::{
+    REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, api_url_error, present_field, relative_subdir_is_safe,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic::atomically_write;
@@ -26,10 +28,28 @@ pub struct RegistryConfig {
     pub kind: String,
     pub packages: String,
     pub archives: String,
-    /// Where an HTTP copy of this registry serves `archives` from.
-    /// Unused here: read so that publishing into such a registry works.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// This and the next two tell clients of an HTTP copy of this
+    /// registry where and how to ask.  Unused here: read so that
+    /// publishing into such a registry works.
+    #[serde(
+        default,
+        deserialize_with = "present_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     dl: Option<String>,
+    #[serde(
+        default,
+        rename = "auth-required",
+        deserialize_with = "present_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    auth_required: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    api: Option<String>,
 }
 
 impl RegistryConfig {
@@ -42,6 +62,8 @@ impl RegistryConfig {
             packages: DEFAULT_PACKAGES_DIR.to_owned(),
             archives: DEFAULT_ARCHIVES_DIR.to_owned(),
             dl: None,
+            auth_required: None,
+            api: None,
         }
     }
 
@@ -66,6 +88,17 @@ impl RegistryConfig {
         }
         validate_subdir(path, "packages", &self.packages)?;
         validate_subdir(path, "archives", &self.archives)?;
+        // All that decides here is `api_url_error`, through `url`'s
+        // parser, which Verus has no model of.
+        // `opens_the_config_of_a_registry_served_over_http` covers it.
+        if let Some(api) = &self.api
+            && let Some(message) = api_url_error(api)
+        {
+            return Err(RegistryError::InvalidConfig {
+                path: path.to_path_buf(),
+                message,
+            });
+        }
         Ok(())
     }
 }
@@ -366,17 +399,36 @@ mod tests {
         }
     }
 
-    /// A registry served over HTTP with its archives on another host
-    /// declares `dl`; publishing into it must still work.
+    /// A registry that is also served over HTTP can declare what its
+    /// clients need, and publishing into it must still work.  What the
+    /// local index loader refuses is refused here too.
     #[test]
-    fn opens_a_config_that_declares_dl() {
+    fn opens_the_config_of_a_registry_served_over_http() {
         let dir = TempDir::new().unwrap();
-        dir.child(REGISTRY_CONFIG_FILENAME)
-            .write_str(
-                r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives","dl":"https://static.example.com"}"#,
-            )
-            .unwrap();
-        FileRegistry::open(dir.path()).unwrap();
+        let config = dir.child(REGISTRY_CONFIG_FILENAME);
+        let open = |declared: &str| {
+            let base = r#""schema":2,"kind":"file-registry","packages":"packages""#;
+            config
+                .write_str(&format!(r#"{{{base},"archives":"archives",{declared}}}"#))
+                .unwrap();
+            FileRegistry::open(dir.path())
+        };
+        for good in [
+            r#""dl":"https://static.example.com""#,
+            r#""auth-required":true"#,
+            r#""api":"https://api.example.com""#,
+        ] {
+            open(good).unwrap();
+        }
+        for bad in [
+            r#""dl":null"#,
+            r#""auth-required":null"#,
+            r#""api":null"#,
+            r#""api":"""#,
+            r#""api":"ftp://api.example.com""#,
+        ] {
+            open(bad).unwrap_err();
+        }
     }
 
     #[test]
