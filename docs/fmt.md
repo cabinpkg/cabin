@@ -1,8 +1,7 @@
 # Formatting C/C++ sources (`cabin fmt`)
 
-`cabin fmt` is Cabin's wrapper around `clang-format`.  It walks the selected package(s) for C/C++
-source and header files, hands them to `clang-format`, and either rewrites the files in place or
-verifies that they are already formatted.
+`cabin fmt` runs `clang-format` on the C and C++ sources and headers of the selected packages.  It
+rewrites the files in place, or with `--check` only reports whether they are formatted.
 
 ## Usage
 
@@ -18,8 +17,7 @@ cabin fmt [--check] [--exclude <PATH>]... [--no-ignore-vcs] [SELECTION]
 cabin fmt
 ```
 
-`clang-format -i --style=file` is invoked on every discovered source.  Status output reports how
-many files were processed:
+This runs `clang-format -i --style=file` on every file it finds, and reports how many there were:
 
 ```text
    Formatted 17 files
@@ -31,18 +29,17 @@ many files were processed:
 cabin fmt --check
 ```
 
-`clang-format --dry-run -Werror --style=file` is invoked.  The command exits with a non-zero status
-if any file would be reformatted, and never modifies files on disk:
+This runs `clang-format --dry-run -Werror --style=file`.  It changes no file, and exits with a
+non-zero status if any file would be reformatted, so CI can use it:
 
 ```text
 src/main.cc:5:1: error: code should be clang-formatted [-Wclang-format-violations]
    Failed `cabin fmt --check`: at least one of 17 files would be reformatted (re-run without --check to apply)
 ```
 
-`clang-format`'s per-file errors and Cabin's own summary go to stderr.  Use this in CI to enforce a
-clean tree.  When `clang-format` fails without reporting a formatting
-violation, for example on an unreadable file or an invalid `.clang-format`, the command reports an
-error with `clang-format`'s output instead.
+`clang-format`'s per-file errors and Cabin's own summary go to stderr.  When `clang-format` fails
+without reporting a formatting violation, for example on an unreadable file or an invalid
+`.clang-format`, the command reports an error with `clang-format`'s output instead.
 
 ### Excluding paths
 
@@ -56,22 +53,18 @@ working directory; a directory entry skips every descendant.  A path that does n
 ### Including VCS-ignored files
 
 By default `cabin fmt` honors `.gitignore`, `.ignore`, parent-directory ignore files, and global git
-excludes.  Pass `--no-ignore-vcs` to force `clang-format` to run on files that are normally hidden
-by those rules:
+excludes.  Outside a Git or Jujutsu repository, as in an unpacked archive, only `.ignore` files
+count.  Pass `--no-ignore-vcs` to format the files that those rules hide:
 
 ```text
 cabin fmt --no-ignore-vcs
 ```
 
-`--no-ignore-vcs` disables *only* the VCS ignore layer.  The walker still skips:
-
-- Cabin's built-in build / cache / VCS-state directories (see "What gets formatted" below);
-- hidden files and directories inside the package (`.cache`, `.tools`, etc. - anything starting
-  with a dot is treated as tool state, not developer-edited source).
-
-This shape matches how `clang-format` users typically want the flag to behave: it brings back files
-a project's `.gitignore` chose to hide, not files whose location signals that they aren't
-user-authored at all.
+Cabin still skips hidden files and the directories that [What gets formatted](#what-gets-formatted)
+lists.  `clang-format` 18 or later itself skips the files that a
+[`.clang-format-ignore`](https://clang.llvm.org/docs/ClangFormat.html#clang-format-ignore) names,
+with or without this flag; `cabin fmt --check` then reports them as up to date.  For an older one,
+use `--exclude`.
 
 ### Workspace selection
 
@@ -88,14 +81,14 @@ Without any of these flags, `cabin fmt` formats what `cabin build` builds: the
 
 ## What gets formatted
 
-Source discovery only emits files whose extension is one of:
+Cabin formats files with these extensions:
 
 - C sources: `.c`
 - C++ sources: `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`
 - C++ module sources: `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`
 - C/C++ headers: `.h`, `.hh`, `.hpp`, `.hxx`
 
-The walk skips:
+It skips:
 
 - VCS-ignored files (unless `--no-ignore-vcs` is in effect);
 - Cabin's build directory (the path resolved by `--build-dir` / `CABIN_BUILD_DIR` / `[paths]
@@ -107,8 +100,7 @@ The walk skips:
 - Other hidden files and directories inside the package (a name starting with a dot, or on Windows
   the hidden attribute), unless an ignore file brings one back with a `!` pattern and
   `--no-ignore-vcs` is not in effect;
-- The manifest directories of *unselected* workspace members, so walking one package never spills
-  into another.
+- The directories of workspace members that are *not* selected.
 
 If `cabin fmt` or `cabin tidy` cannot read a directory while looking for sources, it stops with
 `cabin::source_discovery::error`.  Check the permissions on the reported path.  To skip the
@@ -116,24 +108,21 @@ directory, pass `--exclude <path>`.
 
 ## Style discovery
 
-`cabin fmt` always passes `--style=file` to `clang-format`, which makes `clang-format` walk upward
-from each file to find the nearest `.clang-format` (or `_clang-format`) style file.  Cabin does
-**not** generate a `.clang-format` for you; commit one to your repository if you want a project-wide
-style.  When no `.clang-format` is found anywhere, `clang-format` falls back to its built-in LLVM
-style - the same behavior you would see invoking `clang-format` directly.
+`clang-format` uses the nearest `.clang-format` (or `_clang-format`) file in the directory of the
+source or above it.  Commit one to your repository for a project-wide style; Cabin does **not**
+write one for you.  Without one, `clang-format` uses its built-in LLVM style.
 
 ## Choosing the formatter executable
 
-Cabin spawns `clang-format` from `PATH` by default.  Override the executable by setting
-[`CABIN_FMT`](environment-variables.md):
+Cabin runs the `clang-format` on `PATH`.  Set [`CABIN_FMT`](environment-variables.md) to use another
+one:
 
 ```text
 CABIN_FMT=/opt/llvm/bin/clang-format cabin fmt --check
 ```
 
-`CABIN_FMT` is taken verbatim - typically an absolute path, but a bare command name works too (it is
-then resolved against `PATH`).  A wrapper script must forward `clang-format`'s exit status and
-stderr.  When the executable cannot be found Cabin emits an actionable error:
+`CABIN_FMT` is a path, or a command name to look up on `PATH`.  A wrapper script must pass on
+`clang-format`'s exit status and stderr.  If there is no such program, Cabin says so:
 
 ```text
 error: clang-format was not found on PATH.
@@ -143,11 +132,8 @@ error: clang-format was not found on PATH.
 
 ## Verbosity
 
-`cabin fmt` honors Cabin's standard verbosity flags (see
-[`environment-variables.md`](environment-variables.md)):
+`cabin fmt` accepts Cabin's usual [verbosity flags](environment-variables.md):
 
 - `-q` / `--quiet` suppresses normal status output.  Errors are still reported.
-- `-v` / `--verbose` adds a one-liner describing the selected package(s) and the number of files
-  being formatted.
-- `-vv` (or `-v -v`) additionally echoes the formatter command line and the list of files that would
-  be passed to it.
+- `-v` / `--verbose` also names the selected packages and the number of files.
+- `-vv` (or `-v -v`) also prints the `clang-format` command line and the list of files.

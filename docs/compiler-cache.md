@@ -8,48 +8,33 @@ compiler:
 <compiler-wrapper> <actual-compiler> <compiler-args...>
 ```
 
-Cabin skips the wrapper for link and archive commands, C++ compiles it scans for
-[named modules](targets.md#c-modules), and compiles that build or import
-[header units](targets.md#header-units).  With GCC, only `ccache` wraps the compile that writes a
+Cabin skips the wrapper for link and archive commands, C++ compiles it scans for [named
+modules](targets.md#c-modules), and compiles that build or import [header
+units](targets.md#header-units).  With GCC, only `ccache` wraps the compile that writes a
 [precompiled header](targets.md#precompiled-headers) and the sources that read it.
-`compile_commands.json` also keeps the underlying compiler first so clangd and
-other IDE tooling can recognize the command.
+`compile_commands.json` names the compiler without the wrapper, so that clangd and other tools
+recognize it.
 
 ## Configuration
 
-The workspace root manifest may select a wrapper in `[build]`:
+Your package's `cabin.toml` may select a wrapper in `[build]`, or in a workspace the root's
+`cabin.toml`:
 
 ```toml
 [build]
 compiler-wrapper = "ccache"
 ```
 
-The value may be any executable name or path:
+The value names one executable, without arguments: a name to look up on `PATH`, or a path.  Cabin
+uses a path from the manifest or a project's `.cabin/config.toml` only when the user [trusts the
+project](config.md#trust). On Windows a wrapper that resolves to a `.bat` or `.cmd` file is
+rejected, as compilers and archivers are (see [Windows
+limitations](toolchains.md#known-limitations)).
 
-```toml
-[build]
-compiler-wrapper = "/opt/tools/sccache"
-```
-
-The value is one executable, not a shell command. Cabin trims surrounding
-whitespace, rejects empty or whitespace-only values, and does not shell-split
-the string. A bare name is searched on `PATH`; a path is probed directly, and
-from the manifest or a project's `.cabin/config.toml` only when the user
-[trusts the project](config.md#trust). On Windows a wrapper that resolves to a
-`.bat` or `.cmd` file is rejected, as compilers and archivers are (see
-[Windows limitations](toolchains.md#known-limitations)).
-
-`[build] compiler-wrapper` is workspace-root-only. Member and path-dependency
-manifests cannot choose a different wrapper for the same build invocation.
-In a dependency from a registry the setting has no effect.
-Target-conditional wrapper selection is not supported.
-
-Cabin config files use the same direct field:
-
-```toml
-[build]
-compiler-wrapper = "sccache"
-```
+Leave it out of a package that you publish: it is for the package or workspace at the root of a
+build.  In a member or a path dependency it is an error, and in a dependency from a registry it has
+no effect.  [Config files](config.md) have the same `[build] compiler-wrapper` field for your own
+builds.  The setting cannot depend on the platform.
 
 ## Selection precedence
 
@@ -74,30 +59,23 @@ cabin build --no-compiler-wrapper
 
 ## Detection, metadata, and fingerprints
 
-After resolving the executable, Cabin runs `<wrapper> --version`. The detected
-identity is exposed under `toolchain.compiler_wrapper` in `cabin metadata`,
-including the executable family, requested spec, selected source, and parsed
-version when available.
+Cabin runs `<wrapper> --version`, and `cabin metadata` reports under `toolchain.compiler_wrapper`
+which wrapper it found, its version (`null` if Cabin cannot tell), and what selected it.  A build
+fails when the wrapper is missing, cannot be started, or does not answer within 60 seconds.  `cabin
+metadata` then only warns, and `toolchain.compiler_wrapper` is `null`.
 
-Build commands treat a missing wrapper or failed version probe as an error.
-`cabin metadata` is fail-soft: it reports a warning and continues without a
-resolved wrapper block.
+The wrapper, and its version if known, are part of the [build configuration
+fingerprint](toolchains.md#build-configuration-fingerprint).
 
-The build-configuration fingerprint includes the resolved wrapper kind, spec,
-and detected version. Selecting, changing, or disabling a wrapper
-therefore changes the fingerprint.
-
-`cabin package` and the file registry preserve the manifest-declared
-`[build] compiler-wrapper` value. CLI, environment, and local config selections
-are local policy and are not written into package metadata.
+`cabin package` and `cabin publish` record the wrapper that the package's own manifest sets in the
+package metadata, but not the one that a member gets from its workspace root, nor one chosen on the
+command line, in the environment or in a config file.
 
 ## Wrapper-specific settings
 
-Cabin only selects and invokes the wrapper executable. Configure wrapper
-behavior through the wrapper's own files or environment variables, such as
-`CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.
-ccache caches a compile that reads a
-[precompiled header](targets.md#precompiled-headers) only with the settings that page names.
+Cabin only selects and invokes the wrapper.  Configure it through its own files or environment
+variables, such as `CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.  ccache caches a compile that
+reads a [precompiled header](targets.md#precompiled-headers) only with the settings that page names.
 
 Cabin makes one exception, for the compile that writes a precompiled header with
 GCC, because ccache could restore one from before an edit.  Cabin sets
