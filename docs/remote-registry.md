@@ -208,7 +208,8 @@ not run [offline](vendoring-offline.md).
 storage, and says whether there was one.  It removes the session even when the registry cannot be
 reached or refuses, and does not say so: the token may then stay valid until it expires.  Offline,
 it does not try to revoke.  If it cannot read your configuration or the storage, it fails, and the
-session may still be stored.  If it warns that it could not ask the platform keychain, a session
+session may still be stored.  With `--index-url <url>`, the registry that you signed in to, it does
+not need the configuration.  If it warns that it could not ask the platform keychain, a session
 stored there still exists: run `cabin logout` again once the keychain works.
 
 ### Credential storage

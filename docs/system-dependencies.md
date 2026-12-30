@@ -133,9 +133,10 @@ not order pre-releases as SemVer does.
 
 Requirements that do not parse as SemVer are forwarded to `pkg-config` as one or more explicit
 `operator version` pairs, with the module name repeated before each pair (`>= 1.0.1f < 3.0.0z`
-becomes `name >= 1.0.1f name < 3.0.0z`).  The operator is `=`, `!=`, `<`, `<=`, `>` or `>=`, and the
-version starts with an ASCII letter or digit, and contains only those and `.`, `_`, `+`, `-`, and
-`~`.  Anything else is an error, such as a version without an operator (`vendor-special`).
+becomes `name >= 1.0.1f name < 3.0.0z`).  The operator is `=`, `!=`, `<`, `<=`, `>` or `>=`, with a
+space after it (`>=1.0.1f` is an error), and the version starts with an ASCII letter or digit, and
+contains only those and `.`, `_`, `+`, `-`, and `~`.  Anything else is an error, such as a version
+without an operator (`vendor-special`).
 
 ## Building for another machine
 
