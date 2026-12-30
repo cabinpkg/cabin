@@ -490,6 +490,56 @@ c-standard = "c11"
     assert!(!marker.exists());
 }
 
+/// The dev-dependency is declared, pinned and in the cache, so nothing is
+/// missing that could keep it out by accident.
+#[test]
+fn resolved_tree_omits_a_locked_dev_dependency() {
+    let dir = TempDir::new().unwrap();
+    for name in ["used", "checks"] {
+        crate::optional_dependencies_and_features::publish_c_lib(
+            dir.path(),
+            name,
+            &format!(
+                r#"
+[target.{name}]
+type = "library"
+sources = ["src/{name}.c"]
+include-dirs = ["include"]
+c-standard = "c11""#
+            ),
+            &format!("int {name}_value(void) {{ return 1; }}\n"),
+        );
+    }
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+"acme/used" = "1"
+
+[dev-dependencies]
+"acme/checks" = "1"
+"#,
+        )
+        .unwrap();
+    let run = |args: &[&str]| {
+        cabin()
+            .current_dir(&dir)
+            .args(args)
+            .args(["--index-path", "registry"])
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+            .assert()
+            .success()
+    };
+    run(&["fetch", "--include-dev"]);
+    let lock = fs::read_to_string(dir.path().join("cabin.lock")).unwrap();
+    assert!(lock.contains(r#"name = "acme/checks""#), "{lock}");
+    let tree = run(&["tree", "--resolved"]).stdout(predicate::str::contains("acme/used"));
+    tree.stdout(predicate::str::contains("acme/checks").not());
+}
+
 #[test]
 fn resolved_tree_rejects_a_missing_index_edge_even_when_another_kind_loads_the_package() {
     let dir = TempDir::new().unwrap();
