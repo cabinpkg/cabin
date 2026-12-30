@@ -1,10 +1,34 @@
 use camino::Utf8PathBuf;
 
 use cabin_core::PackageName;
+use vstd::prelude::*;
+
+verus! {
 
 /// Current `cabin.lock` schema version.  Bumping this requires a
 /// migration path in [`crate::io`].
 pub const LOCKFILE_VERSION: u32 = 1;
+
+/// What `read` makes of the body of a lockfile of `version`.  `None`, and
+/// so no diagnosis of the body, when Cabin does not read that version: a
+/// later one may give the body another shape and meaning.
+pub(crate) fn read_supported<T, F: FnOnce() -> T>(version: u32, read: F) -> (body: Option<T>)
+    requires
+        read.requires(()),
+    ensures
+        match body {
+            Some(body) => version == LOCKFILE_VERSION && read.ensures((), body),
+            None => version != LOCKFILE_VERSION,
+        },
+{
+    if version == LOCKFILE_VERSION {
+        Some(read())
+    } else {
+        None
+    }
+}
+
+} // verus!
 
 /// In-memory representation of a `cabin.lock`.
 ///

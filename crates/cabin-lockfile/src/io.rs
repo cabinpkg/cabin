@@ -8,8 +8,8 @@ use serde::Deserialize;
 
 use crate::error::LockfileError;
 use crate::model::{
-    LockedPackage, LockedPatch, LockedSourceLocatorKind, LockedSourceReplacement, Lockfile,
-    PACKAGE_SOURCE_INDEX, PATCH_KIND_PATH,
+    LOCKFILE_VERSION, LockedPackage, LockedPatch, LockedSourceLocatorKind, LockedSourceReplacement,
+    Lockfile, PACKAGE_SOURCE_INDEX, PATCH_KIND_PATH, read_supported,
 };
 use crate::validate::validate;
 
@@ -38,19 +38,19 @@ pub fn read_lockfile(path: impl AsRef<Path>) -> Result<Lockfile, LockfileError> 
 /// [`LockfileError::UnknownSourceLocatorKind`]) and any structural error
 /// from [`validate`].
 pub fn parse_lockfile_str(input: &str) -> Result<Lockfile, LockfileError> {
-    // An unsupported version wins over every field-level diagnosis: a later
-    // one may add fields and change their grammar, so a field error would
-    // misread a version skew as corruption and hand out the wrong recovery
-    // advice.  Verus has no model of `toml`, which is assumed to skip the
-    // other fields; `unsupported_version_wins_over_field_diagnosis` covers it.
+    // An unsupported version wins over every field-level diagnosis: a field
+    // error would misread a version skew as corruption and hand out the wrong
+    // recovery advice.  Verus has no model of `toml`, which is assumed to
+    // skip the fields that `VersionOnly` does not name;
+    // `unsupported_version_wins_over_field_diagnosis` covers it.
     let VersionOnly { version } = from_toml(input)?;
-    if version != crate::model::LOCKFILE_VERSION {
-        return Err(LockfileError::UnsupportedVersion {
+    let raw = read_supported(version, || from_toml(input)).ok_or(
+        LockfileError::UnsupportedVersion {
             version,
-            expected: crate::model::LOCKFILE_VERSION,
-        });
-    }
-    let lockfile = lockfile_from_raw(from_toml(input)?)?;
+            expected: LOCKFILE_VERSION,
+        },
+    )??;
+    let lockfile = lockfile_from_raw(raw)?;
     validate(&lockfile)?;
     Ok(lockfile)
 }
