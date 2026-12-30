@@ -145,10 +145,10 @@ reads, and adds this one to the command.  That happens when a Cabin command plan
 this, as when the flags beside the file make the command too long for Windows, the Cabin command
 fails.  Move flags into the file then.
 
-Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in the `CL` variable of `clang-cl`, a
-configuration file that Clang loads by itself, a specs file of GCC's, or any file with Clang 6 or
-older.  Cabin does none of what follows for such a flag either, so leave it out of a project with
-precompiled headers, modules or header units.
+Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in the `CL` or `_CL_` variable of
+`clang-cl`, a configuration file that Clang loads by itself, a specs file of GCC's, or any file with
+Clang 6 or older.  Cabin does none of what follows for such a flag either, so leave it out of a
+project with precompiled headers, modules or header units.
 
 With this flag, GCC and Clang (`clang-cl` with `/clang:-save-temps`) lose the macros of a header
 that they precompile, and may report nothing.  Cabin refuses a command that would precompile a

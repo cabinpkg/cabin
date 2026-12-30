@@ -195,6 +195,11 @@ fn matters(flag: &str, c: &CompileAction) -> (does: bool)
 
 /// Those of the `reported` flags that matter for `c`, in the spelling
 /// that its command takes.
+///
+/// The compiler reports an option's argument as a word of its own.  One
+/// that reads like such a flag, as the directory in `-I-save-temps`, counts
+/// as the flag.  A build that succeeds gives the same program, but it keeps
+/// files, and one can fail that `-I./-save-temps` would let through.
 pub open spec fn read_words(reported: Seq<Seq<char>>, c: CompileAction) -> Seq<Seq<char>> {
     reported.filter(|flag: Seq<char>| flag_matters(flag, c)).map_values(
         |flag: Seq<char>| if c.clang_cl { "/clang:"@ + flag } else { flag },
