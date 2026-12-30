@@ -1431,6 +1431,11 @@ pub(crate) fn build_prepared(
             )),
         }
     }
+    if plan_graph.leaves_out_unit_temps() {
+        reporter.note(format_args!(
+            "Clang compiles header units without `-save-temps`, and without `-no-integrated-cpp` beside it, because the text that it would keep has lost each `#pragma once`"
+        ));
+    }
     let mut built = super::ninja::invoke_ninja_and_report(
         &prepared.ninja_request(&plan_graph, jobs, reporter),
         locks,

@@ -139,8 +139,8 @@ check could pass an invalid source.  When a compile gets this flag, Cabin preven
   Pass `-j1` yourself when you run Ninja directly.
 
 Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in a response file or the `CL`
-variable of `clang-cl`.  Cabin cannot refuse such a flag as described below either, so leave it out
-of a project with precompiled headers, modules or header units.
+variable of `clang-cl`.  Cabin does none of what follows for such a flag either, so leave it out of
+a project with precompiled headers, modules or header units.
 
 With this flag, GCC and Clang (`clang-cl` with `/clang:-save-temps`) lose the macros of a header
 that they precompile, and may report nothing.  Cabin refuses a command that would precompile a
@@ -148,15 +148,17 @@ that they precompile, and may report nothing.  Cabin refuses a command that woul
 to a command that has it.
 
 When a source imports a [module](targets.md#c-modules) or a [header unit](targets.md#header-units),
-Clang reads the text that it kept of that interface.  Cabin refuses a command that would keep the
-text of two module interfaces, or of two header units, in one file, as for `one/calc.cppm` and
-`two/calc.cppm`.  With `-save-temps=obj` that takes two in one directory, except for modules with
-`clang-cl`.  Give the two names that differ before the extension, or remove the flag.
+Clang reads again the text that it compiled that interface from.  With this flag that is the kept
+file, which another target can replace, so Cabin does the following with Clang:
 
-Cabin does not see two more cases with Clang.  The text of a header unit has lost each
-`#pragma once`, so a source that includes that header, or one it includes, after the import reads it
-twice.  An earlier command can have kept the text of another target or package, or of the same one
-with other flags, in the same file: use another `--build-dir` for each.
+- It adds `-Xclang -fmodules-embed-all-files` to the compile of a module interface, which stores the
+  text with the result.
+- It refuses a command that would keep the text of two module interfaces in one file, as for
+  `one/calc.cppm` and `two/calc.cppm`, because Clang mixes up two texts with one name.  With
+  `-save-temps=obj` that takes two in one directory, except with `clang-cl`.  Give the two names
+  that differ before the extension, or remove the flag.
+- It compiles a header unit without this flag, and without `-no-integrated-cpp` beside it, and says
+  so, because the kept text of a header has lost each `#pragma once`.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 

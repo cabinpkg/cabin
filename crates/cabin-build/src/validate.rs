@@ -380,8 +380,8 @@ pub fn validate_compile_standards(graph: &crate::BuildGraph) -> (result: Result<
 /// input is fine; every output has exactly one writer.  Runs on the
 /// final graph before any output or Ninja file is written, so a
 /// collision fails the command instead of letting one output overwrite
-/// another.  Nor may Clang keep the text of two module interfaces or
-/// header units in one file, since their importers read it.
+/// another.  Nor may Clang keep the text of two module interfaces under
+/// one name, by which their importers tell them apart.
 ///
 /// # Errors
 /// [`BuildError::OutputPathConflict`] naming the first such pair, or
