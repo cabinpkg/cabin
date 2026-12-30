@@ -69,6 +69,20 @@ type Release = (u64, u64, u64);
 // partial versions and untagged comparators until the verified lookup.
 type ComparatorParts = (u64, Option<u64>, Option<u64>, bool);
 
+/// A partial strict lower bound reaches the next series, and a
+/// partial caret includes its first triple without comparing tags.
+/// Only another comparator in this requirement can opt in there.
+fn partial_prerelease(
+    release: Release, lower: bool, greater: bool, caret: bool, parts: &[ComparatorParts],
+) -> (include: bool)
+    ensures
+        include <==> lower && (greater || caret)
+            && parts@.contains((release.0, Some(release.1), Some(release.2), false)),
+{
+    let tagged = (release.0, Some(release.1), Some(release.2), false);
+    lower && (greater || caret) && parts.contains(&tagged)
+}
+
 /// Advance past every build of a release. Mark the boundary only if
 /// no comparator in this requirement names a pre-release there.
 fn release_successor(
@@ -207,15 +221,33 @@ pub(crate) fn req_to_range(req: &VersionReq) -> Result<Ranges<Version>, RangeCon
 /// surfaces the `None` as a [`RangeConversionError`] instead.
 fn comparator_to_range(cmp: &Comparator, parts: &[ComparatorParts]) -> Option<Ranges<Version>> {
     // `None` past the last version there can be.
-    let bound = |edge| match edge {
-        Edge::Release(major, minor, patch) => Some(version(major, minor, patch, Prerelease::EMPTY)),
+    // allowed supplies Release as a lower edge only for a partial
+    // comparator. Verus has no model of semver::Op or Prerelease.
+    // Pass the operator tests directly and use SemVer's first tag
+    // for an opted-in floor. The provider still checks every published
+    // pre-release against the complete requirement.
+    let bound = |edge, lower| match edge {
+        Edge::Release(major, minor, patch) => {
+            let pre = if partial_prerelease(
+                (major, minor, patch),
+                lower,
+                cmp.op == semver::Op::Greater,
+                cmp.op == semver::Op::Caret,
+                parts,
+            ) {
+                Prerelease::new("0").expect("`0` is a valid pre-release tag")
+            } else {
+                Prerelease::EMPTY
+            };
+            Some(version(major, minor, patch, pre))
+        }
         Edge::Named(major, minor, patch) => Some(version(major, minor, patch, cmp.pre.clone())),
         Edge::Past(major, minor, patch) => {
             just_above_all_builds(&version(major, minor, patch, cmp.pre.clone()), parts)
         }
     };
-    let from = |low| bound(low).map_or_else(Ranges::empty, Ranges::higher_than);
-    let below = |high| bound(high).map_or_else(Ranges::full, Ranges::strictly_lower_than);
+    let from = |low| bound(low, true).map_or_else(Ranges::empty, Ranges::higher_than);
+    let below = |high| bound(high, false).map_or_else(Ranges::full, Ranges::strictly_lower_than);
     Some(match allowed(cmp)? {
         Span::All => Ranges::full(),
         Span::Nothing => Ranges::empty(),
@@ -546,6 +578,47 @@ mod tests {
         let opted_in = req_to_range(&req(">=1.2.4-0")).unwrap();
         assert!(candidate_admits_prerelease(&opted_in, &ver("1.2.4-0")));
         assert!(candidate_admits_prerelease(&opted_in, &ver("1.2.4-alpha")));
+    }
+
+    #[test]
+    fn partial_version_bounds_keep_only_the_requested_prereleases() {
+        use crate::provider::candidate_admits_prerelease;
+
+        let other_triple = req_to_range(&req(">1.2, >=1.2.0-0")).unwrap();
+        assert!(!candidate_admits_prerelease(
+            &other_triple,
+            &ver("1.3.0-alpha")
+        ));
+
+        for (partial, floor) in [
+            (">1", "2.0.0"),
+            (">1.2", "1.3.0"),
+            (">1.18446744073709551615", "2.0.0"),
+            ("^1", "1.0.0"),
+            ("^1.2", "1.2.0"),
+            ("^0.2", "0.2.0"),
+            ("^0.0", "0.0.0"),
+            (">=1.2", "1.2.0"),
+            ("~1.2", "1.2.0"),
+            ("=1.2", "1.2.0"),
+            ("1.2.*", "1.2.0"),
+        ] {
+            let plain = req_to_range(&req(partial)).unwrap();
+            assert!(!candidate_admits_prerelease(
+                &plain,
+                &ver(&format!("{floor}-0"))
+            ));
+            let parsed = req(&format!("{partial}, >={floor}-0"));
+            let range = req_to_range(&parsed).unwrap();
+            for suffix in ["-0", "-0+build", "-alpha", "", "+build"] {
+                let candidate = ver(&format!("{floor}{suffix}"));
+                assert_eq!(
+                    range.contains(&candidate) && candidate_admits_prerelease(&range, &candidate),
+                    parsed.matches(&candidate),
+                    "{parsed}: {candidate}"
+                );
+            }
+        }
     }
 
     #[test]
