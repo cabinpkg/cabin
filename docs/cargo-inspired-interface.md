@@ -78,6 +78,8 @@ provider.
 
 ### Subcommands
 
+Cabin 0.18.0 has no `info`, `install`, `search` or `uninstall`.
+
 | Cabin | Cargo | What differs in Cabin |
 |---|---|---|
 | [`cabin new`](new-and-init.md), [`cabin init`](new-and-init.md) | `cargo new`, `cargo init` | Creates a C++17 program unless you pass `--lib`, `--c` or `--modules`; 0.18.0 has only `--lib`.  `cabin init` keeps an existing [`main.cc`, `main.c` or similar](new-and-init.md) in `src/` or beside `cabin.toml`, and declares C17 for a C one; it finds no other name.  0.18.0 finds only `src/main.cc` and otherwise writes that file. |
@@ -111,7 +113,9 @@ provider.
 A package or target is selected by its exact name: patterns, as in `cargo build -p 'app-*'` or
 `cargo build --bin 'gen-*'`, and package IDs, as in `cargo build -p app@1.0.0`, work in Cargo only.
 The flags of a subcommand go after it: write `cabin build --locked`, not `cabin --locked build`.
-Only `-q`, `-v`, `--color` and `-Z` also work before it.
+Only `-q`, `-v`, `--color` and `-Z` also work before it.  In Cabin 0.18.0, `cabin build` and `cabin
+check` have no flag that picks targets, and `cabin run` has only `--bin`: it passes `--example
+<name>` to the program.
 
 | Flag | Semantics | Cargo analogue |
 |---|---|---|

@@ -79,7 +79,8 @@ build`, `check`, `run`, `test`, `tidy`, `install` except with `--list`, and `pub
 The sources that count are those of the targets that you build and of every library that they
 [use](manifest.md#target-dependencies), also from other packages, and for `check` and `tidy` too.
 The [build scripts](build-scripts.md#how-a-script-is-built) of these packages, and what the scripts
-use, count as well, except for `tidy`: a `build.cpp` needs a C++ compiler.
+use, count as well, except for `tidy`: a `build.cpp` needs a C++ compiler.  For `tidy`, the tests
+and examples of the selected packages count too.
 
 | Tool | Required by | Override |
 | --- | --- | --- |

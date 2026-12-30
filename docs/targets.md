@@ -992,8 +992,9 @@ names](manifest.md#targetname)).
 | `[dev-dependencies]`   | declaration-only | included for selected packages |
 
 `cabin tidy` includes dev dependencies as `cabin test` does, and so does a `cabin build`, `cabin
-check`, or `cabin run` that selects a test or an example.  The dev dependencies of a dependency are
-not included, unless it is a selected package too.
+check`, or `cabin run` that selects a test or an example.  A test or example that uses a [registry
+package](tidy.md#versioned-dependencies) is an error in `cabin tidy`.  The dev dependencies of a
+dependency are not included, unless it is a selected package too.
 
 ## Packaging behavior
 
