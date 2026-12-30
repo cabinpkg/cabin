@@ -387,6 +387,18 @@ pub enum BuildError {
     )]
     PchSaveTemps { header: Utf8PathBuf, flag: String },
 
+    /// Clang would keep the text of two module interfaces or header
+    /// units in one file, which the importers of both read
+    /// ([`crate::validate_output_paths`]).
+    #[error(
+        "with `{flag}`, Clang keeps the preprocessed text of two compiles, of `{first}` and `{second}`, in one file, so what imports them can read the wrong one; give the two names that differ before the extension, or remove that flag (it can come from the environment, a profile or a dependency)"
+    )]
+    SharedInterfaceTemps {
+        first: Utf8PathBuf,
+        second: Utf8PathBuf,
+        flag: String,
+    },
+
     /// A target carries `.c` source(s) but no C compiler is
     /// available.
     #[error(

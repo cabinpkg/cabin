@@ -136,16 +136,24 @@ check could pass an invalid source.  When a compile gets this flag, Cabin preven
   Pass `-j1` yourself when you run Ninja directly.
 
 Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in a response file or the `CL`
-variable of `clang-cl`.
+variable of `clang-cl`.  Cabin cannot refuse such a flag as described below either, so leave it out
+of a project with precompiled headers, modules or header units.
 
 With this flag, GCC and Clang (`clang-cl` with `/clang:-save-temps`) lose the macros of a header
 that they precompile, and may report nothing.  Cabin refuses a command that would precompile a
 [precompiled header](targets.md#precompiled-headers) that way.  Remove the flag, or pass `--no-pch`
 to a command that has it.
 
-Leave the flag out of a project with [modules](targets.md#c-modules) or
-[header units](targets.md#header-units), even with one job.  A compiler can then read preprocessed
-text that belongs to another source, so the build can fail or give a wrong program.
+When a source imports a [module](targets.md#c-modules) or a [header unit](targets.md#header-units),
+Clang reads the text that it kept of that interface.  Cabin refuses a command that would keep the
+text of two module interfaces, or of two header units, in one file, as for `one/calc.cppm` and
+`two/calc.cppm`.  With `-save-temps=obj` that takes two in one directory, except for modules with
+`clang-cl`.  Give the two names that differ before the extension, or remove the flag.
+
+Cabin does not see two more cases with Clang.  The text of a header unit has lost each
+`#pragma once`, so a source that includes that header, or one it includes, after the import reads it
+twice.  An earlier command can have kept the text of another target or package, or of the same one
+with other flags, in the same file: use another `--build-dir` for each.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 

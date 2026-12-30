@@ -10464,6 +10464,118 @@ fn a_precompile_loses_its_macros_only_with_a_flag_its_compiler_takes() {
     }
 }
 
+/// Clang's importers read the text that `-save-temps` kept of a module
+/// interface or a header unit, so each of them needs its own file.
+#[test]
+fn clang_interfaces_do_not_share_the_text_their_importers_read() {
+    use cabin_core::CompilerKind;
+    use cabin_driver::ModuleFormat::{Clang, ClangCl, Gcc, Msvc};
+    let tc = toolchain_with_cc();
+    let (cwd, obj) = ("-save-temps", "-save-temps=obj");
+    let (cl_cwd, cl_obj) = ("/clang:-save-temps", "/clang:-save-temps=obj");
+    // `None` asks for the whole check that runs ahead of Ninja.
+    let refused = |format, flag: &str, modules: &[&str], units: &[&str], fold_case| {
+        let sources: Vec<_> = modules.iter().copied().chain(["main.cc"]).collect();
+        let mut app = target("app", TargetKind::Executable, &sources, &[]);
+        app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+        if !units.is_empty() {
+            let units = units.iter().map(|unit| (*unit).into()).collect();
+            app.header_units = BTreeMap::from([("main.cc".into(), units)]);
+        }
+        let package = Package::new(pkg_name("app"), version(), vec![app], vec![]).unwrap();
+        let graph = single_package_graph(package, "/abs/proj");
+        let user = ResolvedProfileFlags {
+            cxxflags: vec![flag.to_owned()],
+            ..Default::default()
+        };
+        let build_flags = HashMap::from([(0, user)]);
+        let identity = cabin_core::CompilerIdentity {
+            kind: match format {
+                Clang => CompilerKind::Clang,
+                ClangCl => CompilerKind::ClangCl,
+                Gcc => CompilerKind::Gcc,
+                Msvc => CompilerKind::Msvc,
+            },
+            ..cabin_core::parse_cxx_version_output("clang version 21.1.8")
+        };
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        if matches!(format, ClangCl | Msvc) {
+            req.dialect = Dialect::Msvc;
+        }
+        if format == ClangCl {
+            req.clang_cl = vec![SourceLanguage::Cxx];
+        }
+        req.cxx_identity = Some(&identity);
+        req.build_flags = &build_flags;
+        req.modules = Ok(cabin_driver::ModuleSupport {
+            format,
+            scanner: None,
+            scan_compiler: None,
+        });
+        let planned = plan(&req).unwrap();
+        let result = match fold_case {
+            Some(fold) => crate::saved_temps::validate_kept_interfaces(&planned, fold),
+            None => crate::validate_output_paths(&planned, "/abs/build/dev".as_ref()),
+        };
+        match result {
+            Ok(()) => {
+                // With a directory each, they can compile at once.
+                assert!(!flag.ends_with("=obj") || !planned.needs_one_job());
+                false
+            }
+            Err(BuildError::SharedInterfaceTemps {
+                first,
+                second,
+                flag: named,
+            }) => {
+                let pair = if units.is_empty() { modules } else { units };
+                assert_ne!(first, second);
+                assert!(
+                    pair.iter()
+                        .all(|p| first.ends_with(p) || second.ends_with(p))
+                );
+                assert_eq!(named, flag);
+                true
+            }
+            Err(other) => panic!("{other}"),
+        }
+    };
+    let two_dirs = &["a/calc.cppm", "b/calc.cppm"][..];
+    let one_dir = &["a/calc.cppm", "a/calc.ccm"][..];
+    let unit_dirs = &["a/unit.h", "b/unit.h"][..];
+    let unit_dir = &["a/unit.h", "a/unit.hpp"][..];
+    for (format, flag, modules, units, expected) in [
+        (Clang, cwd, two_dirs, &[][..], true),
+        (Clang, obj, two_dirs, &[], false),
+        (Clang, obj, one_dir, &[], true),
+        (Clang, "-g", one_dir, &[], false),
+        (Clang, cwd, &[], unit_dirs, true),
+        (Clang, obj, &[], unit_dirs, false),
+        (Clang, obj, &[], unit_dir, true),
+        // A module's text and a header unit's have different extensions,
+        // and nothing reads what is kept of an ordinary source.
+        (Clang, cwd, &["a/calc.cppm"], &["a/calc.h"], false),
+        (Clang, cwd, &["a/calc.cppm", "b/calc.cc"], &[], false),
+        (Clang, cwd, &["a/one.cppm", "a/two.cppm"], &[], false),
+        // clang-cl puts only what it keeps of a header unit elsewhere.
+        (ClangCl, cl_obj, two_dirs, &[], true),
+        (ClangCl, cl_cwd, &[], unit_dirs, true),
+        (ClangCl, cl_obj, &[], unit_dirs, false),
+        (ClangCl, cl_obj, &[], unit_dir, true),
+        (ClangCl, cwd, two_dirs, &[], false),
+        (Gcc, cwd, two_dirs, &[], false),
+        (Gcc, cwd, &[], unit_dirs, false),
+        (Msvc, cwd, two_dirs, &[], false),
+        (Msvc, cwd, &[], unit_dirs, false),
+    ] {
+        let found = refused(format, flag, modules, units, None);
+        assert_eq!(found, expected, "{format:?} {flag} {modules:?} {units:?}");
+    }
+    let cased = &["a/Calc.cppm", "b/calc.cppm"][..];
+    assert!(refused(Clang, cwd, cased, &[], Some(true)));
+    assert!(!refused(Clang, cwd, cased, &[], Some(false)));
+}
+
 // ---------------------------------------------------------------------------
 // `deps` entries through an optional dependency
 // ---------------------------------------------------------------------------
