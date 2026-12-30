@@ -82,7 +82,9 @@ impl MetadataSource {
                 // runs here; the empty load gives the target's root.
                 let mut index = target.load(&[], known, read)?;
                 index.packages =
-                    cabin_index::walk_dependencies(roots, known, |wave| self.read(wave))?;
+                    cabin_index::walk_dependencies(roots, known, self.is_saved(), |wave| {
+                        self.read(wave)
+                    })?;
                 Ok(index)
             }
         }

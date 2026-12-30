@@ -18,9 +18,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

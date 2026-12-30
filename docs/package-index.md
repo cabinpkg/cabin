@@ -392,7 +392,8 @@ it.  No other document is read, so a damaged document for an unrelated package c
 the run.  The same is true of the [sparse HTTP index](#sparse-http-index).
 
 Loading fails when the index path is not a directory, or when a document it reads violates one of
-these rules:
+these rules. In the [saved copy](#offline-and-frozen-runs) of an HTTP index, that matters only once
+the command needs the document:
 
 - the document has unknown fields
 - `schema` is neither `1` nor `2`
@@ -537,8 +538,8 @@ missing. On main, Cabin reads the saved index under either flag. Cabin 0.18.0 re
 index under either flag.
 
 The copy belongs to one index URL, the one left after source replacement, and to one cache
-directory. If an offline run needs a document the last live lookup did not save, Cabin reports
-what is missing.
+directory. If resolution asks for a document that no live lookup saved, or for a copy that Cabin
+cannot load, the run reports it. A package document that resolution does not ask for may be missing.
 
 ```
 this run may not use the network, and `packages/fmtlib/fmt.json` of the index `https://registry.example.com/` was not saved

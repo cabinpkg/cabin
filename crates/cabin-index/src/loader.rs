@@ -166,7 +166,7 @@ impl FileIndex {
         roots: &[PackageName],
         known: &BTreeSet<PackageName>,
     ) -> Result<PackageIndex, IndexError> {
-        let packages = walk_dependencies(roots, known, |names| {
+        let packages = walk_dependencies(roots, known, false, |names| {
             names.iter().map(|name| self.read_package(name)).collect()
         })?;
         tracing::Span::current().record("loaded", packages.len());

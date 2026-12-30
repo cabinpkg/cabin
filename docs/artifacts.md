@@ -155,9 +155,10 @@ An empty or relative `XDG_CACHE_HOME` counts as unset.
 Cabin creates, reads, and writes no cache entry through a symlink below the cache directory, in
 any cache, your own included: the `sha256` directories, each archive and source tree, and its `.ok`
 and `.lock` files.  It fails instead.  The saved index documents follow the same rule, except that a
-run with the network only warns that it cannot save them.  To keep part of a cache on another disk,
-put the whole cache there with `--cache-dir`, `CABIN_CACHE_DIR`, or `CABIN_CACHE_HOME`.  Links
-inside an extracted source tree are not checked.
+run with the network only warns that it cannot save them, and one without it fails only when it
+[needs the document](package-index.md#offline-and-frozen-runs).  To keep part of a
+cache on another disk, put the whole cache there with `--cache-dir`, `CABIN_CACHE_DIR`, or
+`CABIN_CACHE_HOME`.  Links inside an extracted source tree are not checked.
 
 Cabin removes each `..` from the cache directory's path together with the name before it, and uses
 the result.  The directory itself may be a link, or be reached through one, with one exception.  If
