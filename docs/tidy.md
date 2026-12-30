@@ -1,12 +1,8 @@
 # Static analysis with `clang-tidy` (`cabin tidy`)
 
-`cabin tidy` is Cabin's wrapper around
-[`run-clang-tidy`](https://clang.llvm.org/extra/clang-tidy/index.html#using-clang-tidy), the
-standard LLVM driver that fans `clang-tidy` invocations out across a Clang JSON compilation
-database.  Cabin walks the selected package(s) for C/C++ source files, generates the compilation
-database from its build graph, and hands both to `run-clang-tidy`.  Source discovery shares its
-rules with [`cabin fmt`](fmt.md), so a file `cabin fmt` would touch is a file `cabin tidy` will
-analyze - provided it has a compile entry in the database.
+`cabin tidy` runs `clang-tidy` on the C and C++ sources of the selected packages, through LLVM's
+[`run-clang-tidy`](https://clang.llvm.org/extra/clang-tidy/index.html#using-clang-tidy), which runs
+several at once.  Cabin writes the compilation database that they need.
 
 ## Usage
 
@@ -22,11 +18,9 @@ cabin tidy [--fix] [--exclude <PATH>]... [--no-ignore-vcs] [-j <N>] [SELECTION]
 cabin tidy
 ```
 
-Cabin generates `build/<profile>/compile_commands.json` for the selected packages and runs
-`run-clang-tidy -p build/<profile> -quiet <files>` over every recognized C/C++ source.  The `-quiet`
-argument asks `run-clang-tidy` for less output; pass `-v` / `--verbose` to drop it.
-Cabin passes on both output streams of `run-clang-tidy`, which prints the findings on stdout, and
-writes its own status lines to stderr.
+Cabin writes `build/dev/compile_commands.json` for the selected packages and runs `run-clang-tidy -p
+build/dev -quiet <files>`.  It always uses the `dev` [profile](profiles.md), whatever your
+configuration sets.  The findings go to stdout and Cabin's own status lines to stderr.
 
 `cabin tidy` neither runs [build scripts](build-scripts.md) nor applies what they reported: the
 compilation database lacks the include directories, definitions, and sources a script adds, so a
@@ -52,10 +46,8 @@ and the exit code stays 0. For a CI job that must fail on every finding, set `Wa
 cabin tidy --fix
 ```
 
-`--fix` enables `run-clang-tidy -fix`, which applies clang-tidy's suggested rewrites back to disk.
-Cabin never enables this implicitly; the rewrites are off unless you pass the flag.
-`run-clang-tidy` collects the fixes of every clang-tidy instance and applies them once all have
-finished, so [`--jobs`](#parallel-jobs) applies in fix mode too.
+`--fix` applies the changes that clang-tidy suggests to your files, once all sources are analyzed.
+It also needs `clang-apply-replacements`, which belongs to the same LLVM tools.
 
 ### Parallel jobs
 
@@ -64,10 +56,10 @@ cabin tidy -j 8
 cabin tidy --jobs 8
 ```
 
-`-j` / `--jobs` controls how many `clang-tidy` instances `run-clang-tidy` runs in parallel.  It falls
-back to `CABIN_BUILD_JOBS` and `[build] jobs` as for
-[`cabin build`](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs), including the
-validation; with none of them, `run-clang-tidy` picks its own default (today the host CPU count).
+`-j` / `--jobs` controls how many `clang-tidy` instances `run-clang-tidy` runs in parallel.  It
+falls back to `CABIN_BUILD_JOBS` and `[build] jobs` as for [`cabin
+build`](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs), and then to
+`run-clang-tidy`'s own default, the number of CPUs.
 
 ### Excluding paths
 
@@ -78,15 +70,24 @@ cabin tidy --exclude src/generated.cc --exclude vendored/
 `--exclude` may be repeated.  Each argument is a file or directory path resolved against the current
 working directory; a directory entry skips every descendant.  A path that does not exist is an error.
 
+`--exclude` and the ignore rules choose the sources to analyze.  A header that such a source
+includes can still get diagnostics: `HeaderFilterRegex` and, from clang-tidy 19 on,
+`ExcludeHeaderFilterRegex` in `.clang-tidy` choose which headers do.  **An older clang-tidy ignores
+the whole `.clang-tidy` when it contains `ExcludeHeaderFilterRegex`, and `cabin tidy` can then
+succeed without running your checks.** Use the key only if every clang-tidy that reads the file, in
+CI too, is version 19 or newer.  With `--fix`, any header can change, because the fix for a
+diagnostic in a source can edit the headers it includes.
+
 ### Including VCS-ignored files
 
 ```text
 cabin tidy --no-ignore-vcs
 ```
 
-By default `cabin tidy` honors `.gitignore`, `.ignore`, parent-directory ignore files, and global
-git excludes.  `--no-ignore-vcs` disables only the VCS ignore layer; Cabin's built-in build and
-cache exclusions still apply.
+By default `cabin tidy` skips the files that `.gitignore`, `.ignore` and Git's other excludes hide,
+[as `cabin fmt` does](fmt.md#including-vcs-ignored-files).  `--no-ignore-vcs` turns off only those
+rules; Cabin's built-in build and cache exclusions still apply.  `cabin tidy` does not read
+`.clang-format-ignore`: pass `--exclude` for the sources that one names.
 
 ### Workspace selection
 
@@ -98,28 +99,27 @@ cache exclusions still apply.
 | `--package <name>`, `-p <name>` | Analyze the named workspace package; repeat for multiple |
 | `--default-members` | Analyze `[workspace.default-members]` |
 
-Without any of these flags, `cabin tidy` operates on the current package.
+Without any of these flags, `cabin tidy` analyzes the [workspace
+defaults](workspaces.md#default-behavior-with-no-flags).
 
 ## Compile database generation
 
-`cabin tidy` always generates (or refreshes) a `compile_commands.json` before invoking the tidy
-driver:
+`cabin tidy` updates `compile_commands.json` when the selected packages have targets, at the path
+that `cabin build --profile dev` uses (see [`[paths] build-dir`](config.md#paths)).  Each entry
+holds its command as an `arguments` array, not as a `command` string.
 
-- the file is written to `build/<profile>/compile_commands.json` using Cabin's existing build
-  directory and per-profile layout - the same path `cabin build` produces;
-- the database is generated *without* invoking Ninja: tidy is read-only analysis and a build is
-  unnecessary for ordinary sources.  First build each target that uses
-  [C++ modules](targets.md#c-modules), `import std;` included, or
-  [header units](targets.md#header-units).  By default,
-  `cabin build` leaves out test and example targets, so use `cabin test` and `cabin run --example` for those;
-- each entry records its compile as an `arguments` array, one verbatim argument per element, so
-  Clang tooling reads the same arguments on every host;
-- on macOS, `clang-tidy` may not find the SDK that the compiler found by itself.  It then misses
-  system headers or reports a configuration mismatch for a module file.  Set `SDKROOT` to the SDK
-  the compiler uses, which `clang++ -v` shows after `-isysroot` when it compiles a file;
-- a source that reads its target's [precompiled header](targets.md#precompiled-headers) gets the
+- It builds nothing, and ordinary sources need no build.  First build each target that uses [C++
+  modules](targets.md#c-modules), `import std;` included, or [header
+  units](targets.md#header-units).  `cabin build --profile dev --all-targets` builds all enabled
+  targets of the selected packages, tests and examples included: pass it the same `--workspace`,
+  `-p`, `--default-members`, `--manifest-path` and `--build-dir` flags as `cabin tidy`.
+- On macOS, Cabin names the SDK to `clang-tidy` only when the compiler is Apple Clang.  With another
+  one, such as LLVM Clang, `clang-tidy` may not find the SDK that the compiler found by itself.  It
+  then misses system headers or reports a configuration mismatch for a module file.  Set `SDKROOT`
+  to the SDK the compiler uses, which `clang++ -v` shows after `-isysroot` when it compiles a file.
+- A source that reads its target's [precompiled header](targets.md#precompiled-headers) gets the
   header itself ahead of it (`-include`, `/FI`), which clang-tidy can read whatever compiler
-  precompiled it; `cabin tidy --no-pch` analyzes each source without it.
+  precompiled it.  `cabin tidy --no-pch` analyzes each source without it.
 
 To analyze C++ modules, [set `CXX`](toolchains.md#environment-variables) to the same
 LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. This also
@@ -129,22 +129,21 @@ because `clang-tidy` cannot read MSVC compiled module interfaces.  It also stops
 imports [header units](targets.md#header-units) and the compiler is GCC or MSVC.
 
 Strict checks can also report the library's own sources behind `import std;`. Leave them out in
-`.clang-tidy` with `ExcludeHeaderFilterRegex: '/libc\+\+/v1/'`.
-
-The build directory is chosen as for `cabin build` ([`[paths] build-dir`](config.md#paths)).
+`.clang-tidy` with `ExcludeHeaderFilterRegex: '/libc\+\+/v1/'`, which [needs clang-tidy
+19](#excluding-paths).
 
 ## Choosing the tidy driver executable
 
-Cabin spawns `run-clang-tidy` from `PATH` by default.  Override the executable by setting
-[`CABIN_TIDY`](environment-variables.md):
+Cabin runs the `run-clang-tidy` on `PATH`.  Set [`CABIN_TIDY`](environment-variables.md) to use
+another one:
 
 ```text
 CABIN_TIDY=/opt/llvm/bin/run-clang-tidy cabin tidy
 ```
 
-`CABIN_TIDY` is taken verbatim - typically an absolute path, but a bare command name works too (it
-is then resolved against `PATH`).  When the executable cannot be found Cabin emits an actionable
-error:
+`CABIN_TIDY` is a path, or a command name to look up on `PATH`.  On Windows, set it to an executable
+that starts LLVM's `run-clang-tidy`: that is a Python script, which Windows cannot start by its
+name.  If there is no such program, Cabin says so:
 
 ```text
 error: run-clang-tidy was not found on PATH.
@@ -154,42 +153,29 @@ error: run-clang-tidy was not found on PATH.
 
 ## `.clang-tidy` discovery
 
-`clang-tidy` has its own file-based configuration mechanism called `.clang-tidy`.  Cabin does not
-generate or modify these files and does not pass any `-config=`, `-checks=`, or related flags to the
-tidy driver: it lets `clang-tidy` walk upward from each translation unit's directory to find the
-nearest `.clang-tidy`, exactly as it would in any other invocation.
-
-Commit a `.clang-tidy` to your repository if you want a project-wide configuration.  When no
-`.clang-tidy` is found anywhere, `clang-tidy` falls back to its built-in default checks - the same
-behavior you would see invoking `clang-tidy` directly.
+`clang-tidy` takes its checks from the nearest `.clang-tidy` file in the directory of the source or
+above it.  Commit one to your repository for a project-wide configuration; Cabin does not write one
+or pass any checks.  Without one, `clang-tidy` uses its default checks.
 
 ## What gets analyzed
 
-Source discovery applies the same rules as `cabin fmt` - see [`fmt.md`](fmt.md#what-gets-formatted).
-`cabin tidy` then narrows the discovered set to files that have a compile entry in the generated
-`compile_commands.json`; headers and undeclared sources are skipped because clang-tidy cannot
-meaningfully analyze a translation unit it has no compile command for.
+`cabin tidy` finds sources by [the same rules as `cabin fmt`](fmt.md#what-gets-formatted), and
+analyzes those that a target compiles.  It does not analyze headers on their own, or sources that no
+target lists.
 
-The walk skips the same directories `cabin fmt` skips:
-
-- VCS-ignored files (unless `--no-ignore-vcs` is in effect);
-- Cabin's resolved build directory;
-- directories named `build`, `target`, `dist`, `out`, `.cabin`, `node_modules`, `.venv`, or
-  `__pycache__`, and VCS metadata (`.git`, `.hg`, `.svn`, `.jj`, `.pijul`), at any depth inside
-  the package;
-- other hidden files and directories inside the package, unless an ignore file brings one back
-  with a `!` pattern and `--no-ignore-vcs` is not in effect;
-- the manifest directories of *unselected* workspace members.
+It uses the default [features](features.md) and has no flag to change them.  Without a message, it
+leaves out each target whose [`required-features`](features.md#feature-gated-targets) are off, with
+the sources that only such targets compile.  It fails if that leaves no target, or if the `deps` of
+a target it keeps name one that it leaves out.
 
 ## Verbosity
 
-`cabin tidy` honors Cabin's standard verbosity flags:
+`cabin tidy` accepts Cabin's usual verbosity flags:
 
-- `-q` / `--quiet` suppresses Cabin-owned status output but not what `run-clang-tidy` prints.
-- `-v` / `--verbose` adds a per-invocation summary describing the selected packages, the file count,
-  the compile database path, and the resolved jobs setting; it also drops `-quiet` from the spawned
-  `run-clang-tidy` command.
-- `-vv` (or `-v -v`) additionally echoes the spawned tidy command line.
+- `-q` / `--quiet` suppresses Cabin's status output but not what `run-clang-tidy` prints.
+- `-v` / `--verbose` also prints the selected packages, the number of files, the path of the
+  database and the number of jobs if you set one, and runs `run-clang-tidy` without `-quiet`.
+- `-vv` (or `-v -v`) also prints the `run-clang-tidy` command line.
 
 ## Dev dependencies
 
@@ -199,15 +185,18 @@ that `cabin test` cannot load, such as one whose directory is missing, fails `ca
 
 ## Versioned dependencies
 
-`cabin tidy` does not run Cabin's artifact pipeline.  When a package in the selected closure, a
-local dev dependency included, has a versioned registry dependency (`dep = "1.2"`) in
-`[dependencies]`, Cabin refuses to plan a tidy run and surfaces a clear diagnostic:
+`cabin tidy` does not work with dependencies from a registry.  When a package it needs, a local dev
+dependency included, has an entry with a version in `[dependencies]`, it fails, even if a
+[patch](patch-overrides.md) supplies that package from a local directory.  It ignores entries for
+another platform, and optional ones that are not enabled, but a patch must still [meet the
+requirement](patch-overrides.md#patch-validation) of an entry for another platform that is not
+optional.  The error reads:
 
 ```text
 error: package `hello` declares versioned registry dependencies; `cabin tidy` does not run
 the artifact pipeline, so registry-backed selections are not supported
 ```
 
-`cabin build` and `cabin fetch` can still materialize those dependencies for build workflows, but
-they do not make a registry-backed selection usable with `cabin tidy`.  A versioned entry in the
-`[dev-dependencies]` of a selected package is an error only when a test or example uses it.
+Running `cabin build` or `cabin fetch` first does not help.  A versioned entry in the
+`[dev-dependencies]` of a selected package is an error only when a test or example uses it and no
+patch supplies it.

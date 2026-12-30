@@ -1,20 +1,11 @@
 # CLI distribution artifacts
 
-Cabin ships two CLI subcommands that emit artifacts package managers usually want:
+Two commands write the files that a distribution package of Cabin usually wants:
 
 - `cabin compgen` - shell completion scripts (bash, zsh, fish, powershell, elvish);
 - `cabin mangen` - man pages (`cabin(1)` plus one `cabin-<sub>(1)` per subcommand).
 
-Both commands derive every byte of output from Cabin's own command-line definition.  There are no
-hand-written completion scripts and no hand-written man pages.
-
-`compgen` and `mangen` are aimed at downstream packagers, so they are hidden from `cabin --help` to
-keep the day-to-day listing short.  They are still listed by `cabin --list`, still parse normally,
-still appear in generated shell completions, and still ship per-command man pages - only the curated
-help view omits them.
-
-The two commands bound themselves to completion and man-page generation: they do not write a
-Homebrew formula, publish to a registry, attach release binaries, or perform deployment integration.
+`cabin --list` shows them, but `cabin --help` does not.
 
 ## Shell completions
 
@@ -33,14 +24,11 @@ cabin compgen --all --output-dir <dir>
 
 Behavior:
 
-- Without `--output-dir`, `cabin compgen <shell>` writes the script to stdout.  This is the normal
-  "install one shell" entry point (`cabin compgen bash > cabin.bash`).
+- Without `--output-dir`, `cabin compgen <shell>` writes the script to stdout.
 - With `--output-dir <dir>`, the script is written into the directory using the table above.  The
   directory is created if it does not already exist; existing files are overwritten.
 - `cabin compgen --all --output-dir <dir>` writes one file per supported shell into the directory.
-  `--all` requires `--output-dir`; multiple files cannot be written to stdout cleanly, so omitting
-  it produces a clear error.
-- An unknown shell name fails with clap's standard validation error.
+  `--all` requires `--output-dir`.
 
 Examples:
 
@@ -75,9 +63,8 @@ Behavior:
 - Without `--output-dir`, `cabin mangen` writes the root `cabin(1)` man page (ROFF) to stdout.
 - With `--output-dir <dir>`, the directory is created if needed and populated with `cabin.1` (the
   root page) plus `cabin-<sub>.1` for every subcommand but `help`, a nested one such as
-  `cabin-explain-package.1` included.  Hidden subcommands such as `compgen` and `mangen` still
-  receive their own per-command pages; the root `cabin.1` page mirrors `cabin --help` and therefore
-  omits the hidden subcommands from its SUBCOMMANDS section.
+  `cabin-explain-package.1` included.  `compgen` and `mangen` have pages too, but `cabin.1` does not
+  list them, like `cabin --help`.
 - Aliases do not get separate pages.
 - Existing files in the output directory are overwritten.
 
@@ -96,12 +83,6 @@ cabin mangen --output-dir /usr/local/share/man/man1
 
 ## Notes for package-manager integrators
 
-- The generated artifacts are derived from the clap CLI definition, so they stay in sync with
-  whatever subcommands and flags currently exist.
-- Refresh both completions and man pages on every release that changes the CLI surface - adding or
-  renaming a subcommand, flag, or value enum changes the output.
-- Both commands are deterministic for the same `cabin` binary: running them twice in a row produces
-  identical output.
-- Bundling the generated completion and man-page artifacts into a Homebrew formula, deb / rpm
-  package, or release tarball is a downstream concern: Cabin's release archives do not include the
-  generated completion scripts or man pages.
+- Cabin's release archives do not include the completion scripts or man pages.  Generate them when
+  you package Cabin, anew for every release, with the `cabin` that you package.
+- The same `cabin` binary always writes the same files.
