@@ -457,10 +457,15 @@ convenience: comparators may be separated by whitespace as well as by commas.  R
 - comparisons: `>1.2.3`, `>=1.2.3`, `<1.2.3`, `<=1.2.3`
 - combined: `>=1.2.3 <2.0.0` or `>=1.2.3, <2.0.0`
 - caret: `^1.2.3`, `^0.2.3`, `^0.0.3`
-- wildcard: `*`
+- tilde: `~1.2.3` (releases from `1.2.3` to below `1.3.0`), `~1.2`, `~1`
+- wildcard: `*`, `1.*`, `1.2.*`
+- pre-release: a tag on any full version, such as `>=1.0.0-rc.1`; see
+  [Pre-release versions](lockfile.md#pre-release-versions)
 
-Other syntaxes (`~1.2.3`, npm-style OR `||`, pre-release metadata, ...) are not part of the
-documented surface and may or may not work depending on what the `semver` crate accepts.
+A partial version alone is a caret requirement too: `1.2` is `^1.2`, any release from `1.2.0` to below
+`2.0.0`.  After `=` or a comparison it stands for every `1.2.x`: `=1.2` is `1.2.*`, and among releases
+`>1.2` starts at `1.3.0`, and `<=1.2` ends before it.  Build metadata is accepted only on a full version,
+and ignored: `=1.2.3+build` is `=1.2.3`.  npm-style `||` is an error.
 
 ## `[features]`
 

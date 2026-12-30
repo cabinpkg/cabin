@@ -220,7 +220,7 @@ Output ordering is deterministic in every command: dependency kinds iterate in c
 
 Only the last one reads an index: the one [resolution uses](remote-registry.md#the-default-registry),
 or the one `--index-path` or `--index-url` names, and only this package's entry, without its archive.
-`<name>@<req>`, `<name>@*` for any version, and `--path` never read one.
+`<name>@<req>`, `<name>@*` included, and `--path` never read one.
 
 `cabin add` checks `--features` against the package it finds by path (including `--path`) or the
 newest release it looks up in the index.  The package must declare each name except
