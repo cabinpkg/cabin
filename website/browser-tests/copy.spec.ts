@@ -117,10 +117,9 @@ test("only the last copy shows its result", async ({ page }) => {
 
 test("the message of a failed copy gets out of the way", async ({ page }) => {
     const answer = await clipboard(page);
-    await page.setViewportSize({ width: 375, height: 640 });
     await page.goto("/docs/installation/");
     const button = page.getByRole("button", { name: "Copy code" }).first();
-    // Right below the header, so that the message lies on the search field.
+    // Right below the header, so that the message lies on it.
     const header = await page.locator("header").boundingBox();
     await button.evaluate((one, height) => {
         scrollBy(0, one.getBoundingClientRect().top - height - 8);
