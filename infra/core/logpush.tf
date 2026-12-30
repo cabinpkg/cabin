@@ -18,7 +18,16 @@ resource "cloudflare_logpush_job" "download_logs" {
   name    = "download-logs"
   dataset = "http_requests"
   enabled = true
-  filter  = jsonencode({ where = { key = "ClientRequestHost", operator = "eq", value = "static.cabinpkg.com" } })
+  # A request with a query is never a download, and a visitor can put anything
+  # into one: it is not kept.
+  filter = jsonencode({
+    where = {
+      and = [
+        { key = "ClientRequestHost", operator = "eq", value = "static.cabinpkg.com" },
+        { key = "ClientRequestURI", operator = "!contains", value = "?" },
+      ]
+    }
+  })
   # A request Cloudflare mitigates as an attack is not a download.
   filter_attack_traffic = true
   destination_conf = format(

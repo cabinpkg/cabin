@@ -10,7 +10,8 @@
 //!
 //! The job these files come from is one job, unsampled, on the zone's
 //! `http_requests` dataset, filtered to `ClientRequestHost` equal to
-//! the archives' host and writing to `registry-download-logs` as gzip
+//! the archives' host and a `ClientRequestURI` without a `?`, which no
+//! download has, and writing to `registry-download-logs` as gzip
 //! NDJSON with `timestamp_format` `unixnano`,
 //! `max_upload_interval_seconds` 300, `max_upload_bytes` 5000000 and
 //! `max_upload_records` 10000. Its records need at least
@@ -718,6 +719,23 @@ mod tests {
             let found = tally(&lines(std::slice::from_ref(&record)), ROOMY).expect("a tally");
             assert_eq!(found.downloads, BTreeMap::new(), "{record}");
             assert_eq!(found.excluded, BTreeMap::from([(reason, 1)]), "{record}");
+        }
+    }
+
+    /// The job drops every request whose address has a `?`, so none of
+    /// them may be a download.
+    #[test]
+    fn no_address_with_a_question_mark_is_a_download() {
+        for at in 0..=FMT.len() {
+            let mut uri = FMT.to_owned();
+            uri.insert(at, '?');
+            let file = lines(&[with("ClientRequestURI", json!(uri))]);
+            let tally = tally(&file, ROOMY).unwrap();
+            assert_eq!(
+                tally.excluded,
+                BTreeMap::from([(Excluded::Path, 1)]),
+                "{uri}"
+            );
         }
     }
 
