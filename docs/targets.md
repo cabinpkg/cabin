@@ -302,7 +302,11 @@ Each syntax assembles only on its own toolchain, so a portable target lists its 
 [platform-conditional sources](#platform-conditional-sources), and a source the active toolchain
 cannot assemble is a build error.  `cabin check` skips assembly sources, and `compile_commands.json` lists only C and
 C++ translation units.  `ml64` reports no included files, so editing a file a MASM source pulls in
-with `INCLUDE` does not re-assemble it; the GNU driver tracks `#include`s like a C compile.
+with `INCLUDE` does not re-assemble it.  The GNU driver tracks `#include`s like a C compile, but not
+the files that the assembler itself reads, with `.include` or `.incbin`.  The same goes for inline
+assembly in C and C++.  After you edit such a file, save each source again that Cabin assembles or
+compiles with it.  If that source goes through a compiler cache, [empty the cache
+first](toolchains.md#changes-that-a-build-misses).
 
 ## Shared libraries
 

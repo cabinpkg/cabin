@@ -226,8 +226,11 @@ build that target first.  Build it on its own before the target with the flag.
 `ninja` started by hand knows only the files that the last Cabin command found, and none whose path
 is not UTF-8.  After a build that succeeded it misses an older file put in the place of one, and a
 file that was not there before.  It stops with an error when a file that it knows and cannot build
-is deleted.  Cabin in turn does not know which files that `ninja` read: after it built with an
-edited file, save the file again if you put the old one back with its old time.
+is deleted.  Cabin in turn does not know which files that `ninja` read.  If `ninja` built with an
+edited file and you put the old one back with its old time, save the file again.  If `ninja` linked
+again and found a new linker script, version script or dynamic list, and you then delete that file,
+build with a new `--build-dir`, or run `cabin clean`, with the `--build-dir` of your build if it has
+one.
 
 Cabin does not read the files, so it can miss changes to what they name in turn, such as a script
 that a linker script includes, or what only an `-L` in a response file finds.  Nor does it see a

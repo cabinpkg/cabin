@@ -93,13 +93,15 @@ Cabin does not see every new header that matters to a compile.  For example, it 
   allow, or another Unicode form, as macOS allows;
 - in place of a link in a [system include directory](#system-include-directories): GCC can report
   the file that the link led to, so Cabin can also miss that the link is gone;
-- that a source only asks for with `__has_include`;
+- that a source only asks for with `__has_include`, or a file with `__has_embed`.  Cabin can also
+  miss that such a file goes away;
 - for an assembly source (`.S`).
 
 After such a change, build in a new directory, or run `cabin clean`, with the `--build-dir` of your
 build if it has one.  ccache, as it is set by default, can reuse an old object although a new header
-comes first.  With it, do so after adding any header that hides another one, and set
-`CCACHE_RECACHE=1` for that build.
+comes first.  With it, do so after adding any header that hides another one, and after adding or
+removing a file that a source asks for with `__has_include` or `__has_embed`, and [empty the cache
+first](#changes-that-a-build-misses).
 
 ### Standard header shadowing
 
@@ -503,6 +505,30 @@ the same path, or when one of these variables changes: `INCLUDE`, `EXTERNAL_INCL
 `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `SDKROOT` or `MACOSX_DEPLOYMENT_TARGET`,
 which GCC or Clang read.  It does not notice other variables that a tool reads, such as
 `SOURCE_DATE_EPOCH`.
+
+### Changes that a build misses
+
+Ninja compares commands and the times of files, so a build can keep an old result after you:
+
+- put a file that is older than the last build in the place of a source or a header, as with `mv
+  main.c.orig main.c`, or with a symbolic link that now leads to one;
+- install another linker or assembler, or a compiler that reports the same version as before, or
+  edit a script that you use as the compiler or as a [compiler wrapper](#compiler-wrappers);
+- undo a change of linker flags, when a link with the changed flags failed, or was killed, but left
+  the program or library that it had written;
+- edit a file that only the assembler reads ([Assembly sources](targets.md#assembly-sources)).
+
+After such a change, build with a new `--build-dir`, or run `cabin clean`, with the `--build-dir` of
+your build if it has one.
+
+If a source that you have to compile again goes through a compiler cache, the cache can give back
+its old object, in this build and in later ones.  Empty the cache first, or build without it until
+its old objects are gone.  For ccache, `ccache --clear` empties the local storage, for all your
+projects, but no remote storage, and `CCACHE_DISABLE=1` turns ccache off.
+
+Other sections name more changes: [a header that comes first now](#a-header-that-comes-first-now),
+[paths Ninja cannot spell](#paths-ninja-cannot-spell), and [files that flags
+name](profiles.md#files-that-flags-name).
 
 ### Paths Ninja cannot spell
 
