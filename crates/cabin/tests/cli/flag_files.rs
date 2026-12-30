@@ -157,8 +157,14 @@ fn a_flag_file_that_is_older_or_gone_builds_again() {
     for file in ["c.txt", "cxx.txt", "link.txt"] {
         let kept = fs::read_to_string(dir.join(file)).unwrap();
         fs::remove_file(dir.join(file)).unwrap();
-        cabin_in(&["build"]).failure();
-        cabin_in(&["run"]).failure();
+        if cfg!(target_os = "macos") && file == "link.txt" {
+            // Apple's linker warns that it cannot open an order file.
+            let (_, ran) = printed(&cabin_in(&["-v", "build"]).success());
+            assert!(!ran.contains("ninja: no work to do."), "{ran}");
+        } else {
+            cabin_in(&["build"]).failure();
+            cabin_in(&["run"]).failure();
+        }
         write_old(dir, file, &kept, 1_000_000_000);
         prints("C 2, C++ 1\n");
     }
@@ -183,11 +189,16 @@ fn checking_and_building_share_a_module_and_its_flag_files() {
         return;
     }
     for [cc, cxx] in compilers {
+        // `cl` has no `-imacros`, and the scanner of Clang 18 cannot read a
+        // response file.
+        let (flags, define) = if cxx == "cl" {
+            (r#""@../../options.txt""#, "-DCHOICE=")
+        } else {
+            (r#""-imacros", "../../options.txt""#, "#define CHOICE ")
+        };
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
-        write(
-            dir,
-            "cabin.toml",
+        let manifest = format!(
             r#"[package]
 name = "demo"
 version = "0.1.0"
@@ -203,9 +214,10 @@ sources = ["src/main.cc"]
 deps = ["choice"]
 
 [profile]
-cxxflags = ["@../../options.txt"]
-"#,
+cxxflags = [{flags}]
+"#
         );
+        write(dir, "cabin.toml", &manifest);
         write(
             dir,
             "src/choice.cppm",
@@ -220,7 +232,7 @@ int main() { std::printf("%d\n", choice()); }
 "#,
         );
         let cabin_in = |choice: &str, age: u64, command: &str| {
-            let options = format!("-DCHOICE={choice}\n");
+            let options = format!("{define}{choice}\n");
             write_old(dir, "options.txt", &options, 1_000_000_000 - 1000 * age);
             let mut cabin = module_cabin(cxx);
             cabin.current_dir(dir).env("CC", cc).env("CXX", cxx);
