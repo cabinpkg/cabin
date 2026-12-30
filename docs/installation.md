@@ -1,5 +1,58 @@
 # Installation
 
+## Install Methods
+
+The installed command is `cabin`.  Building a project takes more tools, such as Ninja and a compiler:
+[Runtime Requirements](#runtime-requirements) lists them.
+
+### Release archive
+
+Download the archive for your platform from the
+[releases page](https://github.com/cabinpkg/cabin/releases), unpack it, and put the binary (`cabin`,
+or `cabin.exe` on Windows) in a directory on your `PATH`.  There are archives for Linux and Windows
+on x86-64 and 64-bit Arm, and for macOS on Apple silicon.  [Runtime
+Requirements](#runtime-requirements) lists what the binaries need to run.
+
+On macOS, download the archive with `curl -LO <url>` instead of a browser.  macOS refuses to run a
+program from a browser download that Apple has not notarized, and Cabin's binary is not notarized.
+
+The release archives ship no checksum files; each carries a GitHub artifact attestation instead,
+which `gh attestation verify <archive> --repo cabinpkg/cabin` checks.
+
+### cargo-binstall
+
+With [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) installed, run:
+
+```sh
+cargo binstall cabinpkg
+```
+
+This uses Cabin's release archives when a matching binary is available, and builds from source
+otherwise.  It installs only the binary; `LICENSE` and, from 0.19.0 on, the notices for third-party
+code stay in the release archive.
+
+### crates.io
+
+Cabin is published as the `cabinpkg` package on crates.io.  With a Rust toolchain (1.99 or newer) and
+a C compiler and archiver (see the
+[INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md#prerequisites) prerequisites) on
+`$PATH`, build it from source:
+
+```sh
+cargo install cabinpkg
+```
+
+### Third-party package managers
+
+Community-maintained packages are not provided or endorsed by the Cabin maintainers.
+[Repology](https://repology.org/project/cabin-cpp-package-manager/versions) tracks downstream
+availability as it appears.
+
+### Git checkout
+
+See [INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md) for the prerequisites and
+build steps.  Use this when you need an unreleased revision or want to verify a build locally.
+
 ## Supported Operating Systems
 
 - Linux (GCC / Clang)
@@ -10,39 +63,6 @@ On Windows the default toolchain is MSVC.  MinGW-w64 GCC is tested through `--ta
 x86_64-w64-mingw32`; other GCC/Clang-style toolchains there are best-effort (see
 [toolchains.md](toolchains.md#windows--msvc) for the dialect model, what is supported, and the
 known limitations).
-
-## Install Methods
-
-- **Prebuilt binary with cargo-binstall.** With
-  [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) installed, run:
-
-    ```sh
-    cargo binstall cabinpkg
-    ```
-
-This uses Cabin's GitHub release archives when a matching binary is available, and builds from
-source otherwise.  The installed command is `cabin`.  `cargo-binstall` installs only the binary;
-`LICENSE` and, from 0.19.0 on, the notices for third-party code stay in the
-[release archive](https://github.com/cabinpkg/cabin/releases).  The release archives ship no
-checksum files; each carries a GitHub artifact attestation instead, which
-`gh attestation verify <archive> --repo cabinpkg/cabin` checks.
-- **From crates.io source build.** Cabin is published as the `cabinpkg` package on crates.io.  With
-  a Rust toolchain (1.99 or newer) and a C compiler and archiver (see the
-  [INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md#prerequisites) prerequisites)
-  on `$PATH`, run:
-
-    ```sh
-    cargo install cabinpkg
-    ```
-
-The installed command is `cabin`.
-- **From a third-party package manager.** Community-maintained packages - not provided or endorsed
-  by the Cabin maintainers.
-  [Repology](https://repology.org/project/cabin-cpp-package-manager/versions) tracks downstream
-  availability as it appears.
-- **From source.** See [INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md) for the
-  prerequisites and build steps.  Use this when you need an unreleased revision or want to verify a
-  build locally.
 
 ## Runtime Requirements
 
