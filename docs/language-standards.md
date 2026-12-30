@@ -1,17 +1,12 @@
 # Language standards
 
-Cabin treats C and C++ language standards as **typed build metadata**: you declare them in
-`cabin.toml`, and Cabin lowers them to the dialect-correct compiler flag, validates that the
-selected toolchain supports them before the build, enforces library interface requirements on
-consumers, folds them into the build-configuration fingerprint, and reports them through `cabin
-metadata` / `cabin explain build-config`.
-
-This document is the canonical specification.
+Each package declares the C and C++ standards of its sources in `cabin.toml`.  Cabin passes the
+matching compiler flag, checks before the build that the compiler supports it, and checks that
+whoever includes a library's headers compiles with a standard that the library accepts.
 
 ## Manifest fields
 
-Four kebab-case standard fields plus `gnu-extensions`, accepted at both `[package]` and
-`[target.<name>]` level:
+Four standard fields and `gnu-extensions`, each for `[package]` or `[target.<name>]`:
 
 ```toml
 [package]
@@ -34,44 +29,38 @@ gnu-extensions = true             # GNU-extension dialect for this target
   sources are compiled.  `.c` and `.m` sources use the effective C standard; `.cc` / `.cpp` /
   `.cxx` / `.c++` / `.C` and `.mm` sources use the effective C++ standard.  A mixed-language target
   compiles each source with its language's standard.
-- `interface-c-standard` / `interface-cxx-standard` - the **interface requirement**: the
-  inclusive range of standards consumers of the target's public headers may compile with.  A
-  string value (`"c++17"`) declares a **minimum-only** requirement - that standard or anything
-  newer.  The table form `{ min = "c++11", max = "c++14" }` declares a **bounded** requirement:
-  consumers must sit inside the inclusive range - the way to publish headers that use a
-  construct a later standard *removed* (dynamic exception specifications, `register`, ...).
-  `min` is required in the table form (omit `max` for minimum-only); an empty range
-  (`max` older than `min`) is a manifest error.  Only meaningful on `library` / `shared-library` / `header-only`
-  targets; a target-level interface field on an `executable` / `test` / `example` target is a
-  manifest error.  Package-level interface fields are defaults consumed only by library-like
-  targets (they are allowed, and inert, in packages without any).  The special value `"none"`
-  declares that the target's headers are not consumable from that language at all; it is valid
-  only on these two fields.
+- `interface-c-standard` / `interface-cxx-standard` - the **interface requirement**: the inclusive
+  range of standards consumers of the target's public headers may compile with.  A string
+  (`"c++17"`) means that standard or anything newer.  The table `{ min = "c++11", max = "c++14" }`
+  also sets a maximum, for headers that use something a later standard *removed* (dynamic exception
+  specifications, `register`, ...).  `min` is required in the table form (omit `max` for
+  minimum-only); an empty range (`max` older than `min`) is a manifest error.  Only meaningful on
+  `library` / `shared-library` / `header-only` targets; a target-level interface field on an
+  `executable`, `plugin`, `test` or `example` target is a manifest error.  At package level the
+  fields are defaults for the library targets, and do nothing in a package without any.  The value
+  `"none"`, for these two fields only, says that sources in that language cannot include the headers
+  at all.
 - `gnu-extensions` - whether the target's sources compile in the compiler's GNU dialect: `false`
-  (the default), `true`, or `"if-available"`, with no `{ workspace = true }` form; any other
-  value is a manifest error.  A target-level value overrides the package-level one.  It affects
-  only which compiler flag spelling the standard lowers to (`-std=gnu++20` instead of
-  `-std=c++20` on GCC/Clang; see [Flag lowering](#flag-lowering)) and never participates in
-  interface compatibility.  The compiler's GNU mode is more than added syntax: system headers
-  declare more without `__STRICT_ANSI__`, and GCC's GNU C modes default to `-ffp-contract=fast`
-  and `-fexcess-precision=fast` where its ISO C modes default to `off` and `standard`.
-  - `true` states that the sources need GNU extensions.  On the MSVC dialect a target that
-    compiles sources with it is rejected at planning time - `cl.exe` has no GNU dialect mode -
-    never silently ignored.
-  - `"if-available"` states that the sources build in the compiler's GNU dialect where it has one,
-    and in its own dialect elsewhere - the usual shape of a C library built with CMake's default
-    `C_EXTENSIONS ON` and `#ifdef _MSC_VER` branches for MSVC.  It lowers like `true` on
-    GCC/Clang and like `false` on the MSVC dialect.
+  (the default), `true`, or `"if-available"`, with no `{ workspace = true }` form; any other value
+  is a manifest error.  A target-level value overrides the package-level one.  It changes only the
+  [flag](#flag-lowering) (`-std=gnu++20` instead of `-std=c++20` on GCC and Clang), not what the
+  headers require of consumers.  A target that imports a [C++ module](targets.md#c-modules) must use
+  the same standard and dialect as the module's target.  The compiler's GNU mode is more than added
+  syntax: system headers declare more without `__STRICT_ANSI__`, and GCC's GNU C modes default to
+  `-ffp-contract=fast` and `-fexcess-precision=fast` where its ISO C modes default to `off` and
+  `standard`.
+  - `true` states that the sources need GNU extensions.  With `cl` and `clang-cl`, building a target
+    that compiles sources is then an error.
+  - `"if-available"` states that the sources build in the GNU dialect of GCC and Clang, and in the
+    compiler's own dialect elsewhere - as many C libraries do that CMake builds with its default
+    `C_EXTENSIONS ON`.  It acts like `true` with GCC and Clang and like `false` with `cl` and
+    `clang-cl`.  Cabin 0.18.0 refuses this value.
 
-Mental model: `c-standard` / `cxx-standard` set how the target is compiled **and** double as its
-interface requirement unless `interface-*` overrides them.  Declare `interface-*` when the
-public interface accepts a *different* range than the implementation standard implies - an
-older minimum (a library compiled as C++20 whose public headers only use C++17), or a maximum
-(headers that stop compiling once a standard removes a feature they use).  The target's own
-implementation standard must sit inside its declared interface range: a minimum newer than the
-implementation, or a maximum older than it, is rejected as a contradiction (see
-[Precedence](#precedence)) - the target's own translation units include its own public
-headers.
+`c-standard` and `cxx-standard` say how the target is compiled **and**, without an `interface-*`
+field, what its consumers need.  Declare `interface-*` when the public headers accept a different
+range: an older minimum (a library compiled as C++20 whose headers need only C++17), or a maximum.
+The target's own standard must lie inside that range (see [Precedence](#precedence)), because its
+sources include its headers.
 
 ### Workspace defaults
 
@@ -92,18 +81,13 @@ version = "0.1.0"
 cxx-standard = { workspace = true }   # inherits c++20
 ```
 
-- The `[workspace]` fields take **literal values only** - the same typed value sets (including
-  the interface fields' `{ min, max }` table form) as the `[package]` fields, with the same
-  errors.  The opt-in marker is not a legal value there.
+- The `[workspace]` fields take the same values as the `[package]` ones, but not `{ workspace = true
+  }`.
 - A member opts in **per field** with `<field> = { workspace = true }`, at `[package]` level only -
   a marker on a `[target.<name>]` field is rejected.  The workspace root's own `[package]` may opt
   into its own `[workspace]` values.
-- The workspace loader resolves the marker at load time, and the inherited value lands in the
-  member's **package tier** - the precedence chain below is unchanged, and `[target.<name>]` fields
-  still override an inherited value.
-- Opting in counts as declaring: the escape-hatch conflict rule fires for an inherited standard
-  exactly as for a literal, and interface relevance / enforcement treat inherited values like
-  literals.
+- An inherited value counts as if the member's `[package]` declared it, in every rule below, so
+  `[target.<name>]` fields still override it.
 - The value comes from the
   [package's own workspace](workspaces.md#the-workspace-a-package-inherits-from), also when the
   package is a path dependency of another one.  Opting into a field that this workspace's root does
@@ -113,105 +97,77 @@ cxx-standard = { workspace = true }   # inherits c++20
 
 ## Accepted values
 
-Typed value sets of ISO levels; anything else is a manifest parse error listing the valid
-identifiers.
+Anything else is an error.
 
-- C: `c89`, `c99`, `c11`, `c17`, `c23`.  `c90` is a parse alias of `c89`, normalized immediately.
-- C++: `c++98`, `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, `c++26`.  `c++03` is a parse alias of
-  `c++98`, normalized immediately.
+- C: `c89`, `c99`, `c11`, `c17`, `c23`.  `c90` means `c89`.
+- C++: `c++98`, `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, `c++26`.  `c++03` means `c++98`.
 
-Ordering is the plain chronological chain per language (in particular `c11 < c17`).  GNU dialect
-spellings (`gnu11`, `gnu++20`, …) are not standard values - GNU extensions are the orthogonal
-per-target `gnu-extensions` setting - so they are rejected as ordinary unknown values.
+Standards are ordered by date in each language (so `c11 < c17`).  GNU spellings (`gnu11`, `gnu++20`,
+...) are not values: use `gnu-extensions`.
 
-Two further shapes get dedicated diagnostics instead of the generic unknown-value error:
-
-- Range-like **strings** (anything containing `>=`, `<=`, `>`, `<`, `,`, or `..`) are rejected
-  with an error pointing at the table syntax: a bounded interface requirement is declared as
-  `{ min = "...", max = "..." }`, never as a string.  The table form is valid only on the
-  interface fields - `c-standard` / `cxx-standard` select the single standard the sources
-  compile with, so a range table there is rejected with an error naming the interface fields.
-  An empty range (`max` older than `min`) is rejected everywhere it could appear: the manifest
-  parser, the canonical package metadata, and the index loaders all validate `min <= max`.
-- `"none"` is valid only on `interface-c-standard` / `interface-cxx-standard`; on `c-standard` /
-  `cxx-standard` it is rejected with an error naming the interface fields, because compiled sources
-  always need a concrete standard.
+Write a range only as `{ min = "...", max = "..." }`, and only on the interface fields.  Strings
+such as `">=c++17"`, and a range on `c-standard` or `cxx-standard`, are errors that say so, as is a
+`max` older than `min`.  `"none"` too is valid only on the interface fields.
 
 ## Precedence
 
 Per language, per target:
 
-- Effective implementation standard: `[target.<name>].c-standard` - > `[package].c-standard`
-  (same chain for `cxx-standard`).
-- Effective interface standard (library-like targets): `[target.<name>].interface-c-standard` - >
-  `[package].interface-c-standard` - > the target's effective implementation standard (same chain
+- Effective implementation standard: `[target.<name>].c-standard`, then `[package].c-standard` (the
+  same for `cxx-standard`).
+- Effective interface standard (library-like targets): `[target.<name>].interface-c-standard`, then
+  `[package].interface-c-standard`, then the target's effective implementation standard (the same
   for C++).
 
-There is **no built-in default**.  Standards are required where they matter:
+There is **no built-in default**:
 
 - A target that compiles C sources must have an effective `c-standard`; one that compiles C++
-  sources must have an effective `cxx-standard`.  A manifest that violates this is rejected at load
-  with an error naming the target, the missing field, and the `{ workspace = true }` opt-in.
-- A `header-only` target must declare at least one interface standard
-  (`interface-c-standard` / `interface-cxx-standard`, at `[target.<name>]` or `[package]` level) so
-  consumers know what its headers require; a header-only target without one is rejected at load.
-- A library that compiles sources may still omit its interface fields: the interface defaults to
-  the (explicitly declared) effective implementation standard.  A declared `"none"` occupies the
-  same slot in the chain, so it also suppresses that fallback.
+  sources must have an effective `cxx-standard`.  Without one the manifest is refused, with an error
+  that names the target and the missing field.
+- A `header-only` target must declare at least one interface standard (`interface-c-standard` /
+  `interface-cxx-standard`, at `[target.<name>]` or `[package]` level) so consumers know what its
+  headers require.
+- A library that compiles sources may still omit its interface fields: the interface defaults to its
+  implementation standard.  A declared `"none"` prevents that.
 
-One combination is rejected outright, after workspace markers resolve: for the same language,
-the target's effective implementation standard must sit **inside** its effective interface
-range.  An interface minimum newer than the implementation standard - or an interface maximum
-older than it - is a contradiction: the target's own translation units could not include (or
-already exceed) its own public headers' declared range.  The load fails with
-`cabin::language::interface_standard_contradiction` naming the target, both values, and the
-violated bound.  The check applies per library-like target and only to languages the target
-actually compiles (a header-only target has no translation units, so it is exempt).
+A library target's implementation standard must lie **inside** its interface range for the same
+language, because its own sources include its public headers.  Otherwise loading fails with
+`cabin::language::interface_standard_contradiction`, which names the target, both values and the
+violated bound.  The rule covers only languages that the target compiles, so not a header-only
+target.
 
-A workspace-inherited value (see "Workspace defaults" above) occupies the `[package]` slot of the
-chain - inheritance adds no new tier, and opting in with `{ workspace = true }` counts as
-declaring.
-
-Registry packages keep their own declared standards: unlike the raw `cflags` /
-`cxxflags` escape hatches (dropped for registry packages during flag resolution), a typed standard
-is a bounded correctness requirement, so a published `c++20` library still compiles as C++20 inside
-your build.
+Packages from a registry keep their own standards, whatever your package declares: a published C++20
+library compiles as C++20 in your build.  (Their raw `cflags` and `cxxflags` are dropped.)
 
 ## Flag lowering
 
-The standard never appears in `[profile]` flags; the dialect layer spells it:
+Cabin passes the standard in the form that the compiler takes:
 
-| Dialect | Spelling |
+| Compiler | Flag |
 | --- | --- |
 | GCC / Clang | `-std=<value>` (e.g. `-std=c++20`); with `gnu-extensions = true` or `"if-available"`, the GNU spelling of the same ISO level (`-std=gnu++20`, `-std=gnu17`) |
 | MSVC (`cl` / `clang-cl`) | `/std:<value>` - only `c11`, `c17`, `c++14`, `c++17`, `c++20` and, on `cl`, `c++23` have stable flags; `gnu-extensions = "if-available"` adds nothing |
 
-The GNU spelling is produced by the dialect layer at lowering time from the target's ISO level and
-its effective `gnu-extensions` value - strictly per target, so two targets in one build may differ
-in both.  Standards without a stable MSVC flag (C89/C99/C23, C++98/11/26, and C++23 on `clang-cl`) are rejected before
-the build on the MSVC dialect, as is any compile of a target with `gnu-extensions = true` (`cl.exe` has no GNU
-dialect mode; remove the field, use `"if-available"` if the sources also build without GNU
-extensions, or build with GCC/Clang).  A C++ compile on `cl` also passes
-`/Zc:__cplusplus`, so `__cplusplus` names the selected standard (see
-[Windows / MSVC](toolchains.md#windows--msvc) for the `cl` versions it needs).
-`compile_commands.json` records the same
-per-file standard the build uses, so
-clangd and `cabin tidy` see exactly how each translation unit compiles.  It spells C++23 for `cl` as
-`/std:c++23preview`, the older name of the flag, because Clang ignores `/std:c++23` and falls back
-to C++14.  Changing a standard changes
-the lowered command, so Ninja rebuilds exactly the affected translation units.
+Two targets in one build can differ in both the standard and `gnu-extensions`.  With `cl` and
+`clang-cl`, a standard without a stable flag (C89, C99, C23, C++98, C++11, C++26, and C++23 on
+`clang-cl`) is an error before the build.  So is a target with `gnu-extensions = true` that compiles
+sources: remove the field, use `"if-available"` if the sources also build without GNU extensions, or
+build with GCC or Clang.  A C++ compile with `cl` also passes `/Zc:__cplusplus`, so `__cplusplus`
+names the selected standard (see [Windows / MSVC](toolchains.md#windows--msvc) for the `cl` versions
+it needs).
+
+`compile_commands.json` holds the standard of each file as built, for clangd and `cabin tidy`.  It
+spells C++23 for `cl` as `/std:c++23preview`, the older name of the flag, because Clang ignores
+`/std:c++23` and falls back to C++14.  After you change a standard, only the affected files compile
+again.
 
 ## Toolchain validation
 
-Before writing each Ninja file, Cabin checks every standard the planned compiles request against
-the detected compiler.  Checking only the highest standard would miss gaps in MSVC support
-(`/std:c++20` exists but `/std:c++11` does not).  A sibling target that `cabin run --bin <name>`
-never plans cannot gate the toolchain, and the dependency compiles `cabin check` drops do not
-gate the check.
-
-Each [build script](build-scripts.md) step checks its plan too, including a library the script
-may later [replace](build-scripts.md#supplying-a-library).  Cabin checks build-machine and
-target compiles against their respective compilers.  The thresholds gate acceptance of the exact flag spelling:
+Before it builds, Cabin checks every standard that the build needs against the compiler's version.
+Targets that the command does not build do not count, nor do the dependencies that `cabin check`
+does not compile.  A library that a [build script](build-scripts.md) may later
+[replace](build-scripts.md#supplying-a-library) does count.  Compiles for the build machine are
+checked against its compiler.  The oldest version accepted for each flag:
 
 | C standard | GCC | Clang | Apple Clang | `clang-cl` | MSVC `cl` |
 | --- | --- | --- | --- | --- | --- |
@@ -229,88 +185,64 @@ target compiles against their respective compilers.  The thresholds gate accepta
 | `c++23` | 11 | 17 | 16 | n/a | 19.52 |
 | `c++26` | 14 | 17 | 16 | n/a | n/a |
 
-`always` means any recognized version; `n/a` means no stable flag exists and the request is rejected
-on that compiler with an actionable error.  A compiler whose version banner cannot be parsed fails
-open (`assumed-default`), matching the rest of capability detection.  The planner additionally
-records any MSVC-dialect compile whose standard has no stable `/std:` flag, or that uses C++23 with
-a compiler that lacks the flag; the build is rejected if that compile survives into the final
-graph - so a dependency compile `cabin check` drops never gates the check, while `cabin build` /
-`run` / `test` / `tidy` still fail fast on real violations.
+`always` means any recognized version, and `n/a` that the compiler has no stable flag, which is an
+error.  When Cabin cannot tell the version of a compiler, it assumes that the compiler supports the
+standard.
 
 ## Interface enforcement
 
-A library-like target imposes its effective interface standard on every target whose compiles see
-its headers - its direct dependents and, through public edges, their consumers (see
-[Edge visibility](manifest.md#edge-visibility)) - per language, checked after planning and before
-any Ninja file is written:
+A library target imposes its effective interface standard on every target whose sources see its
+headers: its direct dependents and, through public edges, their consumers (see [Edge
+visibility](manifest.md#edge-visibility)).  Cabin checks each language before the build:
 
-- The consumer's effective implementation standard must sit **inside** the dependency's
-  interface range: at least its minimum, and - when the dependency declares a `max` - at most
-  its maximum.  Below the minimum the remedy is raising the consumer's standard; **above the
-  maximum only lowering it (or a newer dependency) can help** - accepted ranges are not open
-  above once capped.  The minimum side is a pragmatic compatibility policy, not a proof - it
-  assumes headers valid under standard *N* stay valid under newer modes unless the author caps
-  them; Cabin does not verify header validity per standard.  `gnu-extensions` never
-  participates in this comparison.
-- An explicit `"none"` requirement is deliberately **not** enforced by this build-time layer:
-  the post-resolution compatibility check owns it (see
-  [Post-resolution compatibility errors](#post-resolution-compatibility-errors)), together
-  with the per-edge
-  `ignore-interface-standard = true` override that can unblock exactly that class.  Range
-  violations are enforced at both layers and cannot be overridden.
-- A language is relevant to a dependency only if the dependency has sources of that language,
-  declares a target-level field for it, or is library-like while its package declares a
-  package-level *interface* standard for it.  A package-level *implementation* default alone never
-  creates relevance - a pure-C library whose package declares no C++ interface standard imposes
-  no C++ requirement on C++ consumers.
+- The consumer's implementation standard must lie **inside** the library's range.  Below the
+  minimum, raise the consumer's standard.  **Above the maximum, only a lower standard or a version
+  of the library that accepts yours can help.** Cabin does not verify that the headers compile under
+  each standard in the range: it assumes that headers valid under one standard stay valid under
+  newer ones unless the author sets a maximum.
+- Another check reports an explicit `"none"` (see [Post-resolution compatibility
+  errors](#post-resolution-compatibility-errors)), and `ignore-interface-standard = true` on the
+  dependency can allow it.  Nothing can override a range.
+- A library imposes a requirement for a language only if it has sources in it, declares a field for
+  it at target level, or its package declares an *interface* standard for it.  An *implementation*
+  standard at package level alone imposes nothing: a pure C library whose package declares no C++
+  interface standard does not restrict C++ consumers.
 - The check applies only to languages the consumer compiles and whose sources see the dependency.
 
 Because an omitted interface standard defaults to the effective implementation standard, a library
 declaring `cxx-standard = "c++20"` and nothing else implicitly requires C++20 from consumers;
 declare `interface-cxx-standard = "c++17"` to relax that when the public headers permit.
 
-Like the other standards checks, enforcement is scoped to the final planned graph: the planner
-records each incompatibility on the consumer's compiles, so a pair whose compiles `cabin check`
-drops - a dependency built below another dependency's interface requirement - never gates the
-syntax-only check, while `cabin build` / `run` / `test` / `tidy` still fail before anything is
-compiled.
+Between two dependencies, `cabin check` reports what the [post-resolution
+check](#post-resolution-compatibility-errors) finds.  A requirement that a compiled library takes
+from its implementation standard it reports only for the [dependency sources that it
+compiles](check.md#what-gets-checked), such as module interfaces.  `cabin build`, `run`, `test` and
+`tidy` always report that one too, before they compile the target.
 
 ## The conflict rule
 
-Declaring a first-class standard alongside a raw standard flag is ambiguous and rejected: if a
-planned compile carries both a first-class implementation standard declaration for its language
-(package level, or a target-level field on the compiled target) and a `-std=` / `--std=` / `/std:`
-token in the manifest-derived `cflags` (C) / `cxxflags` (C++), the build fails with
-`cabin::language::standard_flag_conflict`.  The conflict is scoped to the compiles the declaration
-covers - an unbuilt sibling target's declaration never gates a command that does not compile it -
-and environment `CPPFLAGS` / `CFLAGS` / `CXXFLAGS` and `pkg-config` output are exempt (candidates
-are detected before those layers merge).  A workspace-inherited standard counts as a declared
-standard for this rule - opting in is declaring.
-
-Because every compiled language must declare a standard, a manifest-level raw standard flag always
-sits next to some covering declaration for the compiles it reaches: the raw-flag route through
-`cflags` / `cxxflags` is effectively closed for standard selection.  GNU extensions do not need it
-(`gnu-extensions = true` is the first-class knob), and the environment variables above remain the
-deliberately unvalidated injection point (see [Not supported](#not-supported)).
+A `-std=`, `--std=` or `/std:` flag in the manifest's `cflags` (C) or `cxxflags` (C++) fails the
+build with `cabin::language::standard_flag_conflict` when it reaches a compile whose standard the
+manifest declares.  As every compiled language must declare one, select standards only with the
+fields above, and GNU extensions with `gnu-extensions = true`.  Flags from the environment
+(`CPPFLAGS`, `CFLAGS`, `CXXFLAGS`) and from `pkg-config` are exempt and not checked (see [Not
+supported](#not-supported)).
 
 ## Fingerprint
 
-The effective standards (package level plus every target, implementation and interface) are folded
-into the [build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) under a
-labeled `language-standards` section - values only; provenance labels do not move the fingerprint.
-A target's effective `gnu-extensions` contributes a line only when `true` or `"if-available"`, so
-the default moves nothing.  The two values contribute the same line, because they lower to the
-same command on every dialect where `true` builds; on the MSVC dialect `"if-available"` still moves
-the fingerprint away from `false`, which lowers the same, because the fingerprint hashes the
-requested tools rather than the compiler detected for them. Enabling
-[`import-std`](targets.md#importing-the-standard-library) also adds a line
-for that target. The installed library's paths stay out of the fingerprint.
+The effective standards of the package and of every target, `gnu-extensions` and
+[`import-std`](targets.md#importing-the-standard-library) are part of the [build-configuration
+fingerprint](toolchains.md#build-configuration-fingerprint).  Where a value came from is not, and
+neither are the paths of the installed standard library.  `gnu-extensions = "if-available"` counts
+like `true`, even with `cl` and `clang-cl`.
 
 ## Metadata
 
-`cabin metadata` reports the effective standards with provenance inside each declaring package's
-`configuration` block, and `cabin explain build-config <package> --format json` renders the same
-shape, here for a library `codec` with C and C++ sources:
+`cabin metadata` reports the effective standards, and where each comes from, in the `configuration`
+block of each package that declares features or a language setting, and `cabin explain build-config
+<package> --format json` prints the same.  Neither shows the standards of a package from a registry,
+unless a [`[patch]`](patch-overrides.md) supplies it from a local directory.  For a library `codec`
+with C and C++ sources:
 
 ```json
 "language": {
@@ -328,40 +260,33 @@ shape, here for a library `codec` with C and C++ sources:
 }
 ```
 
-Sources are `package` / `target` / `workspace`, plus `compile-standard` for an interface value
-defaulted from the effective implementation standard.  A language with no declaration anywhere
-reports no entry at all - there is no built-in default - and neither does the C interface that a C++
-library leaves undeclared.  A workspace-inherited value reports `"source": "workspace"` - for
-implementation standards and for package-level inherited interface standards alike.  `interface_*`
-keys appear only on `library` / `shared-library` / `header-only` targets; their `requirement` is the
-`{ min, max }` pair (an explicit `"none"` reports as the string `"none"`), with `max` present
-exactly when the requirement is bounded.  `gnu_extensions` is the target's
-effective value as declared - `true` or `"if-available"` - and is omitted when `false`.
-`import_std` appears only on targets that enable it. The block
-is deterministic and additive to the stable metadata contract.
+- `source` is `package`, `target`, `workspace` (an inherited value), or `compile-standard`: an
+  interface value taken from the implementation standard.
+- A language that nothing declares has no entry, and neither does the C interface that a C++ library
+  leaves undeclared.
+- `interface_*` keys appear only on `library`, `shared-library` and `header-only` targets.
+  `requirement` holds `min`, and `max` when there is one, or is the string `"none"`.
+- `gnu_extensions` is `true` or `"if-available"`, and absent when `false`.  `import_std` appears
+  only on targets that enable it.
 
-`cabin package` / `cabin publish` preserve manifest-declared standard fields in the canonical
-per-version metadata, and the index loaders round-trip them opaquely (older index entries without
-the field keep loading).  Implementation standards serialize as bare strings; interface fields
-serialize as their `{ min, max }` requirement (or `"none"`), `max` present exactly when
-declared - the wire carries the declared bounds and nothing else, and every loader validates
-`min <= max` on read.  A workspace-inherited value is baked in as a literal, and the archived
-`cabin.toml` is normalized: a targeted, format-preserving rewrite replaces the marker-bearing
-standard fields with their resolved literals (the dependency-marker rewrite shares the same pass -
-see [`package-format.md`](package-format.md)), so packaging an inherited member produces an archive
-byte-identical to a literal-declaring twin.  Standalone `cabin package` on a marker-bearing manifest
-fails with a clear error directing the user to package from inside the workspace, and registry
-manifests that nonetheless carry markers are rejected at load - an external
-package's compile standard is never chosen by the consuming workspace.  The registry build
-honors the extracted manifest; the resolver reads published interface requirements only to order
-candidate versions (see [Version selection](#version-selection)).
+`cabin package` and `cabin publish` write two things to the package metadata: what `[package]`
+declares, as `language`, and what each library requires of its consumers, as `standards`.  The
+requirement there is the one of [the check after resolution](#post-resolution-compatibility-errors):
+for a language that a compiled library implements without declaring an interface standard for it,
+there is none, although the [build](#interface-enforcement) requires the implementation standard.
+Each of the two is absent when it would be empty.  An implementation standard is a string there,
+such as `"c++20"`.  An interface requirement is an object with `min`, and `max` when there is one,
+or the string `"none"`.  The resolver reads [`standards`](package-index.md#standard-metadata) from
+the registry's index.  In the archive, the inherited value replaces the `{ workspace = true }`
+marker, with `c90` written as `c89` and `c++03` as `c++98` (see
+[`package-format.md`](package-format.md)).  Package such a member as part of its workspace, from
+inside it or with `--manifest-path`: without the workspace, the marker is an error.
 
 ## Post-resolution compatibility errors
 
-`cabin build` / `check` / `run` / `test` always run a check over every edge of the resolved target
-graph - after resolution, whether fresh or lockfile-seeded - and report every violated dependency
-edge as an error, one per violated language.  Each dependency target imposes, per language, the
-first matching requirement:
+After resolution, `cabin build`, `check`, `run` and `test` check every edge between the targets they
+use, and report each violation as an error, per language.  A target imposes on its consumers, for
+each language, the first requirement that matches:
 
 | The target's interface declaration for the language | Requirement on consumers |
 | --- | --- |
@@ -372,8 +297,9 @@ first matching requirement:
 | none, and the target implements no C++ (C++ consumers) | nothing |
 | none, and the target implements no C (C consumers) | no consumer standard is accepted |
 
-The last row is not reported where it originates at an `executable` / `test` / `example` target,
-which exposes no headers; requirements reaching it from the libraries behind it still apply.
+The last row does not apply to an `executable`, `plugin`, `test` or `example` target itself, which
+has no headers for others.  The requirements of the libraries that an `executable`, `test` or
+`example` depends on through public edges still do.
 
 The interface declaration follows [Precedence](#precedence) without its fallback to the
 implementation standard.  A compiled target implements a language when it has sources of that
@@ -392,23 +318,19 @@ dependency if its public headers are for the other language only.  The languages
 are those of the sources its manifest lists, on every platform: a source listed only for another
 platform counts, and one that a build script generates does not.
 
-Any violation fails the command with exit code 1 after all diagnostics have rendered.  Each error
-renders the provenance chain with manifest `path:line` references - for example:
+The command reports all violations and then exits with status 1.  Each error names the manifest
+lines behind it, for example:
 
 ```text
 `app:app` (c++17, app/cabin.toml:12) -> `foo:bar` requires C++ consumers at `c++20`
 or newer via public dependency `baz:baz` (`interface-cxx-standard`, baz/cabin.toml:8)
 ```
 
-naming the consuming target and its effective standard (with the declaring manifest and line), the
-dependency and its effective requirement - marked as inferred for header-only inference, or noting
-that consumption was disabled by an interface `"none"` - and the origin declaration, hop by hop
-when the requirement arrives over more than one public edge.  Composed requirements intersect
-their accepted ranges, so a bounded violation renders the full range (`` requires C++
-consumers within `c++11..c++14` ``) and cites the failing bound's own chain: the minimum's for
-a too-old consumer, the maximum's for a too-new one.  When two requirements intersect to the
-**empty** range, no consumer standard can satisfy the edge, and the error names *both*
-clashing origins with their chains:
+It names the consumer and its standard, the dependency and its requirement, and where the
+requirement comes from, edge by edge when it arrives through several public ones.  It says when the
+requirement was inferred for a header-only target, or comes from a `"none"`.  For a range, it prints
+the whole range (`` requires C++ consumers within `c++11..c++14` ``) and the source of the bound
+that failed.  When two requirements have no standard in common, it names both:
 
 ```text
 `app:app` (c++17, app/cabin.toml:12) -> `mid:mid` cannot be consumed from C++: no C++
@@ -418,40 +340,37 @@ modern/cabin.toml:9) while `legacy:legacy` accepts at most `c++14` via public de
 `legacy:legacy` (`interface-cxx-standard`, legacy/cabin.toml:9)
 ```
 
-The remedies match the failing direction: raise the consumer's standard below a minimum,
-**lower** it above a maximum (raising cannot help against a cap), make the requirements
-overlap for an empty intersection; pin an older version of a registry dependency; and, as a
-last resort, exempt the edge with `ignore-interface-standard = true` (below).  The exemption
-is only offered for the forbidden classes (an interface `"none"`, the strict cross-language
-default) - exactly the ones the always-on build-time enforcement deliberately accepts; a range
-violation (either bound, including an empty intersection) is independently rejected by that
-enforcement, so exempting it here could not unblock the command.  A registry
-dependency whose resolved version came from `cabin.lock` also gets a note about version pins.
-A standard declaration may have changed since Cabin wrote the lockfile. The note suggests
-`cabin update` for [dependencies it selects](lockfile.md#cabin-update).
-The check never influences version selection. The resolver-level defaults apply (see [Version selection](#version-selection)
-below): no implementation-standard fallback for compiled libraries, and `"none"` is unsatisfiable -
-so the check can disagree with the build-time enforcement above by design, in both directions.
+To fix an error:
 
-A single escape hatch exists, deliberately narrow and per-edge:
+- below a minimum, raise the consumer's standard; above a maximum, **lower** it;
+- when two requirements have no standard in common, change one of them so that they overlap;
+- use an older version of a registry dependency;
+- as a last resort, and only for `"none"` or the last row of the table, exempt the edge with
+  `ignore-interface-standard = true` (below).  It does not help against a range, which the
+  [build](#interface-enforcement) enforces too for every language that the consumer compiles on the
+  platform.  `cabin check` can pass, when it does not compile that consumer.
 
-- **Per-edge override.**  `ignore-interface-standard = true` on a `[dependencies]` /
-  `[dev-dependencies]` table entry (see
-  [`manifest.md`](manifest.md#ignore-interface-standard)) exempts exactly that edge.  The check
-  still evaluates the edge and prints a downgraded note that the edge is unchecked - the override
-  suppresses the failure, not the evaluation.  When a registry dependency's own manifest declares
-  the override, the note prints only at verbose output (`-v`, `CABIN_TERM_VERBOSE`, or
-  `[term] verbose`), for that dependency's maintainers and for debugging; overrides in local packages
-  (the root, workspace members, path and `[patch]` packages) always print it.  Errors print at
-  every verbosity, including errors inside registry dependencies.  It is deliberately narrow:
-  there is no package-wide or global variant.
+If `cabin.lock` chose the version of the dependency, the error also mentions the pin.  A standard
+declaration may have changed since Cabin wrote the lockfile, so the note suggests `cabin update` for
+[dependencies it selects](lockfile.md#cabin-update).
+
+This check and [the one before the build](#interface-enforcement) can disagree, in both directions:
+only this one reports `"none"`, and only the other one takes the implementation standard of a
+compiled library as its requirement.
+
+`ignore-interface-standard = true` on a table entry in `[dependencies]` or `[dev-dependencies]` (see
+[`manifest.md`](manifest.md#ignore-interface-standard)) exempts that edge alone.  There is no
+setting for a whole package or build.  Cabin still checks the edge and prints a note instead of the
+error.  When the override is in a registry package's own manifest, the note appears only with
+verbose output (`-v`, `CABIN_TERM_VERBOSE`, or `[term] verbose`).
 
 ## Version selection
 
-The resolver consults standard compatibility when it orders candidate versions, controlled by
-`[resolver] incompatible-standards` in `.cabin/config.toml` (see
+When the resolver orders the versions of a dependency, it can prefer those whose standards fit the
+workspace.  `[resolver] incompatible-standards` in `.cabin/config.toml` (see
 [`config.md`](config.md#resolver)) or the `CABIN_RESOLVER_INCOMPATIBLE_STANDARDS` environment
-variable.  The value vocabulary is Cargo's `resolver.incompatible-rust-versions` verbatim:
+variable says whether it does.  The values are those of Cargo's
+`resolver.incompatible-rust-versions`:
 
 - `fallback` (the default) prefers versions whose declared interface standards the workspace
   satisfies, deprioritizes versions that declare nothing relevant, and ranks a
@@ -460,38 +379,42 @@ variable.  The value vocabulary is Cargo's `resolver.incompatible-rust-versions`
   `cabin resolve` name the selected version, the version `allow` selects, and the requirement that
   held it back, or that the newer version declares no standard.  A newer version passed over in a
   package whose selection matches `allow`'s is not reported.
-- `allow` makes selection a pure function of semver constraints: standards never move a lockfile,
-  and incompatibilities surface only through the post-resolution enforcement above.  This is the
-  strict / deterministic mode, not a legacy one.
+- `allow` selects by version requirements alone, so standards never change `cabin.lock`.  The checks
+  above then report each library of an incompatible version that the build uses and that does not
+  fit.
 
-The workspace consumer standard used for the check is the Cargo-style approximation: per language,
-the minimum effective implementation standard declared across workspace member targets.  A
-candidate version's requirement is the intersection of every row of its index
-[`standards`](package-index.md#standard-metadata) table, so a stricter target the workspace never
-links can still hold a version back, and so can a language whose sources would not see the
-dependency.  An eligible locked version takes priority over standard preferences.
-The chosen versions must also satisfy the rest of the dependency graph.  For example,
-another package can require a shared dependency at a version that rules out an otherwise
-compatible candidate.  If the resolver selects an incompatible version instead of retaining
-a lock, the report names the selected version's unmet requirement.
-Preference is an ordering heuristic, never a hard constraint - it never introduces a resolution
-failure `allow` would not also produce, and the always-on build-time enforcement (and the
-post-resolution check above) remain the correctness authority.
-Preference uses the requirement rules of the post-resolution check above, so its defaults
-deliberately differ from the build-time enforcement above, which still runs after
-resolution: at resolve time a compiled library with no declared interface field
-imposes no constraint (no implementation-standard fallback), while an explicit `"none"` makes the
-dependency unsatisfiable from that language instead of imposing nothing.
+The standard of the workspace is, for each language, the oldest implementation standard among the
+targets of the selected packages and the libraries and plugins of the packages they reach by path,
+even through an optional dependency that no feature enables, or one for another platform.  A target
+that a flag such as `--bin` leaves out counts too, but a header-only target never does, since it
+compiles nothing.  Tests and examples count only in a command that uses dev dependencies, such as
+`cabin test`, and a target whose `required-features` are not enabled, or only through a build
+dependency, does not count.  A candidate version's requirement is the intersection of every row of
+its index [`standards`](package-index.md#standard-metadata) table, so a stricter target the
+workspace never links can still hold a version back, and so can a language whose sources would not
+see the dependency.  An eligible locked version takes priority over standard preferences.  The
+chosen versions must also satisfy the rest of the dependency graph.  For example, another package
+can require a shared dependency at a version that rules out an otherwise compatible candidate.  If
+the resolver selects an incompatible version instead of retaining a lock, the report names the
+selected version's unmet requirement.  The preference only orders versions: it rules none out, and
+the checks above still run.  It can still make a command fail where `allow` succeeds, when the older
+version has a problem that the newer one does not have: for example, it [claims a native
+library](manifest.md#links) that another package claims too.  The preference uses the requirements
+of the [post-resolution check](#post-resolution-compatibility-errors), so a compiled library without
+an interface field restricts nothing for the languages it has sources in.  Neither `"none"` nor, for
+C, a library that implements no C and declares no `interface-c-standard` fits a workspace that
+compiles that language.
 
 ## Publish checks
 
-`cabin publish`, including `--dry-run`, checks the standards of every library-like target before
-anything is written, reporting findings by target name, C before C++:
+`cabin publish`, including `--dry-run`, checks the standards of every library-like target of a
+package before it writes that package, reporting findings by target name, C before C++:
 
 - **Error:** the target's declared interface range excludes its own implementation standard (a
-  minimum newer than it, or a maximum older than it).  This repeats the load-time contradiction
-  check of [Precedence](#precedence) and also covers a header-only target's target-level
-  `c-standard` / `cxx-standard`.  The publish fails before any registry write.
+  minimum newer than it, or a maximum older than it).  This also covers a header-only target's own
+  `c-standard` / `cxx-standard`, which [loading](#precedence) does not check.  The package is not
+  published.  With `--registry-dir`, the packages before it in the same command can already be.  A
+  dry-run without `--registry-dir` can have written their files to its output directory.
 - **Warning:** a header-only target sets a language's implementation standard at target level
   but declares no interface standard for it at either level, so the published requirement is
   that standard or newer, inferred rather than declared.
@@ -510,18 +433,16 @@ without `--registry-dir` skips it and says so.
 
 ## Deferred
 
-- Hard in-resolver standard filtering is permanently out of scope; only the soft preference above
-  and the post-resolution checks refuse a resolution.
-- `cfg(...)`-conditional or per-profile standards; per-command CLI overrides of the preference
-  mode.
-- Duplicate build variants (one library compiled once per consumer standard).
+Cabin has none of these:
+
+- a resolver mode that rules versions out by their standards, which is not planned either;
+- standards that depend on `cfg(...)` or the profile, and a command-line option for the preference
+  mode;
+- several builds of one library, one for each consumer standard.
 
 ## Not supported
 
-The MSVC `/std:c++latest` and `/std:clatest` spellings are intentionally **not** mapped as
-first-class standards, and there is no plan to add them.  They float to the compiler's newest
-in-progress draft rather than naming a concrete standard, so they cannot participate in Cabin's
-typed value set, per-standard toolchain validation, interface enforcement, or the reproducible
-build-configuration fingerprint.  If you need them, inject them through the environment
-(`CXXFLAGS` / `CFLAGS`), which merges after the manifest layers and is exempt from the conflict
-rule; that route is deliberately unvalidated and unpinned.
+Cabin has no value for MSVC's `/std:c++latest` and `/std:clatest`, and none is planned.  They mean
+the newest draft that the compiler knows rather than one standard, so Cabin could neither check them
+nor build reproducibly with them.  If you need one, pass it in `CXXFLAGS` or `CFLAGS`, which Cabin
+does not check.

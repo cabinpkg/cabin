@@ -1,11 +1,8 @@
 # Build profiles
 
-A **profile** is a named preset of compile-time settings - debug information, optimization level,
-assertions - that Cabin applies to a build.  Profiles formalize the long-standing distinction
-between "debug" and "release" builds and let projects declare their own presets without having to
-drop into a raw compiler-flag system.
-
-This document is the canonical specification.
+A **profile** is a named set of compile-time settings, such as debug information, optimization level
+and assertions.  Cabin has one for development and one for release, and a manifest can change them
+or add others.
 
 ## Built-in profiles
 
@@ -16,16 +13,12 @@ Cabin always provides two profiles, even when the manifest has no `[profile.*]` 
 | `dev`     | `true`  | `0`         | `true`       | `-std=<c-standard> -O0 -g`     | `-std=<cxx-standard> -O0 -g`        |
 | `release` | `false` | `3`         | `false`      | `-std=<c-standard> -O3 -DNDEBUG` | `-std=<cxx-standard> -O3 -DNDEBUG` |
 
-`dev` is the default.  It is also the profile a bare `cabin build` and a bare `cabin metadata`
-invocation produce.
+`dev` is the default, except for `cabin install`, which uses `release`.
 
-The standard flag comes from the language-standards layer, not from the profile: `<c-standard>` /
-`<cxx-standard>` are the target's effective standards, which the manifest must declare - see
-[Language standards](language-standards.md).
+The `-std=` flag does not come from the profile: `<c-standard>` and `<cxx-standard>` are the
+target's [language standards](language-standards.md), which the manifest must declare.
 
 ## CLI selection
-
-`cabin build` and `cabin metadata` accept `--profile <name>`:
 
 ```sh
 cabin build --profile dev
@@ -33,26 +26,20 @@ cabin build --profile release
 cabin build --profile relwithdebinfo
 ```
 
-`cabin build` also keeps the long-standing `--release` flag as a **compatibility alias** for
-`--profile release`.  Passing both flags together is rejected:
+`cabin build`, `check`, `run`, `test`, and `clean` accept `--profile <name>`, and `--release` as a
+short form of `--profile release`, but not both at once.  `cabin install`, `metadata`, and `explain`
+accept `--profile`.
 
-```text
-$ cabin build --release --profile release
-error: the argument '--release' cannot be used with '--profile <NAME>'
-```
+Commands that only resolve, download, package or publish take no profile: it has no effect on
+dependency resolution, the lockfile, or the archive.
 
-`cabin resolve`, `cabin update`, `cabin fetch`, `cabin package`, and `cabin publish` deliberately do
-**not** accept a profile flag.  Profiles are local build configuration; they have no effect on
-dependency resolution, the lockfile, or the on-disk archive.
-
-A `.cabin/config.toml` file may also pin a default profile via `[build] profile = "<name>"`.  The
-CLI flag still wins when present; see [`config.md`](config.md) for the full discovery and precedence
-ladder.
+`[build] profile = "<name>"` in `.cabin/config.toml` sets the default, but not for `cabin install`,
+nor for `cabin tidy`, which always uses `dev`.  Without a profile flag, `cabin clean` covers every
+profile.  See [`config.md`](config.md) for where Cabin looks for that file and what overrides it.
 
 ## Manifest syntax
 
-Manifests may declare custom profiles or override built-in defaults under top-level
-`[profile.<name>]` tables:
+Change a built-in profile or add your own with a `[profile.<name>]` table:
 
 ```toml
 [profile.dev]
@@ -66,16 +53,8 @@ inherits = "release"
 debug = true
 ```
 
-Profiles define compile-time presets. Compiler-wrapper selection is build execution configuration,
-not a profile field:
-
-```toml
-[build]
-compiler-wrapper = "ccache"
-```
-
-That setting prefixes C and C++ compile commands regardless of the selected profile. See
-[Compiler wrappers](compiler-cache.md).
+A [compiler wrapper](compiler-cache.md) such as `ccache` is not part of a profile.  Set it in
+`[build]`.
 
 ### `[profile.<name>]`: selectable profile definition
 
@@ -97,19 +76,13 @@ the built-in `dev` and `release` profiles exist without manifest entries.
 | `frameworks` | array of strings | Validated bare Apple framework names. |
 | `weak-frameworks` | array of strings | Those the program can run without. |
 
-The schema is closed: any other key is rejected with a clear error.  Specifically, capability-style
-fields such as `compiler`, `toolchain`, `target`, `cfg`, `env`, `rustflags`, `linker`, `ar`,
-`stdlib`, and `sanitizer` are **not accepted** here - toolchain selection lives under `[toolchain]`,
-and capability probing is out of scope.
-
-The array flag fields `cflags`, `cxxflags`, `ldflags`, `defines`, `include-dirs`, `link-libs`,
-`frameworks`, and `weak-frameworks` are written directly on the `[profile.<name>]` table.  See
-*Inheritance and array flags* below for the merge semantics across an inherits chain.
+Any other key is an error.  Select compilers and other tools in [`[toolchain]`](toolchains.md)
+instead.  [Inheritance and array flags](#inheritance-and-array-flags) says how the arrays of several
+profiles combine.
 
 ### `[target.'cfg(...)'.profile]`: general conditional flag layer
 
-A target-conditional general profile layer applies to every selected profile when its predicate
-matches:
+These flags apply under every profile when the condition matches:
 
 ```toml
 [target.'cfg(os = "linux")'.profile]
@@ -118,28 +91,24 @@ link-libs = ["pthread", "dl"]
 ```
 
 It accepts only `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`,
-`frameworks`, and `weak-frameworks`.
-Conditional profile flag layers are package-level, so workspace members and dependencies may
-describe flags for their own sources.
+`frameworks`, and `weak-frameworks`.  They apply to the package's own sources, so workspace members
+and dependencies may have such tables too.
 
 ### `[target.'cfg(...)'.profile.<name>]`: named conditional flag overlay
 
-A target-conditional named profile flag overlay applies only when both conditions hold:
+These flags apply only when both conditions hold:
 
-- the `cfg(...)` predicate matches the current build context; and
-- the selected profile's resolved inheritance chain contains `<name>`.
+- the `cfg(...)` condition matches; and
+- the selected profile is `<name>` or inherits from it.
 
-It does not define a profile.  The overlay name only has to satisfy Cabin's profile-name syntax; it
-does not have to be declared in the current workspace.  An undeclared name is accepted and remains
-inert unless a consumer workspace selects a profile chain containing that name.
+The table does not define a profile.  A package can add flags for a profile that only a workspace
+using it defines, so an undeclared name is not an error.
 
-Named overlays accept the same eight array fields as the general conditional layer: `defines`,
-`include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, and `weak-frameworks`.
-They reject `inherits`, `debug`, `opt-level`, `assertions`, `toolchain`, and unknown fields.
-Inheritance and scalar profile settings remain unconditional workspace-root policy under
-`[profile.<name>]`.
+It accepts the same eight arrays as the general table above, and rejects `inherits`, `debug`,
+`opt-level`, `assertions`, `toolchain`, and unknown fields.  Of those settings, only the toolchain
+can depend on a condition, in [a table of its own](toolchains.md#manifest-syntax).
 
-A custom profile and its overlay therefore use separate tables:
+A custom profile and its conditional flags therefore need two tables:
 
 ```toml
 [profile.release-lto]
@@ -150,24 +119,11 @@ cxxflags = ["-fno-semantic-interposition"]
 ldflags = ["-flto"]
 ```
 
-The overlay table alone would parse, but `cabin build --profile release-lto` would fail without the
-`[profile.release-lto]` definition.
+Without `[profile.release-lto]`, `cabin build --profile release-lto` fails.
 
 Cabin passes `-fno-lto` to a GNU or Clang link unless a profile or environment flag asks for
 link-time optimization (`-flto` or `-flto=...`).  A library built as LTO-only objects needs that
 flag, except LLVM bitcode with a linker that reads it itself (LLD, ld64).
-
-These are invalid because an overlay is not a profile definition:
-
-```toml
-[target.'cfg(os = "linux")'.profile.release-lto]
-inherits = "release" # invalid
-```
-
-```toml
-[target.'cfg(os = "linux")'.profile.release]
-opt-level = "z" # invalid
-```
 
 ### Flags for one target
 
@@ -201,7 +157,8 @@ sources, use `cxxflags` and test `cxx`.
 
 ### Linux-only static linking
 
-Define a release-derived profile, then put the platform-specific flag on the release overlay:
+Define a profile that inherits from `release`, and put the flag in the conditional table for
+`release`:
 
 ```toml
 [profile.static]
@@ -211,12 +168,11 @@ inherits = "release"
 ldflags = ["-static"]
 ```
 
-On Linux, `--profile release` and `--profile static` both receive `-static` because the static
-profile's chain is `release -> static`.  A default `dev` build does not.  On macOS and Windows the
-predicate does not match, so `--profile static` does not receive the flag.
+On Linux, `--profile release` and `--profile static` both get `-static`, because `static` inherits
+from `release`.  A `dev` build does not, and neither does any build for macOS or Windows.
 
-Cabin passes `ldflags` verbatim to the selected compiler driver's link command.  The build succeeds
-only if that driver supports `-static` and static versions of every required library are available.
+Cabin passes `ldflags` as they are to the compiler that links.  The build succeeds only if that
+compiler supports `-static` and static versions of every required library are available.
 
 ### Files that flags name
 
@@ -271,21 +227,17 @@ file of a rare option it does not know, such as `-fbasic-block-sections=list=`. 
 
 ### `link-libs`
 
-`link-libs` is an array of **bare system-library names** - e.g.  `["pthread", "dl", "m"]` - that
-the declaring package's objects require at link time.  It differs from `ldflags` in two
-load-bearing ways:
+`link-libs` is an array of **bare system-library names** - e.g.  `["pthread", "dl", "m"]` - that the
+declaring package's objects require at link time.  It differs from `ldflags` in two ways:
 
 - **It propagates.** A package's `link-libs` are added to the final link command of every executable
-  whose link reaches any of the package's targets, through private edges too, emitted as
-  `-l<name>` *after* every archive so GNU `ld`'s left-to-right resolution finds the symbols.
-  `ldflags`, by contrast, apply only to the declaring package's own link.  This is what lets a
-  static-library dependency (e.g. sqlite3 needing `-lpthread -ldl -lm` on Linux) carry its
-  system-library requirements to consumers without every consumer re-declaring them.
-- **It is validated and trusted.** Each entry must be a bare library name (a leading
-  alphanumeric/underscore followed by alphanumerics and `_ . + -`); a leading `-`, a path separator,
-  or whitespace is rejected at parse time.  Because a `link-libs` entry therefore cannot smuggle a
-  linker flag, it is kept even for untrusted (registry) dependencies, unlike the raw `cflags` /
-  `cxxflags` / `ldflags` arrays which are dropped.
+  whose link reaches any of the package's targets, through private edges too, as `-l<name>`
+  (`<name>.lib` with MSVC) *after* every archive, where GNU `ld` needs it.  `ldflags` apply only to
+  the declaring package's own link.  So a static library (such as sqlite3, which needs `-lpthread
+  -ldl -lm` on Linux) brings its system libraries along, and its consumers need not name them.
+- **It also works in registry packages.** Cabin drops the `cflags`, `cxxflags`, and `ldflags` of a
+  dependency from a registry, but keeps its `link-libs`, because an entry can only be a library
+  name: an ASCII letter, a digit or `_`, then ASCII letters, digits and `_ . + -`, with no spaces.
 
 On the link line, packages contribute in link order: the executable's own package first, and every
 package before the packages its linked targets depend on.  Each package's list stays in full, so a
@@ -302,11 +254,11 @@ link-libs = ["pthread", "dl", "m"]
 
 ### `frameworks`
 
-`frameworks` is an array of **bare Apple framework names** - e.g.  `["CoreFoundation",
-"Security"]` - that the declaring package's objects require.  It is validated, trusted, and
-propagated exactly like `link-libs`, and emitted as `-framework <name>` after the system libraries.
-Only Apple platforms (`os = "macos"` or `"ios"`) have frameworks; links for any other platform
-ignore the list.  A condition still states the intent:
+`frameworks` is an array of **bare Apple framework names** - e.g.  `["CoreFoundation", "Security"]`
+- that the declaring package's objects require.  It follows the same rules as `link-libs`, and
+reaches the linker as `-framework <name>` after the system libraries.  Only Apple platforms (`os =
+"macos"` or `"ios"`) have frameworks; links for any other platform ignore the list.  A condition
+still states the intent:
 
 ```toml
 [target.'cfg(os = "macos")'.profile]
@@ -325,10 +277,10 @@ frameworks = ["Cocoa"]
 weak-frameworks = ["CoreHaptics"]
 ```
 
-The list is validated, trusted, and propagated like `frameworks`, and reaches the linker as
-`-weak_framework <name>`.  The build itself still needs the framework, which the SDK normally has.
-Where the system has no such framework, the program still starts, unless a shared library that it
-loads needs the framework, and the addresses of the framework's functions and its Objective-C
+The list follows the rules of `frameworks`, and reaches the linker as `-weak_framework <name>`.
+Cabin 0.18.0 does not have it.  The build itself still needs the framework, which the SDK normally
+has.  Where the system has no such framework, the program still starts, unless a shared library that
+it loads needs the framework, and the addresses of the framework's functions and its Objective-C
 classes are null.  A compiler drops the null check of a function unless its declaration is weak or
 marked as newer than the deployment target, as Apple's headers do with `API_AVAILABLE`.
 
@@ -339,30 +291,22 @@ it as weak.
 
 ### Inheritance
 
-- Built-in profiles (`dev`, `release`) have implicit defaults and are always selectable, even
-  without a manifest entry.
-- A `[profile.dev]` or `[profile.release]` entry **overrides** the matching built-in's defaults
-  field-by-field.  Unspecified fields keep their defaults.
-- Custom profiles **must** declare `inherits`, which must point to a built-in or another custom
-  profile.
-- Inheritance is acyclic; cycles are rejected with a clear error.
-- Final field values are resolved root-first: each layer in the chain overrides anything an ancestor
-  set, and missing fields keep their inherited value.
+- `[profile.dev]` and `[profile.release]` change only the fields they set; the others keep the
+  built-in values.
+- A custom profile **must** have `inherits`, which names a built-in or another custom profile.  A
+  cycle is an error.
+- A field that a profile does not set comes from the profile it inherits from.
 
 ### Inheritance and array flags
 
-A `[profile.<name>]` table can contribute **array** flag fields: `cflags`, `cxxflags`, `ldflags`,
-`defines`, `include-dirs`, `link-libs`, `frameworks`, and `weak-frameworks`.  These compose
-differently from the scalar fields above:
+- **Scalar fields** (`opt-level`, `debug`, `assertions`) replace the inherited value.
+- **Array fields append**: the values of the inherited profiles come first, those of the selected
+  profile last.  In `include-dirs`, `link-libs`, `frameworks` and `weak-frameworks`, only the first
+  of several equal entries counts, so you cannot repeat a library on the link line this way.  In
+  `defines`, the last definition of a macro wins ([Field-level
+  merging](toolchains.md#field-level-merging)).
 
-- **Scalars replace** across the inherits chain (`opt-level`, `debug`, `assertions`).  The leaf
-  wins; an unset leaf field keeps its inherited value.
-- **Array flag fields append**, root-first, across the inherits chain.  Each ancestor's values come
-  first, in the order the user wrote them; the selected profile's values come last.  `defines` is
-  the exception: the last layer to define a macro wins, and each macro is emitted once (see
-  [`toolchains.md`](toolchains.md#profile-flags)).
-
-The full effective order of array-flag layers, top to bottom in the resulting argv, is:
+The flags reach the command line in this order:
 
 ```text
 [profile]
@@ -375,11 +319,11 @@ The full effective order of array-flag layers, top to bottom in the resulting ar
 [target.'cfg(...)'.profile.<child>]
 ```
 
-The profile chain is resolved root to selected.  At each step, ordinary profile flags are appended
-before matching named overlays for that profile.  Multiple matching target tables apply in the
-[order of the conditions](target-dependencies.md#order-of-the-conditions).
+`<root>` is the profile at the start of the inheritance chain, and `<child>` the next one, down to
+the selected profile.  When several conditions match, their tables apply in the [order of the
+conditions](target-dependencies.md#order-of-the-conditions).
 
-So with
+For example, with
 
 ```toml
 [profile]
@@ -399,36 +343,25 @@ selecting `profiling` resolves to
 cxxflags = ["-Wall", "-O3", "-pg"]
 ```
 
-This is Cabin adopting cargo-config-style array layering for its profile flag arrays.  Cargo's own
-profile tables do not expose user-facing array fields; the closest analog is the `rustflags`
-layering inside `.cargo/config.toml`.  Cabin profile flag arrays append across ancestors so a leaf
-profile can extend its parent without re-stating every flag.
-
-**Practical caveat.** Because arrays append, parent and leaf flags coexist on every compile / link
-command.  Mutually exclusive compiler or codegen flags placed in shared parent profiles will
-conflict with leaf overrides - `-O0` vs `-O3`, `-fno-rtti` vs `-frtti`, `-flto` vs `-fno-lto`,
-incompatible `-std=` / `/std:` flags.  Cabin does not arbitrate; the compiler's own last-wins or
-conflict behavior decides.  Reserve shared parent profiles for non-conflicting policy flags
-(warnings, sanitizer-friendly debug-info knobs); keep leaf-specific optimization / codegen choices
-in the leaf profile itself.
+Flags that exclude each other, such as `-O0` and `-O3`, `-fno-rtti` and `-frtti`, or `-flto` and
+`-fno-lto`, then both reach the compiler, which decides what happens; usually the last one wins.
+Keep such flags out of profiles that others inherit from.
 
 ### Workspace scope
 
-Only the workspace root manifest's `[profile.*]` tables apply.  Member or path-dep manifests that
-declare profile tables are rejected with the error `profile tables may only appear in the workspace
-root manifest`, so a single workspace key cannot mean different things in different members.
+Only the workspace root's `cabin.toml` may define `[profile.<name>]` tables.  In a member or a path
+dependency they are an error: `profile tables may only appear in the workspace root manifest`.
+Flags in them reach every package in the build, registry dependencies included, so keep
+warnings-as-errors and other strict flags out of them.  Leave the tables out of a library that you
+publish: they are for the package or workspace at the root of a build.
 
-Package-level `[profile]`, `[target.'cfg(...)'.profile]`, and
-`[target.'cfg(...)'.profile.<name>]` flag layers remain valid in each package.  A package can add
-flags for a profile name used by its consumer workspace, but it cannot define that profile.  A
-workspace root without `[package]` has no sources of its own, so it rejects these package-level
-layers; put them in the member manifests that need them.  Flag fields on the root's
-`[profile.<name>]` tables are different: they reach every package in the build, registry
-dependencies included, so keep warning-as-error and other strictness flags out of them.
+`[profile]`, `[target.'cfg(...)'.profile]`, and `[target.'cfg(...)'.profile.<name>]` belong to a
+package: each package may have its own.  A workspace root without `[package]` has no sources, so
+there they are an error; put them in the members that need them.
 
 ## Build directories
 
-Build outputs are profile-aware:
+Each profile has its own output tree, so `dev` and `release` builds never overwrite each other:
 
 ```text
 <build-dir>/<profile>/build.ninja
@@ -471,11 +404,12 @@ finds a package named `fmtlib`, since both can use `packages/fmtlib/obj`.  Packa
 leaves regular files at package directory paths alone, since they can be another package's
 executables.
 
-Cabin checks workspace members and follows normal
-and build path dependencies, checking all dependency declarations in those manifests, even
-optional ones.  It can miss names found only inside registry packages, patches, dev-only
-dependencies or older builds.  To remove a whole profile, replace the package selection with
-`--profile <name>` and keep your manifest, build directory and target options.
+For this it reads the manifests of the workspace members and of their normal and build path
+dependencies, and compares the name of every dependency declared there: a registry package, an
+optional one or one of a member that you did not select counts too.  It can miss names found only
+inside registry packages, patches, dev dependencies or older builds.  To remove a whole profile,
+replace the package selection with `--profile <name>` and keep your manifest, build directory and
+target options.
 
 Cabin releases before `.targets` wrote `--target` builds to `<build-dir>/<triple>/<profile>/`.  Such
 a build directory also predates the [owner record](#build-directory-ownership), so every command
@@ -483,86 +417,70 @@ refuses it until you remove it.  Should a release that old write one into a reco
 Cabin refuses to remove it as part of a profile or package selection when the profile name matches
 the triple.  Plain `cabin clean` removes it.
 
-Two effects:
-
-- `dev` and `release` builds never overwrite each other.
-- A custom profile gets its own deterministic output tree.
-
-Profile names are validated up front, with the same rules on every platform, so a malformed name is
-rejected at parse time instead of slipping into filesystem layout.  A name is non-empty, uses only
-ASCII alphanumerics, `_`, `-`, and `.`, and does not start with `.`.  Because the name is a directory
-name, it also must not:
+A profile name is not empty, uses only ASCII letters, digits, `_`, `-`, and `.`, and does not start
+with `.`.  It is a directory name on every platform, so it also must not:
 
 - end with `.`, which Windows drops, so `dev.` would build into `dev`;
 - be a Windows device name - `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, or `LPT1` to `LPT9` - in
   any letter case, with or without an extension (`nul.fast`);
+- have a last extension that starts with `gch`, in any letter case (`ci.gch`), as precompiled
+  headers of GCC do;
 - differ from another profile name, built-in or declared, only in letter case: a case-insensitive
   filesystem (the Windows and macOS default) would give `Fast` and `fast`, or `Release` and
   `release`, one build directory.
 
-Mixed-case names and internal dots are fine (`RelWithDebInfo`, `ci.fast`).  Profile names stay
-case-sensitive: `--profile Release` does not select `release`.  The letter-case rule covers the
-whole `[profile.*]` table, so every command that resolves a profile rejects such a manifest before
-it reads or removes build outputs.
+Mixed-case names and internal dots are fine (`RelWithDebInfo`, `ci.fast`).  Names are
+case-sensitive: `--profile Release` does not select `release`.
 
 ### Build directory ownership
 
-A build directory serves the one workspace that first builds into it: two workspaces would overwrite
-each other's outputs (both can have a package `app`), and one's `cabin clean` would remove the
-other's.  `build`, `check`, `run`, `test`, and `tidy` record their workspace in `.cabin-workspace`
-when the directory is missing or holds no subdirectory, only files such as a `.gitignore`, and every
-command that writes or removes outputs, `cabin clean` and `cabin clean --gc` included, refuses a
-build directory another workspace owns before doing so.  Symlinked and `..` spellings of either
-directory count as one.  The workspace is the directory of the root manifest the command loads, so
-an absolute `[paths] build-dir` in the user-level configuration serves only the first workspace that
-builds into it.  Recording the owner takes the build-directory lock exclusively, so of two
-workspaces building into a new directory at once, one claims it and the other is refused.
+A build directory belongs to the workspace that first builds into it, because two workspaces would
+overwrite and clean each other's outputs.  `build`, `check`, `run`, `test`, and `tidy` record their
+workspace in `.cabin-workspace` when the directory is missing or holds no subdirectory, only files
+such as a `.gitignore`, and every command that writes or removes outputs, `cabin clean` and `cabin
+clean --gc` included, refuses a build directory another workspace owns before doing so.  So an
+absolute `[paths] build-dir` in the user-level configuration works for one workspace only.  Symlinks
+and `..` in the path of either directory make no difference.
 
-The record names the workspace relative to the build directory when the build directory lies inside
-it, so moving the workspace with its build directory keeps it; a build directory outside a moved
-workspace still names where the workspace was.  `cabin clean` keeps the record, so a cleaned build
-directory stays its workspace's: to hand one to another workspace, remove it.
+You can move a workspace together with a build directory inside it.  A build directory outside still
+belongs to the old location.  `cabin clean` keeps the record, so to give a build directory to
+another workspace, or to a workspace that moved away from it, remove the directory.
 
-The record names an owner, not the files: Cabin writes its outputs below subdirectories, so
-`cabin clean` never removes a regular file directly in the build directory, such as a `.gitignore`
-it held before Cabin first built there.  A build directory that holds subdirectories but no record,
-as one written by a Cabin release before the record does, could as well be a directory that is no
-build directory at all, so every command, `cabin clean` included, refuses it and leaves its files
-alone.  If it holds only build outputs, remove it yourself; the next build starts it over.
+`cabin clean` never removes a regular file directly in the build directory, such as a `.gitignore`.
+Every command, `cabin clean` included, refuses a directory that holds subdirectories but no record,
+since it may not be a build directory at all.  Cabin releases before 0.18.0 wrote no record.  If it
+holds only build outputs, remove it yourself; the next build starts it over.
 
 ## Unused build outputs
 
 A build directory keeps the outputs of every profile, `--target` platform, package selection, and
 source file it has ever built, so outputs of renamed sources, removed packages, and profiles no
-longer used pile up.  Cabin removes those it can tell are unused.  A build never depends on that:
-Ninja rebuilds any output that is missing, so collecting only trades disk space for rebuild time.
+longer used pile up.  Cabin removes those it can tell are unused.  If one is needed again, it is
+built again.
 
 **What counts as unused.**  `build`, `check`, `run`, and `test` record, in `<build-dir>/.cabin-gc/`,
-the objects, depfiles, static libraries, executables, and `cabin check` stamps their commands
-are set to write.  Compiles using `/showIncludes` and assemblies using MASM record no depfile.
-When upgrading from a version that recorded those paths, Cabin starts a fresh usage record.
-Old outputs stay on disk until a new plan records them or you remove them with `cabin clean`.
+the objects, depfiles, static libraries, executables, and `cabin check` stamps their commands are
+set to write.  Cabin starts a new record over one that 0.18.0 wrote.  It does not collect outputs
+that only the old one listed, but `cabin clean` removes them.
 
-Age is counted in *active days*: days on which one of those commands used the build
-directory.  A project left alone for a month ages nothing, and a build that skips a package,
-profile, or platform does not make its outputs unused.  An output is unused once no plan has used it
-for more than `max-age` active days (default 30).  A command records its use when it starts, so a
-program that `cabin run` keeps running for days counts as used on the day it started.
+Age is counted in *active days*: days on which one of those commands used the build directory.  A
+project left alone for a month ages nothing, and a build that skips a package, profile, or platform
+does not make its outputs unused.  An output is unused once no plan has used it for more than
+`max-age` active days (default 30).  A program that `cabin run` keeps running for days counts as
+used on the day it started.
 
-A rename that changes only case or Unicode normalization can leave two names for the same file.
-Cabin counts the size once and measures age from the last time a plan used any of those names.
-Cabin also groups names with the same lowercase spelling on a case-sensitive file system and,
-on Unix, hard links to one file. An older output can then live longer. Cabin selects every recorded
-spelling in an evicted group for removal.  If an output within `max-age` goes through a link below
-the build directory, Cabin cannot tell which file to protect.  It reports an error before removing
-anything in that case.
+Names of outputs that differ only in letter case count as one output, used when any of them was,
+even where the file system tells them apart.  So do names that differ in Unicode normalization, but
+only where the file system takes them for one, and on Unix hard links to one file.  If a recent
+output goes through a link below the build directory, Cabin cannot tell which file to protect, and
+reports an error before it removes anything.
 
 **When it is removed.**  The first `build`, `check`, `run`, or `test` of an active day removes
 unused outputs once it no longer uses its own: after a successful build, or once the program or
-tests exit.  It stops removing after one second. The next build reassesses the remaining outputs.  It
+tests exit.  It stops removing after about one second and leaves the rest to a later build.  It
 skips collection when another Cabin process is using the build directory or its file system has no
-file locks, and a collection problem is a warning, never a build failure.
-`[gc] auto = false` turns this off (see [`config.md`](config.md#gc)).
+file locks.  A problem is a warning, never a build failure.  `[gc] auto = false` turns this off (see
+[`config.md`](config.md#gc)).
 
 `cabin clean --gc` collects now, without the time limit, waiting for other Cabin processes to finish
 with the build directory.  `--dry-run` lists what it would remove and writes nothing.  On Unix,
@@ -573,39 +491,37 @@ the preview reports an error if it cannot tell which hard link a recorded name i
 outputs until the recorded outputs fit, but never one used on the current or previous active day; it
 warns when those alone exceed the budget.  Sizes are file lengths, not allocated disk space.
 
-**What is never removed.**  Collection removes only a regular file at a path a plan recorded, never
-through a symlink or junction below the build directory, and then the directories it emptied in
-that output tree.  The build directory itself may be a link, to another disk for example; a build
-directory `cabin clean` refuses for holding the workspace, a package, or sources is never
-collected.  It never removes `build.ninja`, `compile_commands.json`, Ninja's logs, files other tools
-write beside outputs (such as the `.pdb` and `.ilk` an MSVC link writes for a user-supplied
-`/DEBUG`), outputs from before Cabin recorded usage, or anything outside the build directory: the
-source-archive cache, vendored sources, and compiler-cache data are not build outputs.
-`cabin clean` removes everything but the regular files directly in the build directory, among
-them the lock file and the [owner record](#build-directory-ownership).
+**What is never removed.**  Collection removes only regular files at paths that a build recorded,
+even if something else has replaced the file since, never through a symlink or junction below the
+build directory, and then the directories it emptied.  The build directory itself may be a link, to
+another disk for example; a build directory `cabin clean` refuses for holding the workspace, a
+package, or sources is never collected.  It never removes `build.ninja`, `compile_commands.json`,
+Ninja's logs, files other tools write beside outputs (such as the `.pdb` and `.ilk` an MSVC link
+writes for a user-supplied `/DEBUG`), outputs from before Cabin recorded usage, or anything outside
+the build directory: the source-archive cache, vendored sources, and compiler-cache data are not
+build outputs.  `cabin clean` removes everything but the regular files directly in the build
+directory, among them the lock file and the [owner record](#build-directory-ownership).
 
-**Concurrent commands.**  `build`, `check`, `run`, and `test` hold a shared lock on
-`<build-dir>/.cabin-build.lock` while they use outputs; `run` and `test` hold it until the program
-or tests exit.  Collection and `cabin clean` take it exclusively, so a `cabin clean` that such a
-program runs against its own build directory fails instead of waiting for it forever (see
-[`CABIN_BUILD_DIRS_IN_USE`](environment-variables.md#variables-cabin-sets-for-cabin-run-and-cabin-test)).
-Commands writing one profile's tree for one platform take turns on the tree's own
-`.cabin-build.lock`: `build`, `check`, `run`, and `test` hold it from writing the tree's Ninja files
-until Ninja exits, and `tidy` from writing its compile database until clang-tidy exits.  Builds of
-other profiles and `--target` platforms run at once, and `run` and `test` release the tree before
-the program or tests start, so a `cabin` they run can build it.  The locks are advisory and held by
-the `cabin` process, so they order Cabin processes only: Ninja, a program, or tests left running
-after their `cabin` is killed hold none, Cabin releases without them do not take them, and a file
-system without file locks orders nothing.  Commands record their use one at a time, under another
-lock inside `.cabin-gc` with the same limits, so two builds at once keep both records.  An
-unreadable or newer-format usage record makes collection keep the outputs it lists.
+**Concurrent commands.**  Several Cabin commands can use one build directory at once:
+
+- Builds of different profiles and `--target` platforms run at the same time.  `build`, `check`,
+  `run`, `test`, and `tidy` for the same profile and platform take turns.  `run` and `test` let the
+  next one go before the program or tests start, so a `cabin` that they run can build the same
+  profile.
+- Collection and `cabin clean` need the build directory to themselves, until programs and tests
+  started by `run` and `test` exit.  A `cabin clean` that such a program runs against its own build
+  directory therefore fails, instead of waiting forever (see
+  [`CABIN_BUILD_DIRS_IN_USE`](environment-variables.md#variables-cabin-sets-for-cabin-run-and-cabin-test)).
+
+This rests on advisory locks held by the `cabin` process.  They do not cover Ninja, a program or
+tests that outlive a killed `cabin`, Cabin releases before 0.18.0, or file systems without file
+locks.
 
 ## Build configuration fingerprint
 
-The build-configuration fingerprint is a SHA-256 over enabled features, the resolved profile (its
-name, `debug`, `opt-level`, `assertions`), final resolved flags, and the other inputs
-[`toolchains.md`](toolchains.md#build-configuration-fingerprint) lists.  An applicable named overlay changes the fingerprint.  An overlay whose target does not
-match or whose name is outside the selected profile chain does not.
+The profile's name, its `debug`, `opt-level` and `assertions`, and the resulting flags are part of
+the [build configuration fingerprint](toolchains.md#build-configuration-fingerprint).  Conditional
+flags count only when they apply.
 
 ## `cabin metadata`
 
@@ -630,29 +546,19 @@ match or whose name is outside the selected profile chain does not.
 }
 ```
 
-The `available` array is sorted alphabetically; `definitions` keys iterate alphabetically; the
-`selected.inherits_chain` is deterministic (root first).  Pass `--profile <name>` to compute the
-metadata view as if that profile were selected - useful for CI that wants to dump every profile's
-resolved fields without re-reading the manifest.  The existing
-`toolchain.build_flags_per_package` view contains the final flags after matching named overlays.
+`available` and the keys of `definitions` are in alphabetical order, and `inherits_chain` starts at
+the built-in profile.  Pass `--profile <name>` to see another profile.
+`toolchain.build_flags_per_package` holds the final flags, conditional ones included.
 
 ## What profiles do *not* do
 
-- They do **not** affect dependency resolution.  `cabin resolve` and the lockfile are
-  profile-independent.
-- They do **not** enable or disable optional dependencies or gate features.  Those remain orthogonal
-  axes (see [`features.md`](features.md)).
-- `profile` is not a `cfg(...)` key; use nested
-  `[target.'cfg(...)'.profile.<name>]` overlay tables.
-- They do **not** introduce profile-specific dependency tables or make dependency resolution
-  profile-dependent.
-- They do **not** make toolchain selection profile-dependent.  A `toolchain` table inside a named
-  overlay is rejected.
+- They do not affect dependency resolution: `cabin resolve` and `cabin.lock` are the same for every
+  profile, and there are no dependency tables for one profile.
+- They do not enable [features](features.md) or optional dependencies.
+- They do not select the toolchain.
+- `profile` is not a `cfg(...)` key: use `[target.'cfg(...)'.profile.<name>]`.
 
 ## Limitations
 
-- Conditional profile tables evaluate for the platform the build is for (the build machine, or the
-  [`--target`](toolchains.md#building-for-another-platform) platform) and its detected compilers.
-- Toolchain selection and capability probing are explicitly out of scope for profile tables.
-- Profile names cannot escape the build root; invalid names are rejected at parse time rather than
-  sanitized silently.
+Conditions are evaluated for the platform the build is for (the build machine, or the
+[`--target`](toolchains.md#building-for-another-platform) platform) and its detected compilers.
