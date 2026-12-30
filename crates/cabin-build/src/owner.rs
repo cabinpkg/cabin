@@ -31,8 +31,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
 
 /// File under the build directory naming the workspace that owns it.
+#[verus_verify]
 pub const OWNER_FILENAME: &str = ".cabin-workspace";
 
 const FORMAT_VERSION: u32 = 1;

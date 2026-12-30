@@ -19,6 +19,7 @@ mod build_dependencies;
 #[vstd::prelude::verus_verify]
 mod compile;
 mod flag_files;
+mod header_search;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod header_units;
 #[vstd::prelude::verus_verify]
@@ -526,11 +527,14 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
     let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
     let profile_dir = promote_dir(&profile_dir)?;
     let mut files = flag_files::FlagFiles::new(req.dialect, profile_dir);
+    let mut headers = header_search::HeaderSearch::new(profile_dir);
     for action in &mut graph.actions {
         match action {
             BuildAction::Compile(compile) => {
                 let arguments = &compile.arguments;
                 compile.flag_files = files.of(&arguments.provider_flags, &arguments.extra_flags);
+                let stamps = headers.of(compile, &mut files.stamps);
+                compile.flag_files.extend(stamps);
             }
             BuildAction::Link(link) => link.flag_files = files.of_link(link),
             _ => {}

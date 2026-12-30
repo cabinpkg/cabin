@@ -24,6 +24,8 @@ use super::BuildScriptOutput;
 use super::compile::{Common, Given, Refusal, assemble_action, common, compile_action};
 #[cfg(verus_only)]
 use super::compile::{assembles, compiles, puts_together};
+#[cfg(verus_only)]
+use super::header_search::started;
 use super::link::{Parts, Unlinkable, archive_action, link_action, linked_as};
 #[cfg(verus_only)]
 use super::link::{archives, links};
@@ -405,16 +407,22 @@ pub proof fn lemma_builds(
     ends
 }
 
-/// `after` is `before` with the files that its flags call for, which `files`
-/// has for the `provider_flags` and the `extra_flags` of a compile. Those of
-/// a link are open.
-spec fn names_files(
-    before: BuildAction, after: BuildAction, files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
-) -> bool {
+/// The files that a compile waits for: what its `provider_flags` and
+/// `extra_flags` call for, and then what its search calls for, which is where a
+/// quoted include starts, its `include_dirs` and its `system_include_dirs`.
+#[cfg(verus_only)]
+type Files = (
+    spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+    spec_fn(Option<Utf8PathBuf>, Seq<Utf8PathBuf>, Seq<Utf8PathBuf>) -> Seq<Utf8PathBuf>,
+);
+
+/// `after` is `before` with its `files`. Those of a link are open.
+spec fn names_files(before: BuildAction, after: BuildAction, files: Files) -> bool {
     match (before, after) {
         (BuildAction::Compile(plain), BuildAction::Compile(named)) => {
             &&& named == (CompileAction { flag_files: named.flag_files, ..plain })
-            &&& named.flag_files@ == files(plain.arguments.provider_flags@, plain.arguments.extra_flags@)
+            &&& named.flag_files@ == (files.0)(plain.arguments.provider_flags@, plain.arguments.extra_flags@)
+                + (files.1)(started(plain), plain.arguments.include_dirs@, plain.arguments.system_include_dirs@)
         },
         (BuildAction::Link(plain), BuildAction::Link(named)) =>
             named == (LinkAction { flag_files: named.flag_files, ..plain }),
@@ -427,7 +435,7 @@ spec fn names_files(
 /// covers that the loop in `plan_for` does what [`names_files`] says.
 proof fn lemma_finished(
     request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>, finished: Seq<BuildAction>,
-    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+    files: Files,
 )
     requires
         fulfills(request, order, clean, actions),
@@ -485,7 +493,7 @@ spec fn with_files_of(plain: CompileAction, action: BuildAction) -> CompileActio
 proof fn lemma_finished_asked(
     request: &PlanRequest, common: Common, actions: Seq<BuildAction>, origins: Seq<Origin>,
     finished: Seq<BuildAction>, sources: Seq<Origin>,
-    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>, i: int,
+    files: Files, i: int,
 )
     requires
         0 <= i < actions.len() == finished.len(),
@@ -507,7 +515,7 @@ proof fn lemma_finished_asked(
 
 proof fn lemma_finished_paths(
     paths: Seq<Seq<char>>, part: Seq<BuildAction>, named: Seq<BuildAction>,
-    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+    files: Files,
 )
     requires
         planned_paths(paths, part),

@@ -11261,6 +11261,322 @@ fn compiles_and_links_depend_on_the_files_their_flags_name() {
     assert!(changed.map(|(stamp, _)| stamp).eq([&c[2]]));
 }
 
+/// Every compile waits for the stamps of its search, and only a header with
+/// a choice changes one.
+#[test]
+fn a_stamp_says_which_headers_have_a_choice() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let write = |file: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    };
+    let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    app.include_dirs = vec!["one".into(), "two".into(), "three".into()];
+    // The same directories have the same stamps in each spelling, or a build
+    // of one target would leave an old stamp to the other.
+    let mut other = target("other", TargetKind::Executable, &["src/other.c"], &[]);
+    other.include_dirs = vec!["one/.".into(), "two/".into(), "three".into()];
+    let targets = vec![app, other];
+    let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
+    let graph = single_package_graph(package, dir.as_str());
+    let tc = toolchain_with_cc();
+    let stamps = || {
+        let graph = plan(&plan_request(&graph, &tc, dir.join("build").as_str())).unwrap();
+        for compile in compile_actions(&graph) {
+            let waited: BTreeSet<_> = compile.flag_files.iter().collect();
+            assert!(graph.flag_stamps.keys().eq(waited));
+        }
+        graph.flag_stamps
+    };
+    // `cl` checks a source with the same command for each spelling.
+    let names = |build: &str, name: &str| {
+        let mut req = plan_request(&graph, &tc, dir.join(build).as_str());
+        req.selected = Some(vec![ManifestTargetSelector::parse(name)]);
+        let stamps = plan(&req).unwrap().flag_stamps.into_keys();
+        let names = stamps.map(|stamp| stamp.file_name().unwrap().to_owned());
+        names.collect::<BTreeSet<_>>()
+    };
+    let expected = names("build", "app");
+    assert_eq!(names("./build", "app"), expected);
+    assert_eq!(names("build", "other"), expected);
+    write("one/a.h");
+    write("two/b.h");
+    write("two/api");
+    write("three/d.h");
+    write("three/late.h");
+    write("src/main.c");
+    #[cfg(unix)]
+    for link in ["late.h", ".cabin-workspace"] {
+        let missing = Utf8Path::new("../missing").join(link);
+        std::os::unix::fs::symlink(missing, dir.join("one").join(link)).unwrap();
+    }
+    // `<app/a.h>` finds `a.h` through such a link.
+    #[cfg(unix)]
+    for link in ["app", "twin"] {
+        for include in ["one", "two", "three"] {
+            std::os::unix::fs::symlink(".", dir.join(include).join(link)).unwrap();
+        }
+    }
+    let mut before = stamps();
+    assert_eq!(before.len(), 2);
+    for (file, changed) in [
+        ("two/c.h", 0),
+        ("one/b.h", 1),
+        ("three/b.h", 1),
+        ("two/deep/er/d.h", 0),
+        ("one/deep/er/d.h", 1),
+        ("one/deep/stdio.h", 0),
+        ("one/stdio.h", 1),
+        ("src/e.h", 0),
+        ("one/api/detail.h", 0),
+        // Two directories have this header, and a source only the directory.
+        ("one/raw", 0),
+        ("three/raw", 1),
+        ("src/raw/unrelated.h", 0),
+        ("one/.DS_Store", 0),
+        ("two/.DS_Store", 0),
+        ("one/.git/index", 0),
+        ("two/.git/index", 0),
+        // What another build makes there is no reason to compile again.
+        ("one/build/.cabin-workspace", 0),
+        ("two/build/.cabin-workspace", 0),
+        ("one/build/dev/f.h", 0),
+        ("two/build/dev/f.h", 0),
+        ("one/build/g.h", 0),
+        ("two/build/g.h", 1),
+        // A quoted include in `main.c` finds these first.
+        ("src/a.h", 1),
+        ("src/deep/er/unrelated.h", 0),
+        ("src/deep/er/d.h", 1),
+        #[cfg(unix)]
+        ("src/app/a.h", 1),
+        #[cfg(unix)]
+        ("src/twin/a.h", 1),
+        #[cfg(unix)]
+        ("missing/late.h", 1),
+    ] {
+        write(file);
+        let after = stamps();
+        assert!(after.keys().eq(before.keys()));
+        let differ = after
+            .iter()
+            .filter(|(stamp, text)| before[*stamp] != **text);
+        assert_eq!(differ.count(), changed, "{file}");
+        before = after;
+    }
+    // `<api>` finds `two/api` as long as this is a directory.
+    std::fs::remove_dir_all(dir.join("one/api")).unwrap();
+    assert_eq!(stamps(), before);
+    write("one/api");
+    assert_ne!(stamps(), before);
+
+    // As many places as before, but other ones.
+    write("two/moved.h");
+    write("three/moved.h");
+    let before = stamps();
+    std::fs::remove_file(dir.join("three/moved.h")).unwrap();
+    write("one/moved.h");
+    assert_ne!(stamps(), before);
+}
+
+/// The compiler gets a file of Cabin's for the first of these, and the others
+/// lie below the build directory too.
+#[test]
+fn a_quoted_include_starts_beside_a_precompiled_header_and_a_generated_source() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let sources = &["src/main.c", "build/dev/made/listed.c"];
+    let mut app = target("app", TargetKind::Executable, sources, &[]);
+    app.include_dirs = vec!["include".into()];
+    app.pch.c = Some("pch/all.h".into());
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, dir.as_str());
+    let outputs = HashMap::from([(
+        (0, "app".to_owned()),
+        BuildScriptOutput {
+            sources: vec!["generated.c".into()],
+            ..Default::default()
+        },
+    )]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Gcc));
+    req.build_script_outputs = &outputs;
+    let write_header = |beside: &Utf8Path| std::fs::write(beside.join("value.h"), "").unwrap();
+    std::fs::create_dir(dir.join("include")).unwrap();
+    write_header(&dir.join("include"));
+    let before = plan(&req).unwrap();
+    let generated = compile_for(&before, "generated.c").source.parent();
+    for (object, beside) in [
+        (".gch", &*dir.join("pch")),
+        ("generated.c", generated.unwrap()),
+        ("listed.c", &*dir.join("build/dev/made")),
+    ] {
+        std::fs::create_dir_all(beside).unwrap();
+        let (before, compile) = (plan(&req).unwrap(), compile_for(&before, object));
+        write_header(beside);
+        let after = plan(&req).unwrap().flag_stamps;
+        let mut again = compile_actions(&before);
+        again.retain(|compile| {
+            let mut stamps = compile.flag_files.iter();
+            stamps.any(|stamp| before.flag_stamps[stamp] != after[stamp])
+        });
+        assert_eq!(again, [compile]);
+    }
+}
+
+/// `include-dirs = ["."]` has the sources of a small package in one of their
+/// include directories, and a link can name it once more.
+#[cfg(unix)]
+#[test]
+fn a_directory_has_no_choice_with_itself() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+    std::os::unix::fs::symlink(".", dir.join("again")).unwrap();
+    let mut app = target("app", TargetKind::Executable, &["main.c"], &[]);
+    app.include_dirs = vec![".".into(), "deep".into(), "again".into()];
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, dir.as_str());
+    let tc = toolchain_with_cc();
+    let stamps = || {
+        let req = plan_request(&graph, &tc, dir.join("build").as_str());
+        plan(&req).unwrap().flag_stamps
+    };
+    let before = stamps();
+    std::fs::create_dir(dir.join("deep")).unwrap();
+    for file in ["a.h", "deep/b.h"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    assert_eq!(stamps(), before);
+    // Another directory now, though the search has it already: which mention
+    // counts can depend on how the compiler gets each of them.
+    std::fs::remove_file(dir.join("again")).unwrap();
+    std::os::unix::fs::symlink("deep", dir.join("again")).unwrap();
+    assert_ne!(stamps(), before);
+}
+
+/// Such a directory has no path of its own here, by which the walk could tell
+/// that it has been there.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_link_to_a_name_that_is_not_utf8_is_not_followed() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let odd = tmp.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+    std::fs::create_dir(&odd).unwrap();
+    symlink(".", odd.join("again")).unwrap();
+    std::fs::write(odd.join("value.h"), "").unwrap();
+    let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    app.include_dirs = vec!["first".into(), "last".into()];
+    for include in &app.include_dirs {
+        std::fs::create_dir(dir.join(include)).unwrap();
+    }
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, dir.as_str());
+    let tc = toolchain_with_cc();
+    let stamps = || {
+        let req = plan_request(&graph, &tc, dir.join("build").as_str());
+        plan(&req).unwrap().flag_stamps
+    };
+    std::fs::write(dir.join("last/value.h"), "").unwrap();
+    let before = stamps();
+    for include in ["first", "last"] {
+        symlink(&odd, dir.join(include).join("vendor")).unwrap();
+    }
+    assert_eq!(stamps(), before);
+    std::fs::write(dir.join("first/value.h"), "").unwrap();
+    assert_ne!(stamps(), before);
+}
+
+#[test]
+fn a_relative_directory_of_pkg_config_starts_where_the_compiler_runs() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    std::fs::create_dir(dir.join("first")).unwrap();
+    std::fs::create_dir(dir.join("last")).unwrap();
+    std::fs::write(dir.join("last/value.h"), "").unwrap();
+    let targets = vec![
+        target("system", TargetKind::Library, &["src/system.c"], &[]),
+        target("app", TargetKind::Executable, &["src/main.c"], &["system"]),
+    ];
+    let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
+    let graph = single_package_graph(package, dir.as_str());
+    let provided = crate::SystemTargetInterface {
+        system_include_dirs: vec!["../../first".into(), dir.join("last")],
+        ..Default::default()
+    };
+    let output = BuildScriptOutput {
+        external: true,
+        provided,
+        ..Default::default()
+    };
+    let outputs = HashMap::from([((0, "system".to_owned()), output)]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+    req.build_script_outputs = &outputs;
+    // The first plan of a build comes before the profile directory.
+    let before = plan(&req).unwrap().flag_stamps;
+    std::fs::create_dir_all(dir.join("build/dev")).unwrap();
+    assert_eq!(plan(&req).unwrap().flag_stamps, before);
+    std::fs::write(dir.join("first/value.h"), "").unwrap();
+    assert_ne!(plan(&req).unwrap().flag_stamps, before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_link_to_a_directory_of_the_search_counts() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    for file in [
+        "first/pkg/value.h",
+        "mid/k.h",
+        "last/pkg/value.h",
+        "src/main.c",
+    ] {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    std::os::unix::fs::symlink("pkg", dir.join("last/twin")).unwrap();
+    for (include_dirs, link) in [
+        // `"pkg/value.h"` in `main.c` finds the one here now.
+        (&["first", "last"][..], "src/pkg"),
+        (&["first", "last", "src"], "src/pkg"),
+        // As `<twin/value.h>` does.
+        (&["first", "last"], "first/twin"),
+        // From here `#include_next` goes on in `last`.
+        (&["mid", "last"], "mid/pkg"),
+        (&["first", "mid", "last"], "mid/pkg"),
+        // A header in `mid` finds `"pkg/value.h"` here.
+        (&["first", "last", "mid"], "mid/pkg"),
+    ] {
+        let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+        app.include_dirs = include_dirs.iter().map(Into::into).collect();
+        let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+        let graph = single_package_graph(package, dir.as_str());
+        let tc = toolchain_with_cc();
+        let stamps = || {
+            let req = plan_request(&graph, &tc, dir.join("build").as_str());
+            plan(&req).unwrap().flag_stamps
+        };
+        let before = stamps();
+        let [one, other] = ["../first/pkg", "../last/pkg"].map(|to| {
+            std::os::unix::fs::symlink(to, dir.join(link)).unwrap();
+            let stamps = stamps();
+            std::fs::remove_file(dir.join(link)).unwrap();
+            stamps
+        });
+        assert!(one != before && other != before, "{link}");
+        assert_ne!(one, other, "{link}");
+        assert_eq!(stamps(), before);
+    }
+}
+
 /// Both files have one time, and at first one size, so only the stamp can
 /// tell them apart.  Plans of both contexts go into one Ninja file.
 #[cfg(unix)]
@@ -11499,6 +11815,7 @@ fn a_scan_depends_on_the_files_of_its_compile() {
     let mut app = target("app", TargetKind::Executable, &["main.cc"], &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
     app.language.import_std = true;
+    app.include_dirs = vec!["include".into()];
     let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
     let graph = single_package_graph(package, "/abs/app");
     let tc = toolchain_with_cc();
@@ -11538,6 +11855,14 @@ fn a_scan_depends_on_the_files_of_its_compile() {
         let compile = compiles.iter().find(|c| c.source == scan.source).unwrap();
         assert_eq!(files(scan), files(compile));
         assert_eq!(files(scan)[0], format!("{dir}/all.txt"));
-        assert!(plan.flag_stamps.contains_key(&scan.flag_files[1]));
+        let mut stamps = scan.flag_files[1..].iter();
+        assert!(stamps.all(|stamp| plan.flag_stamps.contains_key(stamp)));
+        // The source of the standard module has no include directories.
+        let searches = if scan.source == "/abs/app/main.cc" {
+            2
+        } else {
+            0
+        };
+        assert_eq!(scan.flag_files.len(), 2 + searches);
     }
 }

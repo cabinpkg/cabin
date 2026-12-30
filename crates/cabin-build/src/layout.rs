@@ -163,8 +163,8 @@ pub(crate) fn std_module_object(
         .join(format!("{module}.{}", dialect.object_extension()))
 }
 
-/// The stamp of a name that flags give, by the name's `digest`
-/// ([`crate::BuildGraph::flag_stamps`]).
+/// The stamp of a name that flags give, or of directories that a compile
+/// searches, by their `digest` ([`crate::BuildGraph::flag_stamps`]).
 pub(crate) fn flag_stamp(profile_dir: &Utf8Path, digest: &Checksum) -> Utf8PathBuf {
     profile_dir.join(flag_stamp_name(digest))
 }
