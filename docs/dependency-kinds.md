@@ -228,7 +228,8 @@ workspace source: then it takes only the names you give.
    `--manifest-path`.
 4. The newest release in the index, as a requirement for compatible versions: `"1.10.0"` allows every
    1.x from 1.10.0 on.  The newest release is the greatest version without a pre-release tag, or the
-   greatest pre-release when the package has nothing else.  Yanked versions are passed over.  A
+   greatest pre-release when the package has nothing else.  Yanked versions, and those this Cabin
+   [cannot read](package-index.md#unreadable-versions), are passed over.  A
    [`[patch]`](patch-overrides.md) entry for the name does not change the requirement.
    While the path dependency of a test does not load, `cabin add` cannot tell what is local and stops here.
 

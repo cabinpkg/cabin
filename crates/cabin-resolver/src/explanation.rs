@@ -11,6 +11,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use cabin_index::PackageIndex;
 use pubgrub::{DefaultStringReporter, DerivationTree, External, Ranges, Reporter};
 use semver::Version;
 
@@ -37,8 +38,14 @@ const COLLAPSE_LIMIT: u64 = 100_000;
 /// comes from [`DefaultStringReporter`], which follows shared
 /// derivations, normalized so the message is byte-stable across
 /// runs.  A conflict involving a locally supplied package ends with
-/// a note naming its one version, which no requirement can move.
-pub(crate) fn explain_no_solution(mut tree: Tree, input: &ResolveInput) -> ResolveError {
+/// a note naming its one version, which no requirement can move, and
+/// one involving a package with unreadable versions with a note naming
+/// them, whether or not one of them would have been a way out.
+pub(crate) fn explain_no_solution(
+    mut tree: Tree,
+    input: &ResolveInput,
+    index: &PackageIndex,
+) -> ResolveError {
     if tree_size(&tree, &mut HashMap::new()) <= COLLAPSE_LIMIT {
         tree.collapse_no_versions();
     }
@@ -60,6 +67,18 @@ pub(crate) fn explain_no_solution(mut tree: Tree, input: &ResolveInput) -> Resol
     if !locals.is_empty() {
         detail += "\n\nnote: supplied locally (workspace member, path dependency, or `[patch]`), so no other version can be selected: ";
         detail += &locals.join(", ");
+    }
+    let unreadable: Vec<String> = names
+        .iter()
+        .filter_map(|name| index.package(name))
+        .flat_map(|entry| {
+            let versions = entry.unreadable.iter();
+            versions.map(|(version, it)| format!("{} {version} ({})", entry.name, it.reason))
+        })
+        .collect();
+    if !unreadable.is_empty() {
+        detail += "\n\nnote: this Cabin cannot read the index entries of these versions, so none of them can be selected: ";
+        detail += &unreadable.join(", ");
     }
     ResolveError::Conflict {
         package: names

@@ -624,6 +624,216 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
     );
 }
 
+/// Edit the registry's document of `fmtlib/fmt` as a later Cabin might
+/// have written it.
+fn edit_fmt(registry: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = registry.join("packages/fmtlib/fmt.json");
+    let mut document = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut document);
+    fs::write(path, document.to_string()).unwrap();
+}
+
+/// A pin outlives what a later Cabin publishes of the same package: a
+/// respin of the pinned version and a new version, both with metadata
+/// this Cabin does not know.  Locally, over HTTP and vendored the old
+/// lock selects the same graph and bytes.  Moving to the respin is
+/// refused with the reason, before anything is written.
+#[test]
+fn a_pin_outlives_index_metadata_of_a_later_cabin() {
+    let dir = TempDir::new().unwrap();
+    let registry = dir.path().join("registry");
+    publish_b(&dir.path().join("b"), &registry);
+    publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
+    let manifest = write_consumer(&dir.path().join("consumer"));
+    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let run = |command: &[&str], index: &str, location: &std::ffi::OsStr, cache: &str| {
+        let mut cabin = cabin();
+        cabin.args(command).arg("--manifest-path").arg(&manifest);
+        cabin.arg(index).arg(location);
+        cabin.arg("--cache-dir").arg(dir.path().join(cache));
+        cabin
+    };
+    let tree = ["tree", "--resolved", "--format", "json"];
+    run(&["fetch"], "--index-path", registry.as_ref(), "before")
+        .assert()
+        .success();
+    let locked = fs::read_to_string(&lockfile).unwrap();
+    let graph = run_json(&mut run(&tree, "--index-path", registry.as_ref(), "before"));
+    let archive = format!(
+        "archives/sha256/{}.zip",
+        &locked_checksum(&lockfile)["sha256:".len()..]
+    );
+
+    publish_fmt_with(
+        &dir.path().join("pkg"),
+        &registry,
+        "2",
+        true,
+        r#""acme/b" = "1""#,
+    );
+    edit_fmt(&registry, |document| {
+        document["versions"]["10.2.1"]["later"] = true.into();
+        document["versions"]["10.3.0"] = document["versions"]["10.2.1"].clone();
+    });
+
+    let server = crate::sparse_http::TestServer::serve(registry.clone());
+    let vendor_dir = dir.path().join("vendor");
+    run(&["vendor"], "--index-path", registry.as_ref(), "vendoring")
+        .arg(&vendor_dir)
+        .assert()
+        .success();
+    let url = server.url();
+    for (index, location, cache) in [
+        ("--index-path", registry.as_os_str(), "file"),
+        ("--index-url", url.as_ref(), "http"),
+        ("--index-path", vendor_dir.as_os_str(), "vendored"),
+    ] {
+        run(&["fetch", "--locked"], index, location, cache)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("warning").not());
+        assert_eq!(
+            fs::read(dir.path().join(cache).join(&archive)).unwrap(),
+            fs::read(dir.path().join("before").join(&archive)).unwrap(),
+        );
+        assert_eq!(run_json(&mut run(&tree, index, location, cache)), graph);
+    }
+
+    let assertion = cabin()
+        .args(["update", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&registry)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert!(
+        stderr.contains("cannotreadtheindexentryof\"fmtlib/fmt\"10.2.1:unknownfield`later`"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), locked);
+
+    // The entry's license is the respin's, so `info` shows none.  With
+    // the pinned revision unreadable itself, the reason is that.
+    let info = || {
+        let mut info = cabin();
+        info.current_dir(manifest.parent().unwrap())
+            .args(["info", "fmtlib/fmt", "--index-path"])
+            .arg(&registry);
+        info.assert()
+    };
+    info()
+        .success()
+        .stdout(predicate::str::contains("license").not());
+    let pinned = &locked_checksum(&lockfile)["sha256:".len()..][..16];
+    edit_fmt(&registry, |document| {
+        let version = &mut document["versions"]["10.2.1"];
+        version.as_object_mut().unwrap().remove("later");
+        version["revisions"][pinned]["later"] = true.into();
+    });
+    info().failure().stderr(predicate::str::contains(
+        "this Cabin cannot read the index entry of `fmtlib/fmt` 10.2.1 (unknown field `later`",
+    ));
+    cabin()
+        .args(["resolve", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&registry)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown field `later`"));
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), locked);
+}
+
+/// A selection that an unreadable version had no part in names it on
+/// stderr and keeps stdout, the lockfile and the exit status as they
+/// are without it.  A lockfile that keeps its version has nothing to
+/// report.
+#[test]
+fn a_version_left_out_as_unreadable_is_reported() {
+    let dir = TempDir::new().unwrap();
+    let registry = dir.path().join("registry");
+    publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
+    let manifest = write_consumer(&dir.path().join("consumer"));
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("=10.2.1", "10.2")).unwrap();
+    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let run = |command: &[&str]| {
+        let assertion = cabin()
+            .current_dir(manifest.parent().unwrap())
+            .args(command)
+            .arg("--index-path")
+            .arg(&registry)
+            .assert()
+            .success();
+        let output = assertion.get_output();
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        (text(&output.stdout), text(&output.stderr))
+    };
+    let resolve = ["resolve", "--format", "json"];
+    let without = (run(&resolve), fs::read_to_string(&lockfile).unwrap());
+    assert!(!without.0.1.contains("warning"), "{}", without.0.1);
+    fs::remove_file(&lockfile).unwrap();
+
+    edit_fmt(&registry, |document| {
+        document["versions"]["10.3.0"] = document["versions"]["10.2.1"].clone();
+        document["versions"]["10.3.0"]["later"] = true.into();
+    });
+    let reported =
+        "this Cabin cannot read the index entry of `fmtlib/fmt` 10.3.0 (unknown field `later`";
+    let (stdout, stderr) = run(&resolve);
+    assert_eq!(stdout, without.0.0);
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), without.1);
+    assert_eq!(stderr.matches(reported).count(), 1, "{stderr}");
+    for (command, reports) in [
+        (&resolve[..], false),
+        (&["resolve", "--locked"], false),
+        (&["update"], true),
+        (&["info", "fmtlib/fmt@10"], true),
+    ] {
+        let (_, stderr) = run(command);
+        assert_eq!(stderr.contains(reported), reports, "{command:?}: {stderr}");
+    }
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), without.1);
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("\"fmtlib/fmt\" = \"10.2\"", "")).unwrap();
+    let (_, stderr) = run(&["add", "fmtlib/fmt"]);
+    assert!(stderr.contains(reported), "{stderr}");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"fmtlib/fmt\" = \"10.2.1\""), "{text}");
+
+    // It would be preferred to a newer yanked one that can be read.
+    edit_fmt(&registry, |document| {
+        document["versions"]["10.4.0"] = document["versions"]["10.2.1"].clone();
+        document["versions"]["10.4.0"]["yanked"] = true.into();
+        document["versions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("10.2.1");
+    });
+    let (stdout, stderr) = run(&["info", "fmtlib/fmt@10"]);
+    assert!(
+        stdout.contains("10.4.0") && stderr.contains(reported),
+        "{stdout}{stderr}"
+    );
+
+    // Asked for by itself, yanked or not, it is an error with the reason.
+    for yanked in [false, true] {
+        edit_fmt(&registry, |document| {
+            document["versions"]["10.3.0"]["yanked"] = yanked.into();
+        });
+        cabin()
+            .current_dir(dir.path())
+            .args(["info", "fmtlib/fmt@10.3.0", "--index-path"])
+            .arg(&registry)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(reported));
+    }
+}
+
 /// Every file below `root` with its bytes, keyed by relative path.
 fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
@@ -872,18 +1082,32 @@ cxx-standard = "c++17"
         .replace("^10.2", "^10.2.2");
     consumer.write_str(&raised).unwrap();
 
-    for command in ["resolve", "fetch"] {
-        cabin()
-            .args([command, "--manifest-path"])
-            .arg(consumer.path())
-            .arg("--index-path")
-            .arg(&other)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(
-                "checksum mismatch for locked package \"fmtlib/fmt\" 10.2.1",
-            ));
-        assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
+    // Nor does it help to put the version out of this Cabin's reach.
+    for (later, refusal) in [
+        (
+            false,
+            "checksum mismatch for locked package \"fmtlib/fmt\" 10.2.1",
+        ),
+        (
+            true,
+            "this Cabin cannot read the index entry of \"fmtlib/fmt\" 10.2.1",
+        ),
+    ] {
+        if later {
+            body["versions"]["10.2.1"]["later"] = true.into();
+            fs::write(&document, body.to_string()).unwrap();
+        }
+        for command in ["resolve", "fetch"] {
+            cabin()
+                .args([command, "--manifest-path"])
+                .arg(consumer.path())
+                .arg("--index-path")
+                .arg(&other)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(refusal));
+            assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
+        }
     }
 }
 

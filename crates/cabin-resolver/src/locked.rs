@@ -15,15 +15,16 @@ use crate::input::LockedVersion;
 
 verus! {
 
-/// Whether resolution may select a version.  A yank stops new
-/// selections, never a lockfile that already pins the version.
-/// `pinned` must reflect the resolve mode: an update drops the pin.
-pub(crate) fn selectable(yanked: bool, pinned: bool) -> (selectable: bool)
+/// Whether resolution may select a version.  A yank, or an index entry
+/// this Cabin cannot read, stops new selections, never a lockfile that
+/// already pins the version.  `pinned` must reflect the resolve mode: an
+/// update drops the pin.
+pub(crate) fn selectable(readable: bool, yanked: bool, pinned: bool) -> (selectable: bool)
     ensures
-        !yanked ==> selectable,
-        yanked ==> selectable == pinned,
+        pinned ==> selectable,
+        !pinned ==> selectable == (readable && !yanked),
 {
-    !yanked || pinned
+    pinned || (readable && !yanked)
 }
 
 } // verus!
@@ -65,11 +66,24 @@ pub(crate) fn check_locked_pin_listed(
     check_locked_revision(name, locked, locked_metadata(name, locked, entry)?)
 }
 
+/// The metadata of what `locked` pins, or why there is none.  An
+/// unreadable pin is told apart from a missing one first.
+///
+/// Verus has no model of the version-keyed maps this looks into;
+/// `needing_an_unreadable_version_fails_with_the_reason` and
+/// `prefer_locked_fails_on_a_pin_the_index_no_longer_lists` cover it.
 fn locked_metadata<'a>(
     name: &PackageName,
     locked: &LockedVersion,
     entry: &'a IndexEntry,
 ) -> Result<&'a VersionMetadata, ResolveError> {
+    if let Some(reason) = entry.unreadable_pin(&locked.version, locked.checksum.as_ref()) {
+        return Err(ResolveError::UnreadableVersion {
+            name: name.as_str().to_owned(),
+            version: locked.version.to_string(),
+            reason: reason.to_owned(),
+        });
+    }
     entry
         .versions
         .get(&locked.version)

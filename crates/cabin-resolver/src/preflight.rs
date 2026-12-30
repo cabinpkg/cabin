@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use cabin_core::{DEFAULT_FEATURE_KEY, PackageName};
 use cabin_index::{IndexEntry, PackageIndex};
-use semver::{Version, VersionReq};
+use semver::VersionReq;
 
 use crate::error::{ResolveError, ResolverConstraint};
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
@@ -53,9 +53,10 @@ pub(crate) fn preflight_root_dependencies(
 ) -> Result<(), ResolveError> {
     for (name, req) in &input.root_dependencies {
         // A lazily loaded index records a package the registry does
-        // not have as an entry without versions.
+        // not have as an entry without versions.  Verus has no model of
+        // the maps; `a_package_is_unknown_without_any_version` covers it.
         let entry = lookup(input, index, name)?
-            .filter(|entry| !entry.versions.is_empty())
+            .filter(|entry| !entry.versions.is_empty() || !entry.unreadable.is_empty())
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
 
         // Local packages never come from the lockfile.
@@ -81,10 +82,24 @@ pub(crate) fn preflight_root_dependencies(
         };
         let req = input.root_dependencies.get(name);
         for feature in features {
+            let admits = |version| req.is_none_or(|req| req.matches(version));
+            let unreadable_pin = locked.get(name).is_some_and(|pin| {
+                let reason = entry.unreadable_pin(&pin.version, pin.checksum.as_ref());
+                admits(&pin.version) && reason.is_some()
+            });
+            // The solver reports a feature that only an unreadable version
+            // or pinned revision may declare, along with that one.  Verus
+            // has no model of `semver` requirements, which decide here;
+            // `a_feature_of_an_unreadable_pinned_revision_is_not_unknown`
+            // and `needing_an_unreadable_version_fails_with_the_reason`
+            // cover those two, and
+            // `an_unreadable_version_out_of_range_declares_no_feature`
+            // the requirement.
             let declared = feature == DEFAULT_FEATURE_KEY
+                || unreadable_pin
+                || entry.unreadable.keys().any(admits)
                 || entry.versions.iter().any(|(version, meta)| {
-                    req.is_none_or(|req| req.matches(version))
-                        && meta.features.features.contains_key(feature)
+                    admits(version) && meta.features.features.contains_key(feature)
                 });
             if !declared {
                 return Err(ResolveError::UnknownFeature {
@@ -126,9 +141,16 @@ fn validate_locked_root_dependency(
 
 /// Confirm `req` matches at least one version of `entry` that is not
 /// yanked or that `locked` pins.  Reports the precise variant the
-/// user can act on: `NoMatchingVersion` if every version is out of
+/// user can act on: `UnreadableVersion` if only versions this Cabin
+/// cannot read would do, `NoMatchingVersion` if every version is out of
 /// range, `AllMatchingVersionsYanked` if every matching version is
 /// yanked and none is pinned.
+///
+/// The contract of [`selectable`] holds what is decided of one version.
+/// Which versions match is for `semver`, over maps keyed by its versions,
+/// and Verus has no model of either;
+/// `a_root_requirement_without_a_candidate_says_why` covers that and which
+/// error comes first, and `a_yank_leaves_a_locked_version_in_place` the pin.
 fn check_root_candidates(
     root_name: &PackageName,
     name: &PackageName,
@@ -136,13 +158,25 @@ fn check_root_candidates(
     req: &VersionReq,
     locked: Option<&LockedVersion>,
 ) -> Result<(), ResolveError> {
-    let matching: Vec<(&Version, bool)> = entry
-        .versions
-        .iter()
-        .filter(|(v, _)| req.matches(v))
-        .map(|(v, meta)| (v, meta.yanked))
-        .collect();
-    if matching.is_empty() {
+    let mut matching = entry
+        .published()
+        .filter(|(version, _)| req.matches(version))
+        .peekable();
+    let out_of_range = matching.peek().is_none();
+    if matching.any(|(version, yanked)| {
+        let pinned = locked.is_some_and(|pin| pin.version == *version);
+        selectable(entry.versions.contains_key(version), yanked, pinned)
+    }) {
+        return Ok(());
+    }
+    if let Some((version, unreadable)) = entry.latest_unreadable(|v| req.matches(v)) {
+        return Err(ResolveError::UnreadableVersion {
+            name: name.as_str().to_owned(),
+            version: version.to_string(),
+            reason: unreadable.reason.clone(),
+        });
+    }
+    if out_of_range {
         return Err(ResolveError::NoMatchingVersion {
             package: name.as_str().to_owned(),
             constraints: vec![ResolverConstraint {
@@ -151,13 +185,7 @@ fn check_root_candidates(
             }],
         });
     }
-    if !matching
-        .iter()
-        .any(|(v, yanked)| selectable(*yanked, locked.is_some_and(|pin| pin.version == **v)))
-    {
-        return Err(ResolveError::AllMatchingVersionsYanked(
-            name.as_str().to_owned(),
-        ));
-    }
-    Ok(())
+    Err(ResolveError::AllMatchingVersionsYanked(
+        name.as_str().to_owned(),
+    ))
 }

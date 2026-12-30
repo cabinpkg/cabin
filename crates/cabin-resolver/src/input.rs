@@ -147,7 +147,8 @@ pub enum ResolveMode {
     /// Default.  Try the locked version first; fall back to the newest
     /// compatible non-yanked version if the locked one no longer
     /// satisfies the current constraints.  A locked version stays a
-    /// candidate after it is yanked.
+    /// candidate after it is yanked.  One that this Cabin cannot read
+    /// fails the run instead, unless nothing needs the package.
     PreferLocked,
     /// Strict mode.  Locked versions must exactly satisfy every
     /// constraint encountered during resolution; any deviation is a

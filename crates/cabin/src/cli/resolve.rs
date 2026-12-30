@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cabin_artifact::{ArtifactCache, FetchEntry, FetchOptions, FetchPlan, FetchedPackage};
 use cabin_core::{DependencyKind, PackageName, UpstreamProvenance};
-use cabin_index::{PackageIndex, VersionMetadata};
+use cabin_index::{ChosenVersion, PackageIndex, VersionMetadata};
 use cabin_lockfile::{LockedPackage, Lockfile};
 use cabin_resolver::{
     LockedVersion, ResolveInput, ResolveMode, ResolveOutput, ResolvedPackage, ResolvedSource,
@@ -199,8 +199,58 @@ fn resolve_with_lazy_index(
                 }
                 let output = result.context("dependency resolution failed")?;
                 refuse_system_dependencies(&output, &index)?;
+                // A probe that succeeds changes no lockfile, and what
+                // another one selected is dropped.
+                if !read.probing() {
+                    for (name, version, reason) in
+                        cabin_resolver::not_considered(input, &index, &output)
+                    {
+                        reporter.warning(format_args!(
+                            "{}",
+                            unreadable_version(name, version, reason)
+                        ));
+                    }
+                }
                 return Ok((output, index));
             }
+        }
+    }
+}
+
+/// Why a version of a package is not to be had, for commands that name
+/// one.
+pub(crate) fn unreadable_version(
+    name: &PackageName,
+    version: &semver::Version,
+    reason: &str,
+) -> String {
+    format!(
+        "this Cabin cannot read the index entry of `{}` {version} ({reason}); a later Cabin may",
+        name.as_str()
+    )
+}
+
+/// The version a command goes on with.  The best one that this Cabin
+/// can read takes the place of one it cannot, with a warning, and when
+/// there is none that is the error.
+pub(crate) fn settle_version<'a>(
+    name: &PackageName,
+    chosen: ChosenVersion<'a>,
+    reporter: Reporter,
+) -> Result<(&'a semver::Version, &'a VersionMetadata)> {
+    match chosen {
+        ChosenVersion::Readable(version, meta) => Ok((version, meta)),
+        ChosenVersion::Unreadable {
+            version,
+            reason,
+            instead,
+        } => {
+            let unreadable = unreadable_version(name, version, reason);
+            let Some(instead) = instead else {
+                bail!(unreadable);
+            };
+            reporter.warning(format_args!("{unreadable}"));
+            Ok(instead)
         }
     }
 }

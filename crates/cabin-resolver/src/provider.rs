@@ -261,6 +261,28 @@ impl<'a> Provider<'a> {
         lookup(self.input, self.index, name)
     }
 
+    /// What the lockfile pins of `entry`, when this Cabin cannot read it.
+    ///
+    /// Such a pin stays the candidate to keep, with dependencies unknown
+    /// and so none required.  A solution that still has its package fails
+    /// the run ([`crate::resolve_packages`]).  Leaving it out would let
+    /// the solver move what requires it instead, for no reason but this
+    /// Cabin.
+    ///
+    /// Verus has no model of the version-keyed maps it is looked up in, nor
+    /// of the `PubGrub` ranges and constraints of its two callers;
+    /// `an_unreadable_pin_moves_only_by_an_update` covers that
+    /// `choose_version` keeps it, and
+    /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
+    /// and `a_feature_of_an_unreadable_pin_holds_its_package` that
+    /// `package_constraints` requires nothing for it, and for a feature of
+    /// it only the package itself.
+    fn unreadable_pin(&self, entry: &IndexEntry) -> Option<&Version> {
+        let pin = self.locked.get(&entry.name)?;
+        entry.unreadable_pin(&pin.version, pin.checksum.as_ref())?;
+        Some(&pin.version)
+    }
+
     fn is_local(&self, name: &PackageName) -> bool {
         self.input.local_packages.contains_key(name)
     }
@@ -483,6 +505,14 @@ impl<'a> Provider<'a> {
         let entry = self
             .entry(name)?
             .ok_or_else(|| ResolveError::UnknownPackage(name.as_str().to_owned()))?;
+        // Nobody knows what it depends on.  `resolve_packages` refuses the
+        // solution, so no lockfile is written without that.
+        if self.unreadable_pin(entry) == Some(version) {
+            if feature.is_some() {
+                self.require_range(&mut deps, Node::Package(name), candidate.exact())?;
+            }
+            return Ok(deps);
+        }
         let Some(meta) = entry.versions.get(version) else {
             return Err(EdgeError::Unavailable(format!(
                 "{name} {version} is not present in the index"
@@ -614,6 +644,7 @@ impl crate::ResolveOutput {
                 IndexEntry {
                     name: name.clone(),
                     versions: BTreeMap::from([(version.clone(), meta.clone())]),
+                    unreadable: BTreeMap::new(),
                     document: None,
                 },
             );
@@ -780,12 +811,15 @@ pub(crate) fn without_rejected_prereleases(
         return range;
     };
     // One hole `[first, last]` for each run of rejected pre-releases
-    // that are neighbors among the published versions.  Only a
-    // published version can be selected, so the unpublished ones a hole
-    // also covers do not matter.
+    // that are neighbors among the published versions, the unreadable
+    // ones included, which a lockfile can pin.  The unpublished ones a
+    // hole also covers do not matter.  Verus has no model of `PubGrub`
+    // ranges; `a_solution_without_an_unreadable_version_is_never_silent`
+    // covers an unreadable neighbor.
+    let published: BTreeSet<&Version> = entry.published().map(|(v, _)| v).collect();
     let mut holes: Vec<(&Version, &Version)> = Vec::new();
     let mut in_run = false;
-    for v in entry.versions.keys() {
+    for v in published {
         let rejected = !v.pre.is_empty() && range.contains(v) && !req.matches(v);
         if rejected {
             match holes.last_mut() {
@@ -907,6 +941,12 @@ impl DependencyProvider for Provider<'_> {
             return Ok(Some(version));
         }
 
+        if let Some(pin) = self.unreadable_pin(entry)
+            && range.contains(pin)
+            && candidate_admits_prerelease(range, pin)
+        {
+            return Ok(Some(pin.clone()));
+        }
         Ok(self.choose_compatible_candidate(name, entry, range, feature))
     }
 
@@ -986,7 +1026,7 @@ impl Provider<'_> {
             .iter()
             .filter(|(v, meta)| {
                 range.contains(*v)
-                    && selectable(meta.yanked, locked == Some(*v))
+                    && selectable(true, meta.yanked, locked == Some(*v))
                     && declares(meta, feature)
             })
             .map(|(v, _)| v)

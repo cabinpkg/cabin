@@ -4684,6 +4684,46 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
     );
 }
 
+/// A version this Cabin cannot read could be the PL3 baseline, so
+/// nothing is published on top of it.
+#[test]
+fn an_unreadable_published_version_stops_the_publish() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("package");
+    write_scoped_c_interface_package(&package, "1.0.1", "c17");
+    let registry = dir.child("registry");
+    let server = crate::sparse_http::TestServer::serve(registry.path().to_path_buf());
+    let url = server.url();
+    registry
+        .child("config.json")
+        .write_str(&format!(
+            r#"{{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives","api":"{url}"}}"#
+        ))
+        .unwrap();
+    registry
+        .child("packages/acme/demo.json")
+        .write_str(
+            r#"{"schema":1,"name":"acme/demo","versions":{"1.0.0":{"license":"MIT","later":1}}}"#,
+        )
+        .unwrap();
+    let assertion = cabin()
+        .args(["-Z", "remote-registry", "publish", "--no-verify"])
+        .args(["--index-url", url, "--manifest-path"])
+        .arg(package.join("cabin.toml"))
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(
+            &stderr,
+            "cannot read the index entry of `acme/demo` 1.0.0 (unknown field `later`"
+        ),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_ignored_untracked_input_stops_the_entire_publish_batch() {
     let dir = TempDir::new().unwrap();
