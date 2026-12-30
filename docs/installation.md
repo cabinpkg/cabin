@@ -88,6 +88,9 @@ Install the tools needed by your commands on `$PATH`.
 | Git | `cabin package` and `cabin publish` with [default file selection](package-format.md#include--exclude-policy) in a Git checkout | — |
 | `run-clang-tidy` | [`cabin tidy`](tidy.md) | `CABIN_TIDY` |
 
+Cabin 0.18.0 stops when it finds no C++ compiler, even if a project has only C sources.  To
+build such a project without one, set `CXX` to the C compiler, for example `CXX=cc`.
+
 On **Windows**, Cabin defaults to the MSVC toolchain and **auto-discovers** it: if `cl.exe` /
 `lib.exe` and the `INCLUDE` / `LIB` environment are not already present, Cabin locates the installed
 Visual Studio toolchain (via the [`find-msvc-tools`](https://crates.io/crates/find-msvc-tools)
