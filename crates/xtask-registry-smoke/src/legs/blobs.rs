@@ -509,6 +509,8 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         }
     }
     smoke.wcheck("/api/v1/packages", &[400])?;
+    smoke.wcheck("/api/v1/packages?q=withdep&limit=0", &[400])?;
+    smoke.expect_body("the limit query parameter")?;
     smoke.check("/config.json", &[200])?;
     if stored_document("config.json", inputs.work)?.as_deref() != Some(&smoke.body[..]) {
         bail!("INDEX does not hold the configuration the read plane serves");
