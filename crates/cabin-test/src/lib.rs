@@ -1013,8 +1013,7 @@ sources = ["test.cc"]
                 .unwrap();
         }
         let mut packages = cabin_workspace::load_workspace(dir.join("cabin.toml")).unwrap();
-        let alpha = packages.index_of("alpha").unwrap();
-        let beta = packages.index_of("beta").unwrap();
+        let [alpha, beta] = ["alpha", "beta"].map(|name| packages.index_of(name).unwrap());
         packages.primary_packages = vec![beta, alpha];
         // Supply both dimensions in reverse order, regardless of manifest ordering.
         for package in &mut packages.packages {
@@ -1039,6 +1038,7 @@ sources = ["test.cc"]
             standard_violations: vec![],
             standard_compat_violations: vec![],
             pch_notes: vec![],
+            flag_stamps: BTreeMap::new(),
         };
         let expected = |idx: usize, target: &str, path: &str| TestExecutable {
             package: packages.packages[idx].package.name.to_string(),

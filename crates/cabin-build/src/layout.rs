@@ -10,6 +10,7 @@
 //!
 //! <profile-dir>/build.ninja, compile_commands.json, cabin-toolchain.json
 //! <profile-dir>/.cabin-build.lock            the tree's lock (crate::gc::BuildDirLock)
+//! <profile-dir>/.cabin-<digest>              what a name in a flag leads to (crate::graph)
 //! <profile-dir>/packages/<pkg>/              the target context's units
 //! <profile-dir>/build-machine/packages/<pkg>/   the build context's units
 //! <profile-dir>/[build-machine/].std/<digest>/  the context's standard modules
@@ -28,6 +29,12 @@ use std::path::{Path, PathBuf};
 use cabin_core::{Checksum, PackageName, ProfileName, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
+#[cfg(verus_only)]
+use vstd::utf8::{
+    encode_utf8, encode_utf8_concat, encode_utf8_valid_utf8, is_char_boundary_iff_is_leading_byte,
+};
 
 /// The build-directory entry holding one directory per `--target` triple.
 pub const TARGETS_DIR: &str = ".targets";
@@ -116,6 +123,28 @@ fn context_dir(build_context: bool) -> (component: &'static str)
     if build_context { BUILD_CONTEXT_DIR } else { "" }
 }
 
+/// The name of a flag stamp, `.cabin-` and 16 digits.  It is short because
+/// Ninja limits the length of a path on Windows.
+fn flag_stamp_name(digest: &Checksum) -> (name: String)
+    ensures
+        encode_utf8(name@) == encode_utf8(".cabin-"@) + encode_utf8(digest.spelling()).skip(
+            7,
+        ).take(16),
+{
+    let hex = digest.hex();
+    proof {
+        encode_utf8_valid_utf8(hex@);
+        is_char_boundary_iff_is_leading_byte(hex.spec_bytes(), 16);
+    }
+    let digits = hex.split_at(16).0;
+    let mut name = ".cabin-".to_owned();
+    name.push_str(digits);
+    proof {
+        encode_utf8_concat(".cabin-"@, digits@);
+    }
+    name
+}
+
 } // verus!
 
 /// The two contexts share a profile and may append their plans.
@@ -132,6 +161,12 @@ pub(crate) fn std_module_object(
         .join(".std")
         .join(identity.hex())
         .join(format!("{module}.{}", dialect.object_extension()))
+}
+
+/// The stamp of a name that flags give, by the name's `digest`
+/// ([`crate::BuildGraph::flag_stamps`]).
+pub(crate) fn flag_stamp(profile_dir: &Utf8Path, digest: &Checksum) -> Utf8PathBuf {
+    profile_dir.join(flag_stamp_name(digest))
 }
 
 /// One package's output directory in a profile directory, in the target

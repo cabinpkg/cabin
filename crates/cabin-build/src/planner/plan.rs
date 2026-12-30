@@ -405,7 +405,7 @@ pub proof fn lemma_builds(
     ends
 }
 
-/// `after` is `before` with the files that its flags name, which `files`
+/// `after` is `before` with the files that its flags call for, which `files`
 /// has for the `provider_flags` and the `extra_flags` of a compile. Those of
 /// a link are open.
 spec fn names_files(

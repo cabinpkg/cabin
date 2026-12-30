@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use cabin_build::BuildGraph;
@@ -10,6 +10,7 @@ use cabin_driver::{
 };
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
+use vstd::hash_set::StringHashSet;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -74,11 +75,11 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// `toolchain_identity` to [`TOOLCHAIN_STAMP`] beside it.  Returns
 /// whether `build.ninja` changed.
 ///
-/// Each file is written only when its contents change, and then
-/// atomically: the new bytes land in a sibling temporary file and only
-/// rename onto `path` after a successful write, so an interrupted run
-/// leaves the previous `build.ninja` in place.  The parent directory
-/// must already exist.
+/// Each file is written only when its contents change, and then, but for
+/// [`BuildGraph::flag_stamps`], atomically: the new bytes land in a
+/// sibling temporary file and only rename onto `path` after a successful
+/// write, so an interrupted run leaves the previous `build.ninja` in
+/// place.  The parent directory must already exist.
 ///
 /// `check_stamp_runner` is the path to the `cabin` executable; the
 /// syntax-check rule invokes it as `cabin stamp` to run the
@@ -99,8 +100,7 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// [`NinjaError::UnlinkableByClangCl`], or [`NinjaError::Unlowerable`]),
 /// and returns [`NinjaError::Io`] when a write fails: of `path` (for
 /// example, when the parent directory is missing), of a directory or
-/// file written for a precompiled header or header units, or of the
-/// toolchain stamp.
+/// file written for a precompiled header or header units, or of a stamp.
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_build_ninja(
     path: &Path,
@@ -142,6 +142,17 @@ pub fn write_build_ninja(
             write_if_changed(file, text.as_bytes())?;
         }
     }
+    // `cabin check` drops actions.  Written now, a stamp that only those
+    // read would make the next build run them even for a file put back.
+    let read = read_files(&graph.actions);
+    for (file, text) in &graph.flag_stamps {
+        if read.contains(path_str(file)) && !holds(file.as_std_path(), text.as_bytes()) {
+            write_new(file.as_std_path(), text.as_bytes()).map_err(|source| NinjaError::Io {
+                path: file.into(),
+                source,
+            })?;
+        }
+    }
     let changed = write_if_changed(path, body.as_bytes())?;
     write_if_changed(
         &path.with_file_name(TOOLCHAIN_STAMP),
@@ -150,6 +161,62 @@ pub fn write_build_ninja(
     write_empty_header(path, graph.dialect)?;
     Ok(changed)
 }
+
+verus! {
+
+spec fn flag_files(action: BuildAction) -> Seq<Seq<char>> {
+    match action {
+        BuildAction::Compile(compile) => texts(compile.flag_files@),
+        BuildAction::Link(link) => texts(link.flag_files@),
+        _ => seq![],
+    }
+}
+
+/// The files that the flags of `actions` make inputs of them.
+fn read_files(actions: &[BuildAction]) -> (read: StringHashSet)
+    ensures
+        read.well_formed(),
+        forall|file: Seq<char>| #[trigger]
+            read@.contains(file) <==> exists|i: int|
+                0 <= i < actions@.len() && #[trigger] flag_files(actions@[i]).contains(file),
+{
+    let mut read = StringHashSet::new();
+    for action in iter: actions
+        invariant
+            read.well_formed(),
+            forall|file: Seq<char>| #[trigger]
+                read@.contains(file) <==> exists|i: int|
+                    0 <= i < iter.index() && #[trigger] flag_files(actions@[i]).contains(file),
+    {
+        let ghost before = read@;
+        let files = match action {
+            BuildAction::Compile(compile) => &compile.flag_files,
+            BuildAction::Link(link) => &link.flag_files,
+            _ => continue,
+        };
+        for file in inner: files
+            invariant
+                read.well_formed(),
+                forall|file: Seq<char>| #[trigger]
+                    read@.contains(file) <==> before.contains(file) || texts(
+                        files@.take(inner.index()),
+                    ).contains(file),
+        {
+            proof {
+                broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+
+                let (k, seen) = (inner.index(), texts(files@.take(inner.index())));
+                assert(texts(files@.take(k + 1)) =~= seen.push(path_text(*file)));
+            }
+            read.insert(path_str(file).to_owned());
+        }
+        assert(files@.take(files@.len() as int) =~= files@);
+        assert(texts(files@) == flag_files(actions@[iter.index() as int]));
+    }
+    read
+}
+
+} // verus!
 
 /// Make the [`EMPTY_HEADER`] beside `file` an empty regular file, which
 /// a GNU compile reads.  One that already is stays untouched, so no
@@ -185,6 +252,19 @@ pub(crate) fn write_if_changed(path: &Path, body: &[u8]) -> Result<bool, NinjaEr
         })?;
     }
     Ok(changed)
+}
+
+/// Put a new file with `body` at `path`, so that a link there is replaced,
+/// not followed.  Unlike `write_atomic` this does not sync, which would
+/// take seconds for hundreds of stamps, and a crash can leave a part of
+/// `body` or no file.  Neither holds `body`, so the next build writes it.
+fn write_new(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
+    std::fs::File::create_new(path)?.write_all(body)
 }
 
 /// Whether `path` holds exactly `body`, read a block at a time so a
@@ -2069,6 +2149,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            flag_stamps: std::collections::BTreeMap::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         }
@@ -2178,6 +2259,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            flag_stamps: std::collections::BTreeMap::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         }
@@ -3003,6 +3085,26 @@ build lib: cxx_archive
         for edge in edges {
             assert!(edge.ends_with(" | cabin-toolchain.json"), "{edge}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flag_stamp_replaces_a_link() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let (stamp, target) = (root.join("stamp"), root.join("target"));
+        std::fs::write(&target, "kept").unwrap();
+        std::os::unix::fs::symlink(&target, &stamp).unwrap();
+        let compile = compile_with(|c| c.flag_files = vec![stamp.clone()]);
+        let mut graph = graph_with(vec![compile], vec![]);
+        graph.flag_stamps.insert(stamp.clone(), "found".into());
+
+        let path = dir.path().join("build.ninja");
+        write_build_ninja(&path, &graph, Path::new("/opt/cabin/bin/cabin"), "{}").unwrap();
+
+        assert!(std::fs::symlink_metadata(&stamp).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "found");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     }
 
     #[test]

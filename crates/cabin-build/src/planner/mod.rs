@@ -10,14 +10,15 @@ use cabin_driver::{
     PchFormat, PrecompiledHeader,
 };
 use cabin_workspace::{PackageGraph, PackageKind};
-use camino::{Utf8Path, Utf8PathBuf};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use camino::Utf8PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use vstd::prelude::*;
 
 mod build_dependencies;
 #[vstd::prelude::verus_verify]
 mod compile;
+mod flag_files;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod header_units;
 #[vstd::prelude::verus_verify]
@@ -524,32 +525,18 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
     let mut graph = emit_actions(&selected, resolved, req, checking)?;
     let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
     let profile_dir = promote_dir(&profile_dir)?;
-    // Most actions of a package share their flags, and a scan has to name
-    // the same files as its compile (`plan::lemma_finished`).
-    let mut files = HashMap::new();
-    let mut named = |flags: &[String]| -> Vec<Utf8PathBuf> {
-        cabin_driver::flag_files(req.dialect, flags)
-            .into_iter()
-            .filter_map(|name| {
-                files
-                    .entry(name)
-                    .or_insert_with_key(|name| flag_file(name, profile_dir))
-                    .clone()
-            })
-            .collect()
-    };
+    let mut files = flag_files::FlagFiles::new(req.dialect, profile_dir);
     for action in &mut graph.actions {
         match action {
             BuildAction::Compile(compile) => {
-                compile.flag_files = named(&compile.arguments.provider_flags);
-                compile
-                    .flag_files
-                    .extend(named(&compile.arguments.extra_flags));
+                let arguments = &compile.arguments;
+                compile.flag_files = files.of(&arguments.provider_flags, &arguments.extra_flags);
             }
-            BuildAction::Link(link) => link.flag_files = named(&link.arguments),
+            BuildAction::Link(link) => link.flag_files = files.of(&link.arguments, &[]),
             _ => {}
         }
     }
+    graph.flag_stamps = files.stamps;
     tracing::Span::current().record("actions", graph.actions.len());
     Ok(graph)
 }
@@ -584,22 +571,6 @@ fn has_ascii_names(package: &cabin_core::Package, target: &cabin_core::Target) -
     serde_json::to_string(&(target, &package.build))
         .expect("a manifest serializes")
         .is_ascii()
-}
-
-/// The file that a flag names as `name`, if there is one and it is not
-/// Cabin's own empty header.  A tool runs in `profile_dir`, so a relative
-/// path starts there.  Ninja drops a `..` without looking at the file
-/// system, so none is left in a path it gets.
-fn flag_file(name: &str, profile_dir: &Utf8Path) -> Option<Utf8PathBuf> {
-    if name == crate::layout::EMPTY_HEADER {
-        return None;
-    }
-    let path = cabin_fs::resolve_dot_dots(profile_dir.join(name).as_std_path()).ok()?;
-    if path.is_file() {
-        Utf8PathBuf::from_path_buf(path).ok()
-    } else {
-        None
-    }
 }
 
 /// The packages [`plan`] plans a target of for `req`, by `graph.packages`
@@ -1978,6 +1949,7 @@ fn emit_actions(
         standard_violations,
         standard_compat_violations,
         pch_notes,
+        flag_stamps: BTreeMap::new(),
     })
 }
 

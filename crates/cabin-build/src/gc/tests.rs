@@ -1289,6 +1289,7 @@ fn plan_products_lists_every_product_and_depfile() {
         standard_violations: vec![],
         standard_compat_violations: vec![],
         pch_notes: Vec::new(),
+        flag_stamps: std::collections::BTreeMap::new(),
     };
     let products: Vec<&str> = plan_products(&graph, |dialect, action| {
         action.products_for(dialect, false)

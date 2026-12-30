@@ -11123,8 +11123,8 @@ fn only_a_link_with_ldflags_depends_on_the_build_script() {
     assert_eq!(link_action(&plan(&req).unwrap()).rerun_stamp, None);
 }
 
-/// A compile or link depends on each file its flags name.  One that does
-/// not exist is left to the tool to report.
+/// A compile or link depends on each file its flags name, and on a stamp of
+/// each name.  A file that does not exist is left to the tool to report.
 #[test]
 fn compiles_and_links_depend_on_the_files_their_flags_name() {
     let tmp = assert_fs::TempDir::new().unwrap();
@@ -11149,22 +11149,173 @@ fn compiles_and_links_depend_on_the_files_their_flags_name() {
     )]);
     let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
     req.build_flags = &flags;
-    let plan = plan(&req).unwrap();
-    let files = |names: &[&str]| -> Vec<Utf8PathBuf> {
-        names
+    let before = plan(&req).unwrap();
+    let stamps_of = |inputs: &[Utf8PathBuf], names: &[&str]| {
+        let (files, stamps): (Vec<_>, Vec<_>) = inputs
             .iter()
-            .map(|name| format!("{dir}/{name}").into())
-            .collect()
+            .cloned()
+            .partition(|input| input.parent() == Some(&dir));
+        let named: Vec<Utf8PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        assert_eq!(files, named);
+        stamps
     };
-    let compiles: Vec<CompileAction> = compile_actions(&plan).into_iter().cloned().collect();
-    for (language, named) in [
-        (SourceLanguage::C, ["all.txt", "c.txt"]),
-        (SourceLanguage::Cxx, ["all.txt", "cxx.txt"]),
-    ] {
-        let compile = compile_action_for(&compiles, language);
-        assert_eq!(compile.flag_files, files(&named));
+    let compiles: Vec<CompileAction> = compile_actions(&before).into_iter().cloned().collect();
+    let c = compile_action_for(&compiles, SourceLanguage::C);
+    let c = stamps_of(&c.flag_files, &["all.txt", "c.txt"]);
+    let cxx = compile_action_for(&compiles, SourceLanguage::Cxx);
+    let cxx = stamps_of(&cxx.flag_files, &["all.txt", "cxx.txt"]);
+    let link = stamps_of(&link_action(&before).flag_files, &["link.txt"]);
+    assert_eq!((c.len(), cxx.len(), link.len()), (3, 2, 1));
+    // Two lists of names can come with the same command, so what one build
+    // found under a name must count for both.
+    assert_eq!(c[0], cxx[0]);
+
+    std::fs::write(dir.join("missing.txt"), "").unwrap();
+    let after = plan(&req).unwrap();
+    let changed = after
+        .flag_stamps
+        .iter()
+        .filter(|(stamp, text)| before.flag_stamps[*stamp] != **text);
+    assert!(changed.map(|(stamp, _)| stamp).eq([&c[2]]));
+}
+
+/// Both files have one time, and at first one size, so only the stamp can
+/// tell them apart.  Plans of both contexts go into one Ninja file.
+#[cfg(unix)]
+#[test]
+fn a_stamp_says_where_a_link_leads() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let write = |file: &str, text: &str| {
+        let file = dir.join(file);
+        std::fs::write(&file, text).unwrap();
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    };
+    write("one.txt", "");
+    write("two.txt", "");
+    let app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let flags = |file: &str| {
+        let flags = ResolvedProfileFlags {
+            cflags: vec![format!("@{dir}/{file}")],
+            ..Default::default()
+        };
+        HashMap::from([(0, flags)])
+    };
+    let (target_flags, build_flags) = (flags("one.txt"), flags("link.txt"));
+    let stamps = |file: &str| {
+        let link = dir.join("link.txt");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(file, link).unwrap();
+        let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+        req.build_flags = &target_flags;
+        let mut plans = plan(&req).unwrap();
+        req.build_context = true;
+        req.build_flags = &build_flags;
+        plans.append(plan(&req).unwrap());
+        plans.flag_stamps
+    };
+    let (one, two) = (stamps("one.txt"), stamps("two.txt"));
+    assert_eq!(one.len(), 2, "a stamp of each context");
+    assert!(one.keys().eq(two.keys()));
+    assert_ne!(one, two);
+    write("two.txt", "longer");
+    assert_ne!(stamps("two.txt"), two);
+}
+
+/// Ninja sees by itself that it built a file again.  Would the stamp say
+/// so too, the build after that one would link once more, and so would each
+/// change between selections with and without the target.  A file of the
+/// user can be beside the packages, where the tools run.
+#[test]
+fn a_stamp_does_not_describe_what_cabin_builds() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let parts = target("parts", TargetKind::Library, &["src/parts.c"], &[]);
+    let app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![parts, app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let built = [
+        "packages/app/libparts.a",
+        "build-machine/packages/app/libparts.a",
+    ];
+    let others = [
+        "layout.ld",
+        "packages/app/.build-script/result/script.ld",
+        "build-machine/packages/app/.build-script/result/script.ld",
+    ];
+    let flags = HashMap::from([(
+        0,
+        ResolvedProfileFlags {
+            ldflags: built.into_iter().chain(others).map(Into::into).collect(),
+            ..Default::default()
+        },
+    )]);
+    let stamps = |selected: &[&str]| {
+        let mut req = plan_request(&graph, &tc, dir.as_str());
+        req.build_flags = &flags;
+        let selected = selected.iter().copied();
+        req.selected = Some(selected.map(ManifestTargetSelector::parse).collect());
+        plan(&req).unwrap().flag_stamps
+    };
+    let write = |file: &str, text: &str| {
+        let file = dir.join("dev").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let missing = stamps(&["app"]);
+    assert_eq!(missing.len(), built.len() + others.len());
+    for file in built {
+        write(file, "");
     }
-    assert_eq!(link_action(&plan).flag_files, files(&["link.txt"]));
+    let there = stamps(&["app"]);
+    assert_ne!(there, missing);
+    for file in built {
+        write(file, "again");
+        assert_eq!(stamps(&["app"]), there, "{file}");
+        assert_eq!(stamps(&["app", "parts"]), there, "{file}");
+    }
+    for file in others {
+        write(file, "");
+        let there = stamps(&["app"]);
+        write(file, "again");
+        assert_ne!(stamps(&["app"]), there, "{file}");
+    }
+}
+
+/// Ninja reads no path that is not UTF-8, so only the stamp can tell that
+/// such a file changed.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_stamp_describes_a_file_that_ninja_cannot_name() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    let packages = dir.join("dev/packages/app").into_std_path_buf();
+    let odd = packages.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    std::fs::create_dir_all(odd.join("sub")).unwrap();
+    std::os::unix::fs::symlink(odd.join("sub"), dir.join("link")).unwrap();
+    let app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let flags = ResolvedProfileFlags {
+        cflags: vec!["@../link/../options.txt".into()],
+        ..Default::default()
+    };
+    let flags = HashMap::from([(0, flags)]);
+    let mut req = plan_request(&graph, &tc, dir.as_str());
+    req.build_flags = &flags;
+    let stamps = |text: &str| {
+        std::fs::write(odd.join("options.txt"), text).unwrap();
+        plan(&req).unwrap().flag_stamps
+    };
+    assert_ne!(stamps("-DA"), stamps("-DLONGER"));
 }
 
 /// The proof that a finished plan is still that of its request
@@ -11218,6 +11369,7 @@ fn a_scan_depends_on_the_files_of_its_compile() {
     for scan in scans {
         let compile = compiles.iter().find(|c| c.source == scan.source).unwrap();
         assert_eq!(files(scan), files(compile));
-        assert_eq!(files(scan), [format!("{dir}/all.txt")]);
+        assert_eq!(files(scan)[0], format!("{dir}/all.txt"));
+        assert!(plan.flag_stamps.contains_key(&scan.flag_files[1]));
     }
 }
