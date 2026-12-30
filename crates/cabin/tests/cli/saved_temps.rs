@@ -2,6 +2,7 @@
 //! compiler can name alike.
 
 use super::build_gc::{dir_files, write};
+use super::cxx_modules::{module_cabin, module_compilers};
 use super::*;
 use cabin_core::{CompilerKind, parse_cxx_version_output};
 
@@ -215,5 +216,81 @@ fn each_gcc_compile_keeps_its_own_files() {
             write(dir.path(), &invalid, "int fixed;\n");
             app("check").success();
         }
+    }
+}
+
+/// What Clang compiles from a module interface or a header unit refers to
+/// the text it was compiled from.  With one kept file for two of them, a
+/// source of the first could get lines of the second.
+#[test]
+fn clang_importers_read_the_text_of_their_own_interface() {
+    require_cxx_build_tools();
+    let is_clang = |[_, cxx]: &[&str; 2]| cxx.starts_with("clang");
+    for [_, cxx] in module_compilers().into_iter().filter(is_clang) {
+        let banner = Command::new(cxx).arg("--version").output().unwrap();
+        let banner = String::from_utf8_lossy(&banner.stdout).into_owned();
+        // An earlier Clang does not take the import of a header unit from
+        // the text that it keeps of the importer.
+        let units = parse_cxx_version_output(&banner)
+            .version
+            .is_some_and(|version| version.major >= 20);
+        let dir = TempDir::new().unwrap();
+        let targets = [("one", 1), ("two", 4)].map(|(name, blank)| {
+            let (before, after) = ("\n".repeat(blank), "\n".repeat(8 - blank));
+            let line = format!("line_{name}(T) {{ return __builtin_LINE(); }}");
+            let module = format!(
+                "export module {name};\n{before}export template <class T> int {line}\n{after}"
+            );
+            write(dir.path(), &format!("{name}/calc.cppm"), &module);
+            let unit = format!("#pragma once\n{before}template <class T> int unit_{line}\n{after}");
+            write(dir.path(), &format!("{name}/unit.h"), &unit);
+            // The text kept of a header has lost its `#pragma once`.
+            let (import, call, table) = if units {
+                (
+                    "import \"unit.h\";\n#include \"unit.h\"",
+                    format!("unit_line_{name}(0)"),
+                    format!(r#"header-units = {{ "{name}/main.cc" = ["{name}/unit.h"] }}"#),
+                )
+            } else {
+                ("", format!("line_{name}(0)"), String::new())
+            };
+            let main = format!(
+                r#"import {name};
+{import}
+extern "C" int printf(const char *, ...);
+int main() {{ printf("%d %d", line_{name}(0), {call}); }}
+"#
+            );
+            write(dir.path(), &format!("{name}/main.cc"), &main);
+            format!(
+                r#"
+[target.{name}]
+type = "executable"
+sources = ["{name}/main.cc", "{name}/calc.cppm"]
+{table}
+"#
+            )
+        });
+        let package = r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+"#;
+        let manifest = format!("{package}{}", targets.concat());
+        write(dir.path(), "cabin.toml", &manifest);
+        let app = |args: &[&str]| {
+            let mut cabin = module_cabin(cxx);
+            cabin.current_dir(dir.path()).args(args).env("CXX", cxx);
+            cabin.env("CXXFLAGS", "-save-temps").assert().success()
+        };
+        let note = predicate::str::contains("header units without `-save-temps`");
+        let built = app(&["build", "--bin", "one"]);
+        built.stderr(note.count(usize::from(units)));
+        app(&["build", "--bin", "two"]);
+        // Only the importer compiles again.
+        let main = fs::read_to_string(dir.path().join("one/main.cc")).unwrap();
+        assert!(main.contains("%d %d"));
+        write(dir.path(), "one/main.cc", &main.replace("%d %d", "%d, %d"));
+        app(&["run", "--bin", "one"]).stdout("3, 3");
     }
 }

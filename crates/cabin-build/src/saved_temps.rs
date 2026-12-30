@@ -12,8 +12,13 @@
 //! header defines, so no header is precompiled with this flag.
 //!
 //! What Clang compiles from a module interface or a header unit refers
-//! to the text it kept, which each importer reads again.  One job at a
-//! time does not help there, so no two of them may share that file.
+//! to the text it was compiled from, which each importer reads again.
+//! A kept file is not safe to refer to: a later command can write that
+//! of another target there.  So the interface gets a copy of the text.
+//! A source that imports two of them still tells the copies apart by the
+//! names of the files, so no two interfaces of a build may share one.  A
+//! header unit is compiled without the flag, as Clang would keep only
+//! that text of it, which has lost its `#pragma once`.
 
 use std::collections::HashSet;
 
@@ -383,49 +388,207 @@ pub fn arguments_without_name(compile: CompileAction) -> (arguments: CompileArgu
     arguments
 }
 
-/// `after` is `before`, with [`name_words`] behind the raw flags of a
-/// compile that keeps its temporary files, if its compiler takes them.
+/// Whether `c` compiles a header unit for Clang.  GCC and `cl` alone
+/// give one a map or an object.
+pub open spec fn is_clang_unit(c: CompileAction) -> bool {
+    c.mode matches CompileMode::HeaderUnit { linked: None, .. } && c.header_map is None
+}
+
+fn compile_is_clang_unit(c: &CompileAction) -> (is: bool)
+    ensures is == is_clang_unit(*c),
+{
+    matches!(c.mode, CompileMode::HeaderUnit { linked: None, .. }) && c.header_map.is_none()
+}
+
+/// Whether `c` compiles a module interface with Clang or `clang-cl`,
+/// whose importers read again the text it was compiled from.
+pub open spec fn is_clang_interface(c: CompileAction) -> bool {
+    &&& c.mode is Object
+    &&& c.modules matches Some(modules) && modules.interface is Some && (modules.format is Clang
+        || modules.format is ClangCl)
+}
+
+fn compile_is_clang_interface(c: &CompileAction) -> (is: bool)
+    ensures is == is_clang_interface(*c),
+{
+    let interface = match &c.modules {
+        Some(modules) => modules.interface.is_some()
+            && matches!(modules.format, ModuleFormat::Clang | ModuleFormat::ClangCl),
+        None => false,
+    };
+    matches!(c.mode, CompileMode::Object) && interface
+}
+
+/// The options that have Clang copy the text into what it compiles.
+pub open spec fn embed_words() -> Seq<Seq<char>> {
+    seq!["-Xclang"@, "-fmodules-embed-all-files"@]
+}
+
+/// Whether `flag` has Clang compile a header unit from a file with its
+/// text: a spelling of `-save-temps`, or `-no-integrated-cpp`, which alone
+/// would delete that file before an importer reads it.
+pub open spec fn flag_splits_clang(flag: Seq<char>, clang_cl: bool) -> bool {
+    ||| flag_saves_temps(flag, clang_cl)
+    ||| if clang_cl {
+        ||| flag == "/clang:-no-integrated-cpp"@
+        ||| flag == "/clang:--no-integrated-cpp"@
+        ||| flag == "-clang:-no-integrated-cpp"@
+        ||| flag == "-clang:--no-integrated-cpp"@
+    } else {
+        ||| flag == "-no-integrated-cpp"@
+        ||| flag == "--no-integrated-cpp"@
+    }
+}
+
+fn splits_clang(flag: &str, clang_cl: bool) -> (splits: bool)
+    ensures splits == flag_splits_clang(flag@, clang_cl),
+{
+    is_save_temps(flag, clang_cl) || if clang_cl {
+        flag == "/clang:-no-integrated-cpp" || flag == "/clang:--no-integrated-cpp" || flag
+            == "-clang:-no-integrated-cpp" || flag == "-clang:--no-integrated-cpp"
+    } else {
+        flag == "-no-integrated-cpp" || flag == "--no-integrated-cpp"
+    }
+}
+
+/// `flags` without those that [`flag_splits_clang`] finds.
+pub open spec fn in_one_step(flags: Seq<Seq<char>>, clang_cl: bool) -> Seq<Seq<char>> {
+    flags.filter(|flag: Seq<char>| !flag_splits_clang(flag, clang_cl))
+}
+
+/// Whether `c` is `plain`, but for its raw flags.
+pub open spec fn differs_in_flags(plain: CompileAction, c: CompileAction) -> bool {
+    c == (CompileAction {
+        arguments: CompileArguments {
+            provider_flags: c.arguments.provider_flags,
+            extra_flags: c.arguments.extra_flags,
+            ..plain.arguments
+        },
+        ..plain
+    })
+}
+
+/// `c` is `plain` with `more` behind its raw flags.
+pub open spec fn adds_flags(plain: CompileAction, c: CompileAction, more: Seq<Seq<char>>) -> bool {
+    &&& differs_in_flags(plain, c)
+    &&& c.arguments.provider_flags == plain.arguments.provider_flags
+    &&& words(c.arguments.extra_flags@) == words(plain.arguments.extra_flags@) + more
+}
+
+/// `c` is `plain` [`in_one_step`], and so keeps no files.
+pub open spec fn saves_nothing(plain: CompileAction, c: CompileAction) -> bool {
+    let (before, after) = (plain.arguments, c.arguments);
+    &&& differs_in_flags(plain, c)
+    &&& words(after.provider_flags@) == in_one_step(words(before.provider_flags@), plain.clang_cl)
+    &&& words(after.extra_flags@) == in_one_step(words(before.extra_flags@), plain.clang_cl)
+    &&& saving_flag(c) is None
+}
+
+/// `after` is `before`, except for the raw flags of some compiles that
+/// keep their temporary files.  [`name_words`] go behind them if the
+/// compiler takes those, and [`embed_words`] for a module interface of
+/// Clang's.  Its header units get them [`in_one_step`].
 pub open spec fn named(
     report: ToolchainDetectionReport,
     before: BuildAction,
     after: BuildAction,
 ) -> bool {
     match before {
-        BuildAction::Compile(plain) if saves_beside(plain) is Some
-            && names_temps(report, language_of(plain.standard)) => {
-            &&& after matches BuildAction::Compile(c)
-            &&& has_name(c)
-            &&& words(c.arguments.extra_flags@) == words(plain.arguments.extra_flags@)
-                + name_words(plain)
-            &&& c == (CompileAction {
-                arguments: CompileArguments {
-                    extra_flags: c.arguments.extra_flags, ..plain.arguments
-                },
-                ..plain
-            })
-        },
+        BuildAction::Compile(plain) => after matches BuildAction::Compile(c)
+            && if saves_beside(plain) is None {
+                c == plain
+            } else if names_temps(report, language_of(plain.standard)) {
+                adds_flags(plain, c, name_words(plain)) && has_name(c)
+            } else if is_clang_unit(plain) {
+                saves_nothing(plain, c)
+            } else if is_clang_interface(plain) {
+                adds_flags(plain, c, embed_words())
+            } else {
+                c == plain
+            },
         _ => after == before,
     }
+}
+
+/// `flags` [`in_one_step`], none of which [`last_saving`] finds.
+fn drop_save_temps(flags: Vec<String>, clang_cl: bool) -> (kept: Vec<String>)
+    ensures
+        words(kept@) == in_one_step(words(flags@), clang_cl),
+        last_saving(kept@, clang_cl) is None,
+{
+    let ghost all = flags@;
+    let mut kept: Vec<String> = Vec::new();
+    for flag in rest: flags
+        invariant
+            rest.seq() == all,
+            words(kept@) == in_one_step(words(all.take(rest.index() as int)), clang_cl),
+            last_saving(kept@, clang_cl) is None,
+    {
+        proof {
+            let (before, now) = (words(all.take(rest.index() as int)), words(all.take(rest.index() + 1)));
+            assert(now.drop_last() =~= before);
+            assert(now.last() == flag@);
+            reveal(Seq::filter);
+        }
+        if !splits_clang(&flag, clang_cl) {
+            let ghost before = kept@;
+            kept.push(flag);
+            assert(kept@.drop_last() =~= before);
+            assert(words(kept@) =~= words(before).push(flag@));
+        }
+    }
+    assert(all.take(all.len() as int) =~= all);
+    kept
+}
+
+fn drop_all_save_temps(mut c: CompileAction) -> (after: CompileAction)
+    ensures saves_nothing(c, after),
+{
+    c.arguments.provider_flags = drop_save_temps(c.arguments.provider_flags, c.clang_cl);
+    c.arguments.extra_flags = drop_save_temps(c.arguments.extra_flags, c.clang_cl);
+    c
+}
+
+fn add_name(mut c: CompileAction) -> (after: CompileAction)
+    ensures
+        adds_flags(c, after, name_words(c)),
+        has_name(after),
+{
+    let ghost (plain, name) = (words(c.arguments.extra_flags@), name_words(c));
+    c.arguments.extra_flags.append(&mut name_options(&c));
+    let ghost all = words(c.arguments.extra_flags@);
+    assert(all =~= plain + name);
+    assert(all.subrange(plain.len() as int, all.len() as int) =~= name);
+    c
+}
+
+fn embed_text(mut c: CompileAction) -> (after: CompileAction)
+    ensures adds_flags(c, after, embed_words()),
+{
+    let ghost plain = words(c.arguments.extra_flags@);
+    c.arguments.extra_flags.push("-Xclang".to_owned());
+    c.arguments.extra_flags.push("-fmodules-embed-all-files".to_owned());
+    assert(words(c.arguments.extra_flags@) =~= plain + embed_words());
+    c
 }
 
 fn name_action(report: &ToolchainDetectionReport, action: BuildAction) -> (after: BuildAction)
     ensures named(*report, action, after),
 {
-    match action {
-        BuildAction::Compile(mut compile) => {
-            if compile_saves_beside(&compile).is_some()
-                && compiler_names_temps(report, compile.standard.language()) {
-                let ghost plain = words(compile.arguments.extra_flags@);
-                let ghost name = name_words(compile);
-                compile.arguments.extra_flags.append(&mut name_options(&compile));
-                let ghost all = words(compile.arguments.extra_flags@);
-                assert(all =~= plain + name);
-                assert(all.subrange(plain.len() as int, all.len() as int) =~= name);
-            }
-            BuildAction::Compile(compile)
+    let BuildAction::Compile(compile) = action else { return action };
+    BuildAction::Compile(
+        if compile_saves_beside(&compile).is_none() {
+            compile
+        } else if compiler_names_temps(report, compile.standard.language()) {
+            add_name(compile)
+        } else if compile_is_clang_unit(&compile) {
+            drop_all_save_temps(compile)
+        } else if compile_is_clang_interface(&compile) {
+            embed_text(compile)
+        } else {
+            compile
         },
-        other => other,
-    }
+    )
 }
 
 /// Where `c` keeps its files if it has no name of its own for them, up
@@ -487,39 +650,19 @@ fn shared_name_of(action: &BuildAction) -> (name: Option<String>)
     Some(fold(&kept_name_of(c)?))
 }
 
-/// The extension of the text that the importers of what `c` compiles
-/// read, or `None` if they read none.  GCC and `cl`, which alone give a
-/// header unit a map or an object, do not refer to that text.
-pub open spec fn kept_extension(c: CompileAction) -> Option<Seq<char>> {
-    match (c.mode, c.modules) {
-        (CompileMode::HeaderUnit { linked: None, .. }, _) if c.header_map is None => Some(".iih"@),
-        (_, Some(modules)) if modules.interface is Some && (modules.format is Clang
-            || modules.format is ClangCl) => Some(".iim"@),
-        _ => None,
-    }
-}
-
-fn extension_of(c: &CompileAction) -> (extension: Option<&'static str>)
-    ensures extension.deep_view() == kept_extension(*c),
-{
-    match (&c.mode, &c.modules) {
-        (CompileMode::HeaderUnit { linked: None, .. }, _) if c.header_map.is_none() => Some(".iih"),
-        (_, Some(modules)) if modules.interface.is_some()
-            && matches!(modules.format, ModuleFormat::Clang | ModuleFormat::ClangCl) => Some(".iim"),
-        _ => None,
-    }
-}
-
-/// The file that `action` leaves for its importers to read, as a file
-/// system that ignores the case if `fold_case` finds it.
+/// The file with the text that `action` keeps of a module interface, as a
+/// file system that ignores the case if `fold_case` finds it.  A sigma at
+/// the end of a word has another lowercase, so the extension matters.
+/// Clang takes two copies under one name for one text, if one source
+/// imports both.
 pub open spec fn kept_interface(action: BuildAction, fold_case: bool) -> Option<Seq<char>> {
     match action {
-        BuildAction::Compile(c) => match (kept_name(c), kept_extension(c)) {
-            (Some(name), Some(extension)) => {
-                let file = name + extension;
+        BuildAction::Compile(c) if is_clang_interface(c) => match kept_name(c) {
+            Some(name) => {
+                let file = name + ".iim"@;
                 Some(if fold_case { lowercase(file) } else { file })
             },
-            _ => None,
+            None => None,
         },
         _ => None,
     }
@@ -529,9 +672,11 @@ fn interface_file(action: &BuildAction, fold_case: bool) -> (file: Option<String
     ensures file.deep_view() == kept_interface(*action, fold_case),
 {
     let BuildAction::Compile(c) = action else { return None };
-    let extension = extension_of(c)?;
+    if !compile_is_clang_interface(c) {
+        return None;
+    }
     let mut file = kept_name_of(c)?;
-    file.push_str(extension);
+    file.push_str(".iim");
     Some(if fold_case { fold(&file) } else { file })
 }
 
@@ -542,7 +687,9 @@ pub open spec fn share_interface(actions: Seq<BuildAction>, fold_case: bool, i: 
     &&& kept_interface(actions[i], fold_case) == kept_interface(actions[j], fold_case)
 }
 
-/// Refuse a graph with two interfaces that keep their text in one file.
+/// Refuse a graph with two module interfaces that keep their text in one
+/// file.  Two header units may: once [`BuildGraph::name_temps`] is done,
+/// they keep none.
 ///
 /// # Errors
 /// [`BuildError::SharedInterfaceTemps`] for two such interfaces.
@@ -599,10 +746,18 @@ pub open spec fn share_temps(actions: Seq<BuildAction>) -> bool {
         && shared_name(actions[i]) == #[trigger] shared_name(actions[j])
 }
 
+/// Whether `action` keeps its temporary files and reads a header unit of
+/// Clang's, whose compile then has the flag no more.
+pub open spec fn reads_unsaved_unit(action: BuildAction) -> bool {
+    action matches BuildAction::Compile(c) && c.header_units@.len() > 0 && c.header_map is None
+        && saves_beside(c) is Some
+}
+
 impl BuildGraph {
     /// Give each compile of a plan names of its own for the files that
-    /// `-save-temps` keeps, where its compiler takes them.  Nothing else
-    /// of the plan changes.  `report` is of the toolchain it is for.
+    /// `-save-temps` keeps, where its compiler takes them, and have no
+    /// importer read such a file of Clang's.  Nothing else of the plan
+    /// changes.  `report` is of the toolchain it is for.
     #[must_use]
     pub fn name_temps(self, report: &ToolchainDetectionReport) -> (after: BuildGraph)
         ensures
@@ -622,6 +777,27 @@ impl BuildGraph {
             actions.push(name_action(report, action));
         }
         BuildGraph { actions, ..self }
+    }
+
+    /// Whether [`Self::name_temps`] took the flag from a header unit.  The
+    /// planner gives a unit the flags of a source that imports it, and that
+    /// source still has it.
+    #[must_use]
+    pub fn leaves_out_unit_temps(&self) -> (leaves: bool)
+        ensures leaves == exists|i: int| 0 <= i < self.actions@.len()
+            && #[trigger] reads_unsaved_unit(self.actions@[i]),
+    {
+        for action in seen: &self.actions
+            invariant forall|i: int| 0 <= i < seen.index()
+                ==> !#[trigger] reads_unsaved_unit(self.actions@[i]),
+        {
+            let BuildAction::Compile(c) = action else { continue };
+            if !c.header_units.is_empty() && c.header_map.is_none() && compile_saves_beside(c).is_some() {
+                assert(reads_unsaved_unit(self.actions@[seen.index() as int]));
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether two compiles at once could swap their sources.
