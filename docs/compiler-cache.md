@@ -74,8 +74,10 @@ command line, in the environment or in a config file.
 ## Wrapper-specific settings
 
 Cabin only selects and invokes the wrapper.  Configure it through its own files or environment
-variables, such as `CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.  ccache caches a compile that
-reads a [precompiled header](targets.md#precompiled-headers) only with the settings that page names.
+variables, such as `CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.  ccache can reuse an old object
+although a new header [comes first now](toolchains.md#a-header-that-comes-first-now).  It caches a
+compile that reads a [precompiled header](targets.md#precompiled-headers) only with the settings
+that page names.
 
 Cabin makes one exception, for the compile that writes a precompiled header with
 GCC, because ccache could restore one from before an edit.  Cabin sets

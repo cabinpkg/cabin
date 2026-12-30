@@ -218,9 +218,9 @@ pub struct CompileAction {
     pub header_map: Option<Box<HeaderMap>>,
     /// Set on a compile its target's precompiled header prefixes.
     pub pch: Option<PchUse>,
-    /// The files that the raw flags of [`Self::arguments`] name, and for
-    /// each name a stamp that says what is there.  Ninja compiles again
-    /// when one changes.
+    /// The files that the raw flags of [`Self::arguments`] name, for each
+    /// name a stamp that says what is there, and stamps of the directories
+    /// that the compile searches.  Ninja compiles again when one changes.
     pub flag_files: Vec<Utf8PathBuf>,
     /// Human-readable description for build output (`CXX foo.o`,
     /// `CHECK foo.o`).

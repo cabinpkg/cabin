@@ -2571,6 +2571,8 @@ mod float_store;
 #[path = "cli/fp_contract.rs"]
 mod fp_contract;
 
+#[path = "cli/header_search.rs"]
+mod header_search;
 #[path = "cli/header_units.rs"]
 mod header_units;
 

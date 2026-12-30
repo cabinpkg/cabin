@@ -180,7 +180,7 @@ const STANDARD_HEADERS: &[&str] = &[
 /// host: `VERSION` for `<version>`.  The collision fold also maps the
 /// non-ASCII spellings APFS folds onto ASCII (`ſtdio.h`, `ﬆdio.h`,
 /// `caßert`).
-fn standard_header_for(name: &str) -> Option<&'static str> {
+pub(super) fn standard_header_for(name: &str) -> Option<&'static str> {
     let folded = cabin_core::upstream::collision_fold(name);
     STANDARD_HEADERS
         .iter()

@@ -149,7 +149,7 @@ fn contains(dirs: &[Utf8PathBuf], dir: &Utf8PathBuf) -> (found: bool)
     false
 }
 
-fn extend_new(dirs: &mut Vec<Utf8PathBuf>, more: Vec<Utf8PathBuf>, other: &[Utf8PathBuf])
+pub(super) fn extend_new(dirs: &mut Vec<Utf8PathBuf>, more: Vec<Utf8PathBuf>, other: &[Utf8PathBuf])
     ensures final(dirs)@ == with_new(old(dirs)@, more@, other@),
 {
     let ghost all = more@;

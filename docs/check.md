@@ -7,9 +7,10 @@ archiver](installation.md#runtime-requirements).  Most sources need only a synta
 [builds some things](#what-gets-checked) that the check needs.
 
 A check runs in parallel.  It skips a source when nothing changed: the source, the headers it
-includes, the C++ modules it imports, and the way it is compiled.  If a compiler wrapper omits a
-dependency file or Ninja [cannot track a header path](toolchains.md#paths-ninja-cannot-spell), Cabin
-may check the affected source on every run.
+includes, those that [could come first](toolchains.md#a-header-that-comes-first-now), the C++
+modules it imports, and the way it is compiled.  If a compiler wrapper omits a dependency file or
+Ninja [cannot track a header path](toolchains.md#paths-ninja-cannot-spell), Cabin may check the
+affected source on every run.
 
 ## Usage
 

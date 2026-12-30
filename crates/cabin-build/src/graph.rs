@@ -95,7 +95,9 @@ pub struct BuildGraph {
     /// has one more, for the files in the directories it searches.  It is
     /// an input of every action whose flags give the name.  Ninja compares
     /// modification times only, so it would miss that a name leads to
-    /// another, older file now, or to none.
+    /// another, older file now, or to none.  For each list of directories
+    /// that a compile searches there is one too, which says what headers
+    /// have a choice there.
     pub flag_stamps: std::collections::BTreeMap<Utf8PathBuf, String>,
 }
 

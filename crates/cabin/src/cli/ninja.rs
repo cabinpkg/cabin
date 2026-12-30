@@ -860,6 +860,10 @@ fn write_and_run(
     let stamp = profile_build_root.join(cabin_ninja::writer::TOOLCHAIN_STAMP);
     let ninja_env = msvc_overlay(req);
     let mut identity = req.detection.build_identity();
+    // A Cabin without `BuildGraph::flag_stamps`, or without those of header
+    // searches, can compile in this directory and leave the stamps as they
+    // are.  It writes no such field, so the next build runs every edge.
+    identity["stamps"] = 1.into();
     // No command names what a tool takes from these, so a change to one
     // rebuilds every edge, as a new compiler does.
     for key in COMPILER_VARIABLES {

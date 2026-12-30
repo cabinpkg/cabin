@@ -62,6 +62,45 @@ An edit to a header in a system directory still rebuilds what includes it, excep
 ignores the header](#paths-ninja-cannot-spell) on Windows.  A `cl` older than 19.29, or a `clang-cl`
 older than 13, has no `/external:I`; there Cabin passes `/I`, and warnings from dependencies appear.
 
+### A header that comes first now
+
+A compiler reports the headers it read, but not the directories it searched before it found them. So
+Cabin looks, in every command that builds, for headers that have the same relative name in more than
+one directory of a compile: those of its `include-dirs`, of its dependencies, and the source's own.
+When such a header appears or goes away, Cabin compiles again what searches these directories.  The
+same goes for a header directly in one of them that is named like one of the C or C++ standard
+library.  `ninja` started by hand does not look.  If it compiled while a header was gone, Cabin can
+miss that the header is back.
+
+Cabin does not see every new header that matters to a compile.  For example, it can miss one:
+
+- beside a source that has no include directories, such as a `src/math.h` for `#include "math.h"`;
+- in the directory of another header, for a quoted include in that header, unless it is one of the
+  directories above;
+- with `cl` or `clang-cl`, for a quoted include in a header, because they also look beside the files
+  that include this header;
+- in a directory that a raw flag names, such as `-I` in `cflags`, or a variable, such as `CPATH`;
+- that hides one of the system, such as `/usr/include/zlib.h`, which is not in the standard library;
+- with a name that starts with `.` or is not UTF-8, or in a subdirectory with such a name;
+- behind a link to a directory if Cabin cannot find its real path, or if this path is not UTF-8;
+- in a directory that Cabin may not list;
+- in a directory from pkg-config that is given below the sysroot, as in `-I=/include`, or through
+  another one that is missing, as in `-I/missing/../include`;
+- if something older takes the place of a header that was read, as behind a link that now leads
+  elsewhere;
+- in a subdirectory of a directory that has a `.cabin-workspace` file, as build directories do;
+- for an include whose path has `..` in it, other letter case than the file, as macOS and Windows
+  allow, or another Unicode form, as macOS allows;
+- in place of a link in a [system include directory](#system-include-directories): GCC can report
+  the file that the link led to, so Cabin can also miss that the link is gone;
+- that a source only asks for with `__has_include`;
+- for an assembly source (`.S`).
+
+After such a change, build in a new directory, or run `cabin clean`, with the `--build-dir` of your
+build if it has one.  ccache, as it is set by default, can reuse an old object although a new header
+comes first.  With it, do so after adding any header that hides another one, and set
+`CCACHE_RECACHE=1` for that build.
+
 ### Standard header shadowing
 
 A compiler searches the include directories of dependencies before its own standard headers.  A file
