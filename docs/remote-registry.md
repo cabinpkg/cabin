@@ -181,19 +181,14 @@ waiting for the login to be approved on github.com ...
        Login session for `https://registry.cabinpkg.com` saved (expires <RFC 3339>)
 ```
 
-The client discovers the registry's [`api`](#registry-configuration) origin from `config.json`
-(public even on an [`auth-required`](#registry-configuration) registry, so a first login needs
-no credential), requests a device code from github.com - asking for the `user:email` scope alone, which the
-registry uses for the account's [notification address](#notification-address) - and prints the verification URL and user code (to
-stderr, so they show under `--quiet`).  On an interactive terminal it offers to open the page
-in the browser - only after Enter, never unprompted - and piped runs just print the URL and
-code.  It then polls GitHub at the server-set interval, honoring `slow_down`, until the login
-is approved, denied, or the device code expires.  The GitHub access token the grant answers is
-presented to the registry's [mint route](#minting-a-session-token) exactly once and then
-dropped - never written to disk, never logged - and GitHub's refresh-token fields are discarded
-the same way: an expired session is replaced by running `cabin login` again, not refreshed.
-What is stored is the minted `cabin_ses_` token, its expiry, and the `api` origin it was minted
-for.
+Cabin asks GitHub for the `user:email` scope alone, which the registry uses for the account's
+[notification address](#notification-address).  The URL and the code go to stderr, also with
+`--quiet`.  On a terminal it offers to open the page in the browser after you press Enter.  Then it
+asks GitHub for the result, at the interval that GitHub sets and five seconds slower after each
+`slow_down`, until you approve or deny the login or the code expires.  It passes the GitHub token to
+the registry's [mint route](#minting-a-session-token) once and stores only the session: its
+`cabin_ses_` token, the expiry, and the `api` origin.  When a session expires, run `cabin login`
+again.
 
 `cabin login` signs in to a registry account that already exists and never creates one.  The
 first sign-in on the registry's website creates the account.  For a GitHub account the hosted
@@ -202,32 +197,28 @@ a younger one is refused and told a UTC date from which it will be accepted - an
 `cabin login` before the account exists gets the uniform refusal described under
 [minting](#minting-a-session-token).
 
-The credential commands consult *user-level* config only: a checked-out project's
-`.cabin/config.toml` (registry selection or `[source-replacement]`) must not be able to steer
-where a minted credential is stored.  Login refuses a plain-`http` origin beyond loopback up
-front, and refuses to run at all under [offline mode](vendoring-offline.md).  The confirmation
-only ever names the origin and the expiry, never token bytes.
+Both commands read *user-level* config only, so that a project you checked out cannot choose where
+your credential goes.  `cabin login` refuses a plain-`http` origin that is not loopback, and does
+not run [offline](vendoring-offline.md).
 
-`cabin logout` best-effort [revokes](#revoking-a-session-token) the stored session against the
-`api` origin it was minted for, then removes it from storage and reports whether one existed.
-A failed revocation (the session already expired or was revoked, or the registry is
-unreachable) is tolerated, and offline mode skips the revocation outright; local storage or
-configuration failures can still fail the command.  When the platform keychain itself cannot be asked,
-logout says so - a session stored there survives and would be used again once the keychain is
-back, so the warning advises re-running `cabin logout` then.
+`cabin logout` [revokes](#revoking-a-session-token) the session at the registry, removes it from
+storage, and says whether there was one.  It removes the session even when the registry cannot be
+reached or refuses, and does not say so: the token may then stay valid until it expires.  Offline,
+it does not try to revoke.  If it cannot read your configuration or the storage, it fails, and the
+session may still be stored.  If it warns that it could not ask the platform keychain, a session
+stored there still exists: run `cabin logout` again once the keychain works.
 
 ### Credential storage
 
-Sessions are stored in the platform keychain when one is available - the macOS Keychain,
-the Windows Credential Manager, or the Linux secret service - under the `cabin-registry`
-service, one entry per normalized index origin.  When no keychain is reachable (headless
-Linux, typically), the session falls back to `credentials.toml` inside the user config home -
-the same directory resolution as the user-level `config.toml` in
-[`config.md`](config.md#file-locations): `$CABIN_CONFIG_HOME` verbatim when set, else the
-platform user config home with the `cabin` suffix (Linux and macOS: `$XDG_CONFIG_HOME/cabin` /
-`$HOME/.config/cabin`; Windows: `%APPDATA%\cabin`) - and `cabin login` says so with a one-line
-notice.  Setting `$CABIN_CONFIG_HOME` bypasses the keychain entirely, which is what keeps
-tests and sandboxed runs off the real one.
+Sessions are stored in the platform keychain when one is available - the macOS Keychain, the Windows
+Credential Manager, or the Linux secret service - under the `cabin-registry` service, one entry per
+normalized index origin.  When no keychain is reachable (headless Linux, typically), the session
+falls back to `credentials.toml` inside the user config home - the same directory resolution as the
+user-level `config.toml` in [`config.md`](config.md#file-locations): `$CABIN_CONFIG_HOME` verbatim
+when set, else the platform user config home with the `cabin` suffix (Linux and macOS:
+`$XDG_CONFIG_HOME/cabin` / `$HOME/.config/cabin`; Windows: `%APPDATA%\cabin`) - and `cabin login`
+says so with a one-line notice.  With `$CABIN_CONFIG_HOME` set and not empty, Cabin does not use the
+keychain at all, which suits tests and sandboxes.
 
 ```toml
 [registries."https://registry.cabinpkg.com"]
@@ -236,91 +227,68 @@ expires-at = "<the mint's expiry, RFC 3339 UTC with milliseconds>"
 api-url = "https://cabinpkg.com"
 ```
 
-Keys are normalized index origins - scheme + host + port, no path, no trailing slash.  All
-three fields are required and unknown fields are rejected; `api-url` is the
+Keys are normalized index origins - scheme + host + port, no path, no trailing slash.  All three
+fields are required and unknown fields are rejected; `api-url` is the
 [`api`](#registry-configuration) URL the session was minted for: `cabin logout` revokes there
-without re-reading `config.json`, and the token goes to
-[no API on another origin](#when-the-token-is-sent).  A file this client cannot read - the pre-session
-`token`-only shape included, whose long-lived keys no registry accepts any more - holds no
-usable session: reads treat it as absent (with a warning naming the state) and the next
-`cabin login` replaces it wholesale.  On Unix the file is created with mode `0600`, and
-Cabin warns once per invocation when an existing file is group- or world-readable.  Writes are
-atomic (sibling temp file + rename).  Credentials are deliberately **not** part of
-`config.toml`: [`config.md`](config.md#what-config-does-not-do) rejects credential-shaped
-tables so a secret can never ride along in a published archive.
+without re-reading `config.json`, and the token goes to [no API on another
+origin](#when-the-token-is-sent).  A command that needs a session warns about a file it cannot
+parse, and treats it as absent.  `cabin login` does not warn: when it stores its session there, it
+replaces the whole file, and sessions of other registries in it are lost.  On Unix it saves the file
+with mode `0600`, also when others could read it before, and does not mention that.  Commands that
+read a session from such a file warn about it.  [`config.toml`](config.md#what-config-does-not-do)
+cannot hold credentials.
 
-Client-side, the stored `expires-at` is advisory: an expired session is withheld from requests
-and surfaced with a message naming the expiry, and `cabin login` as the fix where it
-[serves the registry](#minting-a-session-token), because the registry's own uniform `401` could
-never name the cause.  The server remains authoritative - a session revoked early still answers
-`401` with the token present.
+Cabin does not send an expired session, except to revoke it at the next login or logout.  It reports
+the expiry instead, and names `cabin login` as the fix where that [serves the
+registry](#minting-a-session-token).  A session revoked earlier is sent, and the registry answers
+`401`.
 
 ### Environment override
 
-When [`CABIN_REGISTRY_TOKEN`](environment-variables.md) is set and non-empty, its value wins over
-a stored session for the origins it applies to: the [default registry](#the-default-registry)'s
-origin, and a loopback origin (local testing) **that the user chose** - named by `--index-url`, or
-configured in the user-level `config.toml` (the file `CABIN_CONFIG` points at counts as
-user-level).  Any other registry always uses the stored session, and so does a loopback origin
-that a workspace- or package-level `.cabin/config.toml` picked or that a `[source-replacement]`
-hop rewrote the index onto.  The override carries no origin key of its own, so without that
-restriction a checked-out project could aim the index at a listener it started itself and collect
-the token; session storage is origin-keyed by construction and has no such hole.  Nor does the
-override record an API: it goes to the `api` origin that the registry's `config.json` names.
+Use [`CABIN_REGISTRY_TOKEN`](environment-variables.md) where you do not want a credentials file, as
+in CI.  When it is set and non-empty, it wins over a stored session for:
 
-`[source-replacement]` disqualifies the override for a loopback origin even when the user declared
-the replacement in their own `config.toml`: a resolution records the hops it walked, not which
-file declared each of them, so the safe answer is the only available one.  Run
-`cabin login --index-url <mirror>` to store a session for the loopback replacement instead: that
-is origin-keyed.
+- the [default registry](#the-default-registry)'s origin;
+- a loopback origin (local testing) **that you chose**, with `--index-url` or in the user-level
+  `config.toml` (the file that `CABIN_CONFIG` names counts as user-level).
 
-Whenever the variable is set, an origin is refused it, and no stored credential answers either,
-Cabin says so before the registry's own "authentication required" error - a withheld credential is
-otherwise indistinguishable from one that was never configured.
+Every other registry uses the stored session.  So does a loopback origin that a workspace's or
+package's `.cabin/config.toml` picked, or that a `[source-replacement]` led to, even one of your
+own.  Otherwise a project you checked out could point the index at a listener it started and collect
+the token.  For a loopback replacement, run `cabin login --index-url <mirror>` to store a session.
 
-The override is useful for CI, where writing a credentials file is undesirable; it also works when
-no user config home can be resolved at all.  Cabin removes the variable from the environment of
-every child it spawns - `cabin run` / `cabin test` executables, the Ninja build backend (and the
-compile / wrapper commands it runs), the toolchain detection probes, `clang-format`,
-`run-clang-tidy`, and `pkg-config` - so spawned code cannot read the credential.
+When the variable is set but an origin may not have it, and no session is stored either, Cabin says
+so.  The token goes to the `api` origin that the registry's `config.json` names.
+
+Cabin removes the variable from the environment of [the programs that builds, `cabin run` and `cabin
+test` start](environment-variables.md#variables-cabin-sets-for-cabin-run-and-cabin-test).
 
 ### Publishing from GitHub Actions
 
-Inside a GitHub Actions run whose workflow (or job) grants `permissions: id-token: write`,
-`cabin publish` needs no token at all against the default hosted registry: with no explicit
-`CABIN_REGISTRY_TOKEN` set, the client fetches the run's own OIDC token from the runner and
-performs the [trusted-publishing exchange](#trusted-publishing) automatically.  The
-credential-source precedence is fixed: the explicit `CABIN_REGISTRY_TOKEN` override first, then
-the GitHub Actions auto-exchange, then the stored [login session](#login-sessions) - so CI's
-explicit or ambient credential always wins over an ambient personal session.  The override
-keeps its documented
-origin gate ([above](#environment-override)); the exchange is stricter, because the run's OIDC
-token is itself a credential the hosted registry accepts from any presenter: it serves the
-default hosted registry always, a loopback registry only when named by an explicit `--index-url`
-(the test-harness path), and a loopback index's config.json may only declare a loopback `api` -
-so an index or `api` origin steered by a checked-out project's config never sees the JWT.  Only `cabin publish` exchanges: the minted token carries exactly the
-`publish` scope, so `cabin yank` keeps using the override or a stored session - an auto-exchange
-there would trade a working yank credential for a token the route must refuse.
+In a GitHub Actions job with `permissions: id-token: write`, `cabin publish` needs no stored token
+for the default hosted registry.  It fetches the run's OIDC token from the runner and [exchanges
+it](#trusted-publishing) for a registry token.  `cabin publish` takes the first of these
+credentials:
 
-The uploads of one command invocation share one exchange - the minted token is multi-use within
-its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  When the registry refuses
-that token during a batch that has outlasted it, the client exchanges once more, revokes the old
-token, and retries the refused upload with the new one.  One more exchange precedes
-it only when a package of the invocation has dependencies, for the reads of the build that
-[verifies](package-format.md#publish-verification) it: that token is revoked when the build
-ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
-owns its token
-for exactly its own duration and best-effort revokes it on the way out (success and failure
-alike), so concurrent or repeated invocations in one process each mint and revoke their own
-token, never sharing or replaying one.  Neither the OIDC token nor the minted registry token is
-written to the workflow log or to disk.  When the command finishes - success or failure - the client
-best-effort revokes the minted token; a failed revocation is ignored, since the token expires
-server-side anyway.  A run under GitHub Actions *without* the OIDC endpoint (the workflow lacks
-`id-token: write`) fails with an error naming that permission instead of a later, unexplained `401`.
-Reads outside `cabin publish` never trigger the exchange: they carry a credential only under the
-[usual rules](#when-the-token-is-sent), and a `cabin build` inside an unrelated workflow that
-granted `id-token: write` for some other service must not mint publish-capable tokens as a side
-effect.
+1. `CABIN_REGISTRY_TOKEN`, for the origins [above](#environment-override);
+2. the exchange, inside GitHub Actions;
+3. the stored [login session](#login-sessions).
+
+For a registry that the exchange works with, a job with neither `id-token: write` nor a
+`CABIN_REGISTRY_TOKEN` that applies fails with an error that names the permission, even if a session
+is stored.
+
+The exchange works with the default hosted registry, and with a loopback registry that `--index-url`
+names and whose `api` is loopback too, for tests.  A project's own config can therefore not direct
+the OIDC token elsewhere.  Only `cabin publish` exchanges.  The token it gets can read and publish,
+but not yank, so `cabin yank` needs `CABIN_REGISTRY_TOKEN` or a session, and reads of other commands
+follow the [usual rules](#when-the-token-is-sent).
+
+All uploads of one command use one token, which lives for 30 minutes.  If a batch outlasts it, Cabin
+exchanges once more and retries the refused upload.  When a package has dependencies, the build that
+[verifies](package-format.md#publish-verification) it reads them with a token of its own.  Cabin
+tries to revoke each token when it no longer needs it.  If that fails, it says nothing, and the
+token expires by itself.  It writes neither kind to the log or to disk.
 
 Verification runs the build scripts of a package and its consumer tests, if any: code that can
 read any credential of its job.  A workflow can verify with `cabin publish --dry-run --record
@@ -330,24 +298,25 @@ same run with `cabin publish --verified <path>`, which runs none of that code
 
 ### When the token is sent
 
-`config.json` is always requested without a credential: it is public by the protocol, and its
-[`auth-required`](#registry-configuration) field decides whether the index's other requests carry
-one.  A stored token is sent to at most two destinations: (a) the index origin it is stored
-under, on package metadata and artifact requests, and only when that registry declares
-`auth-required`, and (b) the [`api`](#registry-configuration) origin declared by that index's
-`config.json`, where the mutation routes and [search](#search) live - and nowhere else: a public
-registry's index serves its reads without it, and so does a `dl` host on another origin.  This mirrors
-Cargo, whose tokens go to the api host named in `config.json`.  A stored session goes to no
-other `api` origin than the one it was minted for: `cabin search`, `cabin publish` and `cabin yank`
-fail if `config.json` names another, and a registry that moved its API to another origin needs a new
-session.  The client follows no redirects: a `3xx` response fails the request.  Neither
-destination ever sees the token over plain `http` except loopback hosts (`127.0.0.0/8`, `::1`,
-`localhost`), which keeps local testing possible.
-On the [trusted-publishing](#publishing-from-github-actions) leg the client has no token yet: it
-discovers `api` from the same `config.json` read and presents the run's OIDC token to that
-origin's exchange route to obtain one.
-`cabin publish -v` and `cabin yank -v` name the `api` URL they send the mutation to
-(`cabin: registry api = <api>`, on stderr).
+Cabin sends a stored token to at most two places:
+
+- the index origin it is stored under, for package metadata and archives, and only when that
+  registry declares [`auth-required`](#registry-configuration);
+- the [`api`](#registry-configuration) origin that this index's `config.json` declares, for
+  [search](#search), publishing and yanking.
+
+It never sends one with the request for `config.json`, which is always public, to a `dl` host on
+another origin, or over plain `http` except to loopback hosts (`127.0.0.0/8`, `::1`, `localhost`).
+The client follows no redirects: a `3xx` response fails the request.
+
+A stored session goes to no other `api` origin than the one it was minted for: `cabin search`,
+`cabin publish` and `cabin yank` fail if `config.json` names another.  A registry that moved its API
+to another origin needs a new session.  `cabin publish -v` and `cabin yank -v` name the `api` URL
+they use (`cabin: registry api = <api>`, on stderr).
+
+In a [trusted-publishing](#publishing-from-github-actions) run, Cabin presents the run's OIDC token
+to the exchange route of that same `api` origin.
+
 Client-side error mapping: a `401` to a request sent without a credential advises
 `cabin login --index-url <URL>` (the actionable path to a working read).  A package metadata read
 or a search names the index's whole URL there, any other read the origin that refused, and none
@@ -664,11 +633,9 @@ $ cabin resolve --manifest-path app/cabin.toml
 
 Client-side behavior:
 
-- The staging pipeline is the *same* one `cabin package` and the local
-  `cabin publish --registry-dir` run - same validation, same
-  [publish checks](language-standards.md#publish-checks), same deterministic archive and canonical
-  per-version metadata document ([`package-format.md`](package-format.md)).  The uploaded bytes are byte-identical to what `cabin package` writes into
-  `dist/` for the same source tree.
+- Cabin validates and archives the package as `cabin package` does, and then applies the same [rules
+  for publishing](package-format.md) and [checks of language
+  standards](language-standards.md#publish-checks) as `cabin publish --registry-dir`.
 - Before the first upload, every package of the invocation is built from its staged archive, its
   registry dependencies read from this registry
   ([publish verification](package-format.md#publish-verification)).  Those reads carry the
@@ -679,57 +646,40 @@ Client-side behavior:
   [port](foundation-ports.md) is, is uploaded only with `--verified`, from a
   [verification record](package-format.md#verification-records): the tests run code that could read
   the credential the upload carries.  `--verified` replaces the build above for any package.
-- `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
-  ride the read path, the baseline with the publisher's token attached when the registry declares
-  `auth-required`; the upload carries the same bearer token to the API origin,
-  under the same https-or-loopback cleartext rule.
+- Cabin sends the token as [described above](#when-the-token-is-sent).
 - On `201` the client reports the published name, version, checksum, and revision.  On `200` it
-  reports that byte-identical bytes were already published and exits successfully - the same
-  "re-running with identical input succeeds" semantics as the local flows.  On `409` it explains
-  that the version exists with different bytes, that published revisions are immutable, and that
-  the remedies are `--new-revision` or a version bump.
+  reports that byte-identical bytes were already published and exits successfully.  On `409` it
+  reports the registry's reason.  Usually the version exists with different bytes: published
+  revisions are immutable, so pass `--new-revision` or bump the version.
 - `cabin publish --skip-existing` sends `?skip-existing=true`, reports each `version_exists`
   member as skipped (under `--format json`, a line with `"published": false`, `"skipped": true`,
   and the member's `name`, `version`, and `registry`), and goes on: rerunning a batch
   after an interruption or a lost response uploads only what the registry does not hold, and never
   revives a rejected version it holds or adds a packaging revision.  It is for remote registries only.
-- `cabin publish --new-revision` sends the `?new-revision=true` opt-in.  The same flag drives the
-  local `--registry-dir` flow, so the rule is identical whichever registry is targeted: changed
-  bytes for a published version are a deliberate act, never an accident of a forgotten version bump.
-- Repeating `--manifest-path`, or listing the paths in a `--manifest-path-file`, publishes a
-  **batch** in one invocation: every package stages,
-  validates, and lint-checks before the first upload - a failure in any of that publishes
-  nothing - and the uploads then run in exactly the order the flags were given, each package's
-  report emitted as its receipt arrives.  An *upload* failure mid-batch stops the run there,
-  naming the failing package; the members before it are already live (the registry has no
-  cross-package transaction), and their reports were already printed.  One credential serves the
-  whole batch, which is what lets a [trusted-publishing](#publishing-from-github-actions) run
-  exchange one OIDC token however many packages it publishes, and another only when the batch
-  outlasts that token.  What makes that
-  consolidation safe: each package's registry resolves through its **own** effective config (inside
-  a workspace, the root's; any `[source-replacement]` hop included), and unless every member
-  resolves the same remote index URL - byte-for-byte; spelling variants of one origin do not agree - the batch refuses
-  before staging, credentials, or any connection, naming the first two members that disagree.  A
-  batch mixing a remote member with one that resolves no remote index (a local or absent registry
-  source) is refused the same way, and the consolidated registry counts as
-  [user-chosen](#environment-override) only when it would for every member alone.  An explicit
-  `--index-url` remains a whole-batch override: member configs are never consulted.  In a
-  multi-package batch a
-  registry `429` between uploads is waited out (the advertised `Retry-After`, capped, a few
-  attempts) rather than failing the batch - a serial batch can outrun the user's publish bucket,
-  and every attempt charges it; a single-package publish keeps its fail-fast `429` unless
-  `--retry-rate-limits` opts it into the same pacing (automation whose reruns hit the same
-  drained bucket).  Only a rate limit is waited out: a `429` whose code names a spent upload
-  allowance (`daily_upload_limit_exceeded`, `pending_limit_exceeded`) fails at once.  Later batch members see the versions published earlier in the same
-  invocation as part of their lint baseline, exactly as sequential publishes would.  With
-  `--format json` each package's report is one compact JSON object on its own line (JSON
-  Lines), in publish order - the per-receipt streaming that keeps a mid-batch failure from
-  swallowing earlier reports rules out one enclosing document.  Repeated
-  paths are incompatible with `--package`, which answers the different question
-  "which member of this workspace".
+- `cabin publish --new-revision` sends the `?new-revision=true` opt-in.  Changed bytes for a
+  published version need this flag, with `--registry-dir` too.
+- To publish a **batch**, repeat `--manifest-path`, or list the paths in a `--manifest-path-file`:
+  - Cabin stages, validates and checks every package before the first upload.  A failure there
+    publishes nothing.
+  - The uploads run in the order you gave, and each package is reported as the registry accepts it.
+    When an upload fails, the run stops and names the package.  The packages before it are already
+    published, except those reported as skipped.
+  - Every package must resolve to the same remote index URL, spelled the same, in its **own**
+    effective config (inside a workspace, the root's, `[source-replacement]` included).  Otherwise
+    the batch stops before anything is sent, and names the first two that differ.  With
+    `--index-url`, no package's config is read.
+  - The registry counts as [your choice](#environment-override) only when it would for each package
+    alone.
+  - The [patch-release check](language-standards.md#publish-checks) of a package counts the versions
+    before it in the batch as published, even one that `--skip-existing` then skips.
+  - When the registry answers `429` between uploads, Cabin waits a second longer than its
+    `Retry-After` says, up to about five minutes, and tries again a few times.  A single package
+    fails at once unless you pass `--retry-rate-limits`.  A `429` for a spent upload allowance
+    (`daily_upload_limit_exceeded`, `pending_limit_exceeded`) always fails at once.
+  - With `--format json`, each report is one JSON object on its own line, in publish order.
+  - `--package` selects a member of one workspace and cannot be combined with repeated paths.
 - When the response's optional `"verification"` field says `"pending"`, the report adds that the
-  version was accepted and becomes resolvable after verification (typically within a few
-  minutes).  The field is read tolerantly: a registry that omits it changes nothing.
+  version was accepted and becomes resolvable after verification (typically within a few minutes).
 - Under [offline mode](environment-variables.md) (`CABIN_NET_OFFLINE`), a remote publish fails
   before any request - credential exchange and login included; `--dry-run` and `--registry-dir`
   still work where the build that verifies the package can read its registry dependencies
@@ -1223,9 +1173,8 @@ During the hosted registry's [private alpha](#authentication), downloads from th
 index require an admitted account.  Joining a scope cannot clear an admission refusal.
 
 On the hosted registry, publishing and yanking a `<scope>/<name>` package require the token's
-account to be a member of `<scope>`; every member may publish and yank every package in it.  The
-[Usage Policy](https://cabinpkg.com/policies#scopes-and-package-ownership) sets who may claim
-a scope and how disputes and package takeovers are handled.
+account to be a member of `<scope>`; every member may publish and yank every package in it.  For
+scope disputes, see the [Usage Policy](https://cabinpkg.com/policies#scopes-and-package-ownership).
 The token and the membership must still stand when the registry admits the change: a publish, yank,
 or un-yank still being received when the token is revoked or expires, or the member is removed, is
 refused.  The exception is a retry of a publish the registry already admitted but had not finished
@@ -1356,7 +1305,7 @@ before.  The defined codes:
 
 | `code` | Status | Meaning |
 | --- | --- | --- |
-| `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
+| `rate_limited` | `429` | The publish token bucket is empty, from which each publish request that it admits takes a token, also for an upload that is then refused or repeats an earlier one, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
 | `read_rate_limited` | `429` | The caller's daily allowance of registry-side storage reads, by archive downloads and [searches](#search), is spent; `Retry-After` reaches the next UTC day.  Cached downloads, and searches of a catalog copy the registry still holds, are unaffected. |
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |

@@ -1,16 +1,9 @@
 # Local JSON Package Index
 
-Cabin resolves versioned dependencies against a JSON package index: a directory on disk, or the same
-layout served as static files over HTTP ([Sparse HTTP index](#sparse-http-index)).  The index has no
-append-only structure and no signing ([Not supported yet](#not-supported-yet)).  The format carries
-resolver metadata plus, per version, one archive record per [packaging
-revision](#packaging-revisions), so `cabin.lock` can pin exact bytes and `cabin fetch` / `cabin
-build` can materialize registry packages.
-
-For `--index-path` local file indexes, HTTP, OCI, Git, and remote source paths are **not**
-supported.  The only source shapes recognized there are `type = "archive"` and `type = "recipe"`,
-both `format = "zip"` with a local filesystem `path`.  Sparse HTTP indexes are documented below and
-use the same source records after URL resolution.
+A package index lists packages, their versions, and for each version what Cabin needs to resolve,
+download and check it.  It is a set of JSON files: a directory on disk, or the same layout served
+over HTTP ([Sparse HTTP index](#sparse-http-index)).  Read this page to write or serve an index, or
+to find out why Cabin refuses one.
 
 ## Index sources
 
@@ -197,11 +190,10 @@ plain upstream version and never changes meaning; a *packaging revision* is one 
 published under it, so a correction to how a version is packaged lands as a new revision rather than
 as a new version or as replaced bytes.
 
-A revision id is the **first 16 lowercase hex characters of the archive's SHA-256 digest**, which
-has two consequences the whole system leans on: republishing the identical archive maps onto the
-revision that already exists, and a revision id can always be re-derived from a `sha256:<hex>`
-checksum by taking its prefix.  Resolution picks a version, and the lockfile's `checksum` picks its
-revision.
+A revision id is the **first 16 lowercase hex characters of the archive's SHA-256 digest**, so
+publishing the identical archive again yields the revision that already exists, and the
+`sha256:<hex>` checksum of an archive gives its revision id.  Resolution picks a version, and the
+lockfile's `checksum` picks its revision.
 
 A respin may change what resolution reads - `dependencies`, `build-dependencies`, `build-script`,
 `features`, `standards`, and `links` - because a revision's archive and the graph resolved for it always agree.
@@ -255,8 +247,8 @@ Each entry of a version's `revisions` map takes this exact shape:
 Superseded revisions stay listed so existing lockfiles can resolve them.  The archives stay
 in place, but a registry can [block a download](#sparse-http-index).
 
-`revision` and `revisions` may be **absent together** in a resolver-only fixture that carries
-no archives.  Such a version resolves, but any command that has to materialize it fails.
+`revision` and `revisions` may be **absent together** for a version without archives.  Such a
+version resolves, but Cabin cannot fetch or build it.
 
 ## Source artifact
 
@@ -387,10 +379,9 @@ Yanking is version-level: it covers every revision of the version at once.
 }
 ```
 
-Without a lockfile, `cabin resolve` will pick `10.1.0` from this index.  If every matching version is
-yanked and [no lockfile pins one](lockfile.md#yanked-versions), the resolver returns "all matching
-versions of `fmt` are yanked".  Neither entry here carries
-`revision` / `revisions`, so both are resolver-only: this fixture exercises candidate selection and
+Without a lockfile, `cabin resolve` will pick `10.1.0` from this index.  If every matching version
+is yanked and [no lockfile pins one](lockfile.md#yanked-versions), the resolver returns "all
+matching versions of `fmt` are yanked".  The entries here have no `revisions`, so they resolve but
 cannot be fetched.
 
 ## Validation
@@ -434,7 +425,7 @@ these rules:
 
 ## Not supported yet
 
-The index format deliberately leaves the following out:
+The index format does not support:
 
 - OCI / GHCR or other remote-archive transports;
 - Git sources;
@@ -443,10 +434,7 @@ The index format deliberately leaves the following out:
 - append-only / immutable indexes;
 - artifact signing or trust configuration;
 - platform-specific dependency data beyond the current serialized dependency records;
-- a cabin-specific JSON schema document; the format is documented here and validated by code, but no
-  formal `$schema` URL is published.
-
-These are deferred.
+- a published JSON schema (`$schema`): this page describes the format.
 
 ## Sparse HTTP index
 
