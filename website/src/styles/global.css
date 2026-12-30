@@ -50,7 +50,7 @@
 
     /* Type roles.  The three largest shrink with the viewport. */
     --text-*: initial;
-    --text-display: clamp(2.25rem, 1.25rem + 3.6vw, 3.5rem);
+    --text-display: clamp(2.125rem, 1.25rem + 3.6vw, 3.5rem);
     --text-display--line-height: 1.05;
     --text-display--letter-spacing: -0.02em;
     --text-display--font-weight: 700;

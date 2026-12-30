@@ -136,9 +136,10 @@ States of a page or list are different messages, each with a next step:
 
 - Start with the narrow layout and add columns when the content has room for
   them. Check 320, 375, 768, 1024, 1280 and 1440 pixels.
-- Long package names, versions, checksums and URLs wrap (`wrap-anywhere`). Code
-  and tables scroll inside their own frame. Never hide overflow to fix a page
-  that is too wide.
+- Long package names, versions, checksums, URLs and the short samples in
+  `CodeBlock` wrap (`wrap-anywhere`). Code in the docs, source files and tables
+  scroll inside their own frame. Never hide overflow to fix a page that is too
+  wide.
 - `container-shell` gives the header, every page and the footer the same edges.
   Text that needs less width is narrowed inside it (`max-w-[72ch]`), so that the
   left edge stays the same from page to page.
