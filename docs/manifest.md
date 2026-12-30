@@ -1,49 +1,44 @@
 # `cabin.toml` Reference
 
-This document describes the `cabin.toml` schema currently understood by the manifest parser, the
-workspace loader, the build planner, the resolver, and the artifact layer.
-
-Registry packages declared with versioned dependencies must, after fetch and extraction, contain a
-valid `cabin.toml` at the archive root.  Cabin rejects an extracted package whose
-`[package].name` or `[package].version` disagrees with the resolved entry.  See
-[`artifacts.md`](artifacts.md) for the source-archive contract.
+`cabin.toml` describes a package or a workspace.  This page lists every table, and describes its
+fields or links to the guide that does.  Every registry package has one at the root of its archive
+too; Cabin refuses an archive whose name or version is not the one it asked for (see
+[`artifacts.md`](artifacts.md)).
 
 ## Top-level structure
 
 A manifest may contain these top-level sections:
 
-- at most one `[package]` table
-- zero or more `[target.<name>]` tables
-- zero or more `[target.'cfg(...)'.<kind>]` conditional dependency or toolchain tables
-- zero or more `[target.'cfg(...)'.profile]` general conditional flag layers
-- zero or more `[target.'cfg(...)'.profile.<name>]` named conditional flag overlays
-- zero or more `[target.'cfg(...)'.sources]` platform-conditional target sources (see
-  [Targets](targets.md#platform-conditional-sources))
-- zero or more `[target.'cfg(...)'.interface-defines]` platform-conditional interface defines (see
-  [Targets](targets.md#platform-conditional-interface-defines))
-- zero or one `[dependencies]` table
-- zero or one `[dev-dependencies]` table
-- zero or one `[build-dependencies]` table (see
-  [Dependency kinds](dependency-kinds.md#build-dependencies))
-- at most one `[workspace]` table
-- at most one `[features]` table
-- at most one `[profile]` table plus `[profile.<name>]` tables
-- at most one `[build]` table to set [`compiler-wrapper`](compiler-cache.md#configuration)
-  in a standalone package or workspace root
-- at most one `[toolchain]` table
-- at most one `[patch]` table
-- at most one `[standard-header-shadowing]` table
+- `[package]`
+- `[target.<name>]`, one for each target
+- `[dependencies]`, `[dev-dependencies]` and
+  [`[build-dependencies]`](dependency-kinds.md#build-dependencies)
+- `[features]`
+- [`[profile]`](toolchains.md#profile-flags) and [`[profile.<name>]`](profiles.md#manifest-syntax)
+- [`[toolchain]`](toolchains.md#manifest-syntax)
+- `[build]`, which sets [`compiler-wrapper`](compiler-cache.md#configuration) in a standalone
+  package or workspace root
+- [`[patch]`](patch-overrides.md)
+- `[workspace]`
+- `[standard-header-shadowing]`
 
-A manifest must contain at least one of `[package]` and `[workspace]`.  Package-specific tables such
-as targets, dependencies, features, conditional dependency, source, interface-define, and profile
-flag tables, and the flag fields of the bare `[profile]` table require `[package]`; without it they
-are rejected.
-Workspace policy tables such as `[workspace]`, `[profile.<name>]`, `[build]`, `[toolchain]`,
-`[patch]` and `[standard-header-shadowing]` may appear on a workspace root without `[package]`.
+These have a condition, such as the platform, and there can be several of each:
 
-Naming convention: manifest field names and value strings are kebab-case (`include-dirs`,
-`header-only`, `opt-level`, `dev-dependencies`).  The single exception is the `cfg(...)` predicate
-keys `cc_version` and `cxx_version`, which follow the cfg grammar's snake_case convention.
+- `[target.'cfg(...)'.<kind>]`, for dependencies of one kind or for `toolchain`
+- `[target.'cfg(...)'.profile]` and `[target.'cfg(...)'.profile.<name>]`, for flags
+- `[target.'cfg(...)'.sources]`, for [the sources of a
+  target](targets.md#platform-conditional-sources)
+- `[target.'cfg(...)'.interface-defines]`, for [its interface
+  defines](targets.md#platform-conditional-interface-defines)
+
+A manifest must contain at least one of `[package]` and `[workspace]`.  A workspace root without
+`[package]` may have only `[workspace]`, `[profile.<name>]`, `[build]`, `[toolchain]`,
+`[target.'cfg(...)'.toolchain]`, `[patch]` and `[standard-header-shadowing]`; everything else needs
+`[package]`.
+
+Fields, and the values that Cabin names, are written in kebab-case (`include-dirs`, `header-only`).
+In [`cfg(...)`](target-dependencies.md), the keys `cc_version` and `cxx_version` and platform names
+such as `"x86_64"` keep their underscore: another spelling of a platform name never matches.
 
 ```toml
 [package]
@@ -79,19 +74,17 @@ deps = ["greet", "fmt"]
 | `cxx-standard` | string | no | Package-wide C++ implementation standard (`c++98` … `c++26`; `c++03` is an alias of `c++98`).  There is no built-in default: every target that compiles C++ sources needs an effective value from this field or its own `[target.<name>]` override. |
 | `interface-c-standard` | string or `{ min, max }` table | no | Package-wide default C interface requirement for `library` / `shared-library` / `header-only` targets: a string minimum (`"c11"`), a bounded inclusive range (`{ min = "c99", max = "c17" }`, `max` optional), or `"none"` (headers not consumable from C). |
 | `interface-cxx-standard` | string or `{ min, max }` table | no | Package-wide default C++ interface requirement for `library` / `shared-library` / `header-only` targets; same forms as the C field. |
-| `gnu-extensions` | boolean or `"if-available"` | no | Package-wide default for the per-target GNU-extensions dialect knob (default `false`): `true` requires the compiler's GNU dialect, `"if-available"` uses it where the compiler has one.  See [Language standards](language-standards.md). |
+| `gnu-extensions` | boolean or `"if-available"` | no | Package-wide default for the GNU extensions of each target (default `false`): `true` requires the compiler's GNU dialect, `"if-available"` uses it where the compiler has one.  See [Language standards](language-standards.md). |
 | `include` | array of strings | no | The files and directories, relative to the package root, that `cabin package` archives besides the root `cabin.toml` and the root [build script](build-scripts.md).  An omitted or empty list uses the default selection, which can refuse ignored untracked files.  For a package that declares [`[package.upstream]`](#packageupstream) the list selects from the tree rebuilt from the upstream archive instead.  Of the package directory itself only the manifest, the declared patches and the build script are archived.  Each entry is a literal forward-slash path (no `.` or `..` component, no trailing `/`, and no `*` or `?`).  List the `patches` directory too when the package declares patches.  See [Package format](package-format.md#include--exclude-policy). |
 
-Inside a workspace, each of the four standard fields also accepts the `{ workspace = true }` opt-in
-form, inheriting the literal declared on the workspace root's `[workspace]` table - see
-[Language standards](language-standards.md).  `gnu-extensions` has no marker form.  `version`,
+Inside a workspace, each of the four standard fields also accepts `{ workspace = true }` and then
+takes its value from the root's `[workspace]` table (see [Language
+standards](language-standards.md#workspace-defaults)).  `gnu-extensions` does not.  `version`,
 `license` and the [catalog fields](#catalog-fields) that name no file accept the same form and take
-their value from the root's `[workspace.package]` table - see
-[Workspace package fields](workspaces.md#workspace-package-fields).
+their value from the root's `[workspace.package]` table - see [Workspace package
+fields](workspaces.md#workspace-package-fields).
 
-Source-language *classification* stays per-file (target kinds, `.c` vs `.cc` extensions - see
-[Targets](targets.md)); the standard each language compiles with is governed by the fields above and
-their per-target overrides ([Language standards](language-standards.md)).
+Whether a source is C or C++ depends on its [file extension](targets.md#cc-source-languages).
 
 ### Catalog fields
 
@@ -213,10 +206,9 @@ of the package's license texts and notices.
 
 ### `[package.upstream]`
 
-An optional machine-verifiable claim that the package's source tree came from a pinned upstream
-archive.  The URL must be credential-free HTTPS and the archive format is declared explicitly,
-never inferred from the URL.  Every [foundation port](foundation-ports.md) declares one, and
-`cabin publish` accepts the table from a package of the `cabin-ports` scope alone.
+Says that the package's sources come from a pinned upstream archive, and how to rebuild the source
+tree from it.  Every [foundation port](foundation-ports.md) declares one, and `cabin publish`
+accepts the table from a package of the `cabin-ports` scope alone.
 
 ```toml
 [package.upstream]
@@ -232,20 +224,19 @@ from = "scripts/config.h.prebuilt"
 to = "config.h"
 ```
 
-The assembly pipeline is fixed and normative: extract the archive, strip the declared prefix,
-apply the copy steps in declaration order (filling the templates of those with a `fill` table),
-create the declared empty files, then apply the patches in declaration order.  Every step is a declarative, deterministic transformation - never
-a script or build hook.
+Cabin always works in this order: extract the archive, strip the prefix, apply the copy steps as
+listed (filling the templates of those with a `fill` table), create the empty files, then apply the
+patches as listed.  No step runs a script.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `url` | string | yes | HTTPS URL of the pinned upstream archive, at most 2048 bytes.  Other schemes and URLs embedding credentials are rejected. |
-| `checksum` | string | yes | Algorithm-prefixed checksum of the archive bytes.  The value is self-describing: exactly `sha256:` followed by 64 lowercase hexadecimal characters (sha256 is the only supported algorithm today). |
-| `format` | string | yes | Archive container format: `"tar.gz"` or `"zip"`. |
+| `checksum` | string | yes | Checksum of the archive: `sha256:` followed by 64 lowercase hexadecimal characters. |
+| `format` | string | yes | `"tar.gz"` or `"zip"`; Cabin does not infer it from the URL. |
 | `strip-prefix` | string | no | Single directory component stripped from every archive entry as it is extracted; omit it when the archive root is the source root.  Must be a portable component the extractor could accept (no `/` or `\`, at most 254 bytes so a child entry fits the 256-byte path cap, none of the Windows-hostile shapes). |
 | `patches` | array of strings | no | Unified-diff patch files applied to the assembled tree after every copy step, in declaration order.  Each entry is a plain portable forward-slash relative path naming a file *inside this package* (the patch ships in the published archive; `cabin package` refuses to stage a declaration whose file is absent).  At most 16 entries and at most 1 MiB per file; an entry must not duplicate, case- or normalization-collide with, or nest with a copy path, another patch, or the root `cabin.toml`.  A patch names each file at most once, each patched file is capped at 16 MiB, and the whole list may carry at most 1024 file entries and read or rewrite at most 128 MiB of the tree in total.  Application is byte-exact - fixed `-p1` strip, no fuzz, no offset search, no newline normalization, text diffs only (binary hunks are rejected) - and paths inside diff headers must resolve safely within the assembled tree.  A patch file must contain nothing but the diff itself (git's per-file preamble lines are accepted in their exact shape; commit-message text or any other surrounding content is rejected - use `git diff` output, not `git format-patch`): a patch file is placed in the rebuilt tree as it is, so its bytes must never be able to double as compilable source.  Note the key must appear before any `[[package.upstream.copy]]` table. |
 | `empty-files` | array of strings | no | Files created with zero bytes in the assembled tree after every copy step, before the patches, with their parent directories: for a header the upstream sources include unconditionally, such as a build-system-generated `config.h` or export header, whose every value the manifest already supplies through `defines` or `interface-defines`.  Each entry is a plain portable forward-slash relative path; at most 16 entries; an entry must not duplicate, case- or normalization-collide with, or nest with another entry, a copy path, a patch, or the root `cabin.toml`.  Once the copy steps ran, each must be a path the tree holds under no spelling, below no regular file, and below no directory the tree spells differently (`gen/config.h` where the tree holds `Gen/`): an empty file never replaces or empties a file of the tree.  A patch may then edit it.  Note the key must appear before any `[[package.upstream.copy]]` table. |
-| `[[package.upstream.copy]]` | array of tables | no | Declarative file placements applied to the extracted upstream tree, in declaration order: copy `from` to `to`.  Both are plain forward-slash relative paths with portable components (no absolute paths, no `.` / `..` components, no `\`), `from` and `to` must differ (including under case folding), steps' paths must not case-collide or nest one under another, at most 16 steps are accepted, and `strip-prefix` plus `/` plus `from` must fit the 256-byte archive entry-path cap.  Paths are matched against the tree by their exact spelling on every host: `from` names a file of the extracted tree, and `to` replaces a file of that spelling or is a path the tree holds under no spelling.  Static file-to-file copies only - never a build script or codegen hook.  A step with a `fill` table writes `from` to `to` as a [filled template](#filling-a-template). |
+| `[[package.upstream.copy]]` | array of tables | no | Declarative file placements applied to the extracted upstream tree, in declaration order: copy `from` to `to`.  Both are plain forward-slash relative paths with portable components (no absolute paths, no `.` / `..` components, no `\`), `from` and `to` must differ (including under case folding), steps' paths must not case-collide or nest one under another, at most 16 steps are accepted, and `strip-prefix` plus `/` plus `from` must fit the 256-byte archive entry-path cap.  Paths are matched against the tree by their exact spelling on every host: `from` names a file of the extracted tree, and `to` replaces a file of that spelling or is a path the tree holds under no spelling.  A step with a `fill` table writes `from` to `to` as a [filled template](#filling-a-template). |
 
 #### Filling a template
 
@@ -278,37 +269,33 @@ placeholders on its line: they need no key, and a key that only they use is unus
 CMake, every other byte is copied as it is, line terminators (`\n` or `\r\n`) and a missing final
 newline included, and a string never counts as false: a boolean turns a definition on or off.
 
-The table and the template must agree.  A placeholder that names no key (`@lib.so@` too, whose
-name no key can spell), a key that nothing uses, and a value of the wrong type (a boolean at
-`@NAME@`, a string at `#cmakedefine01`) each fail the rebuild with an error that names it, so a
-placeholder an upstream release adds, or a key it stops using, cannot slip through.  Text that
-forms none of the three - an e-mail address, Doxygen's `@brief`, `$ENV{X}`, a nested `${A${B}}` -
-is copied as it is.  A template and its filled result are each capped at 16 MiB.
+The table and the template must agree.  A placeholder that names no key (`@lib.so@` too, whose name
+no key can spell), a key that nothing uses, and a value of the wrong type (a boolean at `@NAME@`, a
+string at `#cmakedefine01`) each fail the rebuild with an error that names it.  Text that forms none
+of the three - an e-mail address, Doxygen's `@brief`, `$ENV{X}`, a nested `${A${B}}` - is copied as
+it is.  A template and its filled result are each capped at 16 MiB.
 
 Not supported, so still a patch: Meson's `#mesondefine`, autoheader `#undef` templates, CMake's
 `@ONLY` and its truthiness of strings, default values, values that depend on the platform or the
 compiler, generator expressions, and filling a file in place.
 
-A package that declares the table is packaged as a [recipe](artifacts.md#recipes): its archive
-holds the manifest, the declared patches and the root build script, and fetching it downloads the
-pinned archive and rebuilds the source tree from it.  The declaration rides through the package's
-canonical metadata and registry index entries
-([`package-format.md`](package-format.md)), and the hosted registry's external verifier downloads
-the pinned archive and rebuilds the tree the same way
-([`remote-registry.md`](remote-registry.md#the-verifiers-checks)).  The hosted registry admits
-the table only from the `cabin-ports` scope, and fetching refuses a source archive whose manifest
-declares it, such as a revision an earlier Cabin published with its whole source tree.  The pinned
-archive must be at most 256 MiB: the verification pipeline downloads it under that cap, and a
-larger archive cannot be verified - its revisions stay pending until the fourteen-day limit of the
-[verification lifecycle](remote-registry.md#verification-lifecycle) rejects them.
+A package that declares the table is packaged as a [recipe](artifacts.md#recipes): its archive holds
+the manifest, the declared patches and the root build script, and fetching it downloads the pinned
+archive and rebuilds the source tree from it.  The package metadata and the registry index hold the
+declaration too ([`package-format.md`](package-format.md)), and the hosted registry's
+[verifier](remote-registry.md#the-verifiers-checks) rebuilds the tree the same way.  The hosted
+registry admits the table only from the `cabin-ports` scope, and fetching refuses a source archive
+whose manifest declares it, such as a revision an earlier Cabin published with its whole source
+tree.  The pinned archive must be at most 256 MiB.  The registry cannot verify a larger one, and
+[rejects the revision](remote-registry.md#verification-lifecycle) after fourteen days.
 
 ## `[target.<name>]`
 
 The table key (`<name>`) is the target name.  Target names must be non-empty, must not contain
 whitespace, must consist only of ASCII letters, digits, `_`, `-`, and `.`, must not start with `.`
-or `-`, must not be `.` or `..`, and must be unique within the manifest.  This grammar is separate
-from, and looser than, the package-name grammar.  A target name also names the target's output files
-and object directory, so on every platform it must not:
+or `-`, must not be `.` or `..`, and must be unique within the manifest.  The rules for package
+names are stricter.  A target name also names the target's output files and object directory, so on
+every platform it must not:
 
 - end with `.`, which Windows drops, so `tool.` would write `tool`'s files;
 - have a Windows device name before its first `.` - `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, or
@@ -320,16 +307,12 @@ Mixed-case names and internal dots are fine (`MyTool`, `tool.v2`).  Before writi
 build also refuses two outputs that would land on one path, or one output's file where another needs
 a directory: an executable named `libfoo.a` beside a library `foo` (GCC/Clang names the archive
 `libfoo.a`), an executable named `obj` (the object directory), or one source listed twice.  Paths
-one letter case apart count as one where the build directory's filesystem ignores letter case, as
-Windows' and macOS's do by default, and stay apart where it does not, as on Linux or a
-case-sensitive macOS volume, so C `foo.c` and C++ `foo.C` both build there.  Cabin tells by looking
-up an entry of the profile's output directory under its name with letter case swapped, or, before
-that directory exists, an entry of its nearest existing parent, whose setting a new directory
-inherits (Linux casefold and Windows per-directory case sensitivity included); the build directory
-holds Cabin's lock file by then.  A directory holding nothing to look up, a failed lookup, or an
-entry whose swapped name is a second entry counts as ignoring letter case.  The answer covers the
-whole output tree: a directory in it given another setting by hand, or a symlink in it to another
-volume, is not looked up on its own.
+that differ only in letter case count as one where the file system of the output directory
+(`<build-dir>/<profile>`, or with `--target` `<build-dir>/.targets/<triple>/<profile>`) ignores
+case, as Windows and macOS do by default.  Where it does not, as is usual on Linux, C `foo.c` and
+C++ `foo.C` both build.  Cabin tests this once for the whole output tree, so it does not notice a
+directory in it with another setting, or a symlink in it to another volume.  If the test gives no
+answer, it assumes that case is ignored.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -364,17 +347,16 @@ volume, is not looked up on its own.
 
 ### `links`
 
-`links = "<identity>"` declares that the target embodies the named native library.  The claim is an
-explicit opt-in and is never derived from the target name: target names are artifact stems, while a
-`links` value names the native identity, and the two can legitimately differ (a target `ssl` may
-link `"openssl"`).  Identities are non-empty, case-sensitive strings of ASCII letters, digits, `.`,
-`_`, `+`, and `-`.
+`links = "<identity>"` says that the target contains the named native library, so that Cabin can
+refuse a build that would link two copies of it.  The name can differ from the target's (a target
+`ssl` may have `links = "openssl"`), and Cabin never claims one by itself.  Identities are
+non-empty, case-sensitive strings of ASCII letters, digits, `.`, `_`, `+`, and `-`.
 
 Cabin checks the program and its [build tools](dependency-kinds.md#build-dependencies) separately.
-Two distinct packages in the same context cannot claim the same identity.  Even private dependencies
-can cause duplicate symbols at link time.  The diagnostic names the shared identity and the
-claimants in that check (package, version, target).  Keep one claimant per context.  If the
-dependencies are optional, enable only one at a time.
+Two packages in the same context, or two targets of one package, cannot claim the same identity, not
+even through private dependencies.  The diagnostic names the shared identity and the targets that
+claim it, with package and version when there are two packages.  Keep one claimant per context.  If
+the dependencies are optional, enable only one at a time.
 
 Platform conditions do not separate claimants within a context, because resolution covers every
 platform.  A target whose `required-features` are disabled still claims its identity.  A package
@@ -389,9 +371,8 @@ resolver enables an optional normal dependency, its claims count in each context
 resolver reaches the parent package.  Build dependencies belong to the build context.  The
 building commands check the final loaded graph again.
 
-`links` is uniqueness enforcement only.  There is no metadata passing between packages and no
-build-hook integration, and only `library` and `shared-library` targets may claim (header-only targets emit no linkable
-artifact, so two wrappers of one library must not conflict).
+Only `library` and `shared-library` targets may set `links`.  Unlike in Cargo, it passes no data
+between packages or to build scripts.
 
 ## `[dependencies]`
 
@@ -419,9 +400,9 @@ Each entry declares a package-level dependency.  The dependency value is either:
 - a **string** - interpreted as a SemVer requirement;
 - a **table** - must specify exactly one source: `path`, `version`, or `workspace = true`.  The
   source may be combined with `features`, `default-features`, `optional`,
-  `ignore-interface-standard`, or, on build dependencies, `targets` (see
-  [Dependency kinds](dependency-kinds.md#build-dependencies)), subject to per-source rules below.  Unknown keys are rejected by
-  the manifest parser.
+  `ignore-interface-standard`, or, on build dependencies, `targets` (see [Dependency
+  kinds](dependency-kinds.md#build-dependencies)), subject to per-source rules below.  Unknown keys
+  are an error.
 
 [Foundation ports](foundation-ports.md) have no dependency form of their own: they are published
 registry packages, named like any other (`"cabin-ports/zlib" = "=1.4.0"`).
@@ -435,18 +416,14 @@ registry reject bare keys in all three tables.
 
 ### `ignore-interface-standard`
 
-`ignore-interface-standard = true` exempts exactly this dependency edge from the
-post-resolution standard-compatibility check (see
-[`language-standards.md`](language-standards.md#post-resolution-compatibility-errors)).
-The check still evaluates the edge and prints a downgraded note that the edge is unchecked, so the
-override cannot silently rot.  An override declared in a registry dependency's own manifest
-belongs to that dependency's maintainers, so its note prints only at verbose output (`-v`,
-`CABIN_TERM_VERBOSE`, or `[term] verbose`); an override in the root package, a workspace member,
-or a path or `[patch]` package always prints it.  The exemption covers this check only: the always-on build-time
-interface enforcement is unaffected, so it can unblock the interface-`"none"` and cross-language
-violation classes but not interface-range violations - below the declared minimum or above the
-declared maximum - which that enforcement independently rejects.  The field is deliberately per-edge: there is no package-wide or global variant.  It is accepted on every package-sourced
-form (path, version, workspace) in `[dependencies]` and `[dev-dependencies]`.
+`ignore-interface-standard = true` exempts this one dependency from the [check of language
+standards](language-standards.md#post-resolution-compatibility-errors) after resolution.  Cabin then
+prints a note instead of the error, for an entry in a registry package only in [verbose
+output](environment-variables.md#terminal-verbosity-cabin_term_verbose-cabin_term_quiet--v-and--q).
+It helps when a library does not offer its headers to a language at all (`"none"`, or a C++ library
+used from C), but not when the consumer's standard is outside the library's range: the
+[build](language-standards.md#interface-enforcement) refuses that anyway.  It works with every kind
+of source, in `[dependencies]` and `[dev-dependencies]`.
 
 ### Version requirement syntax
 
@@ -469,8 +446,8 @@ and ignored: `=1.2.3+build` is `=1.2.3`.  npm-style `||` is an error.
 
 ## `[features]`
 
-Public, additive, named-boolean capabilities.  The reserved `default` key holds the list of features
-Cabin enables when `--no-default-features` is not passed.
+Optional capabilities of the package that users can enable.  `default` lists the ones enabled unless
+`--no-default-features` is passed.
 
 ```toml
 [features]
@@ -486,12 +463,11 @@ Rules:
   are rejected;
 - a feature value is a list of feature names (possibly empty); every referenced name must be a
   declared feature in the same package;
-- cycles are rejected;
-- declaring a normal feature called `default` is rejected.
+- cycles are rejected.
 
 Feature entries may also use `dep:foo` to enable an optional package dependency, or
-`dependency/feature` to request a feature on a dependency package.  See [`features.md`](features.md)
-for the full resolver semantics.
+`dependency/feature` to request a feature on a dependency package.  See
+[`features.md`](features.md).
 
 ## `[workspace]`
 
@@ -524,8 +500,7 @@ The workspace table accepts these additional fields, all optional:
 - `interface-cxx-standard` - shared C++ interface-requirement default (same opt-in form).  See
   [Language standards](language-standards.md).
 
-See [`workspaces.md`](workspaces.md) for member expansion, selection flags, and inheritance
-semantics.
+See [`workspaces.md`](workspaces.md).
 
 ## `[standard-header-shadowing]`
 
@@ -535,12 +510,9 @@ allow = ["acme/polyfill"]
 ```
 
 A build refuses a registry package with a file directly in one of its `include-dirs`, or in an
-include directory its [build script](build-scripts.md) reports, that a C or C++ standard library
-header include would open - its name matches the header's ignoring letter
-case, or the host file system resolves the header's name to it - because every compile that
-depends on the package would open that file instead of the standard header.  Implementation-internal
-headers (`__config`, `bits/*`, `sys/cdefs.h`, ...) are not checked: this guards against accidental
-collisions such as an upstream `VERSION` file, not against a malicious dependency (see
+include directory its [build script](build-scripts.md) reports, that an `#include` of a C or C++
+standard library header would open in place of the standard header, letter case ignored.  This
+catches accidents, such as an upstream file named `VERSION`, not a malicious dependency (see
 [Standard header shadowing](toolchains.md#standard-header-shadowing)).  `allow` lists the registry
 packages exempt from that refusal, for a package meant to provide standard headers, such as a
 polyfill.  The table is read only from the workspace root manifest and ignored in member,
@@ -623,71 +595,37 @@ Cabin does not compare the macros among
 `defines` and its package's `[profile]` `defines` override an incoming interface definition of the
 same macro.
 
-A consumer that includes a header reachable only through another target's private edge (as
-`app` reaches `util` above) misses it - or, worse, silently finds a system copy of it while
-linking the dependency's archive.  The fix depends on who
-includes the header:
-when the consumer's own sources do, it declares that dependency itself; when a library's public
-headers do, the library marks its edge public.  A registry library needs a corrected release (or
-packaging revision) for the latter.  No linter flags under-declaration yet.
+A consumer that includes a header reachable only through another target's private edge (as `app`
+reaches `util` above) misses it - or, worse, silently finds a system copy of it while linking the
+dependency's archive.  The fix depends on who includes the header: when the consumer's own sources
+do, it declares that dependency itself; when a library's public headers do, the library marks its
+edge public.  A registry library needs a corrected release (or packaging revision) for the latter.
+Cabin does not find such a missing declaration for you.
 
 Declaring a package under `[dependencies]` only makes it *available*; nothing links until a target
 names one of its targets in `deps`.  [Features](features.md) never add `deps` entries either - a
 consumer that wants a [feature-gated target](features.md#feature-gated-targets) both enables the
 feature and lists the target explicitly.
 
-Versioned dependencies resolve through the configured local or sparse HTTP index and are
-materialized through the artifact cache when a buildable graph needs them.  Resolved versioned
-dependencies are recorded in `cabin.lock` next to the manifest - see
-[`docs/lockfile.md`](lockfile.md).
+Cabin records the resolved versions of registry dependencies in [`cabin.lock`](lockfile.md).
 
 ## Validation
 
-The parser and downstream tools reject manifests when:
+Besides the rules above, a manifest is refused when:
 
-- `cabin.toml` is larger than 1 MiB (1048576 bytes), either as written or as `cabin package`
-  rewrites it for the archive (`cabin::manifest::too_large`)
-- the `[target.'cfg(...)']` tables repeat more than 1048576 bytes of condition text, counting each
-  table's condition (as Cabin prints it) once for every dependency, `sources` or
-  `interface-defines` target, profile, and `toolchain` table under it
-  (`cabin::manifest::conditions_too_large`)
-- the manifest contains neither `[package]` nor `[workspace]`
-- `[package].name` / `[package].version` is missing or invalid
-- a package name or dependency key is outside the package-name grammar (the diagnostic suggests the
-  lowercase spelling when that alone would make it valid)
-- a name is empty or contains whitespace
-- a target's `type` is unknown
-- the same target name appears twice
-- a `links` value is empty or contains a character outside ASCII letters, digits, `.`, `_`, `+`,
-  and `-`
-- a `links` key appears on a target other than `library` or `shared-library`
-- two targets of one package claim the same `links` value
-- `[package].license` is not a valid SPDX license expression (see [`license`](#license))
+- it is larger than 1 MiB (1048576 bytes), either as written or as `cabin package` rewrites it for
+  the archive (`cabin::manifest::too_large`)
+- its `[target.'cfg(...)']` tables repeat more than 1048576 bytes of condition text, counting each
+  table's condition (as Cabin prints it) once for every dependency, `sources` or `interface-defines`
+  target, profile, and `toolchain` table under it (`cabin::manifest::conditions_too_large`)
 - the same dependency key appears twice in one dependency kind, counting that kind's
   `[target.'cfg(...)']` tables
-- a dependency entry has neither `path`, `version`, nor `workspace`
-- a dependency entry combines mutually exclusive source forms
 - a dependency entry sets `system`, which Cabin
   [no longer reads](system-dependencies.md#the-removed-system-key)
-- a versioned dependency requirement is not parseable
-- a referenced local manifest does not exist
-- a dependency key does not match the referenced package's name
+- the directory of a `path` dependency has no `cabin.toml`, even if the dependency is optional and
+  not enabled; `[dev-dependencies]` are checked only by commands that use them
 - two loaded packages share a `[package].name`
-- the package or target dependency graph contains a cycle
-- a `[package.upstream]` table has a non-HTTPS or credential-bearing `url`, a `checksum` that is
-  not `sha256:` followed by 64 lowercase hexadecimal characters, a `format` other than `"tar.gz"`
-  / `"zip"`, a `strip-prefix`
-  that is not a single relative path component, more than 16 copy steps, or a copy step whose
-  `from` / `to` is not a plain portable forward-slash relative path or names the same file twice
-- a copy step's `fill` table is empty or has more than 64 keys, a key that is not a C identifier
-  of at most 64 bytes, or a value that is not a boolean or a string of at most 128 bytes without
-  NUL
-- a `[package.upstream]` `patches` list has more than 16 entries, an entry that is not a plain
-  portable forward-slash relative path, or an entry that duplicates, case-collides with, or nests
-  with a copy path, another patch, or the root `cabin.toml`
-- a `[package.upstream]` `empty-files` list has more than 16 entries, an entry that is not a
-  plain portable forward-slash relative path, or an entry that duplicates, case-collides with, or
-  nests with another entry, a copy path, a patch, or the root `cabin.toml`
+- packages or targets depend on each other in a cycle
 
 ## Example - direct version dependency
 
@@ -716,26 +654,11 @@ version = "0.1.0"
 greet = { path = "../greet" }
 ```
 
-`cabin build` works; no resolver involvement is needed.
+Cabin then takes `greet` from that directory and needs no registry for it.
 
 `cabin add --path <dir>` writes such an entry.  It reads `<dir>` from the current directory, like any
 other path argument, and stores it relative to the manifest it edits: at the root of a workspace that
 holds both packages, `cabin add -p app --path greet` writes the line shown here.
-
-## Example - mixed
-
-```toml
-[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-greet = { path = "../greet" }
-fmt = ">=10.0.0 <11.0.0"
-```
-
-`cabin metadata` reports both.  `cabin resolve --index-path index` resolves `fmt`; `cabin build
---index-path index` fetches and builds the resolved dependency when its archive metadata is present.
 
 ## Example - workspace
 
