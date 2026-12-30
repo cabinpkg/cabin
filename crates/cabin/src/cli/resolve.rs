@@ -457,7 +457,11 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         active_patches,
         graph: initial_graph,
         ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(
+        &manifest_path,
+        args.no_patches,
+        reporter,
+    )?;
     let patched_names = active_patches.owned_patched_names();
     let fetch_request = build_selection_request(
         &args.selection.features,
@@ -470,6 +474,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         &workspace_selection,
         &active_patches.workspace_sources(),
         args.include_dev,
+        reporter,
     )?;
     // Computed before the fast path so a selection typo like
     // `--package missing` fails even when there is nothing to
@@ -583,8 +588,11 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // config for a `[registry]` default.  The orchestration layer
     // owns the final reconciliation; cabin-resolver / cabin-index
     // see only a concrete index source.
-    let mut workspace =
-        super::workspace_prep::load_workspace_and_patches(&manifest_path, request.no_patches)?;
+    let mut workspace = super::workspace_prep::load_workspace_and_patches(
+        &manifest_path,
+        request.no_patches,
+        reporter,
+    )?;
     let super::workspace_prep::WorkspacePrep {
         effective_config,
         active_patches,
@@ -794,7 +802,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
             .flat_map(|&i| &graph.packages[i].package.dependencies)
             .any(|dep| cabin_workspace::needs_dev_path(updating, dep))
         {
-            let _ = workspace.load_dev_paths(&manifest_path);
+            let _ = workspace.load_dev_paths(&manifest_path, reporter);
         }
         &workspace.graph
     };

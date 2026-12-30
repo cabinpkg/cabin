@@ -197,7 +197,11 @@ fn vendor_entries(
         active_patches,
         graph: initial_graph,
         ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(manifest_path, args.no_patches)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(
+        manifest_path,
+        args.no_patches,
+        reporter,
+    )?;
     let patched_names = active_patches.owned_patched_names();
 
     // The seed scopes the index requirement to the user's chosen
@@ -213,6 +217,7 @@ fn vendor_entries(
         &workspace_selection,
         &active_patches.workspace_sources(),
         args.include_dev,
+        reporter,
     )?;
     let seed = ResolutionSeed::compute(&SeedInputs {
         graph: &initial_graph,

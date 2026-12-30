@@ -26,7 +26,7 @@ fn resolve_output_dir(chosen: Option<&Path>) -> Result<PathBuf> {
     Ok(absolute)
 }
 
-pub(super) fn package(args: &PackageArgs) -> Result<()> {
+pub(super) fn package(args: &PackageArgs, reporter: Reporter) -> Result<()> {
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let selected = select_single_package_manifest(&invocation, args.package.as_deref(), "package")?;
     let output_dir = resolve_output_dir(args.output_dir.as_deref())?;
@@ -36,6 +36,7 @@ pub(super) fn package(args: &PackageArgs) -> Result<()> {
         Some(&output_dir),
         &selected.workspace_dependencies,
     )?;
+    super::workspace_prep::warn_package_typos(&staged.package, reporter);
     let artifact = cabin_package::write_staged(&staged, &output_dir)?;
     emit_package_output(&artifact, args.format)?;
     Ok(())
@@ -217,6 +218,7 @@ pub(super) fn publish(
             &workspace_dependencies,
         )
         .with_context(|| format!("{label} {}", manifest_path.display()))?;
+        super::workspace_prep::warn_package_typos(&staged.package, reporter);
         batch.push((staged, manifest_path));
         root_manifests.push(root_manifest);
     }

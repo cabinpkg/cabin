@@ -15,6 +15,8 @@ use anyhow::Result;
 use cabin_workspace::selection::{PackageSelection, SelectionMode};
 use cabin_workspace::{PackageGraph, PatchedPackageSource};
 
+use super::term_verbosity::Reporter;
+
 /// The loaded workspace plus the inputs every consumer needs
 /// alongside it.
 pub(crate) struct WorkspacePrep {
@@ -33,13 +35,18 @@ impl WorkspacePrep {
     /// Returns the loader's failures and leaves the graph as it was.
     /// Most commands run while such a dependency does not load; until it
     /// does, what the others depend on by path is not known to be local.
-    pub(crate) fn load_dev_paths(&mut self, manifest_path: &Path) -> Result<()> {
+    pub(crate) fn load_dev_paths(
+        &mut self,
+        manifest_path: &Path,
+        reporter: Reporter,
+    ) -> Result<()> {
         let all = PackageSelection {
             mode: SelectionMode::WholeWorkspace,
             exclude: Vec::new(),
         };
         let patches = self.active_patches.workspace_sources();
-        (self.graph, _) = probe_workspace(manifest_path, self.graph.clone(), &all, &patches, true)?;
+        let graph = self.graph.clone();
+        (self.graph, _) = probe_workspace(manifest_path, graph, &all, &patches, true, reporter)?;
         Ok(())
     }
 }
@@ -58,6 +65,7 @@ pub(crate) fn probe_workspace(
     selection: &PackageSelection,
     patches: &[PatchedPackageSource],
     include_dev: bool,
+    reporter: Reporter,
 ) -> Result<(PackageGraph, BTreeSet<String>)> {
     let selected = cabin_workspace::resolve_package_selection(&graph, selection)?;
     let Some(primaries) = cabin_workspace::selection::dev_primaries(&selected, include_dev) else {
@@ -79,10 +87,47 @@ pub(crate) fn probe_workspace(
             include_dev_for: &dev_for,
         },
     )?;
+    warn_platform_typos(&probe, reporter);
     Ok((probe, dev_for))
 }
 
-/// Load the workspace with its `[patch]` table applied.
+/// [`warn_package_typos`] for each package of `graph`, which holds no
+/// registry packages yet: whoever uses one of those cannot correct it.
+/// A root without a package can still have `toolchain` tables.
+///
+/// Verus cannot look inside the graph;
+/// `a_misspelled_platform_only_adds_a_warning` covers what is visited, and
+/// `packaging_a_manifest_warns_about_a_misspelled_platform_once` a root
+/// that is a package.
+fn warn_platform_typos(graph: &PackageGraph, reporter: Reporter) {
+    if graph.root_package.is_none() {
+        for entry in &graph.root_settings.toolchain.conditional {
+            warn_typos("the workspace root", &entry.condition, reporter);
+        }
+    }
+    for pkg in &graph.packages {
+        warn_package_typos(&pkg.package, reporter);
+    }
+}
+
+/// Warn about conditions of `package` that look misspelled.  The warning
+/// names the package, not its manifest, so that it comes once although
+/// `cabin publish` loads the package again from its archive.
+pub(crate) fn warn_package_typos(package: &cabin_core::Package, reporter: Reporter) {
+    let place = format!("package `{}`", package.name.as_str());
+    for condition in package.conditions() {
+        warn_typos(&place, condition, reporter);
+    }
+}
+
+fn warn_typos(place: &str, condition: &cabin_core::Condition, reporter: Reporter) {
+    for typo in cabin_workspace::platform_typos(condition) {
+        reporter.warning_once(&format!("{place}: {typo}"));
+    }
+}
+
+/// Load the workspace with its `[patch]` table applied, and warn about
+/// conditions in its manifests that look misspelled.
 ///
 /// # Errors
 /// Returns manifest, workspace-load, config-discovery, or patch
@@ -91,17 +136,26 @@ pub(crate) fn probe_workspace(
 pub(crate) fn load_workspace_and_patches(
     manifest_path: &Path,
     no_patches: bool,
+    reporter: Reporter,
 ) -> Result<WorkspacePrep> {
-    load(manifest_path, no_patches, false)
+    load(manifest_path, no_patches, false, reporter)
 }
 
 /// [`load_workspace_and_patches`] for `cabin install`: only the
 /// user's config files apply, not the workspace's.
-pub(crate) fn load_workspace_for_install(manifest_path: &Path) -> Result<WorkspacePrep> {
-    load(manifest_path, false, true)
+pub(crate) fn load_workspace_for_install(
+    manifest_path: &Path,
+    reporter: Reporter,
+) -> Result<WorkspacePrep> {
+    load(manifest_path, false, true, reporter)
 }
 
-fn load(manifest_path: &Path, no_patches: bool, user_config_only: bool) -> Result<WorkspacePrep> {
+fn load(
+    manifest_path: &Path,
+    no_patches: bool,
+    user_config_only: bool,
+    reporter: Reporter,
+) -> Result<WorkspacePrep> {
     let unpatched = cabin_workspace::load_workspace(manifest_path)?;
     // Graph-keyed config discovery: the loader canonicalizes the
     // manifest path, so under a symlinked `--manifest-path` the
@@ -129,6 +183,7 @@ fn load(manifest_path: &Path, no_patches: bool, user_config_only: bool) -> Resul
             },
         )?
     };
+    warn_platform_typos(&graph, reporter);
     Ok(WorkspacePrep {
         effective_config,
         active_patches,
@@ -156,7 +211,18 @@ version = "0.1.0"
             .unwrap();
         let graph = cabin_workspace::load_workspace(manifest.path()).unwrap();
         let selection = PackageSelection::current_package();
-        let (_, dev_for) = probe_workspace(manifest.path(), graph, &selection, &[], true).unwrap();
+        let (_, dev_for) = probe_workspace(
+            manifest.path(),
+            graph,
+            &selection,
+            &[],
+            true,
+            Reporter::with_color(
+                cabin_core::Verbosity::Normal,
+                cabin_core::ColorChoice::Never,
+            ),
+        )
+        .unwrap();
         assert_eq!(dev_for, BTreeSet::from(["app".to_owned()]));
     }
 }

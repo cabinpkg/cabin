@@ -15,6 +15,7 @@ pub mod error;
 pub mod graph;
 pub mod loader;
 pub mod patch;
+mod platform_typo;
 #[vstd::prelude::verus_verify]
 mod reorder;
 pub mod selection;
@@ -37,6 +38,7 @@ pub use patch::{
     PatchResolutionInputs, PatchedVersionedDeps, activated_fork_indices,
     collect_patched_versioned_deps, resolve_active_patches,
 };
+pub use platform_typo::platform_typos;
 pub use selection::{
     ClosureVersionedDeps, OnePackage, PackageSelection, PinGroup, PinNode, ResolvedSelection,
     Retention, SelectionMode, Supply, add_version_req,

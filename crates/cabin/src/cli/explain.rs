@@ -108,7 +108,11 @@ pub(crate) fn explain(
         effective_config,
         active_patches,
         graph,
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(
+        &manifest_path,
+        args.no_patches,
+        reporter,
+    )?;
 
     let lockfile_path = lockfile_path_for(&manifest_path);
     let lockfile = read_optional_lockfile(&lockfile_path)?;

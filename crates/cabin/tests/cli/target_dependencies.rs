@@ -639,3 +639,183 @@ fmt = ">=10"
         "expected cfg parse error, got: {stderr}",
     );
 }
+
+/// A value that looks misspelled is reported on stderr, once for each
+/// manifest that has it, in whichever table it stands and however often
+/// the command loads it.  It is still compared as written.
+#[test]
+fn a_misspelled_platform_only_adds_a_warning() {
+    let dir = TempDir::new().unwrap();
+    let package = |name: &str, tables: &str| {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nc-standard = \"c11\"\n{tables}"
+            ))
+            .unwrap();
+    };
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app", "lib", "tool"]
+
+[target.'cfg(os = "opnebsd")'.toolchain]
+cxx = "clang++"
+
+[patch]
+fork = { path = "fork" }
+"#,
+        )
+        .unwrap();
+    package(
+        "app",
+        r#"
+[target.app]
+type = "library"
+sources = ["app.c"]
+
+[dependencies]
+fork = "0.1"
+
+[target.'cfg(os = "netsbd")'.dev-dependencies]
+harness = { path = "../harness" }
+
+[target.'cfg(os = "linxu")'.build-dependencies]
+tool = { path = "../tool" }
+
+[target.'cfg(any(os = "solaris", os = "windosw"))'.dependencies]
+lib = { path = "../lib" }
+tool = { path = "../tool" }
+
+[target.'cfg(os = "linx")'.sources]
+app = ["other.c"]
+
+[target.'cfg(os = "macs")'.interface-defines]
+app = ["OTHER"]
+
+[target.'cfg(not(os = "frebsd"))'.profile]
+defines = ["OTHER"]
+
+[target.'cfg(os = "androdi")'.profile.release]
+defines = ["RELEASE"]
+"#,
+    );
+    let flags = r#"
+[target.'cfg(os = "windosw")'.profile]
+defines = ["OTHER"]
+"#;
+    package("lib", flags);
+    package("harness", flags);
+    package("fork", flags);
+    package("tool", "");
+    let run = |args: &[&str]| {
+        let assertion = cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .success();
+        let output = assertion.get_output();
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        let warnings: Vec<String> = text(&output.stderr)
+            .lines()
+            .filter(|line| line.contains("did you mean"))
+            .map(str::to_owned)
+            .collect();
+        (text(&output.stdout), warnings)
+    };
+
+    let metadata = ["metadata", "--target", "x86_64-pc-windows-msvc"];
+    for (args, dev) in [
+        (&["resolve", "--format", "json"][..], false),
+        (&["tree"], false),
+        (&["explain", "package", "app"], false),
+        (&["fetch"], false),
+        (&["update"], false),
+        (&["-q", "metadata"], false),
+        (&metadata, false),
+        (&["fetch", "--include-dev"], true),
+    ] {
+        let (_, warnings) = run(args);
+        let expected: Vec<String> = [
+            ("the workspace root", "opnebsd", "openbsd"),
+            ("package `fork`", "windosw", "windows"),
+            ("package `lib`", "windosw", "windows"),
+            ("package `app`", "netsbd", "netbsd"),
+            ("package `app`", "linxu", "linux"),
+            ("package `app`", "windosw", "windows"),
+            ("package `app`", "linx", "linux"),
+            ("package `app`", "macs", "macos"),
+            ("package `app`", "frebsd", "freebsd"),
+            ("package `app`", "androdi", "android"),
+        ]
+        .into_iter()
+        .chain(dev.then_some(("package `harness`", "windosw", "windows")))
+        .map(|(place, value, meant)| {
+            format!(
+                r#"cabin: warning: {place}: `os = "{value}"` looks misspelled; did you mean `os = "{meant}"`?"#
+            )
+        })
+        .collect();
+        assert_eq!(warnings, expected, "{args:?}");
+    }
+
+    // On Windows, neither slip stands for `windows`.
+    let view: serde_json::Value = serde_json::from_str(&run(&metadata).0).unwrap();
+    let dependencies = package_in(&view, "app")["dependencies"].as_array().unwrap();
+    let lib = dependencies.iter().find(|d| d["name"] == "lib").unwrap();
+    assert_eq!(lib["active"], false, "{lib}");
+    assert!(lib["target"].as_str().unwrap().contains("windosw"), "{lib}");
+    let flags = &view["toolchain"]["build_flags_per_package"];
+    assert_eq!(flags["app"]["defines"], serde_json::json!(["OTHER"]));
+    assert_eq!(flags["lib"]["defines"], serde_json::Value::Null, "{flags}");
+}
+
+/// Publishing loads the package again from its archive, and one warning is
+/// enough for all tables.
+#[test]
+fn packaging_a_manifest_warns_about_a_misspelled_platform_once() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/lib"
+version = "0.1.0"
+license = "MIT"
+c-standard = "c11"
+
+[target.lib]
+type = "library"
+sources = ["lib.c"]
+
+[target.'cfg(any(os = "linx", os = "netsbd"))'.toolchain]
+cc = "clang"
+
+[target.'cfg(os = "linx")'.profile]
+defines = ["OTHER"]
+"#,
+        )
+        .unwrap();
+    dir.child("lib.c").write_str("int lib;\n").unwrap();
+    for args in [
+        &["package"][..],
+        &["publish", "--dry-run"],
+        &["publish", "--dry-run", "--no-verify"],
+    ] {
+        let assertion = cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("did you mean"))
+            .collect();
+        let expected = [("linx", "linux"), ("netsbd", "netbsd")].map(|(value, meant)| {
+            format!(
+                r#"cabin: warning: package `acme/lib`: `os = "{value}"` looks misspelled; did you mean `os = "{meant}"`?"#
+            )
+        });
+        assert_eq!(warnings, expected, "{args:?}");
+    }
+}

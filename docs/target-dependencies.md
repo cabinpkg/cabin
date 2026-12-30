@@ -104,9 +104,13 @@ The supported keys are fixed:
 
 `os`, `arch` and `family` are spelled as in Rust's
 [`std::env::consts`](https://doc.rust-lang.org/std/env/consts/), such as `freebsd`, `x86`, `arm` and
-`riscv64`.  Cabin compares these values as written, so a misspelled one is not an error and just
-does not match.  `cabin metadata --target <triple>` shows the values for a platform, under
-`target_platform`.
+`riscv64`.  Cabin compares the values of all seven keys as written and does not know every platform,
+so a misspelled one is not an error and usually matches nothing.  When a value looks like a slip,
+such as `os = "windosw"`, `os = "darwin"` or `arch = "x86-64"`, the commands that resolve, build or
+inspect your project warn and suggest the usual spelling.  They look at the manifests that they read
+of your workspace, its path dependencies and its forks, not at registry packages.  `cabin package`
+and `cabin publish` do the same for the packages that they pack.  The warning changes nothing else.
+`cabin metadata --target <triple>` shows the values for a platform, under `target_platform`.
 
 The table describes the build machine.  Under `--target <triple>` the seven values come from the
 triple instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as

@@ -2504,6 +2504,32 @@ pub struct PackageConfigInput {
 }
 
 impl Package {
+    /// The condition of every `[target.'cfg(...)']` entry of the manifest
+    /// that declares something.
+    ///
+    /// Verus cannot check the chain of iterator adapters;
+    /// `packaging_a_manifest_warns_about_a_misspelled_platform_once` covers
+    /// `toolchain`, and `a_misspelled_platform_only_adds_a_warning` the rest.
+    pub fn conditions(&self) -> impl Iterator<Item = &crate::Condition> {
+        let dependencies = self.dependencies.iter();
+        let sources = self.targets.iter().flat_map(|t| &t.conditional_sources);
+        let defines = self
+            .targets
+            .iter()
+            .flat_map(|t| &t.conditional_interface_defines);
+        dependencies
+            .filter_map(|dep| dep.condition.as_ref())
+            .chain(sources.map(|entry| &entry.condition))
+            .chain(defines.map(|entry| &entry.condition))
+            .chain(self.build.conditional.iter().map(|entry| &entry.condition))
+            .chain(
+                self.toolchain
+                    .conditional
+                    .iter()
+                    .map(|entry| &entry.condition),
+            )
+    }
+
     /// Attach the manifest-declared `[toolchain]` /
     /// `[target.'cfg(...)'.toolchain]` block.  Workspace loaders
     /// reject these declarations on member / path-dep manifests.  A

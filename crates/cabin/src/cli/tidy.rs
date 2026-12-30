@@ -122,7 +122,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         effective_config,
         graph,
         active_patches,
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, false)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, false, reporter)?;
     // Tidy analyzes test and example targets, so the selected packages'
     // dev dependencies are active as in `cabin test`.
     let (graph, dev_for) = crate::cli::workspace_prep::probe_workspace(
@@ -131,6 +131,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         &workspace_selection,
         &active_patches.workspace_sources(),
         true,
+        reporter,
     )?;
 
     let resolved_selection =
