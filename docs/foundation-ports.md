@@ -11,6 +11,16 @@ be retired incrementally as upstreams adopt native `cabin.toml`.
 ([The catalog](remote-registry.md#the-catalog)); during the registry's private alpha it lists
 none.
 
+## Purpose and maintenance
+
+Foundation ports are meant to bootstrap the Cabin ecosystem.  Each version is verified when it is
+[published](#publishing-ports-as-registry-packages): the maintainers review its sources for
+distribution, and it has to build and pass the port's own
+[consumer tests](package-format.md#consumer-tests).  That says nothing about later: there is no
+commitment to maintain a port after publication, to follow new upstream versions, or to keep a
+version compatible with future toolchains.  Before you rely on a port, check the upstream project
+for newer versions and security fixes.
+
 ## Consuming a foundation port
 
 Foundation ports are consumed as ordinary registry packages under the `cabin-ports` scope:
