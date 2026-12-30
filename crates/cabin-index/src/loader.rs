@@ -444,21 +444,24 @@ impl EntryContext<'_> {
     /// current revision (`docs/package-index.md`, "Packaging
     /// revisions"), so nothing in them bears on a superseded revision
     /// that carries its own `resolution`.  One without resolves as the
-    /// current revision does and is unreadable with it.
+    /// current revision does and is unreadable with it.  None is known to
+    /// be superseded when `revision` names none that is listed.
     ///
-    /// All that decides is whether `serde` reads a value, and whether the
-    /// text of `yanked` is `false`.  Verus has no model of `serde`;
-    /// `a_pinned_revision_outlives_an_unreadable_respin` covers both.
+    /// What decides is whether `serde` reads a value, whether the text of
+    /// `yanked` is `false`, and whether a map has a key.  Verus has no
+    /// model of `serde` and its values;
+    /// `a_pinned_revision_outlives_an_unreadable_respin` covers all three.
     fn unreadable(&self, raw: &RawValue, error: &IndexError) -> UnreadableVersion {
         let shell: RawVersionShell<'_> = from_raw(raw).unwrap_or_default();
         let yanked = shell.yanked.is_some_and(|raw| raw.get() != "false");
-        let current: Option<String> = shell.revision.and_then(|raw| from_raw(raw).ok());
         let revisions: BTreeMap<String, &RawValue> = shell
             .revisions
             .and_then(|raw| from_raw(raw).ok())
             .unwrap_or_default();
+        let current: Option<String> = shell.revision.and_then(|raw| from_raw(raw).ok());
+        let current = current.filter(|id| revisions.contains_key(id));
         let superseded = revisions.iter().filter_map(|(id, raw)| {
-            let mut revision = self.revision(id, raw, current.as_ref() == Some(id)).ok()?;
+            let mut revision = self.revision(id, raw, id == current.as_ref()?).ok()?;
             let resolution = revision.resolution.take()?;
             Some(VersionMetadata {
                 dependencies: resolution.dependencies,
@@ -1238,6 +1241,17 @@ mod tests {
         // A later form of the revisions leaves the yank.
         later["versions"]["1.0.0"]["revisions"] = serde_json::json!([]);
         assert!(parse(&later).unwrap().unreadable[&version].yanked);
+
+        // Nothing is superseded without a current revision.
+        for current in [
+            serde_json::Value::Null,
+            REV_B.repeat(2).into(),
+            serde_json::json!([REV_B]),
+        ] {
+            let mut later = document(&old);
+            later["versions"]["1.0.0"]["revision"] = current;
+            assert_eq!(selected_in(&later, "a"), None);
+        }
 
         // Refused for its `resolution`, so not to be had by a pin either.
         let mut current = document(&old);

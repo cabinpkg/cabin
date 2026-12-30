@@ -422,8 +422,9 @@ does not know:
 
 A superseded [packaging revision](#packaging-revisions) is held to the rules by itself.  An
 unreadable one fails only a run whose lockfile pins it.  One that carries its own `resolution` stays
-readable for such a lockfile when its version is not.  So a registry that adds a field to a version
-entry gives the version's superseded revisions a `resolution`, even one that repeats the entry's.
+readable for such a lockfile when its version is not, provided that `revision` names another listed
+revision.  So a registry that adds a field to a version entry gives the version's superseded
+revisions a `resolution`, even one that repeats the entry's.
 
 Cabin 0.18.0 and earlier refuse the whole file for one entry that they cannot read.
 
