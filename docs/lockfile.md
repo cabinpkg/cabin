@@ -1,12 +1,9 @@
 # `cabin.lock` Reference
 
-Cabin uses a deterministic on-disk lockfile that records the package versions chosen by the
-resolver.  Artifact fetching reuses the same schema: the recorded `checksum` selects which
-[packaging revision](package-index.md#packaging-revisions) of the locked version to materialize, and
-verifies the fetched source archive in `cabin fetch` and `cabin build`.
-
-The lockfile is **generated** - Cabin owns its content.  Tracking it in version control is
-recommended so collaborators and CI converge on the same resolution and on the same archive bytes.
+`cabin.lock` records the exact registry packages that Cabin chose: each version, and the checksum of
+its archive if the index has one, as it must for Cabin to fetch the archive.  Later runs then use
+the same packages, and check each archive they read against its checksum.  Cabin writes the file.
+Commit it, so that everyone who works on the project, and its CI, builds the same thing.
 
 ## Upgrading from 0.18.0
 
@@ -86,7 +83,7 @@ dependencies = ["fmt"]
 | `name` | package | yes | Package name. |
 | `version` | package | yes | Resolved SemVer version. |
 | `source` | package | yes | Where the package came from.  `"index"` is the only accepted value; patches and source replacements are recorded in the top-level arrays below. |
-| `checksum` | package | no | `sha256:<hex>` digest of the source archive's bytes, and thereby the packaging-revision pin - the revision id is this digest's leading 16 hex characters.  Strictly validated: exactly `sha256:` followed by 64 lowercase hex characters; any other spelling fails lockfile validation (delete the lockfile and re-run `cabin resolve`).  In `--locked` mode the resolver fails on lockfile-vs-index disagreement; in `cabin fetch` / `cabin build` the same value selects the revision to fetch and verifies the archive's content as it is copied into the cache. |
+| `checksum` | package | no | Digest of the source archive: `sha256:` and 64 lowercase hex characters.  It selects the [packaging revision](#packaging-revisions) to fetch, whose id is the first 16 of them, and the archive must hash to it. |
 | `dependencies` | package | no (only emitted when non-empty) | Locked packages among the version's declared dependencies, sorted alphabetically.  One can be [missing](#features-and-the-selected-closure) until a run selects both packages. |
 
 Local path packages are deliberately **not** recorded in `cabin.lock`; they are resolved from the
@@ -99,30 +96,19 @@ therefore not stored on locked packages.  A lockfile written before Cabin locked
 lacks the dependencies gated to other platforms; `--locked` reports it out of date until one
 unlocked resolution adds them.  See [`target-dependencies.md`](target-dependencies.md).
 
-The format is strict:
+Cabin refuses a lockfile with an unknown key, `source` or `kind`, two `[[package]]` entries for one
+name, or an invalid version or checksum.  To get a valid one, move the file away and [regenerate
+it](#updating-omitted-pins).
 
-- the parser uses `deny_unknown_fields`; a typo or unsupported key is a clear error;
-- `version = 1` is the only accepted schema version;
-- duplicate `[[package]]` entries (same name) are rejected;
-- invalid SemVer in any `version` field is rejected;
-- unknown `source` values are rejected;
-- a `checksum` that is not exactly `sha256:` + 64 lowercase hex characters is rejected.
-
-The writer guarantees:
-
-- a stable header comment;
-- alphabetical ordering of `[[package]]` entries by name (then by version);
-- alphabetical ordering of each entry's `dependencies` list;
-- byte-identical output for the same in-memory `Lockfile`;
-- atomic replacement of an existing `cabin.lock`: the new bytes land in a sibling temporary file and
-  only rename onto the destination after a successful write, so an interrupted run leaves the
-  previous lockfile intact.
+The same command, with the same selection, configuration, manifests and index and starting from the
+same lockfile, always writes the same bytes.  An existing file is replaced only once the new one is
+complete, so an interruption never leaves half a lockfile.  A command that fails or stops later,
+such as in a download, can still have written new versions.
 
 ### `[[patch]]` and `[[source-replacement]]` arrays
 
-When the active local-policy layer (manifest `[patch]` table plus config patches and source
-replacements) is non-empty, the lockfile carries deterministic top-level arrays that record exactly
-the policy applied:
+When patches or source replacements are active, from the manifest's `[patch]` table or from the
+config, the lockfile records them:
 
 ```toml
 [[patch]]
@@ -140,23 +126,14 @@ replacement-kind = "index-path"
 provenance = "user-config"
 ```
 
-Both arrays are optional: old lockfiles that omit them parse unchanged, and Cabin only writes them
-when at least one entry is active.  Under `--locked`, if the recorded arrays differ from the active
-policy, resolution surfaces a stale-lockfile error (`--locked cannot be used because active patch /
-source-replacement policy differs from <lockfile>`).  `--no-patches` empties both arrays for the
-current invocation.
+Without any, the arrays are absent.  `--no-patches` empties both for one run.
 
-The patch-state staleness check is independent of whether the resolver itself runs.  Even when the
-active patches cover every versioned dependency (so the resolver has nothing to do and prints `(no
-versioned dependencies)`), `--locked` still compares the recorded arrays against the active policy:
-adding or removing a patch since the lockfile was written makes the lockfile stale, and `--locked`
-will refuse rather than silently succeed.  Every command that honors `--locked` enforces this -
-`cabin fetch`, `cabin vendor`, and `cabin build` / `run` / `test` included - even when the selected
-closure needs nothing from an index; only `cabin test --allow-no-tests` with no test targets, which
-prepares no dependencies at all, skips it.  Without `--locked`, such a run leaves the lockfile
-alone.  See [how to refresh the policy](patch-overrides.md#lockfile-behavior) before using
-`cabin update`, which can change locked versions.  Comparison uses the same canonical (sorted)
-arrays the renderer emits, so it is deterministic.
+With `--locked`, recorded arrays that differ from the active ones are an error (`--locked cannot be
+used because active patch / source-replacement policy differs from <lockfile>`).  Every command that
+accepts `--locked` checks this, even when patches cover every registry dependency and nothing is
+left to resolve.  Only `cabin test --allow-no-tests` without test targets, which prepares no
+dependencies, skips it.  [Lockfile behavior](patch-overrides.md#lockfile-behavior) says how to
+refresh the arrays without changing locked versions.  `cabin update` can change them.
 
 ## Features and the selected closure
 
@@ -225,22 +202,14 @@ revision id is its digest's first 16 hex characters.
 
 ## Version pins only
 
-Beyond the version choices, the revision pins above, and the local override policy, `cabin.lock`
-records nothing else.  No language standards, no toolchain information, and no build fingerprints
-are written.  Resolution inputs are manifest-declared values only, and every platform's
-`[target.'cfg(...)']` dependencies are locked, so one lockfile stays shareable across platforms and
-toolchains.
+`cabin.lock` holds only the versions, their checksums and dependencies, and the patches and source
+replacements.  It records no language standards, toolchain or build settings, and it locks the
+dependencies of every platform, so one lockfile serves all platforms and toolchains.
 
-The post-resolution standard-compatibility check (see
-[`language-standards.md`](language-standards.md)) validates manifest-declared standards over the
-resolved graph on every command that consumes it from the lockfile - `cabin build` / `check` /
-`run` / `test` - exactly as on fresh resolution.  The check reads manifests only: it probes no
-toolchain, reads nothing from the environment, and never modifies `cabin.lock`.  Because the
-lockfile pins versions and not standards, a violation against a dependency whose resolved version
-came out of the lockfile usually means a standard declaration changed in a manifest after the
-lockfile was generated. The error suggests `cabin update` for dependencies it selects.
-For [omitted pins](#updating-omitted-pins), you can require a compatible version in the manifest.
-A selection the resolver re-resolved past a stale pin carries no such note.
+Cabin still checks on every build that the packages' [language standards](language-standards.md) are
+compatible.  A failure that involves a locked version usually means that a manifest's standard
+changed after the lockfile was written.  Run `cabin update`, or for [omitted
+pins](#updating-omitted-pins) require a compatible version in the manifest.
 
 ## Commands
 
@@ -269,8 +238,8 @@ lockfile the same way.
 Reads `cabin.lock` and requires it to be current:
 
 - fails if the lockfile does not exist;
-- restricts each candidate set during resolution to the locked version, so any deviation surfaces a
-  precise error (missing package, missing version, constraint violation, checksum mismatch);
+- fails if a package is missing from it, if a locked version no longer meets a requirement, or if
+  the index lists revisions of it, but none with the locked checksum;
 - never writes the lockfile.
 
 With no versioned dependency left to resolve, it compares only the
@@ -297,53 +266,27 @@ dependencies, and chooses current packaging revisions. It uses default features 
 out dev dependencies. If several selections share a package, its new version and checksum
 apply to all of them.
 
-An update that selects only some workspace members keeps every other entry as
-[`cabin resolve`](#cabin-resolve) does. When the update covers all members, Cabin keeps an
-unselected pin if a local manifest or a newly resolved registry package still declares a
-requirement that accepts its version. Enabling normal and build dependencies of the same
-name in one package requires a version that satisfies both, including when a patch supplies it.
-A required dependency can still keep its pin when an optional one is disabled.
-If only the combined requirements admit a [pre-release](#pre-release-versions),
-Cabin checks whether requesting the optional dependency also forces a separate check
-of the required one. It follows feature requests through local packages and the registry
-versions the update chose. A request that needs an absent feature or an incompatible
-version from one of those packages cannot establish that the optional dependency
-works independently.
+The entries of packages that the update does not resolve stay when something can still need them:
 
-Two features can supply each other's pre-release opt-ins when the same member selection
-can enable them together. A dev requirement only contributes in a test selection, along
-with the other dependencies that selection requires. For example, if a test helper
-also forces the separate check, its opt-in cannot establish an independent request.
+- An update that selects only some workspace members keeps every other entry, as [`cabin
+  resolve`](#cabin-resolve) does.
+- An update of all members keeps an entry whose version still meets a requirement of a local
+  manifest or a newly resolved registry package that a later run can use.  A dev dependency of the
+  root package or a member, and an optional dependency that no feature enables, count too.  When one
+  package lists the name in `[dependencies]` and in `[build-dependencies]`, the version must meet
+  both requirements, whether a feature enables them or not.  Only a required entry beside an
+  optional one can keep the version by itself.  Cabin also keeps what a kept entry depends on,
+  except packages that a workspace member, a path dependency or a patch now supplies.
 
-For each member, Cabin checks combinations with up to two other members. Candidates
-include members that can supply an opt-in, directly or through a local dependency.
-For tests they also include members with dev dependencies that another package can
-reach or whose test helpers can supply a versioned dependency. Cabin counts candidates
-across the workspace, even if they serve unrelated packages. A member supplying the
-pin itself locally cannot help keep a registry pin in that selection. With more than
-two candidates, Cabin keeps the compatible pre-release pin because checking individual
-members cannot rule out a joint request.
+Cabin drops the other entries.  When it cannot tell whether an entry is needed, it keeps it.  This
+happens for a pre-release when more than two other members could be what lets it in, even if they
+turn out to be unrelated, for the dependencies of a [fork](patch-overrides.md) that a kept entry may
+use, and when the manifest of a local test helper is missing.  So an unused entry can remain;
+[updating omitted pins](#updating-omitted-pins) removes it.
 
-A compatible declaration can still keep a pin when no current feature enables it.
-Dev dependencies of the root package and workspace members also count independently.
-
-Cabin follows these pins' recorded dependencies in `cabin.lock`, stopping at local packages and
-packages it just resolved. It reads local test helpers' manifests to identify the pins they need.
-A helper can keep a registry pin when a selection of members can activate it without
-also loading a local package of that name. This applies even to a helper already loaded as a
-patch. An independent declaration can still keep the pin.
-If a helper's manifest is missing, Cabin keeps the other entries because the lockfile
-does not record what a local package needs.
-
-A disconnected patch alone cannot keep a pin. A registry declaration can reach a local
-package only through a [compatible patch](patch-overrides.md#patch-validation). When Cabin
-retains a registry pin outside the update, that package could use a patch without listing it
-in `cabin.lock`. In that case, Cabin also keeps compatible pins declared by the configured forks
-and their local dependencies. It drops other obsolete entries.
-
-Cabin does not fetch metadata just to check omitted packages. A later run that selects them
-checks their requirements and revisions. If a shared dependency moved outside a requirement,
-[`--locked`](#cabin-resolve---locked) rejects that selection. See [updating omitted pins](#updating-omitted-pins).
+Cabin fetches nothing to check the entries it keeps.  A later run that selects them checks their
+requirements and revisions.  If a shared dependency moved outside a requirement,
+[`--locked`](#cabin-resolve---locked) rejects that selection.
 
 `cabin update --workspace` updates the dependencies of every member, where `cargo update
 --workspace` targets the workspace's own packages and keeps every other locked version that still
@@ -389,40 +332,43 @@ for that package alone. [Omitted pins](#updating-omitted-pins) can still name ya
 
 ## Pre-release versions
 
-Pre-release versions (`1.0.0-alpha`, `2.0.0-rc.1`, ...) are excluded from candidate selection by
-default, mirroring `semver::VersionReq::matches`.  A pre-release version is admitted only when one
-of the comparators making up the requirement names the same `major.minor.patch` with a non-empty pre
-tag - for example `fmt = "=1.0.0-alpha"` (singleton opt-in) or `fmt = ">=1.0.0-alpha, <1.0.0"`
-(range that explicitly opens the `1.0.0` pre-release window).  Wide constraints such as `fmt =
-">=1.0.0, <2.0.0"` never pick a pre-release even if one is the only candidate published in the
-index.  Requirements from different packages in the dependency graph must each admit the
-pre-release: one package's opt-in does not extend to another's, so `^1.2.0-beta.1` from one and
-`^1.0` from another select no `1.2.0` pre-release.  A workspace's own declarations of one name -
-across its members, and across one package's dependency kinds - combine into a single requirement
-first, which admits a pre-release when any of them opts in.  For a
-[local patch](patch-overrides.md#patch-validation), each active version requirement from a local
-package must admit the fork's version on its own. A registry package's normal and build declarations
-of one name combine the same way, except that a pre-release only an optional
-declaration opts into is not admitted for a required one. That exception also applies to a
-local package when the resolver must also check its required dependencies separately.
-This happens when a registry dependency reaches a fork or when a path and a version
-requirement on an unpatched local package are active together. This can also affect
-dependencies enabled by a feature requested through that version requirement.
-In resolver metadata a path dependency supplies its exact version, which can also admit a
-pre-release for a matching version declaration of the same name. The workspace combines
-only version declarations.
-For example, a path to a pre-release and a build requirement of `*` can work together if
-another workspace member's requirement opts into that pre-release. Two local packages
-can supply each other's opt-in when both paths are enabled. A locked-in
-pre-release survives a follow-up `cabin resolve` so existing lockfile pins do not silently churn.
+A pre-release, such as `2.0.0-rc.1`, is chosen only when a requirement asks for one: a part of the
+requirement names the same `major.minor.patch` with a pre-release tag.  `fmt = "=1.0.0-alpha"` and
+`fmt = ">=1.0.0-alpha, <1.0.0"` do; `fmt = ">=1.0.0, <2.0.0"` never picks a pre-release, even when
+the index has nothing else.  Once locked, a pre-release stays locked while the requirements admit
+it, until a [`cabin update`](#cabin-update) that selects it.
+
+When several requirements name one package:
+
+- Requirements of different packages must each admit the pre-release.  `^1.2.0-beta.1` from one and
+  `^1.0` from another select no `1.2.0` pre-release.
+- The requirements of the selected packages, and of the local packages that they reach through paths
+  or patches, count as one, and so do those of one package's dependency kinds.  It is enough that
+  one of them asks for the pre-release.  But two kinds of local packages must admit the pre-release
+  themselves, and so must the local packages that they use: an unpatched member or path dependency
+  that some local package requires by version, as `helper = "1"`, and a [fork](patch-overrides.md)
+  that a registry package depends on.
+- In a registry package, a pre-release that only an optional dependency asks for is not admitted for
+  a required one.  The same holds in a local package whose required dependencies the resolver must
+  check separately: when a registry dependency reaches a [fork](patch-overrides.md), or when a path
+  and a version requirement on one unpatched local package are active together.  In the second case,
+  it can also hold for a dependency that a feature enables, if the version requirement requests that
+  feature.  A feature that only the path requests has no such effect.
+- For a [local patch](patch-overrides.md#patch-validation), each active version requirement of a
+  local package must admit the fork's version on its own.
+- A path dependency supplies its exact version, which can admit a pre-release for a version
+  requirement on the same name.  Where the requirements of local packages count as one, the path
+  does not: a path to a pre-release beside a build requirement of `*` needs a local package whose
+  requirement asks for the pre-release.
 
 ## Resolver diagnostics
 
-Dependency resolution failures are rendered through Cabin's miette-based diagnostics layer.  Every
-variant of `ResolveError` carries the stable diagnostic code `cabin::resolver::error` along with
-per-variant `help` text.  Locked-mode errors remain specific so users can tell whether to update the
-lockfile, fix constraints, or investigate a checksum mismatch; conflict failures embed a
-human-readable explanation derived from PubGrub's reporter output.
+When the requirements or the lockfile rule out every version, the error has the code
+`cabin::resolver::error`.  It explains which requirements conflict, or what in the lockfile no
+longer fits, and says what to do.  A lockfile that is invalid, or that Cabin cannot read or write,
+has the code `cabin::lockfile::error`.  Some errors have no code: `--locked` with a lockfile that is
+missing, stale or made with other patches, and in most cases a [fork](patch-overrides.md) whose
+version does not meet the requirement of a local package.
 
 Pre-releases that a requirement rejects split its version range.  A resolution stops with an error
 when the dependency edges and requested features of one solve would hold more than 1,000,000 such
@@ -430,11 +376,7 @@ extra intervals.
 
 ## Limitations
 
-The following are **not** part of the current lockfile contract:
-
-- OCI / GHCR or other remote-archive transports
-- a binary artifact cache or remote build cache
-- alternative `source` values in `cabin.lock` such as `path` or `git`
-- locking of local path packages
-- a separate `cabin generate-lockfile` command
-- a public JSON Schema document for `cabin.lock`
+There is no `cabin generate-lockfile` command.  `cabin resolve` writes the lockfile, and `cabin
+test` adds the dev dependencies.  Both leave it alone when no versioned dependency is left to
+resolve, for example because patches supply them all;
+[`patch-overrides.md`](patch-overrides.md#lockfile-behavior) says how to refresh it then.

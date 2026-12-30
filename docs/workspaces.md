@@ -59,11 +59,9 @@ fmt = { workspace = true }
   a symlink, `cabin add` and `cabin remove` replace the symlink and leave its target alone.
 - Duplicate member paths are deduplicated deterministically; the resulting member order is sorted.
 - Two workspace members may not share a `[package].name`.
-- Nested workspaces are rejected.  The loader rejects the case where a member directory's
-  `cabin.toml` declares its own `[workspace]` table; the upward discovery walk additionally errors
-  when a `cabin.toml` with `[workspace]` sits above another `cabin.toml` with `[workspace]`
-  regardless of whether the outer claims the inner as a member (see "Workspace root discovery"
-  below).
+- A member cannot have a `[workspace]` table of its own.  A command that searches for the workspace
+  refuses to run inside nested ones, even when the outer workspace does not list the inner one
+  ([Workspace root discovery](#workspace-root-discovery)).
 - `dep = { workspace = true }` in a member's `[dependencies]`, `[dev-dependencies]`, or
   `[build-dependencies]`, or in their `[target.'cfg(...)'.*]` forms, takes its requirement or local
   path, and any shared features, from `[workspace.dependencies]`.  See
@@ -169,12 +167,8 @@ table.
 
 - **Zero** workspace roots -> use the package whose `cabin.toml` is nearest.
 - **Exactly one** workspace root -> use it as the entry point.
-- **Two or more** stacked workspace roots that pass the first rule below -> discovery errors out with
-  `nested workspace detected: nearest workspace is <inner> but outer workspace is <outer>`.  This rule strict: previous releases
-  either silently picked the outer or let the loader's member-list rejection produce a
-  similar-looking error only when the outer happened to claim the inner as a member.  The strict
-  rule means stacking workspaces is always surfaced to the user, regardless of how the outer's
-  `[workspace]` table is configured.
+- **Two or more** stacked workspace roots that pass the first rule below -> an error, `nested
+  workspace detected: nearest workspace is <inner> but outer workspace is <outer>`.
 
 A manifest found **above the starting directory** is the trust boundary for every setting discovery
 applies on the user's behalf (`[toolchain]`, `[patch]`, the `.cabin/config.toml` beside it), so it is
@@ -211,8 +205,7 @@ other package, including one below a root that these rules refuse, loads alone. 
 the path are resolved first, so a member that is a link to a directory outside the workspace loads
 alone too; select it with `--package` from the workspace.
 
-Discovery never touches the network and never crosses unusual filesystem boundaries (it stops at the
-filesystem root).
+Discovery stops at the root of the file system.
 
 ## Package-selection flags
 
@@ -261,31 +254,18 @@ Commands that work on the packages of a workspace, such as `cabin build`, `cabin
 - **`cabin build`** builds the [requested C/C++ targets](targets.md) in the selected
   packages and any targets they depend on. For example, if `cli` links against `util`,
   `cabin build --workspace --exclude util` still builds the `util` library for `cli`.
-- **`cabin resolve`** walks the **selected package closure** - the resolved selection plus every
-  local path-dependency reachable from it - and unions every reachable member's versioned
-  dependencies into a single resolution, so a registry dep declared by a path-dep `lib` reaches
-  the resolver when the user picks `app`.  The
-  selection-aware closure extends all the way down into *registry materialization*: when the loader
-  expands versioned dependencies into the package graph, it only requires registry entries for
-  packages reachable from the selected closure.  Versioned deps of unrelated workspace members (or
-  unrelated path-deps) are silently skipped, so `cabin resolve -p app` does not require the index
-  to know about an unrelated member's dependency on `spdlog`.  The lockfile, by contrast, is still
-  workspace-wide once produced - a run that leaves some packages out rewrites the entries its
-  closure resolves and [keeps the rest](lockfile.md#cabin-resolve), so selection only affects what
-  the loader has to materialize *for this command*.
-
-Pure workspace roots (no `[package]`) work too: `cabin resolve --workspace` over a workspace root
-that only has members with `[dependencies]` produces a lockfile rooted at a synthetic
-`cabin/workspace` 0.0.0 identity.  The hosted registry reserves the `cabin` scope, and resolving
-a pure workspace against any other index that carries or depends on `cabin/workspace` fails.  Member-level requirements on one name are intersected, so
-conflicting ones (`fmt = "^10"` and `fmt = "^11"` in two members) fail resolution because no version satisfies both.
+- **`cabin resolve`** resolves the registry dependencies of the selected packages and of every local
+  package they reach, together.  If `app` depends on `lib` by path, `cabin resolve -p app` also
+  resolves what `lib` declares.  An unrelated member's dependencies are left out, so the index need
+  not have them.  `cabin.lock` still serves the whole workspace: such a run rewrites the entries it
+  resolves and [keeps the rest](lockfile.md#cabin-resolve).  All normal and build requirements on
+  one name must agree, optional ones only when they are enabled: `fmt = "^10"` in one member and
+  `fmt = "^11"` in another fail.  Those in `[dev-dependencies]` are left out.
 - **`cabin update`** uses `--workspace`, `--default-members` and `--exclude` to select members.
   Its [`--package <name>`](lockfile.md#cabin-update---package-name) option refreshes a direct
   registry dependency of the selected local graph.
-- **`cabin fetch`** validates the workspace selection up-front (so `cabin fetch -p missing` errors
-  even when the workspace has no versioned deps) and then unions selected members' versioned deps
-  for the resolution.  The artifact cache itself remains workspace-flat - every required artifact is
-  downloaded exactly once.
+- **`cabin fetch`** fetches what the selected members need.  An unknown `--package` is an error even
+  when the workspace has no registry dependencies.
 - **`cabin package`** and **`cabin publish`** act on one package: the one `--package <name>`
   selects, or else the member that `--manifest-path` names or that they run in.  At the workspace
   root `--package` is required, unless the root has a `[package]` of its own, the workspace lists no
@@ -293,9 +273,11 @@ conflicting ones (`fmt = "^10"` and `fmt = "^11"` in two members) fail resolutio
   publish` without `--package` also takes several manifests, as a
   [batch](remote-registry.md#publishing-from-the-client).
 
-`-p / --package <name>` always matches by package name (the `[package].name` declared by the
-member).  Workspace member paths (`libs/core`) are never accepted by `--package`; they live only
-inside the manifest's `[workspace] members = [...]` list.
+`--package` takes the member's `[package].name`, never its path (`libs/core`).
+
+A workspace root without a `[package]` resolves as `cabin/workspace` 0.0.0.  The hosted registry
+reserves the `cabin` scope.  With another index, neither the packages of such a workspace nor their
+dependencies can use a package named `cabin/workspace` from that index.
 
 ## Worked examples
 
@@ -367,11 +349,5 @@ than a dozen individual member edits.
 
 ## Boundaries
 
-Workspace support covers the local package graph and the workspace-aware command surfaces documented
-above: dependency kinds, feature unification, target-conditioned dependencies, profiles, toolchain
-settings, compiler-cache settings, config discovery, patches, source replacement, vendoring /
-offline mode, and dev / test / example target kinds all participate in workspace selection where
-their owning feature requires it.
-
-Registry access is not workspace-specific: [`remote-registry.md`](remote-registry.md) covers
-reading from, publishing to, and logging in to a remote registry.  Cabin has no remote build cache.
+Cabin has no remote build cache.  Unless its [configuration](config.md) says otherwise, a workspace
+uses the same registry and artifact cache as the user's other projects.
