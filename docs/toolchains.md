@@ -209,10 +209,10 @@ how Cabin splits them and which commands and packages they apply to.
 
 The workspace root manifest may have a `[toolchain]` table, and `[target.'cfg(...)'.toolchain]`
 tables for some platforms.  In a member or a path dependency they are an error: `toolchain selection
-may only appear in the workspace root manifest`.  As with `--cxx`, a relative tool path resolves
-against the current directory.  Like a project's `.cabin/config.toml`, the manifest may name a tool
-by path only when the user [trusts the project](config.md#trust); a bare name is looked up on
-`PATH`.
+may only appear in the workspace root manifest`.  In a dependency from a registry they have no
+effect.  As with `--cxx`, a relative tool path resolves against the current directory.  Like a
+project's `.cabin/config.toml`, the manifest may name a tool by path only when the user [trusts the
+project](config.md#trust); a bare name is looked up on `PATH`.
 
 ```toml
 [toolchain]

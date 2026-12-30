@@ -110,6 +110,18 @@ pub fn needs_registry_reload(resolved: bool, patch_count: usize) -> (reload: boo
     resolved || patch_count != 0
 }
 
+/// Whether to refuse the tables of a manifest that only take effect in
+/// the root's: `[profile.*]`, `[toolchain]` and `[build]`.  In a
+/// `registry` package they are for its author's own builds, and a
+/// project that depends on it cannot remove them, so there they have no
+/// effect instead.
+fn refuses_root_tables(root: bool, registry: bool) -> (refuses: bool)
+    ensures
+        refuses == (!root && !registry),
+{
+    !root && !registry
+}
+
 } // verus!
 
 /// How the loader treats a versioned dependency edge whose name is
@@ -243,7 +255,12 @@ fn load_workspace_inner(
             path: manifest_path.clone(),
         })?;
 
-        reject_member_manifest_overrides(&package, &manifest_path, &root_manifest_path)?;
+        reject_member_manifest_overrides(
+            &package,
+            &manifest_path,
+            &root_manifest_path,
+            &registry_lookup,
+        )?;
         validate_registry_pin(&package, &manifest_path, &registry_lookup)?;
 
         let manifest_dir = manifest_path
@@ -484,19 +501,15 @@ fn initial_load_queue(
     Ok(to_load)
 }
 
-/// `[profile.*]`, `[toolchain]`, `[build]`, and `[patch]`
-/// tables are only honored on the entry-point manifest.  Member and
-/// path-dep manifests that declare them surface a clear error
-/// rather than being silently ignored, so a single workspace key
-/// cannot mean different things in different members.
-fn reject_member_manifest_overrides(
+/// Refuse a package that declares `[profile.*]`, `[toolchain]` or
+/// `[build]`, which have no effect unless it is the root of a build.
+///
+/// # Errors
+/// Returns the [`WorkspaceError`] for the first of them it declares.
+pub fn reject_root_only_tables(
     package: &cabin_core::Package,
     manifest_path: &Path,
-    root_manifest_path: &Path,
 ) -> Result<(), WorkspaceError> {
-    if manifest_path == root_manifest_path {
-        return Ok(());
-    }
     if !package.profiles.is_empty() {
         return Err(WorkspaceError::MemberDeclaresProfiles {
             package: package.name.as_str().to_owned(),
@@ -515,7 +528,27 @@ fn reject_member_manifest_overrides(
             path: manifest_path.to_path_buf(),
         });
     }
-    if !package.patches.is_empty() {
+    Ok(())
+}
+
+/// `[profile.*]`, `[toolchain]`, `[build]`, and `[patch]`
+/// tables are only honored on the entry-point manifest.  Member and
+/// path-dep manifests that declare them surface a clear error
+/// rather than being silently ignored, so a single workspace key
+/// cannot mean different things in different members.  Of a registry
+/// package only `[patch]` is refused, which no registry accepts either:
+/// see [`refuses_root_tables`].
+fn reject_member_manifest_overrides(
+    package: &cabin_core::Package,
+    manifest_path: &Path,
+    root_manifest_path: &Path,
+    registry: &RegistryLookup<'_>,
+) -> Result<(), WorkspaceError> {
+    let root = manifest_path == root_manifest_path;
+    if refuses_root_tables(root, registry.is_registry(manifest_path)) {
+        reject_root_only_tables(package, manifest_path)?;
+    }
+    if !root && !package.patches.is_empty() {
         return Err(WorkspaceError::MemberDeclaresPatches {
             package: package.name.as_str().to_owned(),
             path: manifest_path.to_path_buf(),

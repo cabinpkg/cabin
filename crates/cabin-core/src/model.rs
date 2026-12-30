@@ -2505,9 +2505,9 @@ pub struct PackageConfigInput {
 impl Package {
     /// Attach the manifest-declared `[toolchain]` /
     /// `[target.'cfg(...)'.toolchain]` block.  Workspace loaders
-    /// reject these declarations on member / path-dep manifests
-    /// so only the entry-point manifest's value reaches downstream
-    /// crates.
+    /// reject these declarations on member / path-dep manifests.  A
+    /// registry package keeps them without effect, so read the
+    /// workspace's from its root settings.
     #[must_use]
     pub fn with_toolchain(mut self, toolchain: ToolchainSettings) -> Self {
         self.toolchain = toolchain;
@@ -2533,8 +2533,8 @@ impl Package {
     }
 
     /// Attach the manifest-declared `[build] compiler-wrapper`.
-    /// Workspace loaders reject this declaration on member / path-dep
-    /// manifests.
+    /// Workspace loaders treat it as they do the toolchain of
+    /// [`Package::with_toolchain`].
     #[must_use]
     pub fn with_compiler_wrapper(mut self, request: Option<CompilerWrapperRequest>) -> Self {
         self.compiler_wrapper = request;

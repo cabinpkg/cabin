@@ -47,9 +47,9 @@ pub struct PackageMetadata {
     /// Declared `[features]`.  Omitted when the package has none.
     #[serde(skip_serializing_if = "is_empty_features")]
     pub features: Features,
-    /// Manifest-declared `[profile.<name>]` tables, preserved so
-    /// downstream consumers can reproduce the same compile flags
-    /// from a published source archive.  Omitted when empty.
+    /// Manifest-declared `[profile.<name>]` tables.  They apply to a
+    /// build whose root is the package, and have no effect in a
+    /// dependency.  Omitted when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<ProfileName, ProfileDefinition>,
     /// Manifest-declared `[toolchain]` plus any

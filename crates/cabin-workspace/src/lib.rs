@@ -30,7 +30,7 @@ pub use graph::{
 };
 pub use loader::{
     PatchedPackageSource, RegistryPackageSource, RegistryPolicy, WorkspaceLoadOptions,
-    load_workspace, load_workspace_with_options,
+    load_workspace, load_workspace_with_options, reject_root_only_tables,
 };
 pub use patch::{
     ActivePatch, ActivePatchSet, ConfigPatchInput, PatchManifestLoadError, PatchResolutionError,

@@ -937,6 +937,7 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     app.copy_from(packages.join("app"), &["**"]).unwrap();
     let rewrite = |file: PathBuf, from: &str, to: &str| {
         let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "{from}");
         fs::write(file, text.replace(from, to)).unwrap();
     };
     rewrite(
@@ -1027,6 +1028,31 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     let record = record(&root);
     assert!(record.contains(r#""registry""#), "{record}");
 
+    // Its author's profiles have no effect in a dependency.  To install
+    // the package without them would drop them silently.
+    rewrite(embed.path().join("cabin.toml"), "0.2.0", "0.3.0");
+    rewrite(
+        embed.path().join("cabin.toml"),
+        "[target.embed]",
+        "[profile.release]\nopt-level = 1\n\n[target.embed]",
+    );
+    publish();
+    rewrite(
+        app.path().join("cabin.toml"),
+        r#""acme/embed" = "0.1.0""#,
+        r#""acme/embed" = "0.3.0""#,
+    );
+    cabin_configured(&config, &dir.path().join("project-cache"))
+        .current_dir(app.path())
+        .arg("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Hello from an embedded file"));
+    install("acme/embed@0.3")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("declares `[profile.*]` tables"));
+
     let server = super::sparse_http::TestServer::serve(registry);
     let config = registry_config(
         &dir.path().join("http-config"),
@@ -1034,7 +1060,14 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     );
     let root = dir.path().join("http-root");
     cabin_configured(&config, &dir.path().join("http-cache"))
-        .args(["install", "acme/embed", "--root"])
+        .args(["install", "acme/embed@0.3", "--profile", "fast", "--root"])
+        .arg(&root)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the profile `dev` or `release`"));
+    assert!(server.requests().is_empty());
+    cabin_configured(&config, &dir.path().join("http-cache"))
+        .args(["install", "acme/embed@0.2", "--root"])
         .arg(&root)
         .assert()
         .success();
