@@ -10051,6 +10051,39 @@ fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
     assert!(bg.pch_notes.is_empty());
 }
 
+#[test]
+fn an_msvc_archive_contains_the_objects_of_both_precompiled_headers() {
+    let mut graph = pch_graph();
+    graph.packages[0].package.targets[0].kind = TargetKind::Library;
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.dialect = Dialect::Msvc;
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Msvc));
+    let bg = plan(&req).unwrap();
+
+    let generated = precompiles(&bg);
+    assert_eq!(generated.len(), 3);
+    for action in &generated {
+        let CompileMode::Precompile(header) = &action.mode else {
+            unreachable!();
+        };
+        assert_ne!(action.object, header.artifact);
+    }
+    for language in [SourceLanguage::C, SourceLanguage::Cxx] {
+        assert!(generated.iter().any(|c| c.standard.language() == language));
+    }
+    let BuildAction::Archive(archive) = bg.actions.last().unwrap() else {
+        panic!("expected an archive");
+    };
+    let objects: Vec<_> = compile_actions(&bg)
+        .iter()
+        .map(|c| c.object.clone())
+        .collect();
+    assert_eq!(objects.len(), 8);
+    assert_eq!(objects.iter().collect::<BTreeSet<_>>().len(), 8);
+    assert_eq!(sorted(&archive.inputs), sorted(&objects));
+}
+
 /// `cl.exe` writes an object beside the precompiled header, which the
 /// target links.  The AVX2 sources read a header precompiled with
 /// their `/arch:AVX2`, and the other C++ sources, the SSE one included,
