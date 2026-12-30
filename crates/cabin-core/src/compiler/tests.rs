@@ -1184,6 +1184,45 @@ const CXX_BANNER_CORPUS: &[CxxBannerCase] = &[
         version: Some((19, Some(29), Some(30133))),
         target: Some("x86_64-pc-windows-msvc"),
     },
+    CxxBannerCase {
+        banner: concat!(
+            "Compilateur d'optimi",
+            "sation Microsoft (R) C/C++ version 19.16.27026.1 pour x64\n"
+        ),
+        kind: CompilerKind::Msvc,
+        version: Some((19, Some(16), Some(27026))),
+        target: Some("x86_64-pc-windows-msvc"),
+    },
+    CxxBannerCase {
+        banner: "Compilador de optimización de C/C++ de Microsoft (R) version 16.00.30319.01 para x64\n",
+        kind: CompilerKind::Msvc,
+        version: Some((16, Some(0), Some(30319))),
+        target: Some("x86_64-pc-windows-msvc"),
+    },
+    CxxBannerCase {
+        banner: "用于 ARM64 的 Microsoft (R) C/C++ 优化编译器 19.44.35209 版\n",
+        kind: CompilerKind::Msvc,
+        version: Some((19, Some(44), Some(35209))),
+        target: Some("aarch64-pc-windows-msvc"),
+    },
+    CxxBannerCase {
+        banner: "Microsoft (R) C/C++ 최적화 컴파일러 버전 19.50.35722(x64)\n",
+        kind: CompilerKind::Msvc,
+        version: Some((19, Some(50), Some(35722))),
+        target: Some("x86_64-pc-windows-msvc"),
+    },
+    CxxBannerCase {
+        banner: "Microsoft(R) C/C++ Optimizing Compiler Version 19.23.28107 for x64\n",
+        kind: CompilerKind::Msvc,
+        version: Some((19, Some(23), Some(28107))),
+        target: Some("x86_64-pc-windows-msvc"),
+    },
+    CxxBannerCase {
+        banner: "Microsoft(R) Program Maintenance Utility Version 14.31.31107.0\n",
+        kind: CompilerKind::Unknown,
+        version: None,
+        target: None,
+    },
     // --- Unrecognized compilers stay Unknown (closed family set) ---
     CxxBannerCase {
         banner: "Intel(R) oneAPI DPC++/C++ Compiler 2025.0.0 (2025.0.0.20241008)\n",

@@ -25,8 +25,8 @@ pub use ar::parse_llvm_version;
 /// - any other output → [`CompilerKind::Unknown`].
 ///
 /// Also extracts the compiler-reported default target: Clang's
-/// `Target: <triple>` line, or the triple for the architecture ending
-/// `cl`'s banner.
+/// `Target: <triple>` line, or the triple for the architecture named
+/// in `cl`'s banner.
 pub fn parse_cxx_version_output(text: &str) -> CompilerIdentity {
     let lines: Vec<&str> = text
         .lines()
@@ -72,7 +72,11 @@ fn detect_cxx_kind(lines: &[&str]) -> CompilerKind {
     {
         return CompilerKind::Clang;
     }
-    if lower.contains("microsoft (r)") || lower.contains("microsoft c/c++") {
+    // The Japanese `cl` writes `Microsoft(R)`, and so does its NMAKE.
+    if ["microsoft (r)", "microsoft(r) c/c++", "microsoft c/c++"]
+        .iter()
+        .any(|vendor| lower.contains(vendor))
+    {
         return CompilerKind::Msvc;
     }
     if lower.contains("free software foundation")
