@@ -1947,6 +1947,50 @@ int b;
     }
 
     #[test]
+    fn overlapping_hunks_leave_the_original_untouched() {
+        let dir = tree(&[("a.txt", "x\n")]);
+        // Both starts agree with the net line count of the preceding hunks.
+        let err = apply(
+            &dir,
+            r"--- a/a.txt
++++ b/a.txt
+@@ -1,1 +1,1 @@
+-x
++y
+@@ -1,1 +1,1 @@
+-x
++z
+",
+        )
+        .unwrap_err();
+        assert_matches!(err, PatchError::Malformed { detail, .. } if detail.contains("overlap"));
+        assert_eq!(read(&dir, "a.txt"), b"x\n");
+    }
+
+    #[test]
+    fn an_insertion_inside_a_consumed_hunk_is_rejected() {
+        let dir = tree(&[("a.txt", "x\ny\n")]);
+        // The first hunk grows by one and consumes both original lines.
+        // Inserting after x has the right new-side start but falls inside it.
+        let err = apply(
+            &dir,
+            r"--- a/a.txt
++++ b/a.txt
+@@ -1,2 +1,3 @@
+-x
++a
++b
+ y
+@@ -1,0 +3,1 @@
++z
+",
+        )
+        .unwrap_err();
+        assert_matches!(err, PatchError::Malformed { detail, .. } if detail.contains("overlap"));
+        assert_eq!(read(&dir, "a.txt"), b"x\ny\n");
+    }
+
+    #[test]
     fn malformed_diffs_are_rejected() {
         let dir = tree(&[("a.txt", "x\n")]);
         for (patch, why) in [
@@ -1977,10 +2021,6 @@ int b;
             (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,1 @@\n-x\n",
                 "truncated",
-            ),
-            (
-                "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n",
-                "overlapping hunks",
             ),
             (
                 "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n+z\n",
@@ -2039,6 +2079,10 @@ int b;
             ("@@ -1,1 +0,1 @@\n-x\n+y\n", "invalid hunk header"),
             ("@@ -0,0 +0,0 @@\n", "invalid hunk header"),
             ("@@ -1,2 +1,1 @@\n-x\n+y\n", "truncated hunk"),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n+y\n@@ -1,1 +2,1 @@\n-x\n+z\n",
+                "hunk new-side start disagrees with the cumulative line delta",
+            ),
             (
                 "@@ -1,1 +1,1 @@\n-x\n\n",
                 "hunk line must start with ' ', '+', '-', or '\\'",
