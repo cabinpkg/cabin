@@ -1289,6 +1289,28 @@ fn listing_name_mismatch_is_rejected() {
 }
 
 #[test]
+fn listing_version_or_checksum_mismatch_alone_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let (archive, pending) = benign(&dir);
+    let mut other = pending.clone();
+    other.version = "9.9.9".to_owned();
+    assert_rejected(&archive, &other, Reason::VersionMismatch);
+    // The row comes before the document.
+    other.metadata["name"] = serde_json::json!("other");
+    assert_rejected(&archive, &other, Reason::VersionMismatch);
+    let wrong = "0".repeat(64);
+    let mut other = pending;
+    other.revision = revision_of(&wrong);
+    other.checksum = cabin_core::Checksum::parse(&format!("sha256:{wrong}")).unwrap();
+    assert_rejected(&archive, &other, Reason::ChecksumMismatch);
+    // The first difference decides: name, version, checksum.
+    other.version = "9.9.9".to_owned();
+    assert_rejected(&archive, &other, Reason::VersionMismatch);
+    other.name = "other".to_owned();
+    assert_rejected(&archive, &other, Reason::NameMismatch);
+}
+
+#[test]
 fn version_mismatch_is_rejected() {
     let dir = TempDir::new().unwrap();
     let (archive, mut pending) = benign(&dir);
@@ -1433,6 +1455,28 @@ fn standards_table_mismatch_is_rejected() {
         "targets": { "demo": { "interface": { "c++": { "min": "c++23" } } } },
     });
     assert_rejected(&archive, &pending, Reason::LanguageStandardMismatch);
+}
+
+#[test]
+fn a_document_wrong_in_several_fields_reports_the_most_specific_reason() {
+    let dir = TempDir::new().unwrap();
+    let (archive, mut pending) = benign(&dir);
+    // Each field is compared before those above it.
+    for (field, reason) in [
+        ("features", Reason::MetadataMismatch),
+        ("checksum", Reason::ChecksumMismatch),
+        ("upstream", Reason::UpstreamMismatch),
+        ("standards", Reason::LanguageStandardMismatch),
+        ("language", Reason::LanguageStandardMismatch),
+        ("dev-dependencies", Reason::DependencyMismatch),
+        ("build-dependencies", Reason::DependencyMismatch),
+        ("dependencies", Reason::DependencyMismatch),
+        ("version", Reason::VersionMismatch),
+        ("name", Reason::NameMismatch),
+    ] {
+        pending.metadata[field] = serde_json::json!("other");
+        assert_rejected(&archive, &pending, reason);
+    }
 }
 
 /// `cargo registry-verify` parses the binary's stdout JSON and exit

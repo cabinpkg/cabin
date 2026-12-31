@@ -47,6 +47,7 @@ guarded-modules = [
   "cabin-publish/queue",
   "cabin-registry-verify/scan/budget",
   "cabin-registry-verify/scan/layout",
+  "cabin-registry-verify/verdict",
   "cabin-workspace/reorder",
   "cabin-workspace/selection/dev",
   "cabin-workspace/selection/lock",

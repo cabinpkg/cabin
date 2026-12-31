@@ -25,6 +25,7 @@
 use cabin_package::metadata::canonical_metadata;
 
 use crate::scan::Contents;
+use crate::verdict::first_difference;
 use crate::{PendingVersion, Reason, VerifyError};
 
 /// Check the embedded manifest and the archive hash against the
@@ -98,14 +99,18 @@ pub(crate) fn check(
 
     // Name, version, and archive bytes must agree with the listing
     // row the verdict will bind to.
-    if package.name.as_str() != pending.name {
-        return Ok(Err(Reason::NameMismatch));
-    }
-    if package.version.to_string() != pending.version {
-        return Ok(Err(Reason::VersionMismatch));
-    }
-    if pending.checksum != *archive {
-        return Ok(Err(Reason::ChecksumMismatch));
+    let row = [
+        Reason::NameMismatch,
+        Reason::VersionMismatch,
+        Reason::ChecksumMismatch,
+    ];
+    let same = |reason| match reason {
+        Reason::NameMismatch => package.name.as_str() == pending.name,
+        Reason::VersionMismatch => package.version.to_string() == pending.version,
+        _ => pending.checksum == *archive,
+    };
+    if let Some(reason) = first_difference(&row, same) {
+        return Ok(Err(reason));
     }
 
     // Re-derive the entire canonical document through the exact seam
@@ -136,10 +141,8 @@ pub(crate) fn check(
             keys.push(key);
         }
     }
-    for key in keys {
-        if expected.get(key) != stored.get(key) {
-            return Ok(Err(field_reason(key)));
-        }
+    if let Some(key) = first_difference(&keys, |key| expected.get(key) == stored.get(key)) {
+        return Ok(Err(field_reason(key)));
     }
 
     Ok(Ok(package))
