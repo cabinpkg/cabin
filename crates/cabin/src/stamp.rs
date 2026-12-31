@@ -65,6 +65,16 @@ fn reported(code: Option<i32>) -> (reported: u8)
     }
 }
 
+/// Whether to wait until all processes have closed the streams.  The file of
+/// these commands is one that a compiler driver has others write, which can
+/// go on after it was killed.  `depfile` also has to end the last line.
+fn waits_for_all(verb: &str) -> (waits: bool)
+    ensures
+        waits == (verb@ == "recreate"@ || verb@ == "discard"@ || verb@ == "depfile"@),
+{
+    verb == "recreate" || verb == "discard" || verb == "depfile"
+}
+
 } // verus!
 
 /// The `argv[1]` tokens that select the internal commands.
@@ -188,7 +198,7 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         })?;
         command.stdout(file);
     }
-    let status = if matches!(verb, RECREATE | DISCARD | DEPFILE) {
+    let status = if waits_for_all(verb) {
         run_forwarded(command)
     } else {
         command.status()
