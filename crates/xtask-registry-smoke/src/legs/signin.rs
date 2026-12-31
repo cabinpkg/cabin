@@ -7,10 +7,10 @@
 //! the account's notification address
 //! (`api/src/notification_email.rs`), and so does a login-session mint.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 
-use crate::context::{Base, Smoke};
-use crate::legs::claims::{location_value, state_value};
+use crate::context::{Base, Smoke, bearer};
+use crate::legs::claims::{STATE_COOKIE, location_value, started};
 use crate::legs::session::{csrf_headers, session_request};
 use crate::servers::{d1, d1_rows};
 use crate::step;
@@ -24,12 +24,12 @@ use crate::text::{capture, first_line, grep_lines, status_line_is, text};
 /// # Errors
 ///
 /// The first failed check.
-pub fn run(smoke: &mut Smoke, github_port: u16) -> Result<()> {
+pub fn run(smoke: &mut Smoke) -> Result<()> {
     step("a first sign-in needs an old enough, allowlisted account; an existing user's does not");
     // The seeded user (github id 0) is an existing account: the gate
     // must not consult its age, so a freshly-created profile must
     // still land on the dashboard with a session.
-    signin_mode(smoke, github_port, "existing-young")?;
+    signin_mode(smoke, "existing-young")?;
     let block = callback_roundtrip(smoke)?;
     expect_dashboard(smoke, &block, "an existing user's young-account sign-in")?;
     minted_session_lifecycle(smoke, &block)?;
@@ -37,7 +37,7 @@ pub fn run(smoke: &mut Smoke, github_port: u16) -> Result<()> {
     // A fresh allowlisted account five days old: refused, no session,
     // and the one redirect that names its reason and the first
     // eligible UTC date.
-    signin_mode(smoke, github_port, "fresh-young")?;
+    signin_mode(smoke, "fresh-young")?;
     let block = callback_roundtrip(smoke)?;
     let location = location_value(&block);
     let Some(date) = location.strip_prefix("/login/denied/?reason=account-age&eligible=") else {
@@ -67,7 +67,7 @@ pub fn run(smoke: &mut Smoke, github_port: u16) -> Result<()> {
         ("fresh-unlisted", "5", "the allowlist"),
     ] {
         let users = d1_rows("SELECT COUNT(*) AS n FROM users")?;
-        signin_mode(smoke, github_port, mode)?;
+        signin_mode(smoke, mode)?;
         let block = callback_roundtrip(smoke)?;
         let location = location_value(&block);
         if location != "/login/denied/" || !session_cookies(&block).is_empty() {
@@ -85,7 +85,7 @@ pub fn run(smoke: &mut Smoke, github_port: u16) -> Result<()> {
     }
 
     // The same fresh path past the age line: account creation works.
-    signin_mode(smoke, github_port, "fresh-old")?;
+    signin_mode(smoke, "fresh-old")?;
     let block = callback_roundtrip(smoke)?;
     expect_dashboard(smoke, &block, "an old-enough fresh account's sign-in")?;
     // The sign-in that creates an account stores its address with it.
@@ -94,46 +94,39 @@ pub fn run(smoke: &mut Smoke, github_port: u16) -> Result<()> {
         bail!("the created account does not hold the verified primary address: {created:?}");
     }
 
-    signin_mode(smoke, github_port, "off")?;
-    notification_address(smoke, github_port)
+    signin_mode(smoke, "off")?;
+    notification_address(smoke)
 }
 
 /// What a sign-in and a login-session mint do to the seeded account's
 /// notification address, under each answer the mock's `/user/emails`
 /// gives. The steps run in this order because the later ones need a
 /// stored address to keep.
-fn notification_address(smoke: &mut Smoke, github_port: u16) -> Result<()> {
+fn notification_address(smoke: &mut Smoke) -> Result<()> {
     const SMOKE: &str = r#""notification_email":"smoke@example.com""#;
     const MOVED: &str = r#""notification_email":"moved@example.com""#;
     step("a sign-in stores the verified primary address and keeps it through an outage");
     // The primary entry is on the listing's second page.
-    signed_in_address(smoke, github_port, "listed", SMOKE)?;
+    signed_in_address(smoke, "listed", SMOKE)?;
     // The same address again is no write.
-    with_address_writes_refused(|| signed_in_address(smoke, github_port, "listed", SMOKE))?;
-    signed_in_address(smoke, github_port, "moved", MOVED)?;
+    with_address_writes_refused(|| signed_in_address(smoke, "listed", SMOKE))?;
+    signed_in_address(smoke, "moved", MOVED)?;
     // GitHub not answering, and a grant without the scope, say nothing
     // about the address: the stored one stands after a sign-in and
     // after a login-session mint, and neither refuses the mint - not
     // even a listing that never answers. The unscoped listing is there
     // to read.
-    signed_in_address(smoke, github_port, "down", MOVED)?;
-    signed_in_address(smoke, github_port, "unscoped", MOVED)?;
-    minted_address(smoke, github_port, "stalled", Some("moved@example.com"))?;
-    minted_address(smoke, github_port, "unscoped", Some("moved@example.com"))?;
+    signed_in_address(smoke, "down", MOVED)?;
+    signed_in_address(smoke, "unscoped", MOVED)?;
+    minted_address(smoke, "stalled", Some("moved@example.com"))?;
+    minted_address(smoke, "unscoped", Some("moved@example.com"))?;
     // GitHub answering that the primary address is unverified clears it.
-    signed_in_address(
-        smoke,
-        github_port,
-        "unverified",
-        r#""notification_email":null"#,
-    )?;
+    signed_in_address(smoke, "unverified", r#""notification_email":null"#)?;
 
     step("a login-session mint stores the verified primary address");
     // These mints leave the mock on its default listing.
-    minted_address(smoke, github_port, "listed", Some("smoke@example.com"))?;
-    with_address_writes_refused(|| {
-        minted_address(smoke, github_port, "listed", Some("smoke@example.com"))
-    })
+    minted_address(smoke, "listed", Some("smoke@example.com"))?;
+    with_address_writes_refused(|| minted_address(smoke, "listed", Some("smoke@example.com")))
 }
 
 /// Runs `check` with every write of the address column refused, so a
@@ -151,24 +144,14 @@ fn with_address_writes_refused(check: impl FnOnce() -> Result<()>) -> Result<()>
 /// Mints a login session for the seeded account under the mock's
 /// `emails` mode, revokes it, and expects the account to hold the
 /// `expected` notification address afterwards.
-fn minted_address(
-    smoke: &mut Smoke,
-    github_port: u16,
-    emails: &str,
-    expected: Option<&str>,
-) -> Result<()> {
-    mock_post(smoke, github_port, &format!("/__emails/{emails}"))?;
+fn minted_address(smoke: &mut Smoke, emails: &str, expected: Option<&str>) -> Result<()> {
+    smoke.mock_post(&format!("/__emails/{emails}"))?;
     let url = smoke.url(Base::Web, "/api/v1/sessions/tokens");
     let status = smoke.http("PUT", &url, &[], Some(br#"{"github_token":"gho_smoke"}"#))?;
     if status != 200 {
         bail!("a session mint under '{emails}' e-mails answered {status}, expected 200");
     }
-    let minted: serde_json::Value =
-        serde_json::from_slice(&smoke.body).context("parse the mint answer")?;
-    let token = minted["token"]
-        .as_str()
-        .context("no token in the mint answer")?;
-    let auth = vec![("Authorization".to_owned(), format!("Bearer {token}"))];
+    let auth = bearer(&smoke.minted("token")?);
     let status = smoke.http("DELETE", &url, &auth, None)?;
     if status != 204 {
         bail!("revoking the minted session answered {status}, expected 204");
@@ -195,13 +178,8 @@ fn stored_address(github_id: &str) -> Result<Option<String>> {
 /// Signs the seeded account in under the mock's `emails` mode and
 /// expects `/api/v1/user`, read with the session that sign-in minted,
 /// to carry `expected`.
-fn signed_in_address(
-    smoke: &mut Smoke,
-    github_port: u16,
-    emails: &str,
-    expected: &str,
-) -> Result<()> {
-    mock_post(smoke, github_port, &format!("/__emails/{emails}"))?;
+fn signed_in_address(smoke: &mut Smoke, emails: &str, expected: &str) -> Result<()> {
+    smoke.mock_post(&format!("/__emails/{emails}"))?;
     let block = callback_roundtrip(smoke)?;
     expect_dashboard(
         smoke,
@@ -221,24 +199,11 @@ fn signed_in_address(
 fn callback_roundtrip(smoke: &mut Smoke) -> Result<String> {
     let url = smoke.url(Base::Web, "/api/auth/login");
     smoke.http("GET", &url, &[], None)?;
-    let block = text(&smoke.headers).into_owned();
+    let block = text(&smoke.headers);
     if !status_line_is(&block, 302) {
         bail!("/api/auth/login did not answer 302: {}", first_line(&block));
     }
-    let state = state_value(&location_value(&block));
-    if state.is_empty() {
-        bail!(
-            "no state in the authorize redirect: {}",
-            capture(&smoke.headers)
-        );
-    }
-    let cookie = oauth_state_value(&block);
-    if cookie.is_empty() {
-        bail!(
-            "/api/auth/login set no state cookie: {}",
-            capture(&smoke.headers)
-        );
-    }
+    let (cookie, state) = started(smoke, "/api/auth/login")?;
 
     let url = smoke.url(
         Base::Web,
@@ -254,7 +219,7 @@ fn callback_roundtrip(smoke: &mut Smoke) -> Result<String> {
         );
     }
     // The state cookie is one-shot: cleared on every outcome.
-    if !grep_lines(&block, "set-cookie: cabin_oauth_state=")
+    if !grep_lines(&block, STATE_COOKIE)
         .iter()
         .any(|line| line.contains("Max-Age=0"))
     {
@@ -317,32 +282,7 @@ fn session_cookies(block: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The oauth-state cookie's value, up to the first `;` - the shape
-/// [`crate::legs::claims`] reads for its own state cookie.
-fn oauth_state_value(block: &str) -> String {
-    grep_lines(block, "set-cookie: cabin_oauth_state=")
-        .into_iter()
-        .filter_map(|line| {
-            let (_, rest) = line.split_once(": cabin_oauth_state=")?;
-            rest.split(';').next()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace('\r', "")
-}
-
 /// The GitHub mock's `/user` sign-in modes.
-fn signin_mode(smoke: &mut Smoke, github_port: u16, mode: &str) -> Result<()> {
-    mock_post(smoke, github_port, &format!("/__signin/{mode}"))
-}
-
-/// One of the GitHub mock's toggles; like the drift toggle, neither
-/// dev role, so addressed by port rather than a base.
-fn mock_post(smoke: &mut Smoke, github_port: u16, path: &str) -> Result<()> {
-    let url = format!("http://127.0.0.1:{github_port}{path}");
-    let status = smoke.http("POST", &url, &[], None)?;
-    if status >= 400 {
-        bail!("POST {url} returned {status}");
-    }
-    Ok(())
+fn signin_mode(smoke: &mut Smoke, mode: &str) -> Result<()> {
+    smoke.mock_post(&format!("/__signin/{mode}"))
 }

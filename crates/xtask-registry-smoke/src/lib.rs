@@ -61,28 +61,20 @@ pub fn run() -> Result<()> {
     let mock_dir = TempDir::new().context("creating the mock directory")?;
     let mut servers = DevServers::start(&ports, mock_dir.path())?;
 
-    let github_port = port("SMOKE_GITHUB_PORT", &ports.github)?;
     let mut smoke = Smoke::new(
         port("SMOKE_PORT", &ports.registry)?,
         port("SMOKE_WEB_PORT", &ports.web)?,
-        github_port,
+        port("SMOKE_GITHUB_PORT", &ports.github)?,
         token.clone(),
     );
-    legs(&mut smoke, &mut servers, &registry, &token, github_port)
-        .inspect_err(|_| servers.dump_log_tails())
+    legs(&mut smoke, &mut servers, &registry, &token).inspect_err(|_| servers.dump_log_tails())
 }
 
 /// Every leg, so that `run` still holds the servers when one fails: a
 /// leg's error names the request, but why the Worker answered it that
 /// way is only in the dev-server logs, which `DevServers` takes with it.
-fn legs(
-    smoke: &mut Smoke,
-    servers: &mut DevServers,
-    registry: &Path,
-    token: &str,
-    github_port: u16,
-) -> Result<()> {
-    anonymous::run(smoke, registry, github_port)?;
+fn legs(smoke: &mut Smoke, servers: &mut DevServers, registry: &Path, token: &str) -> Result<()> {
+    anonymous::run(smoke, registry)?;
 
     if token.is_empty() {
         // The only success path that is not the tail.
@@ -90,7 +82,7 @@ fn legs(
         println!("smoke OK");
         return Ok(());
     }
-    tokened(smoke, servers, registry, token, github_port)
+    tokened(smoke, servers, registry, token)
 }
 
 /// Every leg that only a seeded token reaches.
@@ -99,15 +91,14 @@ fn tokened(
     servers: &mut DevServers,
     registry: &Path,
     token: &str,
-    github_port: u16,
 ) -> Result<()> {
     anonymous::verifier_exchange_surface(smoke)?;
     anonymous::login_session_surface(smoke, &format!("{token}-verify"))?;
     let setup = session::setup(registry)?;
     session::read_plane(smoke, &setup)?;
     let cookie = session::session_plane(smoke)?;
-    claims::run(smoke, &cookie, github_port)?;
-    signin::run(smoke, github_port)?;
+    claims::run(smoke, &cookie)?;
+    signin::run(smoke)?;
     notifications::run(smoke)?;
 
     let work = setup.work.path();

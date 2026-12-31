@@ -760,7 +760,7 @@ fn traversal_archive(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()>
     smoke.as_verifier();
     smoke.wcheck(PENDING_LISTING, &[200])?;
     let pending = smoke.body.clone();
-    let downloaded = download(smoke, &artifact)?;
+    let downloaded = smoke.download(&artifact)?;
     if downloaded != evil {
         bail!("the pending profile-violation download differs from what was published");
     }
@@ -1446,19 +1446,6 @@ fn verify_version(
     let body = session::verdict_body(&entry, "verified", None)?;
     smoke.verdict_patch(&verdict_route(inputs, version), &body, &[200])?;
     smoke.expect_body(r#""verification":"verified""#)
-}
-
-/// The download is the subject and neither shared buffer is written, so
-/// an assertion further down still reads what the last checked request
-/// left behind.
-fn download(smoke: &mut Smoke, path: &str) -> Result<Vec<u8>> {
-    let url = smoke.url(Base::Registry, path);
-    let auth = smoke.auth.clone();
-    let body = std::mem::take(&mut smoke.body);
-    let headers = std::mem::take(&mut smoke.headers);
-    smoke.http("GET", &url, &auth, None)?;
-    smoke.headers = headers;
-    Ok(std::mem::replace(&mut smoke.body, body))
 }
 
 /// The header block is the whole subject, and [`Smoke::body`] keeps

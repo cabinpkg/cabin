@@ -12,11 +12,10 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use serde_json::Value;
 use xtask_registry_admin::{display, results};
 
 use crate::bytes::{frame, replace_all, retarget_hash, revision_of, sha256_hex, tamper_zip};
-use crate::context::{Base, Smoke};
+use crate::context::{Base, Smoke, bearer};
 use crate::legs::anonymous::{SESSION_TOKENS_PATH, TRUSTPUB_TOKENS_PATH, uniform_401_with};
 use crate::legs::notifications::{at_daily_limit, at_scope_unyank_limit};
 use crate::legs::session;
@@ -197,7 +196,7 @@ fn yank_cycle(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &str)
 
 fn artifact_checksum(smoke: &mut Smoke, inputs: &RevisionInputs<'_>) -> Result<()> {
     step("published artifact downloads with the published checksum");
-    let artifact = download(smoke, Base::Registry, inputs.artifact_path)?;
+    let artifact = smoke.download(inputs.artifact_path)?;
     let got_hash = sha256_hex(&artifact);
     let old_hash = sha256_hex(inputs.fixture_archive);
     if got_hash != old_hash {
@@ -262,12 +261,9 @@ fn source_credentials(
     if status != 401 {
         bail!("a session-less source read answered {status}");
     }
-    let mut bearer = suffix_range();
-    bearer.push((
-        "Authorization".to_owned(),
-        format!("Bearer {}", inputs.token),
-    ));
-    let status = smoke.http("GET", &url, &bearer, None)?;
+    let mut headers = suffix_range();
+    headers.extend(bearer(inputs.token));
+    let status = smoke.http("GET", &url, &headers, None)?;
     if status != 401 {
         bail!("a bearer token opened the source route: {status}");
     }
@@ -424,13 +420,7 @@ fn writes_blocked(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &
     // Revocation skips the gate too (blocking it would keep a live
     // credential alive); revoking here both proves that positively and
     // leaves no live credential behind.
-    let minted: Value = serde_json::from_slice(&smoke.body).context("parse the exchange answer")?;
-    let token = minted
-        .get("token")
-        .and_then(Value::as_str)
-        .with_context(|| format!("no token in the exchange answer: {minted}"))?
-        .to_owned();
-    let verifier_auth = vec![("Authorization".to_owned(), format!("Bearer {token}"))];
+    let verifier_auth = bearer(&smoke.minted("token")?);
     let got = smoke.http("DELETE", &exchange, &verifier_auth, None)?;
     if got != 204 {
         bail!("revoking the verifier-arm token under writes_blocked answered {got}, expected 204");
@@ -597,8 +587,7 @@ fn suffix_range() -> Vec<(String, String)> {
     vec![("Range".to_owned(), "bytes=-22".to_owned())]
 }
 
-/// The minted session's cookie plus whatever the caller adds, and a
-/// status that must match exactly.
+/// [`session::session_request`] with the minted session's cookie.
 fn session_request(
     smoke: &mut Smoke,
     inputs: &RevisionInputs<'_>,
@@ -607,18 +596,15 @@ fn session_request(
     expected: u16,
     extra: &[(String, String)],
 ) -> Result<()> {
-    let url = smoke.url(Base::Web, path);
-    let mut headers = vec![("Cookie".to_owned(), inputs.session_cookie.to_owned())];
-    headers.extend_from_slice(extra);
-    let status = smoke.http(method, &url, &headers, None)?;
-    if status != expected {
-        bail!(
-            "{method} {path} returned {status}, expected {expected} (body: {})",
-            capture(&smoke.body)
-        );
-    }
-    println!("    {method} {path} -> {status}");
-    Ok(())
+    session::session_request(
+        smoke,
+        inputs.session_cookie,
+        method,
+        path,
+        expected,
+        extra,
+        None,
+    )
 }
 
 /// An empty range sends **no** `Range` header at all, which is not the
@@ -699,19 +685,6 @@ fn names_a_header(line: &str) -> bool {
 
 fn header_text(block: &[u8]) -> String {
     String::from_utf8_lossy(block).replace('\r', "")
-}
-
-/// The bytes are the caller's, and both shared buffers keep what the
-/// previous request left in them.
-fn download(smoke: &mut Smoke, at: Base, path: &str) -> Result<Vec<u8>> {
-    let url = smoke.url(at, path);
-    let auth = smoke.auth.clone();
-    let previous_body = std::mem::take(&mut smoke.body);
-    let previous_headers = std::mem::take(&mut smoke.headers);
-    let outcome = smoke.http("GET", &url, &auth, None);
-    smoke.headers = previous_headers;
-    outcome?;
-    Ok(std::mem::replace(&mut smoke.body, previous_body))
 }
 
 /// The version row's download counter, for the never-counted

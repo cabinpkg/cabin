@@ -20,6 +20,10 @@ use crate::servers::d1;
 use crate::step;
 use crate::text::{capture, contains, first_line, grep_lines, status_line_is, strip_name, text};
 
+/// The start of a header line that sets the state cookie of a sign-in or
+/// a claim.
+pub(crate) const STATE_COOKIE: &str = "set-cookie: cabin_oauth_state=";
+
 /// The claim's frozen proof, read straight out of the local
 /// database because no route exposes it.
 const PROOF_QUERY: &str =
@@ -30,11 +34,11 @@ const PROOF_QUERY: &str =
 /// # Errors
 ///
 /// The first failed check.
-pub fn run(smoke: &mut Smoke, session_cookie: &str, github_port: u16) -> Result<()> {
+pub fn run(smoke: &mut Smoke, session_cookie: &str) -> Result<()> {
     logout(smoke, session_cookie)?;
     claim_initiation_intent(smoke)?;
     claim_cookie_scope(smoke)?;
-    drifted_self_claim(smoke, github_port)?;
+    drifted_self_claim(smoke)?;
     self_claim(smoke)?;
     org_claims(smoke)?;
     reserved_scopes(smoke)?;
@@ -108,7 +112,7 @@ fn refuse_claim_start(smoke: &mut Smoke, headers: &[(String, String)], what: &st
     if location != "/dashboard/?claim=denied" {
         bail!("a {what} claim start answered '{location}', expected the uniform denial");
     }
-    if !claim_state_value(&block).is_empty() {
+    if !state_cookie_value(&block).is_empty() {
         bail!(
             "a {what} claim start sealed a claim-state cookie: {}",
             capture(&smoke.headers)
@@ -124,7 +128,7 @@ fn claim_cookie_scope(smoke: &mut Smoke) -> Result<()> {
     let block = text(&smoke.headers).into_owned();
     // The capture keeps each line's trailing CR, which every
     // diagnostic below carries.
-    let line = grep_lines(&block, "set-cookie: cabin_oauth_state=").join("\n");
+    let line = grep_lines(&block, STATE_COOKIE).join("\n");
     if line.is_empty() {
         bail!(
             "/api/auth/claim/smoke set no claim-state cookie: {}",
@@ -150,11 +154,11 @@ fn claim_cookie_scope(smoke: &mut Smoke) -> Result<()> {
 /// With the drift toggle on, `/users/smoke` names account 999 while the
 /// authenticated `/user` is account 0; 'smoke' is still unclaimed, so
 /// the id-equality binding is the only thing refusing here.
-fn drifted_self_claim(smoke: &mut Smoke, github_port: u16) -> Result<()> {
+fn drifted_self_claim(smoke: &mut Smoke) -> Result<()> {
     step("a self-claim is refused when /users/<scope> is another account");
-    drift(smoke, github_port, "on")?;
+    smoke.mock_post("/__drift/on")?;
     claim_scope(smoke, "smoke", "denied")?;
-    drift(smoke, github_port, "off")
+    smoke.mock_post("/__drift/off")
 }
 
 /// The mock `/user` answers login 'Smoke'; the grant compares it
@@ -230,8 +234,8 @@ fn unmatched_state(smoke: &mut Smoke) -> Result<()> {
     )
 }
 
-/// Starts a flow: its sealed state cookie and the authorize redirect's
-/// state.
+/// Requests `path`, which starts a flow, and returns what [`started`]
+/// reads from the answer.
 pub(crate) fn start(
     smoke: &mut Smoke,
     path: &str,
@@ -239,12 +243,28 @@ pub(crate) fn start(
 ) -> Result<(String, String)> {
     let url = smoke.url(Base::Web, path);
     smoke.http("GET", &url, headers, None)?;
-    let block = text(&smoke.headers).into_owned();
-    let cookie = claim_state_value(&block);
+    started(smoke, path)
+}
+
+/// The sealed state cookie that the last request, to `path`, set and the
+/// state in its authorize redirect.
+pub(crate) fn started(smoke: &Smoke, path: &str) -> Result<(String, String)> {
+    let block = text(&smoke.headers);
     let state = state_value(&location_value(&block));
-    if cookie.is_empty() || state.is_empty() {
+    if state.is_empty() {
         bail!(
-            "{path} set no state cookie or state: {}",
+            "{path} answered no redirect with a state: {}",
+            capture(&smoke.headers)
+        );
+    }
+    let cookie = state_cookie_value(&block);
+    // This tool sends the cookie whatever its path is; a browser does not.
+    let sent = grep_lines(&block, STATE_COOKIE)
+        .iter()
+        .any(|line| line.contains("; Path=/api/auth/callback;"));
+    if cookie.is_empty() || !sent {
+        bail!(
+            "{path} set no state cookie for the callback: {}",
             capture(&smoke.headers)
         );
     }
@@ -266,7 +286,7 @@ pub(crate) fn callback_refuses(
         bail!("/api/auth/callback?{query} answered '{location}', expected '{expected}'");
     }
     // A refusal spends the state cookie too, at the path it was set on.
-    if !grep_lines(&block, "set-cookie: cabin_oauth_state=")
+    if !grep_lines(&block, STATE_COOKIE)
         .iter()
         .any(|line| line.contains("Max-Age=0") && line.contains("Path=/api/auth/callback"))
     {
@@ -423,18 +443,16 @@ fn owner_gate(smoke: &mut Smoke, cookie: &str) -> Result<()> {
 /// follows the redirect: the 302 *is* the subject, and the next request
 /// is made by hand from what it carried.
 fn claim_scope(smoke: &mut Smoke, scope: &str, expected: &str) -> Result<()> {
-    let url = smoke.url(Base::Web, &format!("/api/auth/claim/{scope}"));
+    let path = format!("/api/auth/claim/{scope}");
+    let url = smoke.url(Base::Web, &path);
     smoke.http("GET", &url, &user_initiated(), None)?;
-    let block = text(&smoke.headers).into_owned();
+    let block = text(&smoke.headers);
     if !status_line_is(&block, 302) {
-        bail!(
-            "/api/auth/claim/{scope} did not answer 302: {}",
-            first_line(&block)
-        );
+        bail!("{path} did not answer 302: {}", first_line(&block));
     }
     let location = location_value(&block);
     if !location.contains("/login/oauth/authorize?") {
-        bail!("/api/auth/claim/{scope} redirect is not the authorize page: {location}");
+        bail!("{path} redirect is not the authorize page: {location}");
     }
     // The dedicated roundtrip's shape: read:org, and the one registered
     // callback as the exact redirect_uri (the scope parameter follows it).
@@ -444,17 +462,7 @@ fn claim_scope(smoke: &mut Smoke, scope: &str, expected: &str) -> Result<()> {
     if !location.contains("redirect_uri=https%3A%2F%2Fcabinpkg.com%2Fapi%2Fauth%2Fcallback&") {
         bail!("the claim redirect_uri is not /api/auth/callback: {location}");
     }
-    let state = state_value(&location);
-    if state.is_empty() {
-        bail!("no state in the authorize redirect: {location}");
-    }
-    let cookie = claim_state_value(&block);
-    if cookie.is_empty() {
-        bail!(
-            "/api/auth/claim/{scope} set no claim-state cookie: {}",
-            capture(&smoke.headers)
-        );
-    }
+    let (cookie, state) = started(smoke, &path)?;
 
     let url = smoke.url(
         Base::Web,
@@ -468,7 +476,7 @@ fn claim_scope(smoke: &mut Smoke, scope: &str, expected: &str) -> Result<()> {
         bail!("/api/auth/callback for {scope} answered '{location}', expected claim={expected}");
     }
     // The claim-state cookie is one-shot: cleared on every outcome.
-    if !grep_lines(&block, "set-cookie: cabin_oauth_state=")
+    if !grep_lines(&block, STATE_COOKIE)
         .iter()
         .any(|line| line.contains("Max-Age=0"))
     {
@@ -478,17 +486,6 @@ fn claim_scope(smoke: &mut Smoke, scope: &str, expected: &str) -> Result<()> {
         );
     }
     println!("    claim {scope} -> {expected}");
-    Ok(())
-}
-
-/// The GitHub mock's drift toggle, which is neither dev role and so
-/// takes its address rather than a base.
-fn drift(smoke: &mut Smoke, github_port: u16, state: &str) -> Result<()> {
-    let url = format!("http://127.0.0.1:{github_port}/__drift/{state}");
-    let status = smoke.http("POST", &url, &[], None)?;
-    if status >= 400 {
-        bail!("POST {url} returned {status}");
-    }
     Ok(())
 }
 
@@ -519,13 +516,17 @@ pub(crate) fn location_value(block: &str) -> String {
     joined(grep_lines(block, "location: ").into_iter().map(strip_name))
 }
 
-/// The claim-state cookie's value from every matching line, CRs
-/// dropped.
-fn claim_state_value(block: &str) -> String {
+/// The state cookie's value, up to the first `;`, from every line that
+/// sets it, CRs dropped.  Empty when no line does, and for the line that
+/// clears the cookie, which sets an empty value.
+fn state_cookie_value(block: &str) -> String {
     joined(
-        grep_lines(block, "set-cookie: cabin_oauth_state=")
+        grep_lines(block, STATE_COOKIE)
             .into_iter()
-            .map(strip_claim_state),
+            .filter_map(|line| {
+                let (_, cookie) = line.split_once(": cabin_oauth_state=")?;
+                cookie.split(';').next()
+            }),
     )
 }
 
@@ -535,27 +536,11 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines.collect::<Vec<_>>().join("\n").replace('\r', "")
 }
 
-/// `sed 's/^[^:]*: cabin_oauth_state=\([^;]*\);.*/\1/'`: the value up to
-/// the first `;`.  A cookie carrying no attribute at all matches
-/// nothing, and `sed` then passes the whole line through unchanged.
-fn strip_claim_state(line: &str) -> &str {
-    let Some(colon) = line.find(':') else {
-        return line;
-    };
-    let Some(rest) = line[colon..].strip_prefix(": cabin_oauth_state=") else {
-        return line;
-    };
-    match rest.find(';') {
-        Some(end) => &rest[..end],
-        None => line,
-    }
-}
-
 /// `sed -n 's/.*[?&]state=\([0-9a-f]*\).*/\1/p'`: the leading `.*` is
 /// greedy, so the *last* `state=` parameter in a line wins, and the
 /// capture is the lower-case hex run right after it.  A line with no
 /// match prints nothing at all.
-pub(crate) fn state_value(location: &str) -> String {
+fn state_value(location: &str) -> String {
     location
         .split('\n')
         .filter_map(state_in_line)
@@ -606,19 +591,16 @@ mod tests {
 
     #[test]
     fn the_claim_cookie_value_stops_at_the_first_attribute() {
-        assert_eq!(claim_state_value(BLOCK), "sealed.value");
-        assert_eq!(claim_state_value("HTTP/1.1 200 OK\r\n\r\n"), "");
+        assert_eq!(state_cookie_value(BLOCK), "sealed.value");
+        assert_eq!(state_cookie_value("HTTP/1.1 200 OK\r\n\r\n"), "");
     }
 
-    /// `sed` leaves a line its pattern does not match alone, so a
-    /// cookie with no attributes yields the whole header line.
     #[test]
-    fn an_attributeless_claim_cookie_keeps_the_line() {
-        let block = "set-cookie: cabin_oauth_state=bare\r\n";
-        assert_eq!(
-            claim_state_value(block),
-            "set-cookie: cabin_oauth_state=bare"
-        );
+    fn a_state_cookie_can_lack_attributes_and_a_value() {
+        for (cookie, value) in [("bare", "bare"), ("", ""), ("; Max-Age=0", "")] {
+            let block = format!("set-cookie: cabin_oauth_state={cookie}\r\n");
+            assert_eq!(state_cookie_value(&block), value);
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ use crate::bytes::{frame, replace_all, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{PRIVATE_ALPHA, uniform_401_with};
 use crate::legs::revisions::await_row_downloads;
-use crate::legs::session::{Entry, listing_entry, run_verifier, verdict_body, verifier};
+use crate::legs::session::{self, Entry, listing_entry, run_verifier, verdict_body, verifier};
 use crate::servers::{
     RESET_PUBLISH_BUCKET, d1_json, d1_quiet, delete_upload, stored_archive, stored_document,
     stored_upload,
@@ -662,9 +662,7 @@ fn byte_identical_no_op(
 
 // --- Helpers. ---
 
-/// A session GET: the website origin, the session cookie, one
-/// accepted status, and a fail wording of its own - it names the single
-/// expectation where `check`/`request` list every accepted status.
+/// [`session::session_request`] for a `GET`.
 fn session_get(
     smoke: &mut Smoke,
     cookie: &str,
@@ -672,18 +670,7 @@ fn session_get(
     expected: u16,
     extra: &[(String, String)],
 ) -> Result<()> {
-    let url = smoke.url(Base::Web, path);
-    let mut headers = vec![("Cookie".to_owned(), cookie.to_owned())];
-    headers.extend_from_slice(extra);
-    let status = smoke.http("GET", &url, &headers, None)?;
-    if status != expected {
-        bail!(
-            "GET {path} returned {status}, expected {expected} (body: {})",
-            text(&smoke.body)
-        );
-    }
-    println!("    GET {path} -> {status}");
-    Ok(())
+    session::session_request(smoke, cookie, "GET", path, expected, extra, None)
 }
 
 /// A GET whose body is returned rather than stored: the shared body

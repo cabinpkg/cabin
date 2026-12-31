@@ -378,7 +378,7 @@ fn write_web_worker(dir: &Path) -> Result<()> {
     fs::write(dir.join("wrangler.json"), WEB_CONFIG).context("write the website-role config")
 }
 
-/// The four servers, their logs, and the `.dev.vars` they are
+/// The three servers, their logs, and the `.dev.vars` they are
 /// configured by - one owner, so one teardown orders the cleanup
 /// across them.
 pub struct DevServers {
