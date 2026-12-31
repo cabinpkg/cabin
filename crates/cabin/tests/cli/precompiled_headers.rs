@@ -149,11 +149,35 @@ fn database(build: &Path, source: &str) -> Vec<String> {
         .collect()
 }
 
-fn forces_header(arguments: &[String]) -> bool {
-    arguments.iter().any(|arg| {
-        matches!(arg.as_str(), "-include" | "-include-pch")
-            || ((arg.starts_with("/FI") || arg.starts_with("/Yu")) && arg.ends_with("pch.h"))
-    })
+/// The headers that a compile reads before its source.  They must be as
+/// text: only the compiler that wrote a precompiled one can read it.
+fn forced_headers(arguments: &[String]) -> Vec<&Path> {
+    // Elsewhere a path can start like an option of `cl`.
+    let msvc = cfg!(windows);
+    let binary = |argument: &&String| {
+        ["-include-pch", "-Winvalid-pch"].contains(&argument.as_str())
+            || msvc && (argument.starts_with("/Yu") || argument.starts_with("/Fp"))
+            || Path::new(argument)
+                .extension()
+                .is_some_and(|e| e == "gch" || e == "pch")
+    };
+    assert_eq!(arguments.iter().find(binary), None, "{arguments:?}");
+    // The header is the rest of the argument or the next one.
+    let options = &["-include", "/FI"][..if msvc { 2 } else { 1 }];
+    let mut forced = Vec::new();
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let header = options
+            .iter()
+            .find_map(|option| argument.strip_prefix(option));
+        if let Some(mut header) = header {
+            if header.is_empty() {
+                header = arguments.next().unwrap();
+            }
+            forced.push(Path::new(header));
+        }
+    }
+    forced
 }
 
 fn files_named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
@@ -214,8 +238,10 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
 
         cabin_with(&["check"]);
         cabin_with(&["check", "--no-pch"]);
-        let main = database(&build, "main.cc");
-        assert!(!forces_header(&main), "{main:?}");
+        for source in ["main.cc", "excluded.cc", "util.cc", "util.c"] {
+            let compile = database(&build, source);
+            assert!(forced_headers(&compile).is_empty(), "{compile:?}");
+        }
         run(&[], "42 1 1\n");
         let (_, no_op) = cabin_with(&["-v", "build"]);
         assert!(
@@ -244,18 +270,22 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
         write(&dir, "cabin.toml", &format!("{manifest}\n{quiet}"));
         run(&[], "47 1 1\n");
 
+        fs::remove_file(build.join("dev/compile_commands.json")).unwrap();
         cabin_with(&["check"]);
-        let main = database(&build, "main.cc");
-        assert!(forces_header(&main), "{main:?}");
-        assert!(main.iter().any(|a| a.ends_with("pch.h")), "{main:?}");
-        assert!(
-            !main.iter().any(|a| Path::new(a)
-                .extension()
-                .is_some_and(|e| e == "gch" || e == "pch")),
-            "{main:?}"
-        );
-        let excluded = database(&build, "excluded.cc");
-        assert!(!forces_header(&excluded), "{excluded:?}");
+        for (source, header) in [
+            ("main.cc", Some("src/pch.h")),
+            ("excluded.cc", None),
+            ("util.cc", Some("src/pch.h")),
+            ("util.c", Some("src/c_pch.h")),
+        ] {
+            let compile = database(&build, source);
+            let forced = forced_headers(&compile).into_iter();
+            // The compiler runs in this directory.
+            let directory = build.join("dev").canonicalize().unwrap();
+            let forced = forced.map(|path| directory.join(path).canonicalize().unwrap());
+            let header = header.map(|path| dir.join(path).canonicalize().unwrap());
+            assert!(forced.eq(header), "{compile:?}");
+        }
     }
 }
 
