@@ -393,10 +393,8 @@ pub(crate) fn edge_violations(
 }
 
 /// The package-dependency edge that resolved `consumer`'s dep on
-/// `dependency` - the planner's own lookup rule
-/// (`resolve_target_dep`): Normal-kind edges win, and Dev-kind edges
-/// participate only for dev-only target kinds (`test` / `example`) and
-/// only when no Normal edge to the package exists.  The
+/// `dependency`: the first one [`PlanRequest::visible_edges`] yields, as
+/// when the planner looked the name up.  The
 /// `ignore-interface-standard = true` opt-out must sit on this entry: a
 /// flag on an unselected (or invisible) edge suppresses nothing.  `None`
 /// within a package, where no `[dependencies]` entry could carry one.
@@ -409,15 +407,8 @@ fn package_edge<'a>(
     if consumer.0 == dependency.0 {
         return None;
     }
-    let edge_of = |kind| {
-        req.active_edges(consumer.0, kind)
-            .find(|pkg_edge| pkg_edge.index == dependency.0)
-    };
-    edge_of(cabin_core::DependencyKind::Normal).or_else(|| {
-        dev_edges_visible
-            .then(|| edge_of(cabin_core::DependencyKind::Dev))
-            .flatten()
-    })
+    req.visible_edges(consumer.0, dev_edges_visible)
+        .find(|edge| edge.index == dependency.0)
 }
 
 /// The language of `consumer` whose compiles must not see

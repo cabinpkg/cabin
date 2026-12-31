@@ -78,13 +78,7 @@ pub(super) fn resolve_target_dep(
     // for the owning package (`cabin test` does, for the selected
     // packages), so ordinary builds never resolve through them.
     let find_dep_edge = |name: &str| -> Option<usize> {
-        req.active_edges(pkg_idx, cabin_core::DependencyKind::Normal)
-            .chain(
-                dev_deps_visible
-                    .then(|| req.active_edges(pkg_idx, cabin_core::DependencyKind::Dev))
-                    .into_iter()
-                    .flatten(),
-            )
+        req.visible_edges(pkg_idx, dev_deps_visible)
             .map(|edge| edge.index)
             .find(|&di| graph.packages[di].package.name.as_str() == name)
     };
