@@ -469,7 +469,8 @@ fn classify_cflag_tokens(tokens: Vec<String>) -> Result<SystemDependencyFlags, &
             };
             let path = Utf8PathBuf::from(path_str);
             if seen_include_dirs.insert(path.clone()) {
-                if DEFAULT_SEARCH_INCLUDE_DIRS.contains(&path.as_str()) {
+                // As paths: pkg-config drops `-I/usr/include`, not `-I/usr/include/`.
+                if DEFAULT_SEARCH_INCLUDE_DIRS.iter().any(|dir| path == *dir) {
                     flags.include_dirs.push(path);
                 } else {
                     flags.system_include_dirs.push(path);
@@ -1247,6 +1248,15 @@ mod tests {
             flags.system_include_dirs,
             vec![Utf8PathBuf::from("/opt/zlib/include")]
         );
+    }
+
+    #[test]
+    fn classify_knows_a_default_search_dir_with_extra_slashes() {
+        for dir in ["/usr/include/", "/usr//include", "/usr/local/include/"] {
+            let flags = classify_cflag_tokens(vec![format!("-I{dir}")]).unwrap();
+            assert_eq!(flags.include_dirs, [Utf8PathBuf::from(dir)]);
+            assert!(flags.system_include_dirs.is_empty(), "{dir}");
+        }
     }
 
     #[test]
