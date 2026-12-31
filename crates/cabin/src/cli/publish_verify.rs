@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
-use cabin_core::{DependencyKind, TargetKind};
+use cabin_core::{DependencyKind, SourceLocator, TargetKind};
 use cabin_package::StagedPackage;
 use cabin_publish::order::Member;
 use cabin_publish::queue::{self, Step, schedule};
@@ -45,7 +45,7 @@ use camino::Utf8Path;
 use super::build_prep::{
     DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace_with,
 };
-use super::config::{IndexSourceKind, ResolvedIndexSource};
+use super::config::ResolvedIndexSource;
 use super::resolve::Candidates;
 use super::{Reporter, ToolchainSelectionArgs, WorkspaceSelectionArgs};
 
@@ -55,7 +55,9 @@ pub(super) fn file_registry(dir: &Path) -> Result<ResolvedIndexSource> {
     let dir = Utf8Path::from_path(dir)
         .with_context(|| format!("registry path {} is not valid UTF-8", dir.display()))?;
     Ok(ResolvedIndexSource {
-        kind: IndexSourceKind::Path(dir.to_path_buf()),
+        locator: SourceLocator::IndexPath {
+            path: dir.to_path_buf(),
+        },
         user_chosen: true,
         from_project: false,
     })

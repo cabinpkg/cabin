@@ -543,20 +543,17 @@ pub(crate) fn effective_registry_index_url(
     } else {
         effective_config_for_cwd()?
     };
-    let source = match resolve_index_source(None, cli_index_url, &config)? {
-        Some(source) => source,
-        None if credential_command => crate::cli::config::default_index_source(),
-        None => {
-            bail!("`{command}` requires --index-url or a `[registry] index-url` config setting")
-        }
-    };
+    let source = resolve_index_source(None, cli_index_url, &config)?;
+    if source.is_none() && !credential_command {
+        bail!("`{command}` requires --index-url or a `[registry] index-url` config setting")
+    }
     // Mirror the fetch pipeline: a config-supplied (or defaulted)
     // registry source is subject to `[source-replacement]`, so the
     // session must be keyed on the origin the later fetch will
     // actually contact.
-    let (resolution, user_chosen) =
-        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
-    match resolution.resolved {
+    let (index, user_chosen) =
+        crate::cli::config::resolve_index_locator(source.as_ref(), &config, false, reporter)?;
+    match index {
         cabin_core::SourceLocator::IndexPath { path } => bail!(
             "`{command}` requires an HTTP registry, but the effective index source is the local \
              path `{path}`; {local_path_reason}"

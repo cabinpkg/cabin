@@ -604,24 +604,18 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         request.index_url,
         effective_config,
     )?;
-    let (effective_index_source, index_user_chosen): (Option<cabin_core::SourceLocator>, bool) =
-        match resolved_index_source.as_ref() {
-            Some(source) => {
-                let (resolved, user_chosen) = crate::cli::config::resolve_index_locator(
-                    source,
-                    effective_config,
-                    request.no_patches,
-                    reporter,
-                )?;
-                (Some(resolved.resolved), user_chosen)
-            }
-            // The default hosted registry the fallback below picks
-            // passes the environment-override gate on origin equality,
-            // so it needs no provenance of its own - and a
-            // `[source-replacement]` that rewrites it must not inherit
-            // one.
-            None => (None, false),
-        };
+    let locate_index = |source| {
+        crate::cli::config::resolve_index_locator(
+            source,
+            effective_config,
+            request.no_patches,
+            reporter,
+        )
+    };
+    let configured_index = resolved_index_source
+        .as_ref()
+        .map(|source| locate_index(Some(source)))
+        .transpose()?;
     // The seed folds the *referenced* patches' deps into the selected
     // packages' versioned deps, so `cabin resolve` (and `--package`
     // validation below) sees the same root set the artifact pipeline
@@ -737,13 +731,9 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // replacement as a config-supplied URL).  The fallback sits after
     // the empty-resolution early return above, so dep-less runs never
     // observe it.
-    let effective_index_source = match effective_index_source {
-        Some(locator) => locator,
-        None => crate::cli::config::default_index_locator(
-            effective_config,
-            request.no_patches,
-            reporter,
-        )?,
+    let (effective_index_source, index_user_chosen) = match configured_index {
+        Some(located) => located,
+        None => locate_index(None)?,
     };
     let mut input = resolve_input(
         graph,
@@ -1677,17 +1667,8 @@ pub(crate) fn read_index_entry(
 ) -> Result<(cabin_core::SourceLocator, Option<cabin_index::IndexEntry>)> {
     use crate::cli::config;
     let source = config::resolve_index_source(index_path, index_url, config)?;
-    let (index, user_chosen) = match &source {
-        Some(source) => {
-            let (resolved, user_chosen) =
-                config::resolve_index_locator(source, config, false, reporter)?;
-            (resolved.resolved, user_chosen)
-        }
-        None => (
-            config::default_index_locator(config, false, reporter)?,
-            false,
-        ),
-    };
+    let (index, user_chosen) =
+        config::resolve_index_locator(source.as_ref(), config, false, reporter)?;
     let metadata = open_metadata(
         &index,
         user_chosen,

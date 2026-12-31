@@ -272,7 +272,9 @@ pub(super) fn publish(
                     reporter,
                 )?),
                 PublishTarget::Remote(index) => Some(crate::cli::config::ResolvedIndexSource {
-                    kind: crate::cli::config::IndexSourceKind::Url(index.url.clone()),
+                    locator: cabin_core::SourceLocator::IndexUrl {
+                        url: index.url.clone(),
+                    },
                     user_chosen: index.user_chosen,
                     from_project: false,
                 }),
@@ -414,10 +416,7 @@ fn verified_package(
                 .with_context(|| format!("failed to read {}", dir.display()))
         })
         .transpose()?;
-    let index = dependencies.map(|source| match &source.kind {
-        crate::cli::config::IndexSourceKind::Url(url) => url.clone(),
-        crate::cli::config::IndexSourceKind::Path(path) => path.to_string(),
-    });
+    let index = dependencies.map(|source| source.locator.display());
     Ok(cabin_publish::VerifiedPackage::of(staged, tests, index)?)
 }
 
@@ -458,9 +457,9 @@ fn effective_publish_index_url(
     else {
         return Ok(None);
     };
-    let (resolution, user_chosen) =
-        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
-    match resolution.resolved {
+    let (index, user_chosen) =
+        crate::cli::config::resolve_index_locator(Some(&source), &config, false, reporter)?;
+    match index {
         cabin_core::SourceLocator::IndexPath { .. } => Ok(None),
         cabin_core::SourceLocator::IndexUrl { url } => {
             Ok(Some(crate::cli::login::EffectiveRegistryIndex {
@@ -489,27 +488,11 @@ fn build_index_source(
     };
     // Offline rules are the build's to apply, once it knows whether
     // the package has a registry dependency to read at all.
+    let source = crate::cli::config::resolve_index_source(None, cli_index_url, &config)?;
     let (locator, user_chosen) =
-        match crate::cli::config::resolve_index_source(None, cli_index_url, &config)? {
-            Some(source) => {
-                let (resolution, user_chosen) =
-                    crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
-                (resolution.resolved, user_chosen)
-            }
-            None => (
-                crate::cli::config::default_index_locator(&config, false, reporter)?,
-                false,
-            ),
-        };
+        crate::cli::config::resolve_index_locator(source.as_ref(), &config, false, reporter)?;
     Ok(crate::cli::config::ResolvedIndexSource {
-        kind: match locator {
-            cabin_core::SourceLocator::IndexPath { path } => {
-                crate::cli::config::IndexSourceKind::Path(path)
-            }
-            cabin_core::SourceLocator::IndexUrl { url } => {
-                crate::cli::config::IndexSourceKind::Url(url)
-            }
-        },
+        locator,
         user_chosen,
         from_project: false,
     })

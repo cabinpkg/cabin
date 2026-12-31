@@ -56,10 +56,9 @@ pub(crate) fn search(args: &SearchArgs, reporter: Reporter) -> Result<()> {
     };
     let source =
         crate::cli::config::resolve_index_source(None, args.index_url.as_deref(), &config)?;
-    let source = source.unwrap_or_else(crate::cli::config::default_index_source);
-    let (resolution, user_chosen) =
-        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
-    let url = match resolution.resolved {
+    let (index, user_chosen) =
+        crate::cli::config::resolve_index_locator(source.as_ref(), &config, false, reporter)?;
+    let url = match index {
         SourceLocator::IndexUrl { url } => url,
         SourceLocator::IndexPath { path } => {
             bail!("the index at `{path}` is a local directory, which has no search")
