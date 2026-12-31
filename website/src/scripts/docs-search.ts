@@ -1,14 +1,11 @@
-import {
-    DOCS_HIGHLIGHT_PARAM,
-    DOCS_SEARCH_PATH,
-    SITE_NAME,
-} from "../lib/constants";
+import { DOCS_SEARCH_PATH, SITE_NAME } from "../lib/constants";
 import { debounce } from "../lib/debounce";
 import { fetchDocsIndex } from "../lib/docsIndex";
 import {
     createDocsSearch,
     type DocsSearch,
     getDocsEmptySearchMessage,
+    getDocsResultHref,
     getDocsSearchCountLabel,
     getDocsSearchTitle,
 } from "../lib/docsSearch";
@@ -132,15 +129,11 @@ function render() {
         return [node];
     });
 
-    // Carry the query to each result so the docs page scrolls to and highlights
-    // the match on arrival (consumed by src/scripts/docs.ts).
     for (const node of orderedNodes) {
         const base = node.dataset.docHref;
         const anchor = node.querySelector("a");
         if (base && anchor) {
-            anchor.href = query
-                ? `${base}?${DOCS_HIGHLIGHT_PARAM}=${encodeURIComponent(query)}`
-                : base;
+            anchor.href = getDocsResultHref(base, query);
         }
     }
 

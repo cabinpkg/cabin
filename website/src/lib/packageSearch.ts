@@ -3,7 +3,6 @@ import type { PackageListItem } from "./types";
 
 export interface PackageSearch {
     search(query: string): PackageListItem[];
-    suggestions(query: string, limit: number): PackageListItem[];
 }
 
 const SEARCH_OPTIONS = {
@@ -43,13 +42,5 @@ export function createPackageSearch(
         return [...hits];
     }
 
-    function suggestions(query: string, limit: number): PackageListItem[] {
-        if (limit <= 0) {
-            return [];
-        }
-
-        return search(query).slice(0, limit);
-    }
-
-    return { search, suggestions };
+    return { search };
 }

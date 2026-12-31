@@ -138,22 +138,12 @@ function readText(container: HTMLElement) {
     return { text, rangeOf };
 }
 
-interface HighlightRegistry {
-    set(name: string, highlight: object): void;
-}
-type HighlightConstructor = new (...ranges: Range[]) => object;
-
 // Prefer the CSS Custom Highlight API (no DOM mutation, styled via
 // `::highlight(docs-search)` in global.css); fall back to wrapping the target
 // in a <mark> on browsers that lack it.
 function applyHighlight(ranges: Range[], target: Range): void {
-    const registry = (CSS as unknown as { highlights?: HighlightRegistry })
-        .highlights;
-    const HighlightCtor = (
-        window as unknown as { Highlight?: HighlightConstructor }
-    ).Highlight;
-    if (registry && HighlightCtor) {
-        registry.set("docs-search", new HighlightCtor(...ranges));
+    if (CSS.highlights && window.Highlight) {
+        CSS.highlights.set("docs-search", new Highlight(...ranges));
         return;
     }
     try {
