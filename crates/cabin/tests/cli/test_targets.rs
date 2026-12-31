@@ -157,6 +157,29 @@ fn short_alias_builds_and_runs_passing_test() {
     assert!(stderr.contains("Compiling demo v"), "{stderr}");
 }
 
+#[test]
+fn a_test_does_not_read_the_input_of_cabin() {
+    require_cxx_build_tools();
+    let dir = passing_test_project();
+    dir.child("tests/lib_test.cc")
+        .write_str(
+            r#"#include <cstdio>
+int main() {
+  if (std::getchar() != EOF) return 1;
+  std::puts("it has no input");
+}
+"#,
+        )
+        .unwrap();
+    cabin()
+        .arg("test")
+        .current_dir(&dir)
+        .write_stdin("for cabin\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("it has no input"));
+}
+
 /// Single-package fixture with one library and three passing
 /// test targets, for `--test <NAME>` selection coverage.
 fn three_test_project() -> TempDir {

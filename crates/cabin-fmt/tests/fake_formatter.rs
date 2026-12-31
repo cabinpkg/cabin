@@ -16,10 +16,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use assert_fs::TempDir;
+use assert_fs::fixture::ChildPath;
 use assert_fs::prelude::*;
 use cabin_fmt::{
     ExitStatusKind, FormatError, FormatMode, FormatReport, FormatRequest, run_formatter,
 };
+use predicates::prelude::*;
 
 fn fake_formatter_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_cabin-fmt-fake-formatter"))
@@ -152,20 +154,80 @@ fn check_mode_reports_silent_failure_as_error_not_needs_formatting() {
     assert_eq!(stderr, "");
 }
 
+/// Whether the formatter complained of each of `files` once.
+fn complains_of(stderr: &str, files: &[&ChildPath]) -> bool {
+    files.iter().all(|file| {
+        let path = file.path().display().to_string();
+        stderr.matches(&path).count() == 1
+    })
+}
+
 #[test]
-fn write_mode_processes_files_in_deterministic_order() {
-    // The library dedupes/orders files internally; pass them
-    // out of order and verify a duplicate is collapsed.
+fn a_violation_and_an_unreadable_file_are_both_shown() {
+    let dir = TempDir::new().unwrap();
+    let [dirty, missing, other] = ["dirty.cc", "missing.cc", "other.cc"].map(|f| dir.child(f));
+    dirty.write_str("int y = 1;\n").unwrap();
+    other.write_str("int y = 1;\n").unwrap();
+    let req = FormatRequest {
+        executable: OsString::from(fake_formatter_path()),
+        files: [&dirty, &missing, &other].map(|f| f.to_path_buf()).into(),
+        mode: FormatMode::Check,
+    };
+    let report = run_formatter(&req).unwrap();
+    assert_matches!(
+        report,
+        FormatReport::NeedsFormatting { files_inspected: 3, stderr }
+            if complains_of(&stderr, &[&dirty, &missing, &other])
+    );
+}
+
+/// Only a check that exits with 1 can mean that a file needs formatting,
+/// whatever the formatter prints.
+#[test]
+fn another_failure_that_mentions_a_violation_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    let dirty = dir.child("dirty.cc");
+    dirty.write_str("int y = 1; /* EXIT 2 */\n").unwrap();
+    let missing = dir.child("[-Wclang-format-violations].cc");
+    for (mode, file, code) in [
+        (FormatMode::Check, dirty, 2),
+        (FormatMode::Write, missing, 1),
+    ] {
+        let req = FormatRequest {
+            executable: OsString::from(fake_formatter_path()),
+            files: vec![file.to_path_buf()],
+            mode,
+        };
+        let err = run_formatter(&req).unwrap_err();
+        assert_matches!(
+            err,
+            FormatError::InvocationFailed { status, stderr, .. }
+                if status == ExitStatusKind::Code(code)
+                    && stderr.contains("[-Wclang-format-violations]")
+        );
+    }
+}
+
+#[test]
+fn a_file_that_is_named_twice_is_processed_once() {
     let dir = TempDir::new().unwrap();
     let a = dir.child("a.cc");
     let b = dir.child("b.cc");
     a.write_str("x").unwrap();
     b.write_str("y").unwrap();
-    let req = FormatRequest {
+    let req = |mode| FormatRequest {
         executable: OsString::from(fake_formatter_path()),
         files: vec![b.to_path_buf(), a.to_path_buf(), b.to_path_buf()],
-        mode: FormatMode::Write,
+        mode,
     };
-    let report = run_formatter(&req).unwrap();
+    assert_matches!(
+        run_formatter(&req(FormatMode::Check)).unwrap(),
+        FormatReport::NeedsFormatting { files_inspected: 2, stderr }
+            if complains_of(&stderr, &[&a, &b])
+    );
+    let report = run_formatter(&req(FormatMode::Write)).unwrap();
     assert_eq!(report, FormatReport::Wrote { files_processed: 2 });
+    for file in [&a, &b] {
+        file.assert(predicate::str::contains("/* FORMATTED */").count(1));
+    }
 }

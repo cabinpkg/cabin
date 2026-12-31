@@ -144,3 +144,29 @@ pub fn cmp_bytes(a: &[u8], b: &[u8]) -> (order: Ordering)
 }
 
 } // verus!
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The proofs take these from `std` and `camino`, and leave open which
+    /// leaf a path has and what its lowercase is.
+    #[test]
+    fn paths_and_bytes_are_read_as_documented() {
+        for (path, leaf) in [("/b/a.o", "a.o"), ("/", "/"), ("a/..", "a/..")] {
+            assert_eq!(leaf_string(&path.into()), leaf);
+        }
+        // The lowercase of this letter is an `i` and a combining dot.
+        assert_eq!(lowercase_bytes("/\u{130}B"), "/i\u{307}b".as_bytes());
+        for (a, b) in [
+            (&b""[..], &b"\0"[..]),
+            (b"a", b"a\0"),
+            (b"a\xff", b"b"),
+            (b"\x7f", b"\x80"),
+        ] {
+            assert_eq!(cmp_bytes(a, b), Ordering::Less, "{a:?} {b:?}");
+            assert_eq!(cmp_bytes(b, a), Ordering::Greater, "{a:?} {b:?}");
+            assert_eq!(cmp_bytes(b, b), Ordering::Equal, "{b:?}");
+        }
+    }
+}

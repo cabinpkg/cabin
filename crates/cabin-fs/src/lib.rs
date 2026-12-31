@@ -524,4 +524,18 @@ mod tests {
         let err = io::Error::from_raw_os_error(1);
         assert!(locking_unsupported(&err), "{err}");
     }
+
+    /// Going on without a lock is only for file systems that have none.
+    #[test]
+    fn no_other_failure_means_a_file_system_without_file_locks() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::NotFound,
+        ] {
+            assert!(!locking_unsupported(&kind.into()), "{kind}");
+        }
+        assert!(locking_unsupported(&io::ErrorKind::Unsupported.into()));
+    }
 }

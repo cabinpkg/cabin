@@ -274,8 +274,8 @@ pub struct VendorOutcomeEntry {
     /// Absolute path of the artifact archive that was written
     /// (or already present and verified).
     pub artifact_path: PathBuf,
-    /// Vendor-root-relative path of the artifact, used by the
-    /// per-package index file to point readers at the archive.
+    /// Path of the archive as the package's index file spells it,
+    /// relative to the directory that holds that file.
     pub artifact_relative_path: String,
     /// Whether the archive byte stream was newly written this
     /// invocation. `false` when the destination already existed
@@ -530,8 +530,9 @@ pub struct VendorSummaryEntry {
     pub name: String,
     pub version: String,
     pub checksum: cabin_core::Checksum,
-    /// Vendor-root-relative path to the artifact
-    /// (`archives/<name>/<name>-<version>-<revision>.zip`).
+    /// Path of the archive as the package's index file spells it: relative
+    /// to the directory that holds that file, such as
+    /// `../archives/<name>/<name>-<version>-<revision>.zip` from `packages/`.
     pub source: String,
 }
 
@@ -873,6 +874,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use cabin_core::hash::hex_digest;
+    use predicates::prelude::*;
     use sha2::{Digest, Sha256};
     use std::assert_matches;
 
@@ -1009,43 +1011,64 @@ mod tests {
     #[test]
     fn rewrite_makes_the_vendored_revisions_resolution_the_versions() {
         let revision = "aaaaaaaaaaaaaaaa";
-        let mut value = serde_json::json!({
-            "dependencies": { "acme/dep": "^1" },
-            "build-dependencies": { "acme/gen": "^1" },
-            "build-script": "build.c",
-            "features": { "features": { "new": [] } },
-            "yanked": { "reason": "of a later Cabin" },
-            "later": 1,
-            "revision": "bbbbbbbbbbbbbbbb",
-            "revisions": {
-                revision: {
-                    "checksum": format!("sha256:{}", "a".repeat(64)),
-                    "published-at": "2026-01-01T00:00:00Z",
-                    "source": {"type": "archive", "path": "/leak.zip", "format": "zip"},
-                    "resolution": { "dependencies": {}, "links": { "fmt": "fmt" } },
-                },
-            },
-            "links": { "fmt": "fmt2" },
-            "standards": { "fmt": {} },
+        let standards = |min: &str| serde_json::json!({ "targets": { "fmt": { "interface": { "c++": { "min": min } } } } });
+        let full = serde_json::json!({
+            "dependencies": {},
+            "features": { "default": ["old"], "features": { "old": [] } },
+            "links": { "fmt": "fmt" },
+            "standards": standards("c++11"),
         });
-        rewrite_vendored_revision(
-            &mut value,
-            revision,
-            "a.zip",
-            "MIT",
-            &pkg("fmt"),
-            &ver("10.2.1"),
-        )
-        .unwrap();
-        assert_eq!(value["dependencies"], serde_json::json!({}));
-        assert_eq!(value["links"], serde_json::json!({ "fmt": "fmt" }));
-        assert!(value.get("build-dependencies").is_none());
-        assert!(value.get("build-script").is_none());
-        assert!(value.get("features").is_none());
-        assert!(value.get("standards").is_none());
-        assert_eq!(value["yanked"], true);
-        assert!(value.get("later").is_none());
-        assert!(value["revisions"][revision].get("resolution").is_none());
+        let mut without_features = full.clone();
+        without_features.as_object_mut().unwrap().remove("features");
+        for resolution in [
+            serde_json::json!({ "dependencies": {} }),
+            without_features,
+            full,
+        ] {
+            let mut value = serde_json::json!({
+                "dependencies": { "acme/dep": "^1" },
+                "build-dependencies": { "acme/gen": "^1" },
+                "build-script": "build.c",
+                "features": { "features": { "new": [] } },
+                "yanked": { "reason": "of a later Cabin" },
+                "later": 1,
+                "revision": "bbbbbbbbbbbbbbbb",
+                "revisions": {
+                    revision: {
+                        "checksum": format!("sha256:{}", "a".repeat(64)),
+                        "published-at": "2026-01-01T00:00:00Z",
+                        "source": {"type": "archive", "path": "/leak.zip", "format": "zip"},
+                        "resolution": resolution,
+                    },
+                    "bbbbbbbbbbbbbbbb": {
+                        "checksum": format!("sha256:{}", "b".repeat(64)),
+                        "published-at": "2026-01-02T00:00:00Z",
+                        "source": {"type": "archive", "path": "/new.zip", "format": "zip"},
+                    },
+                },
+                "links": { "fmt": "fmt2" },
+                "standards": standards("c++17"),
+            });
+            rewrite_vendored_revision(
+                &mut value,
+                revision,
+                "a.zip",
+                "MIT",
+                &pkg("fmt"),
+                &ver("10.2.1"),
+            )
+            .unwrap();
+            assert_eq!(value["dependencies"], resolution["dependencies"]);
+            for field in ["features", "links", "standards"] {
+                assert_eq!(value.get(field), resolution.get(field), "{field}");
+            }
+            assert!(value.get("build-dependencies").is_none());
+            assert!(value.get("build-script").is_none());
+            assert_eq!(value["yanked"], true);
+            assert!(value.get("later").is_none());
+            assert!(value["revisions"][revision].is_object(), "{value}");
+            assert!(value["revisions"][revision].get("resolution").is_none());
+        }
     }
 
     /// An index entry that does not list the fetched revision cannot
@@ -1126,7 +1149,7 @@ mod tests {
         revisions[revision]["published-at"] = "2026-02-01T00:00:00Z".into();
         revisions["bbbbbbbbbbbbbbbb"] = revisions[revision].clone();
         let plan = and(mirrored).unwrap();
-        assert_eq!(plan.len(), 2);
+        assert_eq!((plan.len(), plan.is_empty()), (2, false));
         assert_eq!(plan.iter().next().unwrap().index_entry["yanked"], true);
 
         // A yank in a form of a later Cabin, beside a pinned revision with
@@ -1213,7 +1236,33 @@ mod tests {
         let pos_new = body.find("10.2.1").unwrap();
         assert!(pos_old < pos_new);
 
+        let metadata = ["config.json", "packages/fmt.json", VENDOR_SUMMARY_FILENAME]
+            .map(|file| report.vendor_dir.join(file));
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let modified = |file: &PathBuf| fs::metadata(file).unwrap().modified().unwrap();
+        let before = metadata.each_ref().map(|path| {
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+            modified(path)
+        });
+        let summary_body = fs::read(&metadata[2]).unwrap();
+        let summary: VendorSummary = serde_json::from_slice(&summary_body).unwrap();
+        let sources: Vec<_> = summary.entries.iter().map(|entry| &entry.source).collect();
+        assert_eq!(
+            sources,
+            [
+                &format!("../archives/fmt/fmt-10.1.0-{r1}.zip"),
+                &format!("../archives/fmt/fmt-10.2.1-{r2}.zip"),
+            ]
+        );
+
         let report2 = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
+        let written = report2.written.iter();
+        let mut written: Vec<_> = written
+            .map(|entry| format!("{} {}", entry.name.as_str(), entry.version))
+            .collect();
+        written.sort();
+        assert_eq!(written, ["fmt 10.1.0", "fmt 10.2.1"]);
         for entry in &report2.written {
             assert!(
                 !entry.artifact_was_written,
@@ -1222,9 +1271,9 @@ mod tests {
                 entry.version
             );
         }
-        let summary_body = fs::read(report.vendor_dir.join(VENDOR_SUMMARY_FILENAME)).unwrap();
-        let summary_body2 = fs::read(report2.vendor_dir.join(VENDOR_SUMMARY_FILENAME)).unwrap();
-        assert_eq!(summary_body, summary_body2);
+        assert_eq!(report2.vendor_dir, report.vendor_dir);
+        assert_eq!(metadata.each_ref().map(modified), before);
+        assert_eq!(fs::read(&metadata[2]).unwrap(), summary_body);
     }
 
     /// A recipe's upstream archive is copied to where a build that
@@ -1254,9 +1303,30 @@ mod tests {
 
         carried.upstream.as_mut().unwrap().hex = "0".repeat(64);
         carried.upstream.as_mut().unwrap().relative = "upstream/sha256/other.tar.gz".into();
-        let plan = VendorPlan::new(vec![carried]).unwrap();
+        let plan = VendorPlan::new(vec![carried.clone()]).unwrap();
         let err = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap_err();
         assert_matches!(err, VendorError::ChecksumMismatch { .. }, "{err}");
+
+        // Called directly and without `join`: joining to a canonical path
+        // removes a `..` on Windows.
+        let mut indirect = vendor.path().as_os_str().to_owned();
+        for part in ["new", "..", "other.tar.gz"] {
+            indirect.push(std::path::MAIN_SEPARATOR_STR);
+            indirect.push(part);
+        }
+        let refused = copy_archive_if_changed(
+            vendor.path(),
+            &carried.upstream.unwrap().source,
+            Path::new(&indirect),
+            hex,
+            &carried.name,
+            &carried.version,
+        );
+        assert_matches!(refused, Err(VendorError::UnsafeArtifactPath { .. }));
+        // Nothing is created for it.
+        for path in ["new", "other.tar.gz"] {
+            vendor.child(path).assert(predicate::path::missing());
+        }
     }
 
     #[test]
@@ -1376,6 +1446,22 @@ mod tests {
 
         materialize(&old, vendor.path(), &VendorOptions::default()).unwrap();
         assert_eq!(tree(), before);
+    }
+
+    #[test]
+    fn what_cannot_be_removed_is_named() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let vendor = assert_fs::TempDir::new().unwrap();
+        let (archive, checksum) = write_archive(&cache, "log", "1.0.0", b"zip");
+        let plan = VendorPlan::new(vec![entry("log", "1.0.0", archive, &checksum)]).unwrap();
+        let report = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
+        let dropped = report.vendor_dir.join("packages/log.json");
+        fs::remove_file(&dropped).unwrap();
+        fs::create_dir(&dropped).unwrap();
+
+        let empty = VendorPlan::default();
+        let err = materialize(&empty, vendor.path(), &VendorOptions::default()).unwrap_err();
+        assert_matches!(err, VendorError::Io { path, .. } if path == dropped);
     }
 
     /// A dropped file behind a symlink is refused, not removed through it.
@@ -1639,6 +1725,7 @@ mod tests {
     fn empty_plan_writes_only_skeleton_files() {
         let vendor = assert_fs::TempDir::new().unwrap();
         let plan = VendorPlan::default();
+        assert!(plan.is_empty());
         let report = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
         assert!(report.written.is_empty());
         assert!(vendor.path().join("config.json").is_file());

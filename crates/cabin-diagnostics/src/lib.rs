@@ -388,6 +388,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn render_reports_a_failed_write_and_a_failed_flush() {
+        struct Failing {
+            on_write: bool,
+        }
+        impl io::Write for Failing {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.on_write {
+                    return Err(io::Error::other("write"));
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                if self.on_write {
+                    return Ok(());
+                }
+                Err(io::Error::other("flush"))
+            }
+        }
+        for on_write in [true, false] {
+            let mut sink = termcolor::NoColor::new(Failing { on_write });
+            assert!(render(&NotFound, &mut sink).is_err(), "write: {on_write}");
+        }
+    }
+
     #[derive(Debug, Error, Diagnostic)]
     #[error("invalid manifest {key}")]
     struct Spanned {

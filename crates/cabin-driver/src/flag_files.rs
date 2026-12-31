@@ -568,6 +568,10 @@ mod tests {
             (&["@flags.rsp"][..], &["flags.rsp"][..]),
             (&["-specs=a.specs", "--config=a.cfg"], &["a.specs", "a.cfg"]),
             (&["-fsanitize-ignorelist=a.txt"], &["a.txt"]),
+            (
+                &["-fplugin=a.so", "-fprofile-use=a.profdata"],
+                &["a.so", "a.profdata"],
+            ),
             (&["-T", "a.ld"], &["a.ld"]),
             (&["-Ta.ld", "-Wl,-Tb.ld"], &["a.ld", "b.ld"]),
             (&["-Wl,-T,a.ld,--gc-sections"], &["a.ld"]),

@@ -5997,17 +5997,75 @@ mod tests {
         standard.standard = LanguageStandard::Cxx(CxxStandard::Cxx11);
         let mut gnu = msvc_cxx_compile(CompileMode::Object);
         gnu.gnu_extensions = true;
-        for (dialect, compile, reason) in [
-            (Dialect::GnuLike, no_stub, Unlowerable::GccPchWithoutStub),
-            (Dialect::Msvc, scan, Unlowerable::ModuleDialect),
-            (Dialect::Msvc, standard, Unlowerable::MsvcStandard),
-            (Dialect::Msvc, gnu, Unlowerable::MsvcGnuExtensions),
+        for (dialect, compile, reason, named) in [
+            (
+                Dialect::GnuLike,
+                no_stub,
+                Unlowerable::GccPchWithoutStub,
+                "stub",
+            ),
+            (Dialect::Msvc, scan, Unlowerable::ModuleDialect, "module"),
+            (
+                Dialect::Msvc,
+                standard,
+                Unlowerable::MsvcStandard,
+                "standard",
+            ),
+            (Dialect::Msvc, gnu, Unlowerable::MsvcGnuExtensions, "gnu"),
         ] {
+            assert!(
+                reason.to_string().to_lowercase().contains(named),
+                "{reason}"
+            );
             assert_eq!(super::compile_argv(dialect, &compile), Err(reason));
             assert_eq!(
                 super::lower(dialect, &BuildAction::Compile(compile)),
                 Err(reason)
             );
+        }
+    }
+
+    /// Cabin writes the source that GCC precompiles, but Clang precompiles
+    /// the header of the user, which no collection may take for an output.
+    #[test]
+    fn only_a_source_that_cabin_writes_is_a_product_of_a_precompile() {
+        let (gcc, clang, msvc) = (PchFormat::Gcc, PchFormat::Clang, PchFormat::Msvc);
+        for (format, source, stub, artifact, expected) in [
+            (
+                gcc,
+                "/b/pch.h.cc",
+                Some("/b/pch.h"),
+                "/b/pch.h.gch",
+                &["/b/pch.h.gch", "/b/pch.d", "/b/pch.h", "/b/pch.h.cc"][..],
+            ),
+            (
+                clang,
+                "/abs/src/pch.h",
+                None,
+                "/b/pch.h.pch",
+                &["/b/pch.h.pch", "/b/pch.d"],
+            ),
+            (
+                msvc,
+                "/b/pch.cc",
+                Some("/b/pch.cc"),
+                "/b/pch.pch",
+                &["/b/pch.obj", "/b/pch.pch", "/b/pch.cc"],
+            ),
+        ] {
+            let mode = CompileMode::Precompile(Box::new(precompiled(format, stub, artifact)));
+            let (dialect, mut compile, object) = if format == msvc {
+                (Dialect::Msvc, msvc_cxx_compile(mode), "/b/pch.obj")
+            } else {
+                (Dialect::GnuLike, cxx_compile(mode), artifact)
+            };
+            compile.source = source.into();
+            compile.object = object.into();
+            compile.depfile = Some("/b/pch.d".into());
+            let action = BuildAction::Compile(compile);
+            let products = action.products_for(dialect, false);
+            let products: Vec<_> = products.iter().map(|path| path.as_str()).collect();
+            assert_eq!(products, expected, "{format:?}");
         }
     }
 }

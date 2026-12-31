@@ -9,17 +9,22 @@
 //! - **Check mode** (`--dry-run` and `-Werror` are present): for
 //!   every file argument that lacks the sentinel marker, print
 //!   clang-format's `[-Wclang-format-violations]` error on stderr,
-//!   and exit with status 1 if there was any; otherwise exit 0.  A
-//!   file containing `SILENT_FAILURE` makes the process exit 1
-//!   with nothing on stderr, like a `CABIN_FMT` wrapper that drops
-//!   clang-format's output.  No files are written in this mode.
+//!   and exit with status 1 if there was any; otherwise exit 0.  At
+//!   a file containing `SILENT_FAILURE` the process exits with
+//!   status 1 at once and prints nothing for it, like a `CABIN_FMT`
+//!   wrapper that drops clang-format's output.  If it meets none, a
+//!   file containing `EXIT_TWO` makes it exit 2 after the last file.
+//!   No files are written in this mode.
 //!
 //! As in real `clang-format`, a file that cannot be read or written
-//! causes exit status 1 and a single-line error on stderr.
+//! causes a single-line error on stderr and exit status 1, unless
+//! `EXIT_TWO` decides on another, and the files after it are still
+//! processed.
 //!
 //! `--style=file` (or any other `--style=` value) is required:
 //! if absent, the fake exits with status 3, so every test that
-//! reaches the fake asserts that `cabin fmt` passes it.
+//! reaches the fake asserts that `cabin fmt` passes it.  In the same
+//! way it exits with status 5 if a file is given twice.
 
 use std::fs;
 use std::path::PathBuf;
@@ -27,6 +32,7 @@ use std::process::ExitCode;
 
 const MARKER: &str = "/* FORMATTED */";
 const SILENT_FAILURE: &str = "/* FAIL SILENTLY */";
+const EXIT_TWO: &str = "/* EXIT 2 */";
 
 fn main() -> ExitCode {
     // `cabin fmt` scrubs the registry credential before spawning the
@@ -65,13 +71,20 @@ fn main() -> ExitCode {
         return ExitCode::from(3);
     }
 
+    if (1..files.len()).any(|i| files[..i].contains(&files[i])) {
+        eprintln!("cabin-fmt-fake-formatter: a file is given twice");
+        return ExitCode::from(5);
+    }
+
+    let mut status = ExitCode::SUCCESS;
     if write_mode {
         for path in &files {
             let body = match fs::read_to_string(path) {
                 Ok(b) => b,
                 Err(err) => {
                     eprintln!("cabin-fmt-fake-formatter: {}: {}", path.display(), err);
-                    return ExitCode::FAILURE;
+                    status = ExitCode::FAILURE;
+                    continue;
                 }
             };
             if !body.trim_end().ends_with(MARKER) {
@@ -83,38 +96,37 @@ fn main() -> ExitCode {
                 updated.push('\n');
                 if let Err(err) = fs::write(path, updated) {
                     eprintln!("cabin-fmt-fake-formatter: {}: {}", path.display(), err);
-                    return ExitCode::FAILURE;
+                    status = ExitCode::FAILURE;
                 }
             }
         }
-        return ExitCode::SUCCESS;
+        return status;
     }
 
     if dry_run && werror {
-        let mut needs_format = false;
+        let mut exit_two = false;
         for path in &files {
             let body = match fs::read_to_string(path) {
                 Ok(b) => b,
                 Err(err) => {
                     eprintln!("cabin-fmt-fake-formatter: {}: {}", path.display(), err);
-                    return ExitCode::FAILURE;
+                    status = ExitCode::FAILURE;
+                    continue;
                 }
             };
             if body.contains(SILENT_FAILURE) {
                 return ExitCode::FAILURE;
             }
+            exit_two |= body.contains(EXIT_TWO);
             if !body.trim_end().ends_with(MARKER) {
-                needs_format = true;
+                status = ExitCode::FAILURE;
                 eprintln!(
                     "{}:1:1: error: code should be clang-formatted [-Wclang-format-violations]",
                     path.display()
                 );
             }
         }
-        if needs_format {
-            return ExitCode::from(1);
-        }
-        return ExitCode::SUCCESS;
+        return if exit_two { ExitCode::from(2) } else { status };
     }
 
     // No mode flags at all: behave as a no-op success so an

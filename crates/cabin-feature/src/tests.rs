@@ -149,6 +149,27 @@ fn dev_on_root() -> BTreeSet<String> {
 }
 
 #[test]
+fn a_package_outside_the_resolution_has_nothing_enabled() {
+    let enabled = |name: &str| BTreeSet::from([name.to_owned()]);
+    let inside = ResolvedPackageFeatures {
+        enabled_features: enabled("tls"),
+        enabled_optional_deps: enabled("zlib"),
+    };
+    let resolution = FeatureResolution {
+        included: [0].into(),
+        per_package: [(0, inside.clone())].into(),
+        ..FeatureResolution::default()
+    };
+    assert_eq!(*resolution.for_package(0), inside);
+    assert!(resolution.is_optional_dep_enabled(0, "zlib"));
+    assert_eq!(
+        *resolution.for_package(1),
+        ResolvedPackageFeatures::default()
+    );
+    assert!(!resolution.is_optional_dep_enabled(1, "zlib"));
+}
+
+#[test]
 fn dev_edge_participates_when_activated() {
     // root dev-depends on harness; the invocation activated
     // root's dev-deps and the loader materialized the edge (as

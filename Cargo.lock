@@ -536,6 +536,7 @@ dependencies = [
  "assert_fs",
  "cabinpkg-core",
  "cabinpkg-env",
+ "predicates",
  "thiserror",
 ]
 
@@ -860,6 +861,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-fs",
  "cabinpkg-registry-file",
+ "predicates",
  "semver",
  "serde",
  "serde_json",

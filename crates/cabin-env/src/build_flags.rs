@@ -257,6 +257,19 @@ mod tests {
     }
 
     #[test]
+    fn one_variable_with_flags_is_enough_and_an_invalid_one_is_named() {
+        let names = [CPPFLAGS, CFLAGS, CXXFLAGS, LDFLAGS];
+        for name in names {
+            let flags = parse_env_build_flags(env_from(&[(name, "-O2")])).unwrap();
+            assert!(!flags.is_empty(), "{name}");
+
+            let invalid = names.map(|each| (each, if each == name { "'" } else { "-O2" }));
+            let err = parse_env_build_flags(env_from(&invalid)).unwrap_err();
+            assert_eq!(err, EnvBuildFlagsError::Parse { name });
+        }
+    }
+
+    #[test]
     fn parse_env_build_flags_unterminated_quote_names_variable() {
         let env = env_from(&[(CXXFLAGS, "'oops")]);
         let err = parse_env_build_flags(env).unwrap_err();

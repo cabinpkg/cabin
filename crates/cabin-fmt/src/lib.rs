@@ -312,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_run_shows_what_the_formatter_said() {
+        let status = ExitStatusKind::Code(2);
+        let stderr = "a.cc: no\nb.cc: no";
+        let error = FormatError::InvocationFailed {
+            executable: "format-wrapper".to_owned(),
+            status: status.clone(),
+            stderr: stderr.to_owned(),
+        };
+        let message = error.to_string();
+        let status = status.to_string();
+        for fact in ["format-wrapper", &status]
+            .into_iter()
+            .chain(stderr.lines())
+        {
+            assert!(message.contains(fact), "{fact}: {message}");
+        }
+    }
+
+    #[test]
     fn empty_files_is_a_clean_no_op() {
         let req = FormatRequest {
             executable: OsString::from("this-binary-should-not-be-invoked"),

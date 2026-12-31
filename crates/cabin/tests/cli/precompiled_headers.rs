@@ -259,6 +259,39 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
     }
 }
 
+/// GCC takes the header beside a `.gch` that it cannot use.  The one there is
+/// Cabin's and stops the compile, which would go on without the declared one.
+#[cfg(unix)]
+#[test]
+fn a_gch_that_gcc_cannot_use_stops_the_build() {
+    require_c_and_cxx_build_tools();
+    for [cc, cxx] in gcc_compilers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write_project(dir);
+        let build = || {
+            let mut cabin = cabin();
+            cabin.current_dir(dir).env("CC", cc).env("CXX", cxx);
+            cabin.arg("build").assert()
+        };
+        build().success();
+        let precompiled = files_named(&dir.join("build"), &["pch.h.gch"]);
+        assert!(!precompiled.is_empty(), "{cc}");
+        for file in precompiled {
+            // Of the same size and time, so that nothing builds it again.
+            let before = fs::metadata(&file).unwrap();
+            let time = before.modified().unwrap();
+            fs::write(&file, vec![b'x'; before.len().try_into().unwrap()]).unwrap();
+            let file = fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        let compile = database(&dir.join("build"), "main.cc");
+        let object = compile.iter().position(|a| a == "-o").unwrap() + 1;
+        fs::remove_file(dir.join("build/dev").join(&compile[object])).unwrap();
+        build().failure().stderr(predicate::str::contains("#error"));
+    }
+}
+
 /// By default ccache finds a `.gch` by the text that GCC preprocesses.
 /// That text does not show an edit of a comment, but GCC reads a
 /// `#pragma once` header again if the `.gch` was compiled from another

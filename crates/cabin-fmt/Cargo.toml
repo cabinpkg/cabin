@@ -17,6 +17,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
+predicates = { workspace = true }
 
 # Tiny stand-in for `clang-format` used by the test suite. The
 # real `clang-format` is not guaranteed to be on every developer's

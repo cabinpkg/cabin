@@ -375,6 +375,11 @@ mod tests {
         }
     }
 
+    /// Let no ignore file above `dir` leave out a file of the test.
+    fn heed_no_outer_ignore_file(dir: &TempDir) {
+        dir.child(".ignore").write_str("!*\n").unwrap();
+    }
+
     #[test]
     fn finds_c_and_cpp_sources_and_headers() {
         let dir = TempDir::new().unwrap();
@@ -382,8 +387,14 @@ mod tests {
             "src/main.cc",
             "src/util.cpp",
             "src/legacy.cxx",
+            "src/plus.c++",
             "src/posix.C",
             "src/c_compat.c",
+            "modules/a.cppm",
+            "modules/b.ccm",
+            "modules/c.cxxm",
+            "modules/d.c++m",
+            "modules/e.ixx",
             "include/cabin/api.h",
             "include/cabin/api.hh",
             "include/cabin/api.hpp",
@@ -392,6 +403,7 @@ mod tests {
             dir.child(f).touch().unwrap();
         }
 
+        heed_no_outer_ignore_file(&dir);
         let found = discover_sources(&request(dir.path())).unwrap();
         let names = relative(dir.path(), &found);
         assert_eq!(
@@ -401,9 +413,15 @@ mod tests {
                 "include/cabin/api.hh",
                 "include/cabin/api.hpp",
                 "include/cabin/api.hxx",
+                "modules/a.cppm",
+                "modules/b.ccm",
+                "modules/c.cxxm",
+                "modules/d.c++m",
+                "modules/e.ixx",
                 "src/c_compat.c",
                 "src/legacy.cxx",
                 "src/main.cc",
+                "src/plus.c++",
                 "src/posix.C",
                 "src/util.cpp",
             ]
@@ -446,8 +464,11 @@ mod tests {
         let dir = TempDir::new().unwrap();
         dir.child("src/main.cc").touch().unwrap();
         dir.child("vendor/dep/main.cc").touch().unwrap();
+        // Its name only begins like an excluded one.
+        dir.child("vendor2/main.cc").touch().unwrap();
         dir.child("third_party/lib/main.cc").touch().unwrap();
 
+        heed_no_outer_ignore_file(&dir);
         let mut req = request(dir.path());
         req.excluded_directories.push(dir.path().join("vendor"));
         req.excluded_directories
@@ -455,7 +476,7 @@ mod tests {
 
         let found = discover_sources(&req).unwrap();
         let names = relative(dir.path(), &found);
-        assert_eq!(names, vec!["src/main.cc"]);
+        assert_eq!(names, vec!["src/main.cc", "vendor2/main.cc"]);
     }
 
     #[test]
@@ -465,9 +486,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         dir.child("src/main.cc").touch().unwrap();
         dir.child("vendored/dep.cc").touch().unwrap();
+        dir.child("other/dep.cc").touch().unwrap();
 
+        heed_no_outer_ignore_file(&dir);
         let mut req = request(dir.path());
         req.excluded_paths.push(dir.path().join("vendored"));
+        // Another spelling of a directory excludes it too.
+        req.excluded_paths.push(dir.path().join("src/../other"));
 
         let found = discover_sources(&req).unwrap();
         let names = relative(dir.path(), &found);
@@ -614,10 +639,21 @@ mod tests {
     #[test]
     fn relative_exclude_path_is_rejected() {
         let dir = TempDir::new().unwrap();
-        let mut req = request(dir.path());
-        req.excluded_paths.push(PathBuf::from("src/main.cc"));
-        let err = discover_sources(&req).unwrap_err();
-        assert_matches!(err, SourceDiscoveryError::ExcludeNotAbsolute { .. });
+        for relative in ["src/main.cc", "src"].map(PathBuf::from) {
+            let one = || vec![relative.clone()];
+            for (excluded_paths, excluded_directories) in [(one(), vec![]), (vec![], one())] {
+                let req = SourceDiscoveryRequest {
+                    excluded_paths,
+                    excluded_directories,
+                    ..request(dir.path())
+                };
+                let err = discover_sources(&req).unwrap_err();
+                assert_matches!(
+                    err,
+                    SourceDiscoveryError::ExcludeNotAbsolute { path } if path == relative
+                );
+            }
+        }
     }
 
     #[test]

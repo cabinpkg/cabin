@@ -1055,13 +1055,10 @@ sources = ["test.cc"]
         assert_eq!(plan_tests(&packages, &graph, None).executables, all);
         packages.primary_packages = vec![beta];
         assert_eq!(plan_tests(&packages, &graph, None).executables, all[2..]);
-        assert!(
-            plan_tests(&packages, &graph, Some(&[]))
-                .executables
-                .is_empty()
-        );
+        assert!(plan_tests(&packages, &graph, Some(&[])).is_empty());
         let plan = plan_tests(&packages, &graph, Some(&[alpha]));
         assert_eq!(plan.executables, all[..2]);
+        assert_eq!((plan.len(), plan.is_empty()), (2, false));
 
         let summary = TestSummary {
             results: plan
@@ -1869,5 +1866,170 @@ head -c {MIB} /dev/zero | tr '\0' '{byte}' >&2
         });
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn streamed_output_is_labeled_by_its_stream_and_ends_a_line() {
+        let test = result_for("x", TestRunStatus::Passed).executable;
+        for payload in ["text", "text\n"] {
+            let mut sink = StreamingSink {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            sink.write_stdout(&test, payload.as_bytes()).unwrap();
+            assert_eq!(sink.stdout, b"---- stdout: demo:x ----\ntext\n");
+            assert_eq!(sink.stderr, b"");
+            sink.stdout.clear();
+            sink.write_stderr(&test, payload.as_bytes()).unwrap();
+            assert_eq!(sink.stdout, b"");
+            assert_eq!(sink.stderr, b"---- stderr: demo:x ----\ntext\n");
+        }
+    }
+
+    /// The first two run until the third starts, or for at least 0.3 seconds.
+    #[cfg(unix)]
+    #[test]
+    fn run_tests_starts_no_more_than_the_allowed_jobs() {
+        let dir = TempDir::new().unwrap();
+        let waits = r#"i=0
+while [ "$i" -lt 30 ]; do
+  if [ -f third ]; then
+    [ -f ended ] && exit 0
+    exit 4
+  fi
+  i=$((i + 1))
+  sleep 0.01
+done
+touch ended
+"#;
+        let plan = TestPlan {
+            executables: vec![
+                script(&dir, "a", waits),
+                script(&dir, "b", waits),
+                script(&dir, "c", "touch third\n"),
+            ],
+        };
+        let summary = run_tests(&plan, &options(2, None), &mut Recorder::default()).unwrap();
+        assert_eq!(summary.results.len(), 3);
+        assert!(summary.all_passed(), "{summary:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_starts_in_its_directory() {
+        let dir = TempDir::new().unwrap();
+        let inner = dir.child("inner");
+        inner.create_dir_all().unwrap();
+        let mut test = script(&dir, "x", "pwd -P\n");
+        test.working_dir = inner.to_path_buf();
+        let plan = TestPlan {
+            executables: vec![test],
+        };
+        let limit = Some(Duration::from_secs(20));
+        let summary = run_tests(&plan, &options(1, limit), &mut Recorder::default()).unwrap();
+        assert!(summary.all_passed(), "{summary:?}");
+        let inner = inner.path().canonicalize().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&summary.results[0].stdout),
+            format!("{}\n", inner.display())
+        );
+    }
+
+    /// Whether `error` keeps `cause`, perhaps among other words.
+    fn says(error: &io::Error, cause: &str) -> bool {
+        error.to_string().contains(cause)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_sink_or_wait_has_its_own_kind() {
+        use std::os::unix::process::ExitStatusExt;
+
+        struct Broken;
+        impl TestOutputSink for Broken {
+            fn write_stdout(&mut self, _: &TestExecutable, _: &[u8]) -> io::Result<()> {
+                Err(io::Error::other("sink-is-full"))
+            }
+            fn write_stderr(&mut self, _: &TestExecutable, _: &[u8]) -> io::Result<()> {
+                Err(io::Error::other("sink-is-full"))
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let executable = script(&dir, "x", "exit 0\n");
+        let (events, _rx) = mpsc::channel();
+        // Each error ends the run, so each needs a run of its own.
+        let spawn = || RunningTest::spawn(0, &executable, &options(1, None), &events).unwrap();
+        let output = |stream| TestEventKind::Output(stream, b"text".to_vec());
+        for (event, from_sink) in [
+            (output(OutputStream::Stdout), true),
+            (output(OutputStream::Stderr), true),
+            (
+                TestEventKind::ReadFailed(io::Error::other("pipe-is-lost")),
+                false,
+            ),
+        ] {
+            match spawn().record(event, true, &mut Broken).unwrap_err() {
+                TestRunError::SinkIo(source) => {
+                    assert!(from_sink && says(&source, "sink-is-full"), "{source}");
+                }
+                TestRunError::OutputIo(source) => {
+                    assert!(!from_sink && says(&source, "pipe-is-lost"), "{source}");
+                }
+                other => panic!("{other}"),
+            }
+        }
+
+        let failed = || Err(io::Error::other("child-is-gone"));
+        assert_matches!(
+            spawn().record_exit(failed()),
+            Err(TestRunError::Wait { package, target, executable: path, source })
+                if package == "demo"
+                    && target == "x"
+                    && path == executable.executable
+                    && says(&source, "child-is-gone")
+        );
+        // The first exit stays, with its time.
+        let mut test = spawn();
+        test.record_exit(Ok(ExitStatus::from_raw(0))).unwrap();
+        let first = test.exited.clone();
+        assert_matches!(first, Some((_, TestRunStatus::Passed)));
+        test.record_exit(Ok(ExitStatus::from_raw(9))).unwrap();
+        test.record_exit(failed()).unwrap();
+        assert_eq!(test.exited, first);
+    }
+
+    #[test]
+    fn an_output_reader_goes_on_after_an_interruption_and_ends_at_an_error() {
+        struct Scripted(std::vec::IntoIter<io::Result<&'static [u8]>>);
+        impl Read for Scripted {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.next().unwrap_or(Ok(b""))?.read(buf)
+            }
+        }
+        let (events, rx) = mpsc::channel();
+        let closed = Arc::new(AtomicU8::new(0));
+        let reader = Scripted(
+            vec![
+                Err(io::ErrorKind::Interrupted.into()),
+                Ok(&b"text"[..]),
+                Err(io::Error::other("pipe-is-lost")),
+                Ok(&b"more"[..]),
+            ]
+            .into_iter(),
+        );
+        spawn_output_reader(3, OutputStream::Stderr, reader, events, closed.clone());
+        let seen: Vec<TestEvent> = rx.iter().collect();
+        assert!(seen.iter().all(|event| event.index == 3));
+        let [output, failure] = <[TestEvent; 2]>::try_from(seen).ok().unwrap();
+        assert!(matches!(
+            output.kind,
+            TestEventKind::Output(OutputStream::Stderr, text) if text == b"text"
+        ));
+        assert!(matches!(
+            failure.kind,
+            TestEventKind::ReadFailed(error) if says(&error, "pipe-is-lost")
+        ));
+        assert_eq!(closed.load(Ordering::Relaxed), 0, "no end of file");
     }
 }
