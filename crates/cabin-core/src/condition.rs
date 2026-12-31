@@ -49,17 +49,11 @@ use crate::config::DEFAULT_FEATURE_KEY;
 ///
 /// The wire format matches the manifest text: a key/value
 /// (`key = "value"`) leaf, or one of the `all` / `any` / `not`
-/// combinators.  Equality and ordering are structural, so
+/// combinators.  Equality is structural, so
 /// identical expressions always compare equal regardless of
 /// whitespace or quote style in the original source.
-// These recursive derives traverse the AST through Box and Vec.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[verus_verify(
-    external_derive(Debug),
-    external_derive(PartialEq),
-    external_derive(PartialOrd),
-    external_derive(Ord)
-)]
+#[derive(Eq)]
+#[verus_verify]
 pub enum Condition {
     /// `key = "value"`.  The key is restricted to the
     /// [`ConditionKey`] set; the value is a free-form ASCII
@@ -126,6 +120,74 @@ pub open spec fn same_condition(a: Condition, b: Condition) -> bool
             xs@.len() == ys@.len() && forall|i: int| 0 <= i < xs@.len() ==>
                 same_condition(#[trigger] xs@[i], ys@[i]),
         _ => false,
+    }
+}
+
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for ConditionKey {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for CompilerSlot {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Condition {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        same_condition(*self, *other)
+    }
+}
+
+// Verus cannot show that what a derive writes for a recursive type ends, so
+// this and `Debug` are written out.
+impl PartialEq for Condition {
+    #[verifier::loop_isolation(false)]
+    fn eq(&self, other: &Self) -> (same: bool)
+        decreases self,
+    {
+        match (self, other) {
+            (Self::KeyValue { key, value }, Self::KeyValue { key: k, value: v }) =>
+                key == k && value == v,
+            (Self::Feature(name), Self::Feature(n)) => name == n,
+            (Self::CompilerFamily { slot, family }, Self::CompilerFamily { slot: s, family: f }) =>
+                slot == s && family == f,
+            (Self::CompilerVersionReq { slot, req }, Self::CompilerVersionReq { slot: s, req: r }) =>
+                slot == s && req == r,
+            (Self::Not(inner), Self::Not(i)) => (**inner).eq(&**i),
+            (Self::All(items), Self::All(others)) | (Self::Any(items), Self::Any(others)) => {
+                if items.len() != others.len() {
+                    return false;
+                }
+                for at in 0..items.len()
+                    invariant
+                        forall|i: int| 0 <= i < at ==> same_condition(#[trigger] items@[i], others@[i]),
+                {
+                    if !items[at].eq(&others[at]) {
+                        return false;
+                    }
+                }
+                true
+            },
+            _ => false,
+        }
     }
 }
 
@@ -723,6 +785,32 @@ impl Condition {
 
 } // verus!
 
+impl fmt::Debug for Condition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyValue { key, value } => f
+                .debug_struct("KeyValue")
+                .field("key", key)
+                .field("value", value)
+                .finish(),
+            Self::Feature(name) => f.debug_tuple("Feature").field(name).finish(),
+            Self::CompilerFamily { slot, family } => f
+                .debug_struct("CompilerFamily")
+                .field("slot", slot)
+                .field("family", family)
+                .finish(),
+            Self::CompilerVersionReq { slot, req } => f
+                .debug_struct("CompilerVersionReq")
+                .field("slot", slot)
+                .field("req", req)
+                .finish(),
+            Self::All(items) => f.debug_tuple("All").field(items).finish(),
+            Self::Any(items) => f.debug_tuple("Any").field(items).finish(),
+            Self::Not(inner) => f.debug_tuple("Not").field(inner).finish(),
+        }
+    }
+}
+
 impl fmt::Display for Condition {
     /// Canonical string form.  Round-trips through
     /// [`Condition::parse_inner`].
@@ -864,8 +952,8 @@ impl FromStr for ConditionKey {
 /// normalized lowercase string; unknown values flow through as
 /// the literal `unknown`, which is matchable in `cfg(...)`
 /// expressions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct TargetPlatform {
     pub os: String,
     pub arch: String,

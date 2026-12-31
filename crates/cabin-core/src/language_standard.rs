@@ -1172,9 +1172,9 @@ impl WorkspaceStandardDefaults {
 }
 
 /// Provenance of an effective implementation standard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[verus_verify(external_derive(Serialize))]
 pub enum LanguageStandardSource {
     Package,
     Target,
@@ -1195,9 +1195,9 @@ impl LanguageStandardSource {
 /// `CompileStandard` marks the documented default: no interface
 /// field was declared, so the requirement equals the target's
 /// effective implementation standard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[verus_verify(external_derive(Serialize))]
 pub enum InterfaceStandardSource {
     Target,
     Package,
@@ -1217,17 +1217,16 @@ impl InterfaceStandardSource {
 }
 
 /// A resolved implementation standard plus where it came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct ResolvedStandard<S> {
     pub standard: S,
     pub source: LanguageStandardSource,
 }
 
 /// A resolved interface requirement plus where it came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "S: Deserialize<'de> + StandardLevel"))]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct InterfaceStandard<S> {
     pub requirement: InterfaceRequirement<S>,
     pub source: InterfaceStandardSource,
@@ -1237,8 +1236,8 @@ pub struct InterfaceStandard<S> {
 /// no declaration anywhere - there is no built-in default, and a
 /// target that compiles the language without an effective standard
 /// is rejected at manifest load.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedLanguageStandards {
     pub c: Option<ResolvedStandard<CStandard>>,
     pub cxx: Option<ResolvedStandard<CxxStandard>>,
@@ -1736,13 +1735,13 @@ pub fn find_interface_standard_contradictions(
 /// the fingerprint; the whole struct feeds `cabin metadata` /
 /// `cabin explain build-config`.  Absent entries mean the language
 /// has no declared standard anywhere for that scope.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LanguageStandardsSummary {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub c: Option<ResolvedStandard<CStandard>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cxx: Option<ResolvedStandard<CxxStandard>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<String, TargetStandardsSummary>,
 }
 
@@ -1750,21 +1749,21 @@ pub struct LanguageStandardsSummary {
 /// present only for library-like kinds.  A C++ library has a C one only if
 /// it declares one: that can let C sources see it, so it must differ from
 /// the default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TargetStandardsSummary {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub c: Option<ResolvedStandard<CStandard>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cxx: Option<ResolvedStandard<CxxStandard>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_c: Option<InterfaceStandard<CStandard>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_cxx: Option<InterfaceStandard<CxxStandard>>,
     /// Effective `gnu-extensions` value (target ▶ package ▶
     /// `false`).  Omitted from the serialized form when `false`.
-    #[serde(default, skip_serializing_if = "GnuExtensions::is_off")]
+    #[serde(skip_serializing_if = "GnuExtensions::is_off")]
     pub gnu_extensions: GnuExtensions,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub import_std: bool,
 }
 

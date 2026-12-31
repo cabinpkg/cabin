@@ -2,13 +2,11 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
 use vstd::prelude::*;
 
 /// Recognized C/C++ compiler family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum CompilerKind {
     /// LLVM Clang.
     Clang,
@@ -103,9 +101,8 @@ impl fmt::Display for CompilerKind {
 }
 
 /// Recognized static-library archiver family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum ArchiverKind {
     /// GNU `ar` / BSD `ar`.  Accepts the `crs` mode flags Cabin
     /// emits today.
@@ -159,13 +156,11 @@ impl fmt::Display for ArchiverKind {
 /// `major` is required; `minor` and `patch` are optional because
 /// some versions only report two components. `raw` keeps the
 /// original substring for diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompilerVersion {
     pub major: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minor: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<u32>,
     pub raw: String,
 }
@@ -234,20 +229,18 @@ fn leading_digits(part: &str) -> Option<u32> {
 }
 
 /// Detected identity of one C/C++ compiler.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompilerIdentity {
     pub kind: CompilerKind,
     /// Parsed version, when the version-output line was
     /// recognized.  `None` when the compiler emitted output Cabin
     /// could not parse.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<CompilerVersion>,
     /// Default target triple as the compiler's `--version` output
     /// reports it: Clang's `Target: …` line, or the triple for the
     /// architecture named in `cl`'s banner.  GCC's `--version` reports
     /// none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// First non-empty line of combined `--version` output, kept for
     /// diagnostics and part of [`CompilerIdentity::build_identity`].
@@ -337,11 +330,10 @@ fn identity_json(
 }
 
 /// Detected identity of a static-library archiver.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ArchiverIdentity {
     pub kind: ArchiverKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<CompilerVersion>,
     pub raw_version_line: String,
 }

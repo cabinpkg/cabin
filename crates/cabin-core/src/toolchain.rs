@@ -18,16 +18,15 @@ use std::path::PathBuf;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use vstd::prelude::*;
 
 use crate::condition::Condition;
 
 /// Which kind of tool a selection refers to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum ToolKind {
     /// C compiler (driver, e.g. `cc`, `clang`, `gcc`).
     CCompiler,
@@ -70,9 +69,8 @@ impl fmt::Display for ToolKind {
 /// Where a tool selection ultimately came from.  Recorded alongside
 /// the resolved tool so `cabin metadata` can show the precedence
 /// without re-deriving it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum ToolSource {
     /// Set by a CLI flag (`--cc`, `--cxx`, `--ar`).
     Cli,
@@ -116,9 +114,9 @@ pub struct Sysroot {
 /// Either a bare command name (resolved against `PATH`) or an
 /// explicit filesystem path.  The resolver turns either form into a
 /// concrete [`Utf8PathBuf`] when it builds a [`ResolvedTool`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[verus_verify(external_derive(Serialize))]
 pub enum ToolSpec {
     /// Filesystem path.  Absolute paths are validated as-is;
     /// relative paths are resolved against the current working
@@ -224,13 +222,13 @@ impl ToolchainSelection {
 /// `[target.'cfg(...)'.toolchain]` parse output as typed values.
 /// Every field is optional so omission means "no preference at
 /// this layer".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ToolchainDecl {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cc: Option<ToolSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cxx: Option<ToolSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ar: Option<ToolSpec>,
 }
 
@@ -252,21 +250,21 @@ impl ToolchainDecl {
 }
 
 /// Conditional `[target.'cfg(...)'.toolchain]` block.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConditionalToolchainDecl {
     pub condition: Condition,
-    #[serde(default, skip_serializing_if = "ToolchainDecl::is_empty", flatten)]
+    #[serde(skip_serializing_if = "ToolchainDecl::is_empty", flatten)]
     pub toolchain: ToolchainDecl,
 }
 
 /// Workspace-root toolchain settings derived from the manifest.
 /// Holds both the unconditional `[toolchain]` table and any
 /// `[target.'cfg(...)'.toolchain]` overrides.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ToolchainSettings {
-    #[serde(default, skip_serializing_if = "ToolchainDecl::is_empty")]
+    #[serde(skip_serializing_if = "ToolchainDecl::is_empty")]
     pub general: ToolchainDecl,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditional: Vec<ConditionalToolchainDecl>,
 }
 
@@ -278,8 +276,8 @@ impl ToolchainSettings {
 }
 
 /// One concrete tool, ready to be invoked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedTool {
     pub kind: ToolKind,
     /// Absolute filesystem path the tool was resolved to.  Always
@@ -334,8 +332,8 @@ pub(crate) fn tool_source_label(source: ToolSource) -> &'static str {
 /// Fully-resolved C/C++ toolchain.
 ///
 /// The build planner reads `cxx`, `cc`, and `ar` directly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedToolchain {
     /// C++ compiler.  Used for `.cc` / `.cpp` / `.cxx` / `.c++` /
     /// `.C` compiles and for linking any target whose object set

@@ -104,7 +104,8 @@ pub struct BuildGraph {
 /// A compile that does not read its target's precompiled header, or
 /// (with no `source`) a precompiled header no compile reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
+#[verus_verify]
 pub struct PchNote {
     pub target: String,
     pub language: cabin_core::SourceLanguage,

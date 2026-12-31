@@ -228,9 +228,9 @@ impl OptLevel {
 /// flow through all of them without per-stage re-validation.
 /// It is the same on every host, so a manifest that works on one
 /// platform names the same directories on every other.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(into = "String")]
+#[verus_verify(external_derive(Serialize))]
 pub struct ProfileName(String);
 
 impl ProfileName {
@@ -297,13 +297,6 @@ impl From<ProfileName> for String {
     }
 }
 
-impl TryFrom<String> for ProfileName {
-    type Error = InvalidProfileName;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        ProfileName::new(value)
-    }
-}
-
 /// The [`ProfileName`] rule `name` breaks, or `None` when it is valid.
 fn profile_name_problem(name: &str) -> Option<&'static str> {
     if name.is_empty() {
@@ -343,24 +336,24 @@ pub struct InvalidProfileName {
 /// inheritance resolution.  Every field except `name` is `Option`
 /// so the resolver can tell "user did not set this" from "user
 /// set this to a value".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProfileDefinition {
     pub name: ProfileName,
     /// Profile this one inherits from.  Required for custom
     /// profiles; rejected on built-in profiles.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inherits: Option<ProfileName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub debug: Option<bool>,
-    #[serde(default, rename = "opt-level", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "opt-level", skip_serializing_if = "Option::is_none")]
     pub opt_level: Option<OptLevel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assertions: Option<bool>,
     /// Per-profile flag overrides for `[profile.<name>]` - defines,
     /// include directories, and extra compile / link arguments that
     /// apply when this profile, or a profile inheriting from it, is
     /// selected.  `None` when the profile has no flag overrides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<crate::build_flags::ProfileFlags>,
 }
 
@@ -396,9 +389,9 @@ impl ProfileSelection {
 }
 
 /// Where a [`ResolvedProfile`] originated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[verus_verify(external_derive(Serialize))]
 pub enum ProfileSource {
     /// One of `dev` / `release` with no manifest entry.
     Builtin,
@@ -411,8 +404,8 @@ pub enum ProfileSource {
 }
 
 /// Fully resolved profile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedProfile {
     pub name: ProfileName,
     pub debug: bool,

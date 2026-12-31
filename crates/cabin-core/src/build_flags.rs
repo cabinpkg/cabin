@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -36,8 +36,8 @@ use crate::profile::{ProfileDefinition, ProfileName, ResolvedProfile};
 ///
 /// Every field is optional so omission means "no contribution at
 /// this layer".  The manifest parser rejects unknown fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct ProfileFlags {
     /// Preprocessor macro definitions, one per entry.  Each value
     /// is either `"NAME"` (defines without a value) or
@@ -45,34 +45,30 @@ pub struct ProfileFlags {
     /// rejects an empty entry, one with no name (`"=value"`) and one
     /// with a control character; the planner emits `-DNAME` /
     /// `-DNAME=value` directly.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<String>,
     /// Additional include directories.  Paths are validated at
     /// parse time: absolute paths and any path containing a `..`
     /// component are rejected so include-search can never escape
     /// a published source archive, and so is a control character.
-    #[serde(
-        default,
-        rename = "include-dirs",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(rename = "include-dirs", skip_serializing_if = "Vec::is_empty")]
     pub include_dirs: Vec<Utf8PathBuf>,
     /// Escape-hatch list of arguments appended verbatim to every
     /// **C** compile command this layer applies to.  Use this for
     /// flags that are valid only when compiling C translation
     /// units (e.g. `-std=c99`).  Empty by default.
-    #[serde(default, rename = "cflags", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "cflags", skip_serializing_if = "Vec::is_empty")]
     pub cflags: Vec<String>,
     /// Escape-hatch list of arguments appended verbatim to every
     /// **C++** compile command this layer applies to.  Use this
     /// for flags that are valid only when compiling C++
     /// translation units (e.g. `-fno-rtti`, `-std=c++20`).  Empty
     /// by default.
-    #[serde(default, rename = "cxxflags", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "cxxflags", skip_serializing_if = "Vec::is_empty")]
     pub cxxflags: Vec<String>,
     /// Escape-hatch list of arguments appended verbatim to every
     /// link command this layer applies to.
-    #[serde(default, rename = "ldflags", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "ldflags", skip_serializing_if = "Vec::is_empty")]
     pub ldflags: Vec<String>,
     /// System libraries this package's objects require, as bare
     /// library names (e.g. `"pthread"`, `"dl"`, `"m"`).  Unlike
@@ -85,23 +81,19 @@ pub struct ProfileFlags {
     /// validated (no leading `-`, no path separators, no spaces)
     /// they cannot inject linker flags, so they are kept even for
     /// untrusted (registry) packages.
-    #[serde(default, rename = "link-libs", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "link-libs", skip_serializing_if = "Vec::is_empty")]
     pub link_libs: Vec<String>,
     /// Apple frameworks this package's objects require, as bare names
     /// (e.g. `"CoreFoundation"`).  Validated like `link_libs` and
     /// propagated the same way, emitted as `-framework <name>`; links
     /// for other platforms ignore them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub frameworks: Vec<String>,
     /// Frameworks this package's objects can run without, handled like
     /// `frameworks` but emitted as `-weak_framework <name>`, so that the
     /// program starts where the system does not have them.  One that a
     /// package of the link names in `frameworks` is not weak.
-    #[serde(
-        default,
-        rename = "weak-frameworks",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(rename = "weak-frameworks", skip_serializing_if = "Vec::is_empty")]
     pub weak_frameworks: Vec<String>,
 }
 
@@ -285,25 +277,25 @@ impl ProfileFlags {
 
 /// Conditional `[target.'cfg(...)'.profile]` or
 /// `[target.'cfg(...)'.profile.<name>]` block.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConditionalProfileFlags {
     pub condition: Condition,
     /// `None` for a general target profile layer; `Some` for a named
     /// overlay that applies when the selected profile chain contains it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileName>,
-    #[serde(flatten, default, skip_serializing_if = "ProfileFlags::is_empty")]
+    #[serde(flatten, skip_serializing_if = "ProfileFlags::is_empty")]
     pub flags: ProfileFlags,
 }
 
 /// Per-package build-flags settings.  Holds the unconditional
 /// `[profile]` table plus any `[target.'cfg(...)'.profile]`
 /// overrides declared in the same manifest.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ProfileSettings {
-    #[serde(default, skip_serializing_if = "ProfileFlags::is_empty")]
+    #[serde(skip_serializing_if = "ProfileFlags::is_empty")]
     pub general: ProfileFlags,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditional: Vec<ConditionalProfileFlags>,
 }
 
@@ -319,8 +311,8 @@ impl ProfileSettings {
 /// layer's, sorted by macro name; every other list keeps
 /// declaration order, and `include_dirs`, `link_libs`, `frameworks`,
 /// and `weak_frameworks` also drop repeats after the first occurrence.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedProfileFlags {
     pub defines: Vec<String>,
     pub include_dirs: Vec<Utf8PathBuf>,
