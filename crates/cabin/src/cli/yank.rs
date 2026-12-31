@@ -58,18 +58,18 @@ pub(crate) fn yank(
             name.as_str()
         );
     }
-    let index = crate::cli::login::effective_registry_index_url(
+    let registry = crate::cli::login::effective_registry_index_url(
         args.index_url.as_deref(),
         "cabin yank",
         "yanked state lives in the remote registry's index",
         false,
         reporter,
     )?;
-    let index_url = index.url;
     if crate::cli::config::effective_offline(false)? {
         bail!(
             "`CABIN_NET_OFFLINE` forbids network access, but `cabin yank` needs it to reach the \
-             registry `{index_url}`"
+             registry `{}`",
+            registry.url
         );
     }
 
@@ -79,8 +79,8 @@ pub(crate) fn yank(
     // mints exchanged tokens with only the `publish` scope, so an
     // auto-exchange here would trade a working stored yank credential
     // for a token the yank route must refuse.
-    let origin = cabin_credentials::normalize_origin(&index_url)?;
-    let eligible = crate::cli::login::env_token_eligible(&origin, index.user_chosen)?;
+    let origin = cabin_credentials::normalize_origin(&registry.url)?;
+    let eligible = crate::cli::login::env_token_eligible(&origin, registry.user_chosen)?;
     let lookup = cabin_credentials::lookup_token(&origin, eligible)?;
     if let Some(warning) = lookup.warning {
         reporter.warning(format_args!("{warning}"));
@@ -94,19 +94,24 @@ pub(crate) fn yank(
         // tokenless into the server's own `authentication required`
         // answer.
         if lookup.expired_at.is_none() {
-            crate::cli::login::warn_if_env_token_withheld(&index_url, &origin, eligible, reporter);
+            crate::cli::login::warn_if_env_token_withheld(
+                &registry.url,
+                &origin,
+                eligible,
+                reporter,
+            );
         }
         if let Some(session) = crate::cli::login::offer_interactive_login(
-            &index_url,
+            &registry,
             &origin,
             lookup.expired_at.as_deref(),
-            index.user_chosen,
             reporter,
         )? {
             (token, minted_for) = (Some(session.token), Some(session.api_url));
         }
     }
-    let index = cabin_index_http::HttpIndex::open(&index_url, cabin_index_http::HttpClient::new())?;
+    let index =
+        cabin_index_http::HttpIndex::open(&registry.url, cabin_index_http::HttpClient::new())?;
     let Some(api) = index.api_for(minted_for.as_deref())? else {
         bail!(
             "registry `{origin}` does not declare an `api` URL in its config.json; yanking needs \

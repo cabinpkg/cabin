@@ -579,26 +579,6 @@ fn effective_batch_index_url(
     }
 }
 
-/// What the remote publish flow did, for the CLI report.
-struct RemotePublishReport {
-    name: cabin_core::PackageName,
-    version: semver::Version,
-    /// Normalized index origin the publish targeted.
-    registry: String,
-    checksum: cabin_core::Checksum,
-    /// `true` on a `201` (version created); `false` on the
-    /// idempotent `200` no-op for byte-identical re-publishes.
-    created: bool,
-    /// The response's optional `"verification"` field: `"pending"` on
-    /// a registry with the asynchronous verification lifecycle, `None`
-    /// on one without it.
-    verification: Option<String>,
-    /// The response's optional `"revision"` field: the packaging
-    /// revision the archive published under.
-    revision: Option<String>,
-    warnings: Vec<String>,
-}
-
 fn no_api(origin: &str) -> String {
     format!(
         "registry `{origin}` does not declare an `api` URL in its config.json; publishing needs \
@@ -626,13 +606,7 @@ fn verification_token(
 ) -> Result<Option<crate::cli::trustpub::ExchangedToken>> {
     let origin = cabin_credentials::normalize_origin(&registry.url)?;
     Ok(
-        match crate::cli::trustpub::publish_credential(
-            &registry.url,
-            &origin,
-            registry.user_chosen,
-            registry.from_cli,
-            reporter,
-        )? {
+        match crate::cli::trustpub::publish_credential(registry, &origin, reporter)? {
             crate::cli::trustpub::PublishCredential::NeedsExchange => {
                 Some(exchange_token(&registry.url, &origin)?)
             }
@@ -655,10 +629,11 @@ fn verification_token(
 /// exchange.  An UPLOAD failure necessarily leaves the earlier
 /// members live (the registry has no cross-package transaction).
 /// One credential serves the whole batch: a trusted-publishing run
-/// exchanges one OIDC token here however many packages it publishes,
-/// and another only when the registry refuses one the batch outlasted
-/// ([`UploadClient`]; the build that precedes may have read the
-/// registry on one of its own, [`verification_token`]).
+/// exchanges an OIDC token for a registry token here once, however many
+/// packages it publishes, and again when the registry rejects the
+/// registry token for an upload, for example because it expired
+/// ([`UploadClient`]).  The build that precedes may have read the
+/// registry with a token of its own ([`verification_token`]).
 ///
 /// The lint baselines ride the sparse-HTTP read path, authenticated
 /// when the registry declares `auth-required`; the uploads themselves go
@@ -684,68 +659,42 @@ fn publish_batch_to_remote_registry(
     // returned guard owns the minted token for exactly this function:
     // dropping it on any exit path best-effort revokes.
     let origin = cabin_credentials::normalize_origin(index_url)?;
-    let (exchanged, token, minted_for, index) = match crate::cli::trustpub::publish_credential(
-        index_url,
-        &origin,
-        registry.user_chosen,
-        registry.from_cli,
-        reporter,
-    )? {
-        crate::cli::trustpub::PublishCredential::NeedsExchange => {
-            let exchanged = exchange_token(index_url, &origin)?;
-            let token = exchanged.token().clone();
-            let client = cabin_index_http::HttpClient::new().with_auth(
-                cabin_index_http::RegistryAuth::for_index_url(index_url, token.clone())?,
-            );
-            (
-                Some(exchanged),
-                Some(token),
-                None,
-                cabin_index_http::HttpIndex::open(index_url, client)?,
-            )
-        }
-        credential => {
-            let (token, minted_for) = match credential {
-                crate::cli::trustpub::PublishCredential::Token { token, api_url } => {
-                    (Some(token), api_url)
-                }
-                crate::cli::trustpub::PublishCredential::None { expired_at } => {
-                    // No stored credential (or an expired session):
-                    // an interactive terminal is offered the login
-                    // flow inline - for a user-chosen registry only -
-                    // and the publish proceeds with the fresh
-                    // session; otherwise an expired session fails
-                    // here with its cause, and a truly absent
-                    // credential proceeds tokenless into the
-                    // server's own `authentication required` answer.
-                    crate::cli::login::offer_interactive_login(
-                        index_url,
-                        &origin,
-                        expired_at.as_deref(),
-                        registry.user_chosen,
-                        reporter,
-                    )?
-                    .map(|session| (session.token, session.api_url))
-                    .unzip()
-                }
-                crate::cli::trustpub::PublishCredential::NeedsExchange => {
-                    unreachable!("handled by the arm above")
-                }
-            };
-            let mut client = cabin_index_http::HttpClient::new();
-            if let Some(token) = token.clone() {
-                client = client.with_auth(cabin_index_http::RegistryAuth::for_index_url(
-                    index_url, token,
-                )?);
+    let (exchanged, token, minted_for) =
+        match crate::cli::trustpub::publish_credential(registry, &origin, reporter)? {
+            crate::cli::trustpub::PublishCredential::NeedsExchange => {
+                let exchanged = exchange_token(index_url, &origin)?;
+                let token = exchanged.token().clone();
+                (Some(exchanged), Some(token), None)
             }
-            (
-                None,
-                token,
-                minted_for,
-                cabin_index_http::HttpIndex::open(index_url, client)?,
-            )
-        }
-    };
+            crate::cli::trustpub::PublishCredential::Token { token, api_url } => {
+                (None, Some(token), api_url)
+            }
+            crate::cli::trustpub::PublishCredential::None { expired_at } => {
+                // No stored credential (or an expired session): an
+                // interactive terminal is offered the login flow
+                // inline - for a user-chosen registry only - and the
+                // publish proceeds with the fresh session; otherwise
+                // an expired session fails here with its cause, and
+                // without any credential the publish proceeds without
+                // a token, for the registry to refuse.
+                let (token, minted_for) = crate::cli::login::offer_interactive_login(
+                    registry,
+                    &origin,
+                    expired_at.as_deref(),
+                    reporter,
+                )?
+                .map(|session| (session.token, session.api_url))
+                .unzip();
+                (None, token, minted_for)
+            }
+        };
+    let mut client = cabin_index_http::HttpClient::new();
+    if let Some(token) = token.clone() {
+        client = client.with_auth(cabin_index_http::RegistryAuth::for_index_url(
+            index_url, token,
+        )?);
+    }
+    let index = cabin_index_http::HttpIndex::open(index_url, client)?;
     // The mutation client targets the origin the credential belongs
     // to.  On the exchange leg that is the origin the token was
     // MINTED for - the first config.json read's `api` - never the
@@ -848,17 +797,7 @@ fn publish_batch_to_remote_registry(
                 format!("publishing {} {}", staged.name.as_str(), staged.version)
             })?,
         };
-        let report = RemotePublishReport {
-            name: staged.name,
-            version: staged.version,
-            registry: origin.clone(),
-            checksum: staged.checksum,
-            created: matches!(receipt.outcome, cabin_registry_api::PublishOutcome::Created),
-            verification: receipt.verification,
-            revision: receipt.revision,
-            warnings,
-        };
-        emit_remote_publish_output(&report, format, reporter)?;
+        emit_remote_publish_output(&staged, &receipt, &origin, &warnings, format, reporter)?;
     }
     Ok(())
 }
@@ -887,10 +826,11 @@ impl UploadClient {
     }
 }
 
-/// Attempts per package.  The default publish bucket refills one
-/// token per minute, so a drained bucket needs at most one advertised
-/// wait per token; a handful of attempts rides that out without
-/// masking a persistently failing package.
+/// The upload of a package at which a `429` is no longer waited out.
+/// The default publish bucket refills one token per minute, so a
+/// drained bucket needs at most one advertised wait per token; a
+/// handful of attempts rides that out without masking a persistently
+/// failing package.
 const MAX_PUBLISH_ATTEMPTS: u32 = 5;
 
 /// Fallback delay when the `429` carries no usable `Retry-After`,
@@ -913,7 +853,8 @@ const MAX_RETRY_DELAY_SECS: u64 = 300;
 /// turn a plain rate-limit refusal into twenty silent minutes of CI
 /// time - and true for multi-package batches and
 /// `--retry-rate-limits` (automation whose reruns hit the same
-/// drained bucket).  Every other error fails fast.
+/// drained bucket).  A rejected token that came from an exchange is
+/// replaced once per package.  Every other error fails fast.
 fn publish_with_rate_limit_pacing(
     uploads: &mut UploadClient,
     staged: &cabin_package::StagedPackage,
@@ -955,9 +896,8 @@ fn publish_with_rate_limit_pacing(
                 ));
                 std::thread::sleep(std::time::Duration::from_secs(delay_secs));
             }
-            // An exchanged token the registry refuses has expired under
-            // a long batch; a token refused again right after its
-            // renewal is a real refusal.
+            // An exchanged token can expire during a long batch.  One
+            // that is refused right after its renewal is a real refusal.
             Err(cabin_registry_api::RegistryApiError::TokenRejected { .. })
                 if !renewed && uploads.renew()? =>
             {
@@ -996,47 +936,54 @@ fn emit_skipped_output(
     }
 }
 
+/// Report the upload of `staged`.  `registry` is the normalized index
+/// origin, which names the registry; the upload itself went to its API.
 fn emit_remote_publish_output(
-    report: &RemotePublishReport,
+    staged: &cabin_package::StagedPackage,
+    receipt: &cabin_registry_api::PublishReceipt,
+    registry: &str,
+    warnings: &[String],
     format: ResolveFormat,
     reporter: Reporter,
 ) -> Result<()> {
     match format {
         ResolveFormat::Human => {
-            print_remote_publish_human(report)?;
-            print_lint_warnings(reporter, &report.warnings);
+            print_remote_publish_human(staged, receipt, registry)?;
+            print_lint_warnings(reporter, warnings);
             Ok(())
         }
-        ResolveFormat::Json => print_remote_publish_json(report),
+        ResolveFormat::Json => print_remote_publish_json(staged, receipt, registry, warnings),
     }
 }
 
-fn print_remote_publish_human(report: &RemotePublishReport) -> Result<()> {
-    if report.created {
+fn print_remote_publish_human(
+    staged: &cabin_package::StagedPackage,
+    receipt: &cabin_registry_api::PublishReceipt,
+    registry: &str,
+) -> Result<()> {
+    if receipt.outcome == cabin_registry_api::PublishOutcome::Created {
         outln!(
-            "Published {} {} to {}",
-            report.name.as_str(),
-            report.version,
-            report.registry
+            "Published {} {} to {registry}",
+            staged.name.as_str(),
+            staged.version
         )?;
     } else {
         // Mirror the local flows' "re-running with identical input
         // succeeds" semantics: the bytes are already there, so the
         // run reports the no-op and exits successfully.
         outln!(
-            "{} {} is already published to {} with identical bytes; nothing to do",
-            report.name.as_str(),
-            report.version,
-            report.registry
+            "{} {} is already published to {registry} with identical bytes; nothing to do",
+            staged.name.as_str(),
+            staged.version
         )?;
     }
-    outln!("  checksum: {}", report.checksum)?;
-    if let Some(revision) = &report.revision {
+    outln!("  checksum: {}", staged.checksum)?;
+    if let Some(revision) = &receipt.revision {
         outln!("  revision: {revision}")?;
     }
     // A registry with the asynchronous verification lifecycle accepts
     // the upload as pending; say when it becomes resolvable.
-    if report.verification.as_deref() == Some("pending") {
+    if receipt.verification.as_deref() == Some("pending") {
         outln!(
             "  verification: pending (the version was accepted and becomes resolvable \
              after verification, typically within a few minutes)"
@@ -1045,22 +992,27 @@ fn print_remote_publish_human(report: &RemotePublishReport) -> Result<()> {
     Ok(())
 }
 
-fn print_remote_publish_json(report: &RemotePublishReport) -> Result<()> {
+fn print_remote_publish_json(
+    staged: &cabin_package::StagedPackage,
+    receipt: &cabin_registry_api::PublishReceipt,
+    registry: &str,
+    warnings: &[String],
+) -> Result<()> {
     let value = serde_json::json!({
         "published": true,
-        "no_op": !report.created,
-        "name": report.name.as_str(),
-        "version": report.version.to_string(),
-        "registry": report.registry,
-        "checksum": report.checksum,
-        "revision": report.revision,
-        "verification": report.verification,
-        "warnings": report.warnings,
+        "no_op": receipt.outcome != cabin_registry_api::PublishOutcome::Created,
+        "name": staged.name.as_str(),
+        "version": staged.version.to_string(),
+        "registry": registry,
+        "checksum": staged.checksum,
+        "revision": receipt.revision,
+        "verification": receipt.verification,
+        "warnings": warnings,
     });
     crate::print_json_line(&value, "failed to serialize publish output as JSON")
 }
 
-pub(super) fn emit_package_output(
+fn emit_package_output(
     artifact: &cabin_package::PackagedArtifact,
     format: ResolveFormat,
 ) -> Result<()> {
@@ -1070,7 +1022,7 @@ pub(super) fn emit_package_output(
     }
 }
 
-pub(super) fn print_package_human(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
+fn print_package_human(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
     outln!("Packaged {} {}", artifact.name.as_str(), artifact.version)?;
     outln!(
         "  archive: {}",
@@ -1084,7 +1036,7 @@ pub(super) fn print_package_human(artifact: &cabin_package::PackagedArtifact) ->
     Ok(())
 }
 
-pub(super) fn print_package_json(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
+fn print_package_json(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
     let value = serde_json::json!({
         "name": artifact.name.as_str(),
         "version": artifact.version.to_string(),
@@ -1095,7 +1047,7 @@ pub(super) fn print_package_json(artifact: &cabin_package::PackagedArtifact) -> 
     crate::print_pretty_json(&value, "failed to serialize package output as JSON")
 }
 
-pub(super) fn emit_dry_run_output(
+fn emit_dry_run_output(
     report: &cabin_publish::DryRunReport,
     format: ResolveFormat,
     reporter: Reporter,
@@ -1110,7 +1062,7 @@ pub(super) fn emit_dry_run_output(
     }
 }
 
-pub(super) fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Result<()> {
+fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Result<()> {
     outln!(
         "Publish dry-run for {} {}",
         report.name.as_str(),
@@ -1135,7 +1087,7 @@ pub(super) fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Resul
     Ok(())
 }
 
-pub(super) fn print_dry_run_json(report: &cabin_publish::DryRunReport) -> Result<()> {
+fn print_dry_run_json(report: &cabin_publish::DryRunReport) -> Result<()> {
     let value = serde_json::json!({
         "dry_run": true,
         "name": report.name.as_str(),
@@ -1150,7 +1102,7 @@ pub(super) fn print_dry_run_json(report: &cabin_publish::DryRunReport) -> Result
     crate::print_json_line(&value, "failed to serialize publish dry-run output as JSON")
 }
 
-pub(super) fn emit_registry_publish_output(
+fn emit_registry_publish_output(
     report: &cabin_publish::RegistryPublishReport,
     format: ResolveFormat,
     reporter: Reporter,
@@ -1175,9 +1127,7 @@ fn print_lint_warnings(reporter: Reporter, warnings: &[String]) {
     }
 }
 
-pub(super) fn print_registry_publish_human(
-    report: &cabin_publish::RegistryPublishReport,
-) -> Result<()> {
+fn print_registry_publish_human(report: &cabin_publish::RegistryPublishReport) -> Result<()> {
     if report.dry_run {
         outln!(
             "Publish dry-run for {} {} against file registry",
@@ -1227,9 +1177,7 @@ pub(super) fn print_registry_publish_human(
     Ok(())
 }
 
-pub(super) fn print_registry_publish_json(
-    report: &cabin_publish::RegistryPublishReport,
-) -> Result<()> {
+fn print_registry_publish_json(report: &cabin_publish::RegistryPublishReport) -> Result<()> {
     let value = serde_json::json!({
         "published": !report.dry_run,
         "dry_run": report.dry_run,

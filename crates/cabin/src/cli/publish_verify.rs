@@ -580,7 +580,7 @@ fn build(
     let prepared = prepare(
         &package.join("cabin.toml"),
         &work.join("build"),
-        Some(staged.name.as_str()),
+        staged.name.as_str(),
         DevActivation::Disabled,
         candidates,
         reporter,
@@ -631,7 +631,7 @@ fn run_consumer_tests(
                 prepare(
                     &manifest,
                     &work.join("build"),
-                    Some(GENERATED_CONSUMER),
+                    GENERATED_CONSUMER,
                     // Its tests then count toward the standards resolution prefers.
                     DevActivation::SelectedPrimaries,
                     candidates,
@@ -743,7 +743,7 @@ fn run_consumer_tests(
             &work.join(format!("build-{number}")),
             // Its workspace members, whose declarations are not read here,
             // are not built.
-            Some(declared.name.as_str()),
+            declared.name.as_str(),
             DevActivation::SelectedPrimaries,
             candidates,
             reporter,
@@ -822,11 +822,11 @@ fn run_consumer_tests(
 }
 
 /// Prepare the workspace of `manifest` for a verifying build in
-/// `build_dir`, selecting `package` (else the default selection).
+/// `build_dir`, selecting `package`.
 fn prepare(
     manifest: &Path,
     build_dir: &Path,
-    package: Option<&str>,
+    package: &str,
     dev: DevActivation,
     candidates: &Candidates<'_>,
     reporter: Reporter,
@@ -849,7 +849,7 @@ fn prepare(
             profile: None,
             release: false,
             workspace_selection: &WorkspaceSelectionArgs {
-                package: package.into_iter().map(str::to_owned).collect(),
+                package: vec![package.to_owned()],
                 ..WorkspaceSelectionArgs::default()
             },
             toolchain: &ToolchainSelectionArgs::default(),

@@ -24,6 +24,7 @@ use anyhow::{Result, bail};
 
 use cabin_credentials::Token;
 
+use crate::cli::login::EffectiveRegistryIndex;
 use crate::cli::term_verbosity::Reporter;
 
 /// The audience the registry's JWT verifier expects
@@ -63,7 +64,7 @@ pub(crate) enum PublishCredential {
 /// stricter ([`exchange_origin_eligible`]): the run's OIDC JWT is a
 /// credential the hosted registry accepts from anyone, so a loopback
 /// registry only qualifies when the user themselves named it with
-/// `--index-url` (`index_from_cli`) - not even their own config file
+/// `--index-url` (`registry.from_cli`) - not even their own config file
 /// counts.
 ///
 /// # Errors
@@ -72,13 +73,11 @@ pub(crate) enum PublishCredential {
 /// falling through to a `401` whose cause the user would have to
 /// guess.
 pub(crate) fn publish_credential(
-    index_url: &str,
+    registry: &EffectiveRegistryIndex,
     origin: &str,
-    index_user_chosen: bool,
-    index_from_cli: bool,
     reporter: Reporter,
 ) -> Result<PublishCredential> {
-    let env_eligible = super::login::env_token_eligible(origin, index_user_chosen)?;
+    let env_eligible = super::login::env_token_eligible(origin, registry.user_chosen)?;
     if let Some(token) = cabin_credentials::env_token(env_eligible)? {
         return Ok(PublishCredential::Token {
             token,
@@ -86,7 +85,7 @@ pub(crate) fn publish_credential(
         });
     }
     match exchange_decision(
-        exchange_origin_eligible(origin, index_from_cli)?,
+        exchange_origin_eligible(origin, registry.from_cli)?,
         env_value(cabin_env::GITHUB_ACTIONS).as_deref(),
         env_value(cabin_env::ACTIONS_ID_TOKEN_REQUEST_URL).as_deref(),
         env_value(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN).as_deref(),
@@ -105,7 +104,7 @@ pub(crate) fn publish_credential(
     }
     let Some(token) = lookup.token else {
         if lookup.expired_at.is_none() {
-            super::login::warn_if_env_token_withheld(index_url, origin, env_eligible, reporter);
+            super::login::warn_if_env_token_withheld(&registry.url, origin, env_eligible, reporter);
         }
         return Ok(PublishCredential::None {
             expired_at: lookup.expired_at,
@@ -191,8 +190,7 @@ fn env_value(name: &str) -> Option<String> {
 /// process-global state: concurrent or repeated invocations in one
 /// process each mint, use, and revoke their own token, and one
 /// invocation can never reuse (or revoke) another's.  The pair also
-/// pins the API origin the token was minted for; the owner must send
-/// it there and nowhere else.
+/// pins the API origin the token was minted for.
 pub(crate) struct ExchangedToken {
     token: Token,
     api_url: String,
@@ -204,8 +202,8 @@ impl ExchangedToken {
         &self.token
     }
 
-    /// The API origin the token was minted for - the only origin it
-    /// may be presented to.
+    /// The base URL of the API the token was minted for, the only one
+    /// that receives its uploads and its revocation.
     pub(crate) fn api_url(&self) -> &str {
         &self.api_url
     }
@@ -228,11 +226,12 @@ impl Drop for ExchangedToken {
 /// Run the exchange against `api_url` (the registry's discovered
 /// `api` origin): fetch the run's OIDC JWT and exchange it for a
 /// short-lived registry token, returned as the owning
-/// [`ExchangedToken`] guard.  Called once per publish invocation, and
-/// again only when the registry refuses a token the batch outlasted
-/// (the minted token is multi-use within its lifetime, and GitHub's
-/// OIDC endpoint is rate-limited - a multi-package flow must hoist the
-/// guard above its loop, never exchange per package).  Neither secret
+/// [`ExchangedToken`] guard.  A publish exchanges once for all of its
+/// uploads, and again when the registry rejects the token for an upload,
+/// as it does one that expired during a long batch; verifying packages
+/// with registry dependencies takes a token of its own before that.  Never
+/// exchange per package: the token can be used many times within its
+/// lifetime, and GitHub's OIDC endpoint is rate-limited.  Neither secret
 /// is written to a log or to disk.
 ///
 /// # Errors

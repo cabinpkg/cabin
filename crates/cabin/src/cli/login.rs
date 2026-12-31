@@ -265,10 +265,10 @@ fn revoke(session: &Session) {
 /// non-interactive run, keeps the "say so and instruct" contract: an
 /// *expired* session fails here with the actionable message (the
 /// registry's uniform 401 could not name the cause), while no stored
-/// session at all proceeds tokenless so the server's own
-/// `authentication required` answer stands.
+/// session at all proceeds without a token, so that the user sees the
+/// registry's own refusal.
 ///
-/// `user_chosen` carries the same origin-trust contract as
+/// `registry.user_chosen` carries the same origin-trust contract as
 /// [`env_token_eligible`]: the offer is made only for a registry the
 /// user named (`--index-url` or user-level config).  A checked-out
 /// project's config must not be able to steer where the login flow
@@ -276,15 +276,14 @@ fn revoke(session: &Session) {
 /// itself enforces by resolving user-level config only, which this
 /// inline entry point would otherwise bypass.
 pub(crate) fn offer_interactive_login(
-    index_url: &str,
+    registry: &EffectiveRegistryIndex,
     origin: &str,
     expired_at: Option<&str>,
-    user_chosen: bool,
     reporter: Reporter,
 ) -> Result<Option<Session>> {
-    if !user_chosen || !interactive() {
+    if !registry.user_chosen || !interactive() {
         if let Some(at) = expired_at {
-            bail!(session_expired(index_url, origin, at));
+            bail!(session_expired(&registry.url, origin, at));
         }
         return Ok(None);
     }
@@ -303,11 +302,11 @@ pub(crate) fn offer_interactive_login(
     }
     if !answer.is_some_and(|line| matches!(line.trim(), "" | "y" | "Y" | "yes")) {
         if let Some(at) = expired_at {
-            bail!(session_expired(index_url, origin, at));
+            bail!(session_expired(&registry.url, origin, at));
         }
         return Ok(None);
     }
-    run_login_flow(index_url, origin, reporter).map(Some)
+    run_login_flow(&registry.url, origin, reporter).map(Some)
 }
 
 /// Whether this invocation can converse with the user: both stdin
