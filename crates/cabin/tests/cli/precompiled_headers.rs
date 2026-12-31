@@ -458,6 +458,55 @@ fn a_flag_in_a_response_file_counts_as_one_that_cabin_sees() {
     }
 }
 
+/// A header that a flag forces beside the precompiled one is refused if
+/// the flag is in a response file too, or passed on by another flag.
+/// Another flag there, or no precompiled header, builds.
+#[cfg(unix)]
+#[test]
+fn a_header_that_a_hidden_flag_forces_is_refused_beside_a_precompiled_one() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("words-pch");
+    write_project(&dir);
+    write(tmp.path(), "early.h", "#define EARLY\n");
+    write(tmp.path(), "outer.rsp", "@../../inner.rsp\n");
+    let in_file = "@../../outer.rsp";
+    for (n, compilers) in compilers().into_iter().enumerate() {
+        for variable in ["CFLAGS", "CXXFLAGS"] {
+            let build = tmp.path().join(format!("build-{n}-{variable}"));
+            let cabin_with = |flag: &str, args: &[&str]| {
+                let mut cmd = cabin();
+                cmd.args(args)
+                    .arg("--build-dir")
+                    .arg(&build)
+                    .env(variable, flag)
+                    .current_dir(&dir);
+                if let Some([cc, cxx]) = compilers {
+                    cmd.env("CC", cc).env("CXX", cxx);
+                }
+                cmd.assert()
+            };
+            write(tmp.path(), "inner.rsp", "-DUNUSED");
+            cabin_with(in_file, &["build"]).success();
+            for forced in [
+                "-include ../../early.h",
+                "-include../../early.h",
+                "-imacros ../../early.h",
+            ] {
+                write(tmp.path(), "inner.rsp", forced);
+                cabin_with(in_file, &["build"])
+                    .failure()
+                    .stderr(predicate::str::contains("beside the precompiled header"));
+            }
+            cabin_with(in_file, &["build", "--no-pch"]).success();
+            cabin_with(in_file, &["check"]).success();
+            cabin_with("-Wp,-DUNUSED,-include,../../early.h", &["build"])
+                .failure()
+                .stderr(predicate::str::contains("declares a precompiled header"));
+        }
+    }
+}
+
 /// GCC reads `c.h.gch` in place of `c.h` when that is the first file a
 /// compile reads.  A compile of Cabin's reads an empty header of its
 /// own first, so it reads the text.  GCC only: Clang looks for no

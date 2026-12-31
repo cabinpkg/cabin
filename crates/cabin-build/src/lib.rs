@@ -20,6 +20,8 @@ pub mod check;
 pub mod clean;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod error;
+#[cfg_attr(verus_only, verus::untrusted)]
+pub mod forced_includes;
 pub mod gc;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod graph;

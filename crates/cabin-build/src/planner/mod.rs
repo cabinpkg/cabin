@@ -1,4 +1,5 @@
 use crate::error::{BuildError, IncompatibleLanguageStandardError, PlannedStandardError};
+use crate::forced_includes::forces_include;
 use crate::graph::{BuildGraph, CompileCommand, InterfaceViolationKind, StandardViolation};
 use cabin_core::{
     AssemblySyntax, InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
@@ -1349,16 +1350,8 @@ fn emit_actions(
                 if let (None, Some(format)) = (unread, format) {
                     // A forced include would land ahead of the header in
                     // the precompile and after it everywhere else.
-                    // `--include-directory` and its kin name include paths.
                     let refused = |flag: &str| match req.dialect {
-                        Dialect::GnuLike => {
-                            ["-include", "-imacros"].iter().any(|p| flag.starts_with(p))
-                                || ["--include", "--imacros"].iter().any(|p| {
-                                    flag.strip_prefix(p).is_some_and(|rest| {
-                                        rest.is_empty() || rest.starts_with('=')
-                                    })
-                                })
-                        }
+                        Dialect::GnuLike => forces_include(flag),
                         Dialect::Msvc => ["/FI", "/Yc", "/Yu", "/Fp", "-FI", "-Yc", "-Yu", "-Fp"]
                             .iter()
                             .any(|p| flag.starts_with(p)),

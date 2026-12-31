@@ -10533,6 +10533,13 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
         (Dialect::GnuLike, "--include=other.h", "-g"),
         (Dialect::GnuLike, "--imacros", "other.h"),
         (Dialect::GnuLike, "--imacros=other.h", "-g"),
+        (Dialect::GnuLike, "--includeother.h", "-g"),
+        (Dialect::GnuLike, "--imacrosother.h", "-g"),
+        (Dialect::GnuLike, "-Xclang=-include", "-Xclang=other.h"),
+        (Dialect::GnuLike, "-chain-include", "-Xclang"),
+        (Dialect::GnuLike, "-Wp,-include,other.h", "-g"),
+        (Dialect::GnuLike, "-Wp,-DX,--includeother.h", "-g"),
+        (Dialect::GnuLike, "-Wp,-imacros", "-Wp,other.h"),
         (Dialect::Msvc, "/FIconfig.h", "/Zi"),
         (Dialect::Msvc, "-Yupch.h", "/Zi"),
     ] {
@@ -10562,13 +10569,17 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
             );
         }
     }
-    // Only a compile that reads the header refuses one, and an include
-    // path is no forced include.
+    // Only a compile that reads the header refuses one, and these flags
+    // force no include.
     let build_flags = HashMap::from([(
         0,
         ResolvedProfileFlags {
             cflags: vec!["-include".to_owned(), "config.h".to_owned()],
-            cxxflags: vec!["--include-directory=inc".to_owned()],
+            cxxflags: vec![
+                "--include-directory=inc".to_owned(),
+                "-Wp,-DX,-Iinc".to_owned(),
+                "-Xclang=-fno-pch-timestamp".to_owned(),
+            ],
             ..Default::default()
         },
     )]);

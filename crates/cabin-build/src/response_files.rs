@@ -1,9 +1,10 @@
 //! The flags that a compiler reads from a response file.
 //!
-//! [`crate::saved_temps`] acts on some of the raw flags of a compile.
-//! They can also stand in a file that another flag names, which the
-//! compiler alone expands.  So the compiler is asked for them, and what
-//! it reports goes behind the raw flags, where that module finds it.
+//! [`crate::saved_temps`] and [`crate::forced_includes`] act on some of
+//! the raw flags of a compile.  They can also stand in a file that another
+//! flag names, which the compiler alone expands.  So the compiler is asked
+//! for them, and what it reports goes behind the raw flags, where those
+//! modules find it.
 
 use std::collections::HashMap;
 
@@ -21,6 +22,9 @@ use vstd::prelude::verus;
 use vstd::{prelude::*, std_specs::hash::hash_map_wf, utf8::encode_utf8};
 
 use crate::BuildGraph;
+#[cfg(verus_only)]
+use crate::forced_includes::flag_joins_precompile;
+use crate::forced_includes::joins_precompile;
 use crate::saved_temps::{
     compile_is_clang_unit, compile_saves_beside, drop_all_save_temps, splits_gcc, starts_with,
 };
@@ -167,7 +171,8 @@ fn query(toolchain: &ToolchainDetectionReport, c: &CompileAction) -> (query: Opt
     }
 }
 
-/// Whether [`crate::saved_temps`] acts on `flag` in a compile of `c`.
+/// Whether [`crate::saved_temps`] or [`crate::forced_includes`] acts on
+/// `flag` in a compile of `c`.
 /// GCC and Clang list any `-save-temps` without a value as this or as
 /// `-save-temps=cwd`.  They list the argument of another option as a word
 /// of its own, as the folder of `-I-save-temps-dir`, so a prefix without
@@ -178,6 +183,7 @@ pub open spec fn flag_matters(flag: Seq<char>, c: CompileAction) -> bool {
     ||| b"--save-temps="@.is_prefix_of(encode_utf8(flag))
     ||| c.mode matches CompileMode::Precompile(pch) && pch.format is Gcc
         && flag_splits_gcc(flag, language_of(c.standard))
+    ||| flag_joins_precompile(flag, c)
 }
 
 fn matters(flag: &str, c: &CompileAction) -> (does: bool)
@@ -190,7 +196,7 @@ fn matters(flag: &str, c: &CompileAction) -> (does: bool)
     flag == "-save-temps" || starts_with(flag.as_bytes(), b"-save-temps=") || starts_with(
         flag.as_bytes(),
         b"--save-temps=",
-    ) || gcc_precompiles && splits_gcc(flag, c.standard.language())
+    ) || gcc_precompiles && splits_gcc(flag, c.standard.language()) || joins_precompile(flag, c)
 }
 
 /// Those of the `reported` flags that matter for `c`, in the spelling
