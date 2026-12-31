@@ -791,7 +791,7 @@ pub(crate) fn invoke_ninja_and_report(
         Some(locks) => locks,
         None => lock(req)?,
     };
-    let (elapsed, collection_due) = write_and_run(req, None)?;
+    let (elapsed, collection_due) = write_and_run(req, "build.ninja", None)?;
     Ok(Built {
         elapsed,
         lock: locks.build_dir,
@@ -807,17 +807,23 @@ pub(crate) fn invoke_ninja_and_report(
 }
 
 /// Build only `targets` of the planned graph, with what they need: a
-/// step, under the locks [`lock`] takes, of a build whose last one is
+/// `step`, under the locks [`lock`] takes, of a build whose last one is
 /// [`invoke_ninja_and_report`].  `compile_commands.json` is left to that
 /// one, which plans every command.
+///
+/// The steps of a build plan different graphs, so each has a Ninja file
+/// of its own.  In a shared one, every step would replace what the one
+/// before it wrote, even in a build with nothing to do.
 ///
 /// # Errors
 /// As [`invoke_ninja_and_report`].
 pub(crate) fn build_targets(
     req: &NinjaInvocationRequest<'_>,
+    step: usize,
     targets: &[&camino::Utf8Path],
 ) -> anyhow::Result<()> {
-    write_and_run(req, Some(targets)).map(drop)
+    let manifest = cabin_build::layout::script_step_manifest(step);
+    write_and_run(req, &manifest, Some(targets)).map(drop)
 }
 
 /// The variables through which `cl`, `clang-cl` and `link`, then GCC and
@@ -841,12 +847,13 @@ const COMPILER_VARIABLES: [&str; 14] = [
     "MACOSX_DEPLOYMENT_TARGET",
 ];
 
-/// Write the Ninja files and run Ninja on `targets`, or on the graph's
-/// defaults for `None`, the build's last run, which also records the
-/// plan's products as used.  Returns how long Ninja took and whether a
-/// collection is due.
+/// Write the Ninja files, the graph to `manifest` below the profile
+/// directory, and run Ninja on `targets`, or on the graph's defaults for
+/// `None`, the build's last run, which also records the plan's products
+/// as used.  Returns how long Ninja took and whether a collection is due.
 fn write_and_run(
     req: &NinjaInvocationRequest<'_>,
+    manifest: &str,
     targets: Option<&[&camino::Utf8Path]>,
 ) -> anyhow::Result<(std::time::Duration, bool)> {
     let profile_build_root = cabin_build::layout::profile_dir(req.build_dir, &req.profile.name);
@@ -856,7 +863,13 @@ fn write_and_run(
     let collection_due =
         targets.is_none() && crate::cli::gc::record_use(req.build_root, req.plan_graph)?;
 
-    let ninja_file = profile_build_root.join("build.ninja");
+    let ninja_file = profile_build_root.join(manifest);
+    if let Some(dir) = ninja_file.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| cabin_ninja::NinjaError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
     let stamp = profile_build_root.join(cabin_ninja::writer::TOOLCHAIN_STAMP);
     let ninja_env = msvc_overlay(req);
     let mut identity = req.detection.build_identity();
@@ -911,6 +924,7 @@ fn write_and_run(
             })
         });
         let ninja = cabin_ninja::write_build_ninja(
+            &profile_build_root,
             &ninja_file,
             req.plan_graph,
             &check_stamp_runner(),
@@ -962,6 +976,7 @@ fn write_and_run(
         run_targets(
             req,
             &profile_build_root,
+            manifest,
             &ninja_env,
             targets,
             &mut announced,
@@ -980,6 +995,7 @@ fn write_and_run(
 fn run_targets(
     req: &NinjaInvocationRequest<'_>,
     profile_build_root: &std::path::Path,
+    manifest: &str,
     ninja_env: &[(std::ffi::OsString, std::ffi::OsString)],
     targets: Option<&[&camino::Utf8Path]>,
     announced: &mut HashSet<String>,
@@ -997,7 +1013,7 @@ fn run_targets(
     };
     let load = ninja_load_arg();
     req.reporter.verbose(format_args!(
-        "cabin: invoking {} {}{}{}-C {}{named}",
+        "cabin: invoking {} {}{}{}-C {} -f {manifest}{named}",
         req.ninja.display(),
         ninja_jobs_echo(jobs),
         load.as_ref()
@@ -1019,6 +1035,7 @@ fn run_targets(
     let ninja_log = crate::trace::NinjaLog::snapshot(profile_build_root);
     let build_started = std::time::Instant::now();
     ninja_cmd.arg("-C").arg(profile_build_root);
+    ninja_cmd.args(["-f", manifest]);
     ninja_cmd.args(targets.into_iter().flatten());
     let run = run_ninja(
         &mut ninja_cmd,

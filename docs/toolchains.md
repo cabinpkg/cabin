@@ -598,11 +598,11 @@ Cabin can also miss a change:
   through.
 
 On Windows, keep the path of the build directory short: Ninja fails for some headers whose path is
-longer than 260 characters, and for some compiles when the path of the directory with `build.ninja`
-has 233 characters or more.
+longer than 260 characters, and for some compiles when the path of the
+[profile's directory](profiles.md#build-directories) has 233 characters or more.
 
-Do not create a file named `cabin-untracked-dependency` beside a `build.ninja`.  Cabin relies on its
-absence.
+Do not create a file named `cabin-untracked-dependency` in a profile's directory.  Cabin relies on
+its absence.
 
 ### Long command lines
 

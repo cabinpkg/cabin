@@ -241,8 +241,9 @@ part of the build configuration, so a changed value rebuilds what it affects.
 - `cabin metadata` and `cabin explain build-config <name> --format json` print the flags to stdout
   as part of their result.  `cabin metadata` lists those of each package that has any, under
   `toolchain.build_flags_per_package`.
-- Every build, at any verbosity, writes the flags into the build directory: into `build.ninja`, and
-  those of compiles into `compile_commands.json` too.
+- Every build, at any verbosity, writes the flags into `build.ninja` files in the build directory,
+  and those of compiles into `compile_commands.json` too.  Such a file can keep the flags of an
+  earlier build.
 - Flags can contain local paths or secrets, so check a log, such a result or a build directory
   before you share it.
 

@@ -69,15 +69,15 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 };
 
 /// Write a `build.ninja` describing `graph` to `path`, and
-/// `toolchain_identity` to [`TOOLCHAIN_STAMP`] beside it.  Returns
-/// whether `build.ninja` changed.
+/// `toolchain_identity` to [`TOOLCHAIN_STAMP`] in `profile_dir`, where
+/// Ninja runs.  Returns whether `build.ninja` changed.
 ///
 /// Each file is written only when its contents change or it is a link, and
 /// then, but for [`BuildGraph::flag_stamps`], atomically: the new bytes
 /// land in a sibling temporary file and only rename onto the file after a
 /// successful write.  These files are replaced side by side, so after an
 /// interrupted run or a failure each is the old one or the new one.  The
-/// parent directory must already exist.
+/// parent directories must already exist.
 ///
 /// `check_stamp_runner` is the path to the `cabin` executable; the
 /// syntax-check rule invokes it as `cabin stamp` to run the
@@ -102,6 +102,7 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// file written for a precompiled header or header units, or of a stamp.
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_build_ninja(
+    profile_dir: &Path,
     path: &Path,
     graph: &BuildGraph,
     check_stamp_runner: &Path,
@@ -155,8 +156,8 @@ pub fn write_build_ninja(
         }
     }
     let differs = changed.add(path, body);
-    changed.add(&path.with_file_name(TOOLCHAIN_STAMP), toolchain_identity);
-    changed.add_empty_header(path, graph.dialect);
+    changed.add(&profile_dir.join(TOOLCHAIN_STAMP), toolchain_identity);
+    changed.add_empty_header(profile_dir, graph.dialect);
     changed.write()?;
     Ok(differs)
 }
@@ -238,14 +239,14 @@ fn chunk_size(files: usize) -> (size: usize)
 #[derive(Default)]
 pub(crate) struct Changed(Vec<(PathBuf, Vec<u8>)>);
 
-/// Put the [`EMPTY_HEADER`] beside `file`, a compilation database written
-/// without a `build.ninja`, unless it is there.
+/// Put the [`EMPTY_HEADER`] into `profile_dir`, for a compilation database
+/// written there without a `build.ninja`, unless it is there.
 ///
 /// # Errors
 /// Returns [`NinjaError::Io`] when the header cannot be written.
-pub fn write_empty_header(file: &Path, dialect: Dialect) -> Result<(), NinjaError> {
+pub fn write_empty_header(profile_dir: &Path, dialect: Dialect) -> Result<(), NinjaError> {
     let mut changed = Changed::default();
-    changed.add_empty_header(file, dialect);
+    changed.add_empty_header(profile_dir, dialect);
     changed.write()
 }
 
@@ -271,12 +272,12 @@ impl Changed {
         differs
     }
 
-    /// Take in the [`EMPTY_HEADER`] beside `file`, which a GNU compile
+    /// Take in the [`EMPTY_HEADER`] of `profile_dir`, which a GNU compile
     /// reads, unless it is an empty regular file.  One that already is
     /// stays untouched, so no compile runs again, and a link there is
     /// replaced, not followed.
-    pub(crate) fn add_empty_header(&mut self, file: &Path, dialect: Dialect) {
-        let path = file.with_file_name(EMPTY_HEADER);
+    pub(crate) fn add_empty_header(&mut self, profile_dir: &Path, dialect: Dialect) {
+        let path = profile_dir.join(EMPTY_HEADER);
         let kept = std::fs::symlink_metadata(&path)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0);
         if dialect == Dialect::GnuLike && !kept {
@@ -3141,7 +3142,14 @@ build lib: cxx_archive
             vec![compile_action()],
             vec![Utf8PathBuf::from("/abs/build/main.o")],
         );
-        write_build_ninja(&path, &graph, Path::new("/opt/cabin/bin/cabin"), "{}").unwrap();
+        write_build_ninja(
+            dir.path(),
+            &path,
+            &graph,
+            Path::new("/opt/cabin/bin/cabin"),
+            "{}",
+        )
+        .unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, render(&graph).unwrap());
     }
@@ -3152,7 +3160,14 @@ build lib: cxx_archive
         let path = dir.path().join("build.ninja");
         std::fs::write(&path, "stale\n").unwrap();
         let graph = graph_with(vec![compile_action()], vec![]);
-        write_build_ninja(&path, &graph, Path::new("/opt/cabin/bin/cabin"), "{}").unwrap();
+        write_build_ninja(
+            dir.path(),
+            &path,
+            &graph,
+            Path::new("/opt/cabin/bin/cabin"),
+            "{}",
+        )
+        .unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, render(&graph).unwrap());
     }
@@ -3209,7 +3224,14 @@ build lib: cxx_archive
         graph.flag_stamps.insert(stamp.clone(), "found".into());
 
         let path = dir.path().join("build.ninja");
-        write_build_ninja(&path, &graph, Path::new("/opt/cabin/bin/cabin"), "{}").unwrap();
+        write_build_ninja(
+            dir.path(),
+            &path,
+            &graph,
+            Path::new("/opt/cabin/bin/cabin"),
+            "{}",
+        )
+        .unwrap();
 
         assert!(std::fs::symlink_metadata(&stamp).unwrap().is_file());
         assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "found");
@@ -3226,17 +3248,17 @@ build lib: cxx_archive
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
         let modified = || std::fs::metadata(&stamp).unwrap().modified().unwrap();
 
-        write_build_ninja(&path, &graph, runner, "gcc 13").unwrap();
+        write_build_ninja(dir.path(), &path, &graph, runner, "gcc 13").unwrap();
         std::fs::File::options()
             .write(true)
             .open(&stamp)
             .unwrap()
             .set_modified(old)
             .unwrap();
-        write_build_ninja(&path, &graph, runner, "gcc 13").unwrap();
+        write_build_ninja(dir.path(), &path, &graph, runner, "gcc 13").unwrap();
         assert_eq!(modified(), old);
 
-        write_build_ninja(&path, &graph, runner, "gcc 14").unwrap();
+        write_build_ninja(dir.path(), &path, &graph, runner, "gcc 14").unwrap();
         assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "gcc 14");
         assert!(modified() > old);
     }
@@ -3247,6 +3269,7 @@ build lib: cxx_archive
         let missing_parent = dir.path().join("nonexistent").join("build.ninja");
         let graph = graph_with(vec![compile_action()], vec![]);
         let err = write_build_ninja(
+            dir.path(),
             &missing_parent,
             &graph,
             Path::new("/opt/cabin/bin/cabin"),
@@ -3268,18 +3291,18 @@ build lib: cxx_archive
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
         let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
 
-        assert!(write_build_ninja(&path, &graph, runner, "{}").unwrap());
+        assert!(write_build_ninja(dir.path(), &path, &graph, runner, "{}").unwrap());
         std::fs::File::options()
             .write(true)
             .open(&path)
             .unwrap()
             .set_modified(old)
             .unwrap();
-        assert!(!write_build_ninja(&path, &graph, runner, "{}").unwrap());
+        assert!(!write_build_ninja(dir.path(), &path, &graph, runner, "{}").unwrap());
         assert_eq!(modified(), old);
 
         let changed = graph_with(vec![compile_action(), link_action()], vec![]);
-        assert!(write_build_ninja(&path, &changed, runner, "{}").unwrap());
+        assert!(write_build_ninja(dir.path(), &path, &changed, runner, "{}").unwrap());
         assert!(modified() > old);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),

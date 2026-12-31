@@ -25,7 +25,8 @@ use crate::writer::Changed;
 /// directory must already exist.
 ///
 /// The commands read the empty header that [`crate::write_build_ninja`]
-/// puts beside the file; without one, call [`crate::write_empty_header`].
+/// puts into the profile directory; without one, call
+/// [`crate::write_empty_header`].
 ///
 /// # Errors
 /// Propagates [`NinjaError::Json`] from [`render_compile_commands`], and

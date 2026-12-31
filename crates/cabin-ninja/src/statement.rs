@@ -62,7 +62,8 @@ use crate::trusted::show_includes;
 
 verus! {
 
-/// The file beside `build.ninja` that records the detected toolchain.
+/// The file in the profile directory, where Ninja runs, that records the
+/// detected toolchain.
 /// Every edge depends on it, so a compiler replaced at the same path
 /// rebuilds everything.
 pub const TOOLCHAIN_STAMP: &str = "cabin-toolchain.json";

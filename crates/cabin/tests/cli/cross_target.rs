@@ -137,8 +137,10 @@ fn a_cross_build_checks_the_script_against_the_host_compiler() {
         .failure()
         .stderr(predicate::str::contains("selected C compiler"))
         .stderr(predicate::str::contains("could not be identified"));
-    dir.child("build/.targets/riscv64-unknown-linux-gnu/dev/build.ninja")
-        .assert(predicate::path::missing());
+    assert_no_ninja_file(
+        &dir.path()
+            .join("build/.targets/riscv64-unknown-linux-gnu/dev"),
+    );
 }
 
 /// A GCC builds only its own target, so build dependencies build with
