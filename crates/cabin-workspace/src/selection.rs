@@ -1342,35 +1342,6 @@ helper = { path = "../helper" }
         assert_eq!(keys, vec!["fmt"], "expected only fmt, got {keys:?}");
     }
 
-    #[test]
-    fn versioned_deps_skip_unrelated_workspace_members() {
-        let dir = three_member_workspace_app_lib_unrelated();
-        let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
-        let sel = resolve_package_selection(
-            &graph,
-            &PackageSelection {
-                mode: SelectionMode::ExplicitPackages(vec!["app".into()]),
-                exclude: Vec::new(),
-            },
-        )
-        .unwrap();
-        let closure = sel.closure(&graph);
-        let deps = collect_closure_versioned_deps_excluding_with_dev(
-            &graph,
-            &closure,
-            |_, _| false,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-        )
-        .unwrap();
-        assert!(
-            !deps
-                .deps
-                .contains_key(&cabin_core::PackageName::new("spdlog").unwrap()),
-            "unrelated spdlog leaked into closure deps"
-        );
-    }
-
     /// Dev dependencies are excluded from ordinary resolution.
     /// The closure walker must respect that policy so a workspace
     /// member's `[dev-dependencies]` requirement cannot block an

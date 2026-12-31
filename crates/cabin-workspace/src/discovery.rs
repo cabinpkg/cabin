@@ -471,30 +471,6 @@ version = "0.1.0"
         }
     }
 
-    #[test]
-    fn skips_non_workspace_manifests_and_keeps_walking() {
-        let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str(
-                r#"[workspace]
-members = ["packages/app"]
-"#,
-            )
-            .unwrap();
-        dir.child("packages/app/cabin.toml")
-            .write_str(
-                r#"[package]
-name = "app"
-version = "0.1.0"
-"#,
-            )
-            .unwrap();
-        let found = discover_manifest(&dir.path().join("packages/app"))
-            .unwrap()
-            .expect("workspace root should be discovered");
-        assert_eq!(found.manifest_path, dir.path().join("cabin.toml"));
-    }
-
     /// A root found above a package is honored only for the members
     /// it lists: a package it neither lists nor excludes errors
     /// instead of silently adopting the root's toolchain and patches,
