@@ -40,9 +40,6 @@ pub enum PackageError {
     )]
     ManifestNotAtRoot { path: PathBuf },
 
-    #[error("manifest path {} has no parent directory", path.display())]
-    ManifestPathHasNoParent { path: PathBuf },
-
     #[error(
         "source path `{}` for target {target:?} escapes the package root", path.display()
     )]
