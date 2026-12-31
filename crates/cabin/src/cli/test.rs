@@ -324,7 +324,7 @@ pub(crate) fn test(
         bail!("no test targets were produced by the build graph; pass `--allow-no-tests` to skip");
     }
     let target = &prepared.platform.target;
-    if prepared.runner.is_empty() && !prepared.platform.runs_on_build_machine() {
+    if !prepared.can_run_programs() {
         bail!(
             "built {} test executable{} under {} for {target}, but ran none: the build machine cannot run {target} executables; configure a `[runner]` for {target} to run them",
             test_plan.len(),
@@ -433,11 +433,10 @@ pub(crate) fn select_named_targets(
         .collect())
 }
 
-/// Attach the `CABIN_*` overlay produced by
-/// [`cabin_env::package_env`] to every executable in `plan`, with the
-/// `PATH` a Windows test finds its shared libraries on.  The
-/// overlay is applied on top of the inherited environment at run
-/// time.  Fails when an executable's package is not in `graph`.
+/// Attach the [`crate::cli::run::program_env`] of its package to
+/// every executable in `plan`.  The overlay is applied on top of the
+/// inherited environment at run time.  Fails when an executable's package
+/// is not in `graph`.
 pub(super) fn populate_test_env_overlay(
     plan: &mut cabin_test::TestPlan,
     graph: &cabin_workspace::PackageGraph,
@@ -446,8 +445,6 @@ pub(super) fn populate_test_env_overlay(
     build_root: &std::path::Path,
     platform_dir: &std::path::Path,
 ) -> Result<()> {
-    let in_use = std::env::var_os(cabin_env::CABIN_BUILD_DIRS_IN_USE);
-    let profile_dir = cabin_build::layout::profile_dir(platform_dir, &profile.name);
     let mut failure = None;
     plan.for_each_executable_mut(|exe| {
         if failure.is_some() {
@@ -461,20 +458,17 @@ pub(super) fn populate_test_env_overlay(
             ));
             return;
         };
-        let pkg = &graph.packages[idx];
-        exe.env = cabin_env::package_env(&cabin_env::PackageEnvInputs {
-            manifest_dir: pkg.manifest_dir.as_path(),
-            manifest_path: pkg.manifest_path.as_path(),
-            package_name: pkg.package.name.as_str(),
-            package_version: &pkg.package.version.to_string(),
-            profile: profile.name.as_str(),
+        match crate::cli::run::program_env(
+            &graph.packages[idx],
+            profile,
             build_root,
-            profile_dir: &profile_dir,
-            inherited_build_dirs_in_use: in_use.as_deref(),
-        });
-        failure =
-            crate::cli::run::add_loaded_files(&mut exe.env, build_graph, &exe.package, &exe.target)
-                .err();
+            platform_dir,
+            build_graph,
+            &exe.target,
+        ) {
+            Ok(env) => exe.env = env,
+            Err(err) => failure = Some(err),
+        }
     });
     if let Some(err) = failure {
         return Err(err);

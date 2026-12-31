@@ -22,10 +22,11 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use cabin_build::ManifestTargetSelector;
-use cabin_core::{Package, TargetKind};
+use cabin_core::TargetKind;
+use cabin_workspace::WorkspacePackage;
 
 use crate::cli::build_prep::{
-    DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace,
+    DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace, report_finished,
 };
 use crate::cli::{ToolchainSelectionArgs, WorkspaceSelectionArgs};
 
@@ -177,12 +178,13 @@ pub(crate) fn run(
         &prepared.enabled_features,
     )?;
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &prepared.effective_config)?;
+    let package_name = run_target.package.package.name.as_str();
     // `built` holds the build-directory lock until the program exits,
     // so no collection or `cabin clean` removes it while it runs.
     let (plan_graph, built) = build_prepared(
         &prepared,
         Some(vec![ManifestTargetSelector {
-            package: Some(run_target.package_name.as_str().to_owned()),
+            package: Some(package_name.to_owned()),
             name: run_target.target_name.clone(),
         }]),
         false,
@@ -191,35 +193,20 @@ pub(crate) fn run(
         reporter,
     )?;
 
-    // Cargo-style `Finished` banner so `cabin run` shows the
-    // same build summary as `cabin build` before handing off to
-    // the executed program.
-    reporter.status(
-        "Finished",
-        format_args!(
-            "`{}` profile [{}] target(s) in {:.2}s",
-            prepared.profile.name.as_str(),
-            crate::cli::profile_descriptor(&prepared.profile),
-            built.elapsed.as_secs_f64(),
-        ),
-    );
+    report_finished(&prepared, built.elapsed, reporter);
 
     let executable = plan_graph
         .target_outputs
-        .get(&(
-            run_target.package_name.as_str().to_owned(),
-            run_target.target_name.clone(),
-        ))
+        .get(&(package_name.to_owned(), run_target.target_name.clone()))
         .map(|path| path.as_std_path().to_path_buf())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "build graph did not produce an executable for `{}:{}`",
-                run_target.package_name,
+                "build graph did not produce an executable for `{package_name}:{}`",
                 run_target.target_name,
             )
         })?;
     let target = &prepared.platform.target;
-    if prepared.runner.is_empty() && !prepared.platform.runs_on_build_machine() {
+    if !prepared.can_run_programs() {
         bail!(
             "built `{}` for {target}, but did not run it: the build machine cannot run {target} executables; configure a `[runner]` for {target} to run it",
             display_run_path(&executable, &prepared.manifest_path),
@@ -228,21 +215,12 @@ pub(crate) fn run(
 
     // The program inherits Cabin's environment with the `CABIN_*`
     // package overlay applied on top.
-    let in_use = std::env::var_os(cabin_env::CABIN_BUILD_DIRS_IN_USE);
-    let mut env_overlay = cabin_env::package_env(&cabin_env::PackageEnvInputs {
-        manifest_dir: &run_target.manifest_dir,
-        manifest_path: &run_target.manifest_path,
-        package_name: run_target.package_name.as_str(),
-        package_version: &run_target.package_version,
-        profile: prepared.profile.name.as_str(),
-        build_root: &prepared.build_root,
-        profile_dir: &cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name),
-        inherited_build_dirs_in_use: in_use.as_deref(),
-    });
-    add_loaded_files(
-        &mut env_overlay,
+    let env_overlay = program_env(
+        run_target.package,
+        &prepared.profile,
+        &prepared.build_root,
+        &prepared.build_dir,
         &plan_graph,
-        run_target.package_name.as_str(),
         &run_target.target_name,
     )?;
 
@@ -271,9 +249,8 @@ pub(crate) fn run(
     command.args(args.args.iter());
     let status = command.status().with_context(|| {
         format!(
-            "failed to start `{}` ({}:{})",
+            "failed to start `{}` ({package_name}:{})",
             command.get_program().display(),
-            run_target.package_name,
             run_target.target_name
         )
     })?;
@@ -300,33 +277,37 @@ fn exit_code_byte(code: i32) -> u8 {
 /// Resolved run target.  The orchestration layer narrows to
 /// exactly one of these before invoking the planner.
 #[derive(Debug, Clone)]
-struct RunTarget {
-    package_name: cabin_core::PackageName,
-    package_version: String,
+struct RunTarget<'a> {
+    package: &'a WorkspacePackage,
     target_name: String,
-    manifest_dir: PathBuf,
-    manifest_path: PathBuf,
 }
 
-fn pick_run_target(
-    graph: &cabin_workspace::PackageGraph,
+fn pick_run_target<'a>(
+    graph: &'a cabin_workspace::PackageGraph,
     selected_packages: &[usize],
     bin: Option<&str>,
     example: Option<&str>,
     enabled_features: &std::collections::HashMap<usize, BTreeSet<String>>,
-) -> Result<RunTarget> {
-    let pool: Vec<usize> = if selected_packages.is_empty() {
-        (0..graph.packages.len()).collect()
-    } else {
-        selected_packages.to_vec()
-    };
+) -> Result<RunTarget<'a>> {
     if let Some(name) = example {
-        return find_target(graph, &pool, name, TargetKind::Example, "--example");
+        return find_target(
+            graph,
+            selected_packages,
+            name,
+            TargetKind::Example,
+            "--example",
+        );
     }
     if let Some(name) = bin {
         // Explicit `--bin` requests stay hard errors on gated
         // targets: the planner reports the missing features.
-        return find_target(graph, &pool, name, TargetKind::Executable, "--bin");
+        return find_target(
+            graph,
+            selected_packages,
+            name,
+            TargetKind::Executable,
+            "--bin",
+        );
     }
     // Without `--bin`, exactly one executable in the selected
     // packages must be buildable.  Feature-gated executables are
@@ -335,17 +316,15 @@ fn pick_run_target(
     let empty_features = BTreeSet::new();
     let mut candidates: Vec<RunTarget> = Vec::new();
     let mut gated = Vec::new();
-    for &idx in &pool {
+    for &idx in selected_packages {
         let pkg = &graph.packages[idx];
         let enabled = enabled_features.get(&idx).unwrap_or(&empty_features);
         for target in &pkg.package.targets {
             if target.kind == TargetKind::Executable {
-                let run_target = make_run_target(
-                    &pkg.package,
-                    &pkg.manifest_path,
-                    &pkg.manifest_dir,
-                    target.name.as_str(),
-                );
+                let run_target = RunTarget {
+                    package: pkg,
+                    target_name: target.name.as_str().to_owned(),
+                };
                 let missing = target.missing_required_features(enabled);
                 if missing.is_empty() {
                     candidates.push(run_target);
@@ -360,7 +339,10 @@ fn pick_run_target(
         if gated.len() > 1 {
             let requirements = gated
                 .into_iter()
-                .map(|(t, missing)| (format!("{}:{}", t.package_name, t.target_name), missing))
+                .map(|(t, missing)| {
+                    let name = format!("{}:{}", t.package.package.name, t.target_name);
+                    (name, missing)
+                })
                 .collect();
             bail!(cabin_build::BuildError::AllTargetsOfKindRequireFeatures {
                 kind: TargetKind::Executable,
@@ -375,7 +357,7 @@ fn pick_run_target(
     if candidates.len() > 1 {
         let listed: Vec<String> = candidates
             .iter()
-            .map(|t| format!("{}:{}", t.package_name, t.target_name))
+            .map(|t| format!("{}:{}", t.package.package.name, t.target_name))
             .collect();
         bail!(
             "multiple `executable` targets found in the selected packages; pass `--bin <name>` to disambiguate. Candidates: {}",
@@ -385,13 +367,13 @@ fn pick_run_target(
     Ok(candidates.into_iter().next().expect("len==1 above"))
 }
 
-fn find_target(
-    graph: &cabin_workspace::PackageGraph,
+fn find_target<'a>(
+    graph: &'a cabin_workspace::PackageGraph,
     pool: &[usize],
     name: &str,
     expected_kind: TargetKind,
     flag: &str,
-) -> Result<RunTarget> {
+) -> Result<RunTarget<'a>> {
     // Walk every selected package before reporting a kind
     // mismatch: a `library` named `foo` in pkg A must not
     // mask an `executable` named `foo` in pkg B because
@@ -408,12 +390,10 @@ fn find_target(
                 other_kind.get_or_insert(target.kind);
                 continue;
             }
-            candidates.push(make_run_target(
-                &pkg.package,
-                &pkg.manifest_path,
-                &pkg.manifest_dir,
-                target.name.as_str(),
-            ));
+            candidates.push(RunTarget {
+                package: pkg,
+                target_name: target.name.as_str().to_owned(),
+            });
         }
     }
     if candidates.is_empty() {
@@ -429,7 +409,7 @@ fn find_target(
     if candidates.len() > 1 {
         let owners: Vec<String> = candidates
             .iter()
-            .map(|t| t.package_name.to_string())
+            .map(|t| t.package.package.name.to_string())
             .collect();
         bail!(
             "{flag} `{name}` is ambiguous; declared by packages: {}",
@@ -437,21 +417,6 @@ fn find_target(
         );
     }
     Ok(candidates.into_iter().next().expect("len==1 above"))
-}
-
-fn make_run_target(
-    package: &Package,
-    manifest_path: &Path,
-    manifest_dir: &Path,
-    target_name: &str,
-) -> RunTarget {
-    RunTarget {
-        package_name: package.name.clone(),
-        package_version: package.version.to_string(),
-        target_name: target_name.to_owned(),
-        manifest_dir: manifest_dir.to_path_buf(),
-        manifest_path: manifest_path.to_path_buf(),
-    }
 }
 
 /// Render the executable path for the `Running` banner so it
@@ -471,6 +436,34 @@ fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
         )
 }
 
+/// The environment the program `package:target` of `build_graph` runs
+/// with, on top of the inherited one: the `CABIN_*` overlay of
+/// [`cabin_env::package_env`] and what [`add_loaded_files`] adds.
+/// `platform_dir` is the [`cabin_build::layout::platform_dir`] of the build.
+pub(crate) fn program_env(
+    package: &WorkspacePackage,
+    profile: &cabin_core::ResolvedProfile,
+    build_root: &Path,
+    platform_dir: &Path,
+    build_graph: &cabin_build::BuildGraph,
+    target: &str,
+) -> Result<BTreeMap<String, OsString>> {
+    let name = package.package.name.as_str();
+    let in_use = std::env::var_os(cabin_env::CABIN_BUILD_DIRS_IN_USE);
+    let mut env = cabin_env::package_env(&cabin_env::PackageEnvInputs {
+        manifest_dir: &package.manifest_dir,
+        manifest_path: &package.manifest_path,
+        package_name: name,
+        package_version: &package.package.version.to_string(),
+        profile: profile.name.as_str(),
+        build_root,
+        profile_dir: &cabin_build::layout::profile_dir(platform_dir, &profile.name),
+        inherited_build_dirs_in_use: in_use.as_deref(),
+    });
+    add_loaded_files(&mut env, build_graph, name, target)?;
+    Ok(env)
+}
+
 /// Give `env` what the program `package:target` finds the files it
 /// loads by.  Each `plugin` target its `deps` name
 /// ([`cabin_build::BuildGraph::plugins`]) is in `CABIN_PLUGIN_<NAME>`,
@@ -480,7 +473,7 @@ fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
 /// ([`cabin_build::BuildGraph::shared_libraries`]): Windows finds a DLL
 /// outside the program's own directory nowhere else.  Elsewhere the
 /// program's run path names them.
-pub(crate) fn add_loaded_files(
+fn add_loaded_files(
     env: &mut BTreeMap<String, OsString>,
     graph: &cabin_build::BuildGraph,
     package: &str,
@@ -530,8 +523,8 @@ mod tests {
 
     use std::ffi::OsStr;
 
-    use cabin_core::{PackageName, Target, TargetName};
-    use cabin_workspace::{PackageKind, WorkspacePackage};
+    use cabin_core::{Package, PackageName, Target, TargetName};
+    use cabin_workspace::PackageKind;
 
     /// Parse `cabin run <tail>`.
     fn parse(tail: &[impl AsRef<OsStr>]) -> Result<RunArgs, clap::Error> {
@@ -643,7 +636,7 @@ mod tests {
         ]);
         let chosen = find_target(&graph, &[0, 1], "shared", TargetKind::Executable, "--bin")
             .expect("an executable candidate exists in pkg[1]");
-        assert_eq!(chosen.package_name.as_str(), "exe_pkg");
+        assert_eq!(chosen.package.package.name.as_str(), "exe_pkg");
         assert_eq!(chosen.target_name, "shared");
     }
 

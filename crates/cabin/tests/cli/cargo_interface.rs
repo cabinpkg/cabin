@@ -1,5 +1,5 @@
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `main.cc` that prints argv (one arg per line), the injected
 /// `CABIN_PACKAGE_NAME` / `CABIN_PROFILE`, and whether either
@@ -83,6 +83,58 @@ fn run_executes_default_binary_and_forwards_trailing_args() {
             "ABSENT ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         ]
     );
+}
+
+#[test]
+fn run_gives_the_program_the_package_environment() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_run_fixture(dir.path(), "demo", "demo_app");
+    dir.child("src/main.cc")
+        .write_str(
+            r#"#include <cstdio>
+#include <cstdlib>
+int main() {
+    const char* names[] = {"CABIN_PACKAGE_NAME", "CABIN_PACKAGE_VERSION", "CABIN_PROFILE",
+                           "CABIN_MANIFEST_DIR", "CABIN_MANIFEST_PATH", "CABIN_BUILD_DIR",
+                           "CABIN_BUILD_DIRS_IN_USE", "CABIN_PROFILE_DIR"};
+    for (const char* name : names) {
+        const char* value = std::getenv(name);
+        std::printf("%s\n", value != nullptr ? value : "");
+    }
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+    let output = cabin()
+        .args(["run", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.path().join("build"))
+        .env_remove("CABIN_BUILD_DIRS_IN_USE")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 8, "got: {stdout}");
+    assert_eq!(lines[..3], ["demo", "0.1.0", "dev"]);
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap();
+    let build = canonical(&dir.path().join("build"));
+    for (line, expected) in [
+        (lines[3], dir.path().to_path_buf()),
+        (lines[4], dir.path().join("cabin.toml")),
+        (lines[5], build.clone()),
+        (lines[6], build.clone()),
+    ] {
+        assert_eq!(canonical(Path::new(line)), canonical(&expected));
+    }
+    let profile_dir = canonical(Path::new(lines[7]));
+    assert!(profile_dir.starts_with(&build), "got: {stdout}");
+    assert!(profile_dir.ends_with("dev"), "got: {stdout}");
+    assert!(profile_dir.join("build.ninja").is_file(), "got: {stdout}");
 }
 
 #[test]

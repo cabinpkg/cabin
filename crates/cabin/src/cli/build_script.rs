@@ -21,7 +21,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use super::build_prep::{
     BuildScriptOutputs, PreparedWorkspace, build_script_inputs, plan_build_context,
-    plan_target_context,
+    plan_target_context, validate_compiles,
 };
 use super::ninja::{self, Locks};
 use crate::cli::term_verbosity::Reporter;
@@ -100,9 +100,7 @@ pub(crate) fn run(
         // still change the target's: with a module it generates, GCC
         // precompiles no header there.  Such a change to this graph is
         // not waited for.
-        let headers = cabin_build::forced_includes::validate_forced_includes(&context_graph)
-            .and_then(|()| cabin_build::saved_temps::validate_precompiled_macros(&context_graph))
-            .and_then(|()| cabin_build::saved_temps::validate_header_units(&context_graph));
+        let headers = validate_compiles(&context_graph);
         // The plan builds each script and every executable one may run.
         let built = |package: usize, target: &str| {
             let package = prepared.graph.packages[package].package.name.as_str();

@@ -482,6 +482,12 @@ pub(crate) struct PreparedWorkspace {
 pub(crate) type BuildScriptOutputs = [HashMap<(usize, String), cabin_build::BuildScriptOutput>; 2];
 
 impl PreparedWorkspace {
+    /// Whether what this build links can be run: a `[runner]` runs it, or the
+    /// build machine can.
+    pub(crate) fn can_run_programs(&self) -> bool {
+        !self.runner.is_empty() || self.platform.runs_on_build_machine()
+    }
+
     /// The build context's toolchain when it is its own (`--target`).
     pub(crate) fn build_machine_detection(&self) -> Option<&cabin_core::ToolchainDetectionReport> {
         self.build_context
@@ -667,7 +673,7 @@ pub(super) fn resolve_workspace(
         include_dev,
         reporter,
     )?;
-    let initial_request =
+    let selection_request =
         super::build_selection_request(args.features, args.all_features, args.no_default_features);
 
     // The seed checks local-vs-local links claims - activated patch
@@ -677,7 +683,7 @@ pub(super) fn resolve_workspace(
     let seed = super::seed::ResolutionSeed::compute(&super::seed::SeedInputs {
         graph: &probe_graph,
         selection: &workspace_selection,
-        request: &initial_request,
+        request: &selection_request,
         patched_names: &patched_names,
         active_patches: &active_patches,
         dev_for: &dev_for,
@@ -850,8 +856,6 @@ pub(super) fn resolve_workspace(
     // must not hide behind an environment-dependent failure, and
     // `[target.'cfg(feature = "...")'.profile]` flag layers are
     // gated on the enabled-feature set.
-    let selection_request =
-        super::build_selection_request(args.features, args.all_features, args.no_default_features);
     let feature_resolution = super::compute_feature_resolution(
         graph,
         &resolved_selection,
@@ -1491,10 +1495,18 @@ fn plan_prepared(
         &prepared.lockfile_pinned,
     )?;
     prepared.validate_plan(&plan_graph, &target_standards, context_standards)?;
-    cabin_build::forced_includes::validate_forced_includes(&plan_graph)?;
-    cabin_build::saved_temps::validate_precompiled_macros(&plan_graph)?;
-    cabin_build::saved_temps::validate_header_units(&plan_graph)?;
+    validate_compiles(&plan_graph)?;
     Ok(plan_graph)
+}
+
+/// The checks on the compile commands of a planned graph, in the order in
+/// which their errors win.
+pub(crate) fn validate_compiles(
+    graph: &cabin_build::BuildGraph,
+) -> Result<(), cabin_build::BuildError> {
+    cabin_build::forced_includes::validate_forced_includes(graph)?;
+    cabin_build::saved_temps::validate_precompiled_macros(graph)?;
+    cabin_build::saved_temps::validate_header_units(graph)
 }
 
 /// Plan the target context: the selected packages' targets (see
@@ -1699,6 +1711,23 @@ pub(crate) fn plan_build_context(
     })
 }
 
+/// The Cargo-style `Finished` line that `cabin build` and `cabin run` share.
+pub(crate) fn report_finished(
+    prepared: &PreparedWorkspace,
+    elapsed: std::time::Duration,
+    reporter: Reporter,
+) {
+    reporter.status(
+        "Finished",
+        format_args!(
+            "`{}` profile [{}] target(s) in {:.2}s",
+            prepared.profile.name.as_str(),
+            profile_descriptor(&prepared.profile),
+            elapsed.as_secs_f64(),
+        ),
+    );
+}
+
 /// Render the optimization / debuginfo descriptor that follows
 /// the profile name in the `Finished` status line, matching
 /// cargo's own banner:
@@ -1707,7 +1736,7 @@ pub(crate) fn plan_build_context(
 ///   debug build,
 /// - `optimized` for `release` and other non-zero opt levels,
 /// - `optimized + debuginfo` when both flags are on.
-pub(crate) fn profile_descriptor(profile: &cabin_core::ResolvedProfile) -> String {
+fn profile_descriptor(profile: &cabin_core::ResolvedProfile) -> String {
     let opt = if matches!(profile.opt_level, cabin_core::OptLevel::O0) {
         "unoptimized"
     } else {
