@@ -15,9 +15,10 @@ use cabin_fmt::{
     FormatMode, FormatReport, FormatRequest, resolve_formatter_executable, run_formatter,
 };
 
+use crate::cli::package_selection_from_flags;
 use crate::cli::source_tooling::{
     describe_packages, discover_selected_sources, display_workspace_relative,
-    ensure_inside_workspace, package_selection_from_flags,
+    ensure_inside_workspace, selected_names,
 };
 use crate::cli::term_verbosity::Reporter;
 use crate::plural;
@@ -129,12 +130,7 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
         FormatMode::Write
     };
 
-    let mut selected_names: Vec<String> = resolved_selection
-        .packages
-        .iter()
-        .map(|&idx| graph.packages[idx].package.name.as_str().to_owned())
-        .collect();
-    selected_names.sort();
+    let selected_names = selected_names(&graph, &resolved_selection);
 
     if files.is_empty() {
         reporter.status(

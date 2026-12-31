@@ -197,6 +197,95 @@ deps = ["demo"]
         .stderr(predicate::str::contains("Checked 3 files"));
 }
 
+#[test]
+fn tidy_analyses_an_example_only_package() {
+    let dir = TempDir::new().unwrap();
+    let manifest = |kind: &str, sources: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "demo"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.hello]
+type = "{kind}"
+sources = [{sources}]
+"#
+            ))
+            .unwrap();
+    };
+    manifest("example", r#""hello.cc""#);
+    dir.child("hello.cc")
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
+
+    cabin_with_fake_tidy()
+        .current_dir(dir.path())
+        .arg("tidy")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Checked 1 file"));
+
+    // A target of any kind counts, also one that lists no source.
+    for kind in ["example", "test", "library"] {
+        manifest(kind, "");
+        cabin_with_fake_tidy()
+            .current_dir(dir.path())
+            .arg("tidy")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("has no source files"));
+    }
+}
+
+/// The workspace orders its members by path; messages list packages by
+/// name.
+#[test]
+fn tidy_names_selected_packages_in_name_order() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["a", "docs", "z"]
+default-members = ["a"]
+"#,
+        )
+        .unwrap();
+    for (path, name) in [("a", "zed"), ("z", "app")] {
+        dir.child(format!("{path}/cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "{name}"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.{name}]
+type = "library"
+sources = ["lib.cc"]
+"#
+            ))
+            .unwrap();
+        dir.child(format!("{path}/lib.cc"))
+            .write_str(&format!("int {name}() {{ return 0; }}\n"))
+            .unwrap();
+    }
+
+    // A package without targets does not end the run.
+    dir.child("docs/cabin.toml")
+        .write_str("[package]\nname = \"docs\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+
+    cabin_with_fake_tidy()
+        .current_dir(dir.path())
+        .args(["tidy", "--workspace", "--verbose"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "running clang-tidy for packages `app`, `docs`, `zed`",
+        ));
+}
+
 /// `cabin tidy` runs no build script, so it takes a library that lists
 /// no source for the one its package's build script supplies, and
 /// analyzes what depends on it.
@@ -505,7 +594,7 @@ fn invalid_jobs_value_is_rejected_at_parse_time() {
 #[test]
 fn no_files_succeeds_with_message() {
     // No `[target.*]` is declared, so there is no C/C++ target to
-    // check.
+    // check, and no compiler is needed.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -521,6 +610,7 @@ version = "0.1.0"
 
     cabin_with_fake_tidy()
         .current_dir(dir.path())
+        .env("CXX", dir.path().join("no-compiler"))
         .arg("tidy")
         .assert()
         .success()

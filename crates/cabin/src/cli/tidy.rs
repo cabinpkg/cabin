@@ -6,8 +6,8 @@
 //! `cabin-source-discovery`; build planning lives in `cabin-build`
 //! and `cabin-ninja` writes the compile database; clang-tidy
 //! invocation lives in `cabin-tidy`.  No source-walking,
-//! compile-database generation, or `run-clang-tidy` command-line
-//! construction lives in this file.
+//! compile-database generation, or `run-clang-tidy` invocation
+//! lives in this file.
 //!
 //! `cabin tidy` is the only Cabin command that needs a
 //! `compile_commands.json` to do its job, so this module is also
@@ -24,16 +24,17 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use cabin_build::{PlanRequest, plan, select_all_targets};
-use cabin_core::{DependencySource, SelectionRequest, TargetKind, TargetPlatform, Verbosity};
+use cabin_core::{DependencySource, SelectionRequest, TargetPlatform, Verbosity};
 use cabin_tidy::{
     ExitStatusKind, TidyMode, TidyReport, TidyRequest, TidyVerbosity, resolve_tidy_executable,
     run_tidy,
 };
 use cabin_workspace::PackageGraph;
 
+use crate::cli::package_selection_from_flags;
 use crate::cli::source_tooling::{
     describe_packages, discover_selected_sources, display_workspace_relative,
-    ensure_inside_workspace, package_selection_from_flags,
+    ensure_inside_workspace, selected_names,
 };
 use crate::cli::term_verbosity::Reporter;
 use crate::plural;
@@ -198,13 +199,14 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     // every instance has finished.
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &effective_config)?;
 
-    // Short-circuit before asking the planner to do anything: a
-    // workspace whose selected packages declare no C/C++ targets
-    // has nothing to analyze, and `cabin_build::plan` would
-    // otherwise bail with `EmptySelectedPackages`.  Mirrors the
-    // "no files to check" path used by other source tools.
-    let selected_indices: BTreeSet<usize> = resolved_selection.packages.iter().copied().collect();
-    if !any_cpp_targets(&graph, &selected_indices) {
+    // Selected packages that declare no target have nothing to
+    // analyze, which takes no toolchain to tell.  Mirrors the "no
+    // files to check" path used by other source tools.
+    if resolved_selection
+        .packages
+        .iter()
+        .all(|&idx| graph.packages[idx].package.targets.is_empty())
+    {
         reporter.status("Checked", format_args!("no C/C++ source files"));
         return Ok(ExitCode::SUCCESS);
     }
@@ -376,6 +378,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     let compile_db_path = profile_build_root.join("compile_commands.json");
     cabin_ninja::write_compile_commands(&compile_db_path, &plan_graph)?;
 
+    let selected_indices: BTreeSet<usize> = resolved_selection.packages.iter().copied().collect();
     // Keep the discovered sources that have an entry in the compile
     // database, spelled as that entry's `file`: `clang-tidy` cannot
     // analyze a file without a compile command, and `run-clang-tidy`
@@ -404,12 +407,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         .map(|file| file.to_path_buf())
         .collect();
 
-    let mut selected_names: Vec<String> = resolved_selection
-        .packages
-        .iter()
-        .map(|&idx| graph.packages[idx].package.name.as_str().to_owned())
-        .collect();
-    selected_names.sort();
+    let selected_names = selected_names(&graph, &resolved_selection);
 
     if files.is_empty() {
         reporter.status(
@@ -439,6 +437,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     if let Some(jobs) = jobs {
         reporter.verbose(format_args!("cabin: jobs = {}", jobs.get()));
     }
+    // The options as `run_tidy` passes them.  It passes patterns that
+    // match the files; the files themselves are listed below.
     reporter.very_verbose(format_args!(
         "cabin: running `{} -p {}{}{} <{} file{}>`",
         executable.to_string_lossy(),
@@ -515,18 +515,6 @@ fn canonicalize_or_self(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Whether any selected package declares a target (every
-/// [`TargetKind`] is a C/C++ kind).
-fn any_cpp_targets(graph: &PackageGraph, selected: &BTreeSet<usize>) -> bool {
-    selected.iter().any(|&idx| {
-        graph.packages[idx]
-            .package
-            .targets
-            .iter()
-            .any(|t| TargetKind::all().contains(&t.kind))
-    })
-}
-
 /// Find the first package feature resolution includes that declares
 /// an active versioned registry dependency.  Used to surface an
 /// actionable error instead of letting `cabin_build::plan` fail with a
@@ -557,90 +545,5 @@ fn describe_status(status: &ExitStatusKind) -> String {
         ExitStatusKind::Code(c) => format!("exit code {c}"),
         ExitStatusKind::Signal(s) => format!("signal {s}"),
         ExitStatusKind::Unknown => "unknown status".to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use cabin_core::{Package, PackageName, Target, TargetName};
-    use cabin_workspace::{PackageKind, WorkspacePackage};
-
-    fn graph_with_single_target(kind: TargetKind) -> PackageGraph {
-        let target = Target {
-            name: TargetName::new("only").unwrap(),
-            kind,
-            sources: Vec::new(),
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            deps: Vec::new(),
-            required_features: Vec::new(),
-            language: Default::default(),
-            links: None,
-            interface_defines: Vec::new(),
-            conditional_sources: Vec::new(),
-            conditional_interface_defines: Vec::new(),
-            instruction_sets: std::collections::BTreeMap::new(),
-            fp_contract: None,
-            float_store: false,
-            strict_aliasing: true,
-            wrapv: false,
-            objc_arc: false,
-            header_units: std::collections::BTreeMap::new(),
-            pch: cabin_core::PrecompiledHeaders::default(),
-        };
-        let package = Package::new(
-            PackageName::new("demo").unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            vec![target],
-            Vec::new(),
-        )
-        .unwrap();
-        PackageGraph {
-            root_manifest_path: PathBuf::from("demo/cabin.toml"),
-            root_dir: PathBuf::from("demo"),
-            is_workspace_root: false,
-            root_package: Some(0),
-            root_settings: Default::default(),
-            primary_packages: vec![0],
-            default_members: vec![0],
-            excluded_members: Vec::new(),
-            packages: vec![WorkspacePackage {
-                package,
-                manifest_path: PathBuf::from("demo/cabin.toml"),
-                manifest_dir: PathBuf::from("demo"),
-                inherits_from: None,
-                deps: Vec::new(),
-                kind: PackageKind::Local,
-            }],
-        }
-    }
-
-    #[test]
-    fn any_cpp_targets_detects_test_only_package() {
-        let graph = graph_with_single_target(TargetKind::Test);
-        let selected: BTreeSet<usize> = [0].into_iter().collect();
-        assert!(
-            any_cpp_targets(&graph, &selected),
-            "test must count as a C/C++ target for `cabin tidy`",
-        );
-    }
-
-    #[test]
-    fn any_cpp_targets_detects_example_only_package() {
-        let graph = graph_with_single_target(TargetKind::Example);
-        let selected: BTreeSet<usize> = [0].into_iter().collect();
-        assert!(
-            any_cpp_targets(&graph, &selected),
-            "example must count as a C/C++ target for `cabin tidy`",
-        );
-    }
-
-    #[test]
-    fn any_cpp_targets_still_detects_library() {
-        let graph = graph_with_single_target(TargetKind::Library);
-        let selected: BTreeSet<usize> = [0].into_iter().collect();
-        assert!(any_cpp_targets(&graph, &selected));
     }
 }
