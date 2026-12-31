@@ -205,6 +205,8 @@ fn dev_declaration_without_activation_stays_inert() {
     let harness_res = res.for_package(1);
     assert!(harness_res.enabled_features.is_empty());
     assert!(harness_res.enabled_optional_deps.is_empty());
+    // It has an entry all the same.
+    assert!(res.per_package.contains_key(&1));
 }
 
 /// A versioned `[dev-dependencies]` declaration (registry
@@ -259,7 +261,8 @@ fn activated_versioned_dev_dep_participates_before_fetch() {
 
 /// Requests on registry dependencies are recorded for resolution:
 /// an enabled optional edge's own requests plus `<dep>/<feature>`
-/// ones; a disabled optional edge records nothing.
+/// ones, and an edge that requests nothing too; a disabled optional edge
+/// is not recorded.
 #[test]
 fn versioned_requests_record_active_registry_edges() {
     let registry =
@@ -273,6 +276,7 @@ fn versioned_requests_record_active_registry_edges() {
             registry("always", false, true, &[]),
             registry("ssl", true, false, &["fips"]),
             registry("idle", true, true, &[]),
+            registry("plain", false, false, &[]),
         ],
         features(&[], &[("tls", &["ssl/legacy"])]),
     );
@@ -289,7 +293,11 @@ fn versioned_requests_record_active_registry_edges() {
         .collect();
     assert_eq!(
         recorded,
-        [("always", vec!["default"]), ("ssl", vec!["fips", "legacy"])]
+        [
+            ("always", vec!["default"]),
+            ("plain", vec![]),
+            ("ssl", vec!["fips", "legacy"])
+        ]
     );
 }
 
@@ -382,17 +390,47 @@ fn all_features_includes_every_declared_feature() {
 
 #[test]
 fn unknown_root_feature_errors_clearly() {
-    let package = make_project("root", Vec::new(), empty_features());
-    let graph = make_graph(vec![(package, Vec::new())]);
-    let err =
-        resolve_features(&graph, &[0], &only(&["nope"]), Some(&host()), &no_dev()).unwrap_err();
-    match err {
-        FeatureResolverError::UnknownRootFeature { package, feature } => {
-            assert_eq!(package, "root");
-            assert_eq!(feature, "nope");
+    let root = (
+        make_project("root", Vec::new(), empty_features()),
+        Vec::new(),
+    );
+    let some = make_project("some", Vec::new(), features(&[], &[("some", &[])]));
+    // Every root has to declare it, not only the first.
+    for (packages, roots, requested) in [
+        (vec![root.clone()], &[0][..], "nope"),
+        (vec![(some, Vec::new()), root], &[0, 1], "some"),
+    ] {
+        let graph = make_graph(packages);
+        let err = resolve_features(&graph, roots, &only(&[requested]), Some(&host()), &no_dev())
+            .unwrap_err();
+        match err {
+            FeatureResolverError::UnknownRootFeature { package, feature } => {
+                assert_eq!(package, "root");
+                assert_eq!(feature, requested);
+            }
+            other => panic!("unexpected: {other:?}"),
         }
-        other => panic!("unexpected: {other:?}"),
     }
+}
+
+/// `--no-default-features --features default`, also where a package does
+/// not say what its default is.
+#[test]
+fn default_can_be_requested_by_name() {
+    let some = make_project(
+        "some",
+        Vec::new(),
+        features(&["a"], &[("a", &[]), ("b", &[])]),
+    );
+    let root = make_project("root", Vec::new(), empty_features());
+    let graph = make_graph(vec![(some, Vec::new()), (root, Vec::new())]);
+    let request = only(&["default"]);
+    let res = resolve_features(&graph, &[0, 1], &request, Some(&host()), &no_dev()).unwrap();
+    assert_eq!(
+        names(&res.for_package(0).enabled_features),
+        ["a", "default"]
+    );
+    assert_eq!(names(&res.for_package(1).enabled_features), ["default"]);
 }
 
 #[test]
@@ -637,6 +675,21 @@ fn unknown_local_feature_in_chain_errors_clearly() {
     );
 }
 
+/// The manifest loader refuses such an entry, but not each graph has to
+/// come from it.
+#[test]
+fn an_invalid_feature_entry_is_named_with_its_place() {
+    let mut root = make_project("root", Vec::new(), empty_features());
+    root.features = features(&[], &[("a", &["b"]), ("b", &["dep:"])]);
+    let graph = make_graph(vec![(root, Vec::new())]);
+    let err = resolve_features(&graph, &[0], &only(&["a"]), None, &no_dev()).unwrap_err();
+    assert_matches!(
+        err,
+        FeatureResolverError::InvalidFeatureEntry { package, feature, entry, .. }
+            if (&*package, &*feature, &*entry) == ("root", "b", "dep:")
+    );
+}
+
 /// `a` asks for a feature nothing declares, which fails when its turn
 /// comes: after `b`, whose own broken entry is reported before `c`'s.
 #[test]
@@ -821,6 +874,181 @@ fn a_disabled_optional_declaration_does_not_shadow_another_kind() {
     assert_eq!(names(&build.for_package(2).enabled_features), vec!["fast"]);
 }
 
+/// `tool` runs in the build and is a selected package as well, whose tests
+/// need `check`.  The build does not.
+#[test]
+fn a_build_tool_does_not_bring_its_dev_dependencies() {
+    let build = Dependency {
+        kind: DependencyKind::Build,
+        ..dep_normal("tool", false)
+    };
+    let mut graph = make_graph(vec![
+        (
+            make_project("check", Vec::new(), empty_features()),
+            Vec::new(),
+        ),
+        (
+            make_project("tool", vec![dep_dev("check")], empty_features()),
+            vec![(0, DependencyKind::Dev)],
+        ),
+        (
+            make_project("root", vec![build], empty_features()),
+            vec![(1, DependencyKind::Build)],
+        ),
+    ]);
+    graph.root_package = None;
+    graph.primary_packages = vec![1, 2];
+    let dev = BTreeSet::from(["root", "tool"].map(str::to_owned));
+    let request = RootFeatureRequest::default();
+    let target = resolve_features(&graph, &[1, 2], &request, None, &dev).unwrap();
+    assert_eq!(target.included, BTreeSet::from([0, 1, 2]));
+    let build = resolve_build_context_features(&graph, &target, None, None).unwrap();
+    assert_eq!(build.included, BTreeSet::from([1]));
+}
+
+/// The graph holds no package for a registry dependency yet, but one for
+/// another kind of dependency of the same name.  Each context asks for its
+/// own.
+#[test]
+fn a_registry_request_stays_in_the_context_of_its_kind() {
+    let registry = |dep: Dependency| Dependency {
+        source: DependencySource::Version(semver::VersionReq::parse(">=1").unwrap()),
+        ..dep
+    };
+    let build = |dep: Dependency| Dependency {
+        kind: DependencyKind::Build,
+        ..dep
+    };
+    let util = || make_project("util", Vec::new(), features(&[], &[("fast", &[])]));
+    let requests = |requests: &[(&str, &[&str])]| {
+        requests
+            .iter()
+            .map(|(name, features)| {
+                let features = features.iter().map(|feature| (*feature).to_owned());
+                (pkg(name), features.collect::<BTreeSet<_>>())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let gen_request: (&str, &[&str]) = ("gen", &["base", "default", "fast"]);
+    // Only the normal one asks for the default features of `util`.
+    let build_util = || build(dep_normal_with("util", false, &[], false));
+    for (local, dependencies, enabled, asked, asked_to_build) in [
+        (
+            DependencyKind::Normal,
+            [dep_normal("util", false), registry(build_util())],
+            vec!["default", "fast"],
+            requests(&[]),
+            requests(&[gen_request, ("util", &["fast"])]),
+        ),
+        (
+            DependencyKind::Build,
+            [registry(dep_normal("util", false)), build_util()],
+            vec!["fast"],
+            requests(&[("util", &["default", "fast"])]),
+            requests(&[gen_request]),
+        ),
+    ] {
+        let generator = build(registry(dep_normal_with("gen", true, &["base"], true)));
+        let root = make_project(
+            "root",
+            [&dependencies[..], &[generator]].concat(),
+            features(&["fast"], &[("fast", &["gen/fast", "util/fast"])]),
+        );
+        let graph = make_graph(vec![(util(), Vec::new()), (root, vec![(0, local)])]);
+        let request = RootFeatureRequest::default();
+        let target = resolve_features(&graph, &[1], &request, None, &no_dev()).unwrap();
+        let build = resolve_build_context_features(&graph, &target, None, None).unwrap();
+        assert_eq!(target.versioned_requests, asked);
+        assert_eq!(build.versioned_requests, asked_to_build);
+        let (here, there) = match local {
+            DependencyKind::Normal => (&target, &build),
+            _ => (&build, &target),
+        };
+        assert_eq!(names(&here.for_package(0).enabled_features), enabled);
+        assert!(here.included.contains(&0) && !there.included.contains(&0));
+    }
+}
+
+/// Nothing says which features of `fork` its dependents request, so only
+/// what every request leads to counts: not its default features, but those
+/// of what it always needs.
+#[test]
+fn a_fork_island_holds_what_any_request_leads_to() {
+    let fork = make_project(
+        "fork",
+        vec![
+            dep_normal("extra", true),
+            dep_normal_with("child", false, &["asked"], true),
+        ],
+        features(&["more"], &[("more", &["dep:extra"])]),
+    );
+    let child = make_project(
+        "child",
+        vec![dep_normal("leaf", true)],
+        features(&["base"], &[("asked", &[]), ("base", &["dep:leaf"])]),
+    );
+    let empty = |name| make_project(name, Vec::new(), empty_features());
+    let normal = |index| (index, DependencyKind::Normal);
+    let graph = make_graph(vec![
+        (empty("leaf"), Vec::new()),
+        (empty("extra"), Vec::new()),
+        (child, vec![normal(0)]),
+        (fork, vec![normal(1), normal(2)]),
+    ]);
+    let res = resolve_fork_island_features(&graph, &[3], None).unwrap();
+    assert_eq!(res.included, BTreeSet::from([0, 2, 3]));
+    assert_eq!(*res.for_package(3), ResolvedPackageFeatures::default());
+    assert_eq!(
+        names(&res.for_package(2).enabled_features),
+        ["asked", "base", "default"]
+    );
+}
+
+/// `foo` is optional as a normal dependency for Windows and as a build
+/// dependency for Linux, and required as a development dependency.
+#[test]
+fn an_enabled_edge_is_one_of_the_platform() {
+    let linux = TargetPlatform::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let windows = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
+    let foo = |kind, os| Dependency {
+        kind,
+        condition: Some(cabin_core::Condition::parse_cfg(&format!("cfg(os = {os:?})")).unwrap()),
+        ..dep_normal("foo", true)
+    };
+    let (normal, build) = (DependencyKind::Normal, DependencyKind::Build);
+    let root = make_project(
+        "root",
+        vec![
+            foo(normal, "windows"),
+            foo(build, "linux"),
+            dep_normal("idle", true),
+            dep_dev("foo"),
+        ],
+        features(&[], &[("with-foo", &["dep:foo"])]),
+    );
+    let empty = |name| (make_project(name, Vec::new(), empty_features()), Vec::new());
+    let edges = vec![(0, normal), (0, build), (1, normal)];
+    let mut graph = make_graph(vec![empty("foo"), empty("idle"), (root, edges)]);
+    let root = &mut graph.packages[2];
+    for (edge, dep) in root.deps.iter_mut().zip(&root.package.dependencies) {
+        edge.condition.clone_from(&dep.condition);
+    }
+    for (platform, kinds) in [
+        (Some(&linux), &[build][..]),
+        (Some(&windows), &[normal]),
+        (None, &[normal, build]),
+    ] {
+        let request = only(&["with-foo"]);
+        let res = resolve_features(&graph, &[2], &request, platform, &no_dev()).unwrap();
+        let edges = res.enabled_optional_edges(&graph, platform);
+        let expected = kinds.iter().map(|kind| (pkg("root"), *kind, pkg("foo")));
+        assert_eq!(
+            edges.collect::<BTreeSet<_>>(),
+            expected.collect::<BTreeSet<_>>()
+        );
+    }
+}
+
 /// A feature entry naming a build dependency enables an optional one
 /// and requests its features on the build-machine unit only: the
 /// target-context unit of the same package keeps what its own edges
@@ -961,6 +1189,11 @@ fn dep_colon_accepts_an_optional_declaration_only_another_platform_keeps() {
     assert!(!on(&linux).is_optional_dep_enabled(0, "foo"));
     assert_eq!(on(&linux).included, BTreeSet::from([0]));
     assert_eq!(on(&windows).included, BTreeSet::from([0, 1]));
+    // The required one is no optional edge where the other is enabled.
+    let on_windows = on(&windows);
+    let edges = on_windows.enabled_optional_edges(&graph, Some(&windows));
+    let enabled = (pkg("root"), DependencyKind::Normal, pkg("foo"));
+    assert_eq!(edges.collect::<Vec<_>>(), [enabled]);
 }
 
 /// A package of a generated graph: its dependencies, its default
@@ -988,19 +1221,20 @@ impl Dice {
     }
 }
 
-/// Packages `p0`, `p1`, ..., each depending on some of the later
-/// ones, with features `f0`, `f1`, ... whose entries imply a later
-/// feature, enable an optional dependency, or request a feature of a
-/// dependency.
+/// Packages `p0`, `p1`, ..., each depending on some of the earlier
+/// ones, as a [`PackageGraph`] lists dependencies first, with features
+/// `f0`, `f1`, ... whose entries imply a later feature, enable an
+/// optional dependency, or request a feature of a dependency.
 fn generate(dice: &mut Dice) -> Vec<Generated> {
     let count = 2 + dice.roll(3);
-    let declared: Vec<Vec<String>> = (0..count)
+    let mut declared: Vec<Vec<String>> = (0..count)
         .map(|_| (0..dice.roll(4)).map(|f| format!("f{f}")).collect())
         .collect();
+    declared.reverse();
     let mut packages = Vec::new();
-    for package in 0..count {
+    for package in (0..count).rev() {
         let mut deps = Vec::new();
-        for (target, theirs) in declared.iter().enumerate().skip(package + 1) {
+        for (target, theirs) in declared.iter().enumerate().take(package).rev() {
             if dice.coin() {
                 let requested = theirs.iter().filter(|_| dice.coin());
                 let requested: Vec<&str> = requested.map(String::as_str).collect();
@@ -1038,6 +1272,7 @@ fn generate(dice: &mut Dice) -> Vec<Generated> {
         }
         packages.push((deps, default, table));
     }
+    packages.reverse();
     packages
 }
 
@@ -1056,21 +1291,25 @@ fn graph_of(packages: &[Generated]) -> PackageGraph {
         let package = make_project(&format!("p{index}"), deps.clone(), features);
         (package, edges)
     };
-    make_graph(packages.iter().enumerate().map(package).collect())
+    let mut graph = make_graph(packages.iter().enumerate().map(package).collect());
+    graph.root_package = Some(packages.len() - 1);
+    graph.primary_packages = vec![packages.len() - 1];
+    graph
 }
 
-/// What a request on `p0` enables, by applying every rule of feature
-/// resolution until none adds anything.
+/// What a request on the last package enables, by applying every rule
+/// of feature resolution until none adds anything.
 fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResolution {
+    let root = packages.len() - 1;
     let mut resolution = FeatureResolution {
         per_package: (0..packages.len())
             .map(|index| (index, Default::default()))
             .collect(),
-        included: BTreeSet::from([0]),
+        included: BTreeSet::from([root]),
         versioned_requests: BTreeMap::new(),
     };
     let default = || DEFAULT_FEATURE_KEY.to_owned();
-    let root = resolution.per_package.get_mut(&0).unwrap();
+    let root = resolution.per_package.get_mut(&root).unwrap();
     root.enabled_features
         .extend(request.include_defaults.then(default));
     root.enabled_features
@@ -1143,29 +1382,73 @@ fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResol
     }
 }
 
+/// What a build dependency on the last package that makes `request`
+/// enables, where the declarations in `also`, by package and
+/// dependency, are of build dependencies.
+fn in_the_build(
+    also: &BTreeSet<(usize, PackageName)>,
+    packages: &[Generated],
+    request: &RootFeatureRequest,
+) -> FeatureResolution {
+    let mut packages = packages.to_vec();
+    for (index, (deps, ..)) in packages.iter_mut().enumerate() {
+        for dep in deps {
+            if also.contains(&(index, dep.name.clone())) {
+                dep.kind = DependencyKind::Build;
+            }
+        }
+    }
+    let user = packages.len();
+    let tool = format!("p{}", user - 1);
+    let mut tool = dep_normal_with(&tool, false, &[], request.include_defaults);
+    tool.kind = DependencyKind::Build;
+    tool.features = request.explicit_features.iter().cloned().collect();
+    packages.push((vec![tool], Vec::new(), Vec::new()));
+    let graph = graph_of(&packages);
+    let request = RootFeatureRequest::default();
+    let target = resolve_features(&graph, &[user], &request, None, &no_dev()).unwrap();
+    let mut build = resolve_build_context_features(&graph, &target, None, None).unwrap();
+    assert_eq!(
+        build.per_package.remove(&user),
+        Some(ResolvedPackageFeatures::default())
+    );
+    build
+}
+
 /// The worklist enables exactly what the rules imply, in whatever
-/// order a manifest declares its dependencies and feature entries.
+/// order a manifest declares its dependencies and feature entries, and in
+/// the build context as in that of the target.
 #[test]
 fn resolution_is_the_closure_of_its_rules_whatever_the_declaration_order() {
     let mut dice = Dice(1);
+    // Of its own, so that the graphs do not depend on it.
+    let mut kinds = Dice(2);
     let mut deep = 0;
     for _ in 0..20_000 {
         let mut packages = generate(&mut dice);
-        let asked = packages[0].2.iter().filter(|_| dice.coin());
+        let root = packages.len() - 1;
+        let asked = packages[root].2.iter().filter(|_| dice.coin());
         let request = RootFeatureRequest {
             explicit_features: asked.map(|(name, _)| name.clone()).collect(),
             include_defaults: dice.coin(),
             all_features: false,
         };
         let expected = closure(&packages, &request);
-        let direct = |index: &usize| packages[0].0.iter().any(|dep| target_of(dep) == *index);
+        let direct = |index: &usize| packages[root].0.iter().any(|dep| target_of(dep) == *index);
         let mut included = expected.included.iter();
-        deep += usize::from(included.any(|index| *index != 0 && !direct(index)));
+        deep += usize::from(included.any(|index| *index != root && !direct(index)));
         let resolve = |packages: &[Generated]| {
-            resolve_features(&graph_of(packages), &[0], &request, None, &no_dev()).unwrap()
+            resolve_features(&graph_of(packages), &[root], &request, None, &no_dev()).unwrap()
         };
         assert_eq!(resolve(&packages), expected, "{packages:#?} {request:?}");
-        for (deps, default, table) in &mut packages {
+        let declared = packages.iter().enumerate();
+        let mut also = declared
+            .flat_map(|(index, (deps, ..))| deps.iter().map(move |dep| (index, dep.name.clone())))
+            .collect::<BTreeSet<_>>();
+        also.retain(|_| kinds.coin());
+        let build = in_the_build(&also, &packages, &request);
+        assert_eq!(build, expected, "{packages:#?} {request:?} {also:?}");
+        for (deps, default, table) in packages.iter_mut().rev() {
             dice.shuffle(deps);
             dice.shuffle(default);
             for (_, entries) in table {
@@ -1173,6 +1456,8 @@ fn resolution_is_the_closure_of_its_rules_whatever_the_declaration_order() {
             }
         }
         assert_eq!(resolve(&packages), expected, "{packages:#?} {request:?}");
+        let build = in_the_build(&also, &packages, &request);
+        assert_eq!(build, expected, "{packages:#?} {request:?} {also:?}");
     }
     // Many of the graphs include a package the root does not name.
     assert!(deep > 1_000, "{deep}");
