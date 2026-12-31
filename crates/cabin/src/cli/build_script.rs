@@ -100,7 +100,8 @@ pub(crate) fn run(
         // still change the target's: with a module it generates, GCC
         // precompiles no header there.  Such a change to this graph is
         // not waited for.
-        let headers = cabin_build::saved_temps::validate_precompiled_macros(&context_graph)
+        let headers = cabin_build::forced_includes::validate_forced_includes(&context_graph)
+            .and_then(|()| cabin_build::saved_temps::validate_precompiled_macros(&context_graph))
             .and_then(|()| cabin_build::saved_temps::validate_header_units(&context_graph));
         // The plan builds each script and every executable one may run.
         let built = |package: usize, target: &str| {

@@ -885,10 +885,14 @@ includes what it uses, and each builds with `--no-pch`, which compiles the targe
 precompiled header and no prefix.  What the header defines is visible in every source that reads
 it, and a source cannot define a macro the header reads ahead of it.  A compile that reads the
 header refuses flags that force an include or manage a precompiled header themselves, since the
-header comes first: flags that start with `-include` or `-imacros`, `--include` and `--imacros`
-with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or `-FI`, `-Yc`, `-Yu`,
-`-Fp`).  Include such a header from the
-precompiled one instead.  GCC and Clang cannot precompile the header with
+header comes first: flags that start with `-include`, `-imacros` or `-chain-include`, `--include`
+and `--imacros` with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or
+`-FI`, `-Yc`, `-Yu`, `-Fp`).  A flag for GCC or Clang also counts behind `-Wp,` or `-Xclang=`, and,
+when Cabin precompiles the header, in a [response file](profiles.md#files-that-flags-name) or a file
+that `--config` names.  Run `cabin build` rather than Ninja after you edit such a file.  Cabin can
+miss a flag in a configuration file that Clang loads by itself, in a file named behind `-Wp,` or
+`-Xclang=`, or behind `-Wp,` or `-Xpreprocessor` in a file that GCC reads.  Include such a header
+from the precompiled one instead.  GCC and Clang cannot precompile the header with
 [`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) either, nor can GCC with
 `-no-integrated-cpp` or, for a C header, `-traditional-cpp`.
 

@@ -238,7 +238,8 @@ fn no_header_is_precompiled_without_its_macros() {
 }
 
 /// A check builds the tools of a build script, and refuses such a header
-/// of theirs before it compiles the script.  It also sees a flag that only
+/// of theirs, or one beside a header that a flag forces, before it compiles
+/// the script.  It also sees a flag that only
 /// the build machine's compiler reads from a file.
 #[cfg(unix)]
 #[test]
@@ -279,6 +280,13 @@ cflags = ["FLAG"]
             &*not_other,
             "@tool.rsp",
             r#" "clang" "-cc1" "-save-temps=cwd""#,
+            cross,
+        ),
+        (
+            clang,
+            &*not_other,
+            "@tool.rsp",
+            r#" "clang" "-cc1" "-include" "early.h""#,
             cross,
         ),
     ] {

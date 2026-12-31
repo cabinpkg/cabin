@@ -1491,6 +1491,7 @@ fn plan_prepared(
         &prepared.lockfile_pinned,
     )?;
     prepared.validate_plan(&plan_graph, &target_standards, context_standards)?;
+    cabin_build::forced_includes::validate_forced_includes(&plan_graph)?;
     cabin_build::saved_temps::validate_precompiled_macros(&plan_graph)?;
     cabin_build::saved_temps::validate_header_units(&plan_graph)?;
     Ok(plan_graph)

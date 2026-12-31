@@ -387,6 +387,11 @@ pub enum BuildError {
     )]
     PchLosesMacros { header: Utf8PathBuf, flag: String },
 
+    #[error(
+        "the compiler gets `{flag}`, and so another header beside the precompiled header `{header}`, which can make the program wrong; remove that flag (it can come from a response or configuration file) and include its header from the precompiled one instead, or pass `--no-pch` to a command that has it"
+    )]
+    PchBesideInclude { header: Utf8PathBuf, flag: String },
+
     /// Cabin takes the flag out of the command of a header unit, but not
     /// out of a file that the command names
     /// ([`crate::saved_temps::validate_header_units`]).
