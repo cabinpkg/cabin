@@ -1751,6 +1751,13 @@ impl Target {
             .chain(self.conditional_sources.iter().flat_map(|c| &c.sources))
     }
 
+    /// Whether any source the target declares, whatever its condition,
+    /// is a `language` one.
+    pub fn has_sources_of(&self, language: crate::SourceLanguage) -> bool {
+        self.declared_sources()
+            .any(|source| crate::classify_source(source) == Some(language))
+    }
+
     /// Files the source tree must supply and a clean must protect.
     pub fn declared_inputs(&self) -> impl Iterator<Item = &camino::Utf8Path> {
         self.declared_sources()

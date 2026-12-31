@@ -30,7 +30,7 @@ use vstd::prelude::*;
 use vstd::std_specs::cmp::{OrdSpecImpl, PartialEqSpecImpl, PartialOrdSpecImpl};
 
 use crate::standard_compatibility::{dependency_attributes, offered};
-use crate::{ResolvedProfileFlags, SourceLanguage, Target, classify_source};
+use crate::{ResolvedProfileFlags, SourceLanguage, Target};
 
 /// C language standards Cabin can request, oldest to newest.  `Ord`
 /// follows declaration order, implementing the level
@@ -1406,32 +1406,60 @@ fn interface_resolution<S: Copy>(
     }
 }
 
-/// Effective C interface requirement for a library-like target:
-/// target interface ▶ package interface (literal or
-/// workspace-inherited) ▶ the target's effective implementation
-/// standard, when one is declared.  `None` when no tier yields a
-/// value.
+verus! {
+
+/// The interface requirement of a library-like target: the target's own
+/// declaration ▶ the package's ▶ the target's effective implementation
+/// standard and newer.
+fn interface_of<S: Copy>(
+    target: Option<InterfaceRequirement<S>>, package: Option<InterfaceStandard<S>>,
+    implementation: Option<ResolvedStandard<S>>,
+) -> (interface: Option<InterfaceStandard<S>>)
+    ensures
+        target matches Some(requirement) ==> interface == Some(
+            InterfaceStandard { requirement, source: InterfaceStandardSource::Target }),
+        target is None && package is Some ==> interface == package,
+        target is None && package is None ==> match implementation {
+            Some(resolved) => {
+                &&& interface matches Some(found)
+                &&& found.source == InterfaceStandardSource::CompileStandard
+                &&& found.requirement matches InterfaceRequirement::Requirement(range)
+                &&& range.bounds() == (resolved.standard, None::<S>)
+            },
+            None => interface is None,
+        },
+{
+    if let Some(requirement) = target {
+        return Some(InterfaceStandard { requirement, source: InterfaceStandardSource::Target });
+    }
+    if package.is_some() {
+        return package;
+    }
+    match implementation {
+        Some(resolved) => Some(InterfaceStandard {
+            requirement: InterfaceRequirement::Requirement(
+                StandardRequirement::at_least(resolved.standard),
+            ),
+            source: InterfaceStandardSource::CompileStandard,
+        }),
+        None => None,
+    }
+}
+
+} // verus!
+
+/// Effective C interface requirement for a library-like target.
 #[must_use]
 pub fn interface_c(
     package: &ResolvedLanguageStandards,
     package_settings: &LanguageStandardSettings,
     target: &Target,
 ) -> Option<InterfaceStandard<CStandard>> {
-    if let Some(requirement) = target.language.interface_c_standard_value() {
-        return Some(InterfaceStandard {
-            requirement,
-            source: InterfaceStandardSource::Target,
-        });
-    }
-    if let Some(interface) = interface_resolution(package_settings.interface_c_standard) {
-        return Some(interface);
-    }
-    effective_c(package, target).map(|resolved| InterfaceStandard {
-        requirement: InterfaceRequirement::Requirement(StandardRequirement::at_least(
-            resolved.standard,
-        )),
-        source: InterfaceStandardSource::CompileStandard,
-    })
+    interface_of(
+        target.language.interface_c_standard_value(),
+        interface_resolution(package_settings.interface_c_standard),
+        effective_c(package, target),
+    )
 }
 
 /// Effective C++ interface requirement for a library-like target.
@@ -1441,21 +1469,11 @@ pub fn interface_cxx(
     package_settings: &LanguageStandardSettings,
     target: &Target,
 ) -> Option<InterfaceStandard<CxxStandard>> {
-    if let Some(requirement) = target.language.interface_cxx_standard_value() {
-        return Some(InterfaceStandard {
-            requirement,
-            source: InterfaceStandardSource::Target,
-        });
-    }
-    if let Some(interface) = interface_resolution(package_settings.interface_cxx_standard) {
-        return Some(interface);
-    }
-    effective_cxx(package, target).map(|resolved| InterfaceStandard {
-        requirement: InterfaceRequirement::Requirement(StandardRequirement::at_least(
-            resolved.standard,
-        )),
-        source: InterfaceStandardSource::CompileStandard,
-    })
+    interface_of(
+        target.language.interface_cxx_standard_value(),
+        interface_resolution(package_settings.interface_cxx_standard),
+        effective_cxx(package, target),
+    )
 }
 
 /// Whether a dependency target imposes an interface requirement for
@@ -1474,9 +1492,6 @@ pub fn imposes_requirement(
     package_settings: &LanguageStandardSettings,
     language: SourceLanguage,
 ) -> bool {
-    let has_sources = target
-        .declared_sources()
-        .any(|s| classify_source(s) == Some(language));
     let target_declares = match language {
         SourceLanguage::C => {
             target.language.c_standard.is_some() || target.language.interface_c_standard.is_some()
@@ -1491,7 +1506,7 @@ pub fn imposes_requirement(
             SourceLanguage::C => package_settings.interface_c_standard.is_some(),
             SourceLanguage::Cxx => package_settings.interface_cxx_standard.is_some(),
         };
-    has_sources || target_declares || library_package_interface
+    target.has_sources_of(language) || target_declares || library_package_interface
 }
 
 /// A first-class standard declaration conflicting with an explicit
@@ -1753,12 +1768,7 @@ pub fn find_interface_standard_contradictions(
         if !library_like {
             continue;
         }
-        let compiles = |language: SourceLanguage| {
-            target
-                .declared_sources()
-                .any(|s| classify_source(s) == Some(language))
-        };
-        if compiles(SourceLanguage::C) {
+        if target.has_sources_of(SourceLanguage::C) {
             check(
                 package,
                 target,
@@ -1769,7 +1779,7 @@ pub fn find_interface_standard_contradictions(
                 &mut out,
             );
         }
-        if compiles(SourceLanguage::Cxx) {
+        if target.has_sources_of(SourceLanguage::Cxx) {
             check(
                 package,
                 target,
@@ -2454,6 +2464,51 @@ mod tests {
     }
 
     #[test]
+    fn a_c_interface_comes_from_the_target_then_the_package_then_the_sources() {
+        let mut settings = LanguageStandardSettings {
+            c_standard: Some(StandardDeclaration::Declared(CStandard::C23)),
+            // The other language's values never answer for C.
+            cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
+            interface_cxx_standard: Some(StandardDeclaration::Declared(requirement(
+                CxxStandard::Cxx17,
+            ))),
+            ..Default::default()
+        };
+        let mut lib = target(
+            TargetKind::Library,
+            &["a.c"],
+            LanguageStandardSettings::default(),
+        );
+        let interface = |settings: &LanguageStandardSettings, lib: &Target| {
+            let resolved =
+                interface_c(&resolve_language_standards(settings), settings, lib).unwrap();
+            (resolved.requirement, resolved.source)
+        };
+        assert_eq!(
+            interface(&settings, &lib),
+            (
+                requirement(CStandard::C23),
+                InterfaceStandardSource::CompileStandard
+            )
+        );
+        settings.interface_c_standard =
+            Some(StandardDeclaration::Declared(requirement(CStandard::C11)));
+        assert_eq!(
+            interface(&settings, &lib),
+            (
+                requirement(CStandard::C11),
+                InterfaceStandardSource::Package
+            )
+        );
+        lib.language.interface_c_standard =
+            Some(StandardDeclaration::Declared(requirement(CStandard::C99)));
+        assert_eq!(
+            interface(&settings, &lib),
+            (requirement(CStandard::C99), InterfaceStandardSource::Target)
+        );
+    }
+
+    #[test]
     fn declared_none_interface_survives_resolution() {
         let package_settings = LanguageStandardSettings {
             cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
@@ -2880,32 +2935,18 @@ mod tests {
                 ),
                 Target {
                     name: TargetName::new("core").unwrap(),
-                    kind: TargetKind::Library,
-                    sources: vec![Utf8PathBuf::from("core.cc")],
-                    include_dirs: Vec::new(),
-                    defines: Vec::new(),
-                    deps: Vec::new(),
-                    required_features: Vec::new(),
-                    language: LanguageStandardSettings {
-                        cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                        interface_cxx_standard: Some(StandardDeclaration::Declared(requirement(
-                            CxxStandard::Cxx17,
-                        ))),
-                        gnu_extensions: Some(GnuExtensions::IfAvailable),
-                        ..Default::default()
-                    },
-                    links: None,
-                    interface_defines: Vec::new(),
-                    conditional_sources: Vec::new(),
-                    conditional_interface_defines: Vec::new(),
-                    instruction_sets: BTreeMap::new(),
-                    fp_contract: None,
-                    float_store: false,
-                    strict_aliasing: true,
-                    wrapv: false,
-                    objc_arc: false,
-                    header_units: BTreeMap::new(),
-                    pch: crate::PrecompiledHeaders::default(),
+                    ..target(
+                        TargetKind::Library,
+                        &["core.cc"],
+                        LanguageStandardSettings {
+                            cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
+                            interface_cxx_standard: Some(StandardDeclaration::Declared(
+                                requirement(CxxStandard::Cxx17),
+                            )),
+                            gnu_extensions: Some(GnuExtensions::IfAvailable),
+                            ..Default::default()
+                        },
+                    )
                 },
             ],
             Vec::new(),
