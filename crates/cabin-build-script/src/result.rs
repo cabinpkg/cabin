@@ -117,6 +117,16 @@ pub enum Invalid {
     Path { path: String, problem: &'static str },
 }
 
+impl Invalid {
+    /// What is wrong with the path a directive names, as written.
+    pub(crate) fn path(path: &str, problem: &'static str) -> Self {
+        Self::Path {
+            path: path.to_owned(),
+            problem,
+        }
+    }
+}
+
 /// What a result file says.
 #[derive(Debug, Default)]
 pub(crate) struct Report {
@@ -525,35 +535,31 @@ fn real(
     sdks: &[PathBuf],
     elsewhere: &'static str,
 ) -> Result<PathBuf, Invalid> {
-    let problem = |problem| Invalid::Path {
-        path: path.to_owned(),
-        problem,
-    };
     let spelled = Path::new(path);
     if !spelled.is_absolute() {
-        return Err(problem("is not an absolute path"));
+        return Err(Invalid::path(path, "is not an absolute path"));
     }
     if spelled
         .components()
         .any(|part| part == Component::ParentDir)
     {
-        return Err(problem("has a `..` in it"));
+        return Err(Invalid::path(path, "has a `..` in it"));
     }
     let placed = spelled.starts_with(place) || sdks.iter().any(|sdk| spelled.starts_with(sdk));
     if !placed {
-        return Err(problem(elsewhere));
+        return Err(Invalid::path(path, elsewhere));
     }
-    cabin_fs::canonicalize(spelled).map_err(|_| problem("does not lead to anything that exists"))
+    cabin_fs::canonicalize(spelled)
+        .map_err(|_| Invalid::path(path, "does not lead to anything that exists"))
 }
 
 /// `below`, a path found under a resolved directory, under `base`, the
 /// same directory as the rest of the build spells it.
 fn rebase(base: &Utf8Path, below: &Path, path: &str) -> Result<Utf8PathBuf, Invalid> {
     below.iter().try_fold(base.to_owned(), |rebased, name| {
-        let name = name.to_str().ok_or(Invalid::Path {
-            path: path.to_owned(),
-            problem: "is not UTF-8 once resolved",
-        })?;
+        let name = name
+            .to_str()
+            .ok_or_else(|| Invalid::path(path, "is not UTF-8 once resolved"))?;
         Ok(rebased.join(name))
     })
 }
@@ -574,20 +580,14 @@ fn placed(
     if regions.sdks.iter().any(|sdk| real.starts_with(sdk)) {
         Ok(path.into())
     } else {
-        Err(Invalid::Path {
-            path: path.to_owned(),
-            problem: elsewhere,
-        })
+        Err(Invalid::path(path, elsewhere))
     }
 }
 
 fn include_dir(path: &str, script: &Script<'_>, regions: &Regions) -> Result<Utf8PathBuf, Invalid> {
     let real = real(path, &regions.out, &regions.sdks, NOT_OFFERED)?;
     if !real.is_dir() {
-        return Err(Invalid::Path {
-            path: path.to_owned(),
-            problem: "is not a directory",
-        });
+        return Err(Invalid::path(path, "is not a directory"));
     }
     placed(path, &real, NOT_OFFERED, script, regions)
 }
@@ -595,10 +595,7 @@ fn include_dir(path: &str, script: &Script<'_>, regions: &Regions) -> Result<Utf
 fn link_file(path: &str, script: &Script<'_>, regions: &Regions) -> Result<Utf8PathBuf, Invalid> {
     let real = real(path, &regions.out, &regions.sdks, NOT_LINKABLE)?;
     if !real.is_file() {
-        return Err(Invalid::Path {
-            path: path.to_owned(),
-            problem: "is not a file",
-        });
+        return Err(Invalid::path(path, "is not a file"));
     }
     // Placed first: a link beneath `CABIN_OUT_DIR` may lead to a file the
     // script may not read, which is then not opened.
@@ -609,16 +606,12 @@ fn link_file(path: &str, script: &Script<'_>, regions: &Regions) -> Result<Utf8P
 
 /// A generated source, relative to `CABIN_OUT_DIR`.
 fn source(path: &str, regions: &Regions) -> Result<Utf8PathBuf, Invalid> {
-    let problem = |problem| Invalid::Path {
-        path: path.to_owned(),
-        problem,
-    };
     let real = real(path, &regions.out, &[], NOT_OUTPUT)?;
     let below = real
         .strip_prefix(&regions.out)
-        .map_err(|_| problem(NOT_OUTPUT))?;
+        .map_err(|_| Invalid::path(path, NOT_OUTPUT))?;
     if !real.is_file() {
-        return Err(problem("is not a file"));
+        return Err(Invalid::path(path, "is not a file"));
     }
     rebase(Utf8Path::new(""), below, path)
 }
@@ -631,10 +624,7 @@ fn input(path: &str, regions: &Regions) -> Result<PathBuf, Invalid> {
     if in_package || regions.sdks.iter().any(|sdk| real.starts_with(sdk)) {
         Ok(real)
     } else {
-        Err(Invalid::Path {
-            path: path.to_owned(),
-            problem: UNWATCHED,
-        })
+        Err(Invalid::path(path, UNWATCHED))
     }
 }
 

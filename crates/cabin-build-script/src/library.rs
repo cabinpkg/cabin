@@ -26,10 +26,7 @@ use crate::result::{Invalid, NOT_LIB};
 pub(crate) fn check(path: &str, real: &Path, msvc: bool, machine: &str) -> Result<(), Invalid> {
     let lib = |extension: &std::ffi::OsStr| extension.eq_ignore_ascii_case("lib");
     if msvc && !real.extension().is_some_and(lib) {
-        return Err(Invalid::Path {
-            path: path.to_owned(),
-            problem: NOT_LIB,
-        });
+        return Err(Invalid::path(path, NOT_LIB));
     }
     // A machine the table does not name is not compared, on either side.
     let name = |machine| MACHINES.iter().find(|(built, _)| *built == machine);
@@ -132,14 +129,10 @@ fn shared<'data>(data: impl ReadRef<'data>) -> bool {
                 let header = macho::MachHeader64::<Endianness>::parse(data, 0).ok()?;
                 dylib(header.filetype(header.endian().ok()?))
             }
-            FileKind::Pe32 | FileKind::Pe64 => {
-                let at = u64::from(pe::ImageDosHeader::parse(data).ok()?.nt_headers_offset()) + 4;
-                let header = data.read_at::<pe::ImageFileHeader>(at).ok()?;
-                header
-                    .characteristics
-                    .get(LittleEndian)
-                    .contains(pe::IMAGE_FILE_DLL)
-            }
+            FileKind::Pe32 | FileKind::Pe64 => pe_header(data)?
+                .characteristics
+                .get(LittleEndian)
+                .contains(pe::IMAGE_FILE_DLL),
             kind => kind == FileKind::CoffImport,
         })
     };
@@ -170,13 +163,15 @@ fn machine<'data>(data: impl ReadRef<'data>) -> Option<Architecture> {
             let header = pe::ImportObjectHeader::parse(data, &mut at).ok()?;
             coff(header.machine.get(LittleEndian))
         }
-        FileKind::Pe32 | FileKind::Pe64 => {
-            // The file header follows the four bytes of the PE signature.
-            let at = u64::from(pe::ImageDosHeader::parse(data).ok()?.nt_headers_offset()) + 4;
-            coff(data.read_at::<pe::ImageFileHeader>(at).ok()?.machine())
-        }
+        FileKind::Pe32 | FileKind::Pe64 => coff(pe_header(data)?.machine()),
         _ => return None,
     })
+}
+
+/// The file header, which follows the four bytes of the PE signature.
+fn pe_header<'data>(data: impl ReadRef<'data>) -> Option<&'data pe::ImageFileHeader> {
+    let at = u64::from(pe::ImageDosHeader::parse(data).ok()?.nt_headers_offset()) + 4;
+    data.read_at(at).ok()
 }
 
 fn elf(header: &impl FileHeader<Endian = Endianness>) -> Option<Architecture> {
