@@ -91,8 +91,8 @@ cxx-standard = { workspace = true }   # inherits c++20
 - The value comes from the
   [package's own workspace](workspaces.md#the-workspace-a-package-inherits-from), also when the
   package is a path dependency of another one.  Opting into a field that this workspace's root does
-  not declare, or without a workspace, fails at load with an error naming the package, the field, and
-  the manifest path.
+  not declare, or without a workspace, fails at load with an error naming the package, the field, the
+  manifest path, and the workspace root if there is one.
 - `workspace = false` is rejected: either remove the field or declare a literal standard value.
 
 ## Accepted values

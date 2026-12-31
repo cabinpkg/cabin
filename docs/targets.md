@@ -520,9 +520,10 @@ Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[d
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
 reference the owning package's `[dev-dependencies]`, which `cabin test`, `cabin tidy`, and a
 `cabin build`, `cabin check`, or `cabin run` that selects a test or an example, activate for the
-selected packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency, itself
-or through a `test` or `example` in its `deps` - or a dev-only target referencing one outside that
-activation - fails with a diagnostic naming the dependency.
+selected packages (see [`testing.md`](testing.md)).  `cabin tidy` fails when a test or example uses
+one [from a registry](tidy.md#versioned-dependencies).  An ordinary target referencing a dev
+dependency, itself or through a `test` or `example` in its `deps` - or a dev-only target referencing
+one outside that activation - fails with a diagnostic naming the dependency.
 
 ### Platform-conditional sources
 
@@ -995,15 +996,8 @@ names](manifest.md#targetname)).
 
 ## Dependency-kind policy summary
 
-| Kind                 | `cabin build` | `cabin test` |
-| -------------------- | ------------- | ------------ |
-| `[dependencies]`     | included      | included     |
-| `[dev-dependencies]`   | declaration-only | included for selected packages |
-
-`cabin tidy` includes dev dependencies as `cabin test` does, and so does a `cabin build`, `cabin
-check`, or `cabin run` that selects a test or an example.  A test or example that uses a [registry
-package](tidy.md#versioned-dependencies) is an error in `cabin tidy`.  The dev dependencies of a
-dependency are not included, unless it is a selected package too.
+[Command behavior](dependency-kinds.md#command-behavior) says which kinds of dependencies each
+command includes.
 
 ## Packaging behavior
 

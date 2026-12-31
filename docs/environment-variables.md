@@ -206,21 +206,13 @@ error: invalid CXXFLAGS: could not parse shell words
 
 #### Layer order
 
-The flags of a command come in this order ([Toolchains](toolchains.md#layer-order) also has
-inherited and conditional named profiles).  A later layer adds to the earlier ones and removes none,
-but the last definition of a name in `defines` counts:
+Within each group of flags, the ones in the variables come after those of [every manifest
+layer](toolchains.md#layer-order), and so after the flag for the language standard and the profile's
+`-O`, `-g` and `-DNDEBUG`.  They add to the earlier ones and remove none.
 
-1. Cabin's own flags: the target's [language standard](language-standards.md) and the profile's
-   `-O`, `-g` and so on.
-2. The package's own `[profile]` table.
-3. The package's matching `[target.'cfg(...)'.profile]` blocks.
-4. The selected profile's `[profile.<name>]` block.
-5. `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`.
-
-The order holds separately for the flags of both languages, the flags of one language, and the link
-flags.  A compile command has the flags of both languages before those of its own.  So where the
-last of two options counts, a `cflags` entry of the manifest overrides `CPPFLAGS`, and `CFLAGS`
-overrides both.
+The groups are the flags of both languages, the flags of one language, and the link flags.  A compile
+command has the flags of both languages before those of its own.  So where the last of two options
+counts, a `cflags` entry of the manifest overrides `CPPFLAGS`, and `CFLAGS` overrides both.
 
 The variables apply to **primary** packages only, that is, to your workspace's members.  They do not
 reach registry packages or path dependencies outside the workspace, so a `-Werror` in `CXXFLAGS`

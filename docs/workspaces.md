@@ -116,18 +116,9 @@ version = "0.1.0"
 cxx-standard = { workspace = true }
 ```
 
-- `c-standard`, `cxx-standard`, `interface-c-standard`, and `interface-cxx-standard` are accepted on
-  `[workspace]` with literal values only.
-- A member opts in per field with `<field> = { workspace = true }` on `[package]`.  Opting in
-  counts as declaring; a member that does not opt in inherits nothing, and - since Cabin has no
-  built-in standard defaults - must declare its own standard for every language it compiles.
-- The lookup is field-specific.  If the workspace root does not declare the opted-into field, Cabin
-  reports a clear error naming the package, the field, and the expected `[workspace]` location.
-- The marker is only valid on `[package]`-level fields; a `{ workspace = true }` on a
-  `[target.<name>]` standard field is rejected.
-- The workspace root's own `[package]` may opt into the root's `[workspace]` values.
-- See [`language-standards.md`](language-standards.md) for the full semantics: precedence, the
-  escape-hatch conflict rule, interface enforcement, and publish-time archive normalization.
+Opting in counts as declaring.  A member that does not opt in inherits nothing, and, since Cabin has
+no built-in standard defaults, must declare its own standard for every language it compiles.  The
+rules are in [`language-standards.md`](language-standards.md#workspace-defaults).
 
 ### Workspace package fields
 
