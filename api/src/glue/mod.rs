@@ -271,7 +271,7 @@ async fn authenticate(
         });
     }
 
-    let bucket = bucket_from_columns(record.rl_tokens, record.rl_updated_at.as_deref());
+    let bucket = quota::Bucket::from_columns(record.rl_tokens, record.rl_updated_at.as_deref());
     Ok(Authn::Admitted(AuthContext {
         token_id: record.id,
         user_id: record.user_id,
@@ -285,17 +285,6 @@ async fn authenticate(
 
 fn has_verify_scope(auth: &AuthContext) -> bool {
     auth.scopes.contains(&Scope::Verify)
-}
-
-/// Both bucket columns must be present and coherent; anything else is a
-/// fresh (full) bucket.
-fn bucket_from_columns(tokens: Option<f64>, updated_at: Option<&str>) -> Option<quota::Bucket> {
-    let tokens = tokens?;
-    let updated_at_ms = updated_at?.parse::<f64>().ok()?;
-    Some(quota::Bucket {
-        tokens,
-        updated_at_ms,
-    })
 }
 
 /// Rows changed by a statement, from its result metadata.
@@ -423,41 +412,19 @@ async fn read_gate(env: &Env, db: &D1Database, exempt: bool) -> worker::Result<O
     Ok(None)
 }
 
-/// Renders a governor gate refusal for the Bearer plane: the per-user
-/// fairness refusal is a `429` with its own code and a `Retry-After`
-/// reaching the next UTC day; every other refusal - pool exhausted, key
-/// conflict, or an unreachable governor - is the breaker's `503` +
-/// `registry_over_budget` envelope, with the detail picking the plane.
+/// Renders a governor gate refusal for the Bearer plane
+/// ([`breaker::governor_refusal`]).
 fn governor_refusal_response(
     refusal: Option<&Refusal>,
     write_plane: bool,
 ) -> worker::Result<Response> {
-    match refusal {
-        Some(Refusal::PrincipalExhausted {
-            retry_after_secs, ..
-        }) => error_response_with_code(
-            quota::READ_RATE_LIMITED.status,
-            quota::READ_RATE_LIMITED.detail,
-            quota::READ_RATE_LIMITED.code,
-            Some(*retry_after_secs),
-        ),
-        Some(_) => error_response_with_code(
-            breaker::OVER_BUDGET_STATUS,
-            if write_plane {
-                breaker::OVER_BUDGET_DETAIL
-            } else {
-                breaker::OVER_BUDGET_READS_DETAIL
-            },
-            breaker::OVER_BUDGET_CODE,
-            Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
-        ),
-        None => error_response_with_code(
-            breaker::OVER_BUDGET_STATUS,
-            breaker::GOVERNOR_UNAVAILABLE_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            Some(breaker::GOVERNOR_UNAVAILABLE_RETRY_AFTER_SECS),
-        ),
-    }
+    let (denial, retry_after_secs) = breaker::governor_refusal(refusal, write_plane);
+    error_response_with_code(
+        denial.status,
+        denial.detail,
+        denial.code,
+        Some(retry_after_secs),
+    )
 }
 
 pub(crate) fn consume_one(pool: OpPool) -> Decision {

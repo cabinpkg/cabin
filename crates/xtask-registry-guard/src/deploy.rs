@@ -428,8 +428,8 @@ fn validate_durable_objects(config: &Value, failures: &mut Vec<String>) -> Vec<S
 /// A hard-limit var that does not parse fails closed to a zero limit in
 /// production (`src/governor.rs`) - correct there, but the typo belongs
 /// to CI, not to a blocked pool. `BUDGET_*` vars fall back to defaults
-/// instead, silently ignoring the intended override - the same class of
-/// typo, caught the same way.
+/// instead, ignoring the intended override - the same class of typo,
+/// caught the same way.
 fn validate_limit_vars(config: &Value, failures: &mut Vec<String>) {
     let Some(vars) = config.get("vars").and_then(Value::as_object) else {
         return;
@@ -445,13 +445,12 @@ fn validate_limit_vars(config: &Value, failures: &mut Vec<String>) {
         );
         // Mirror each family's runtime parser exactly: the governor
         // trims before parsing (`src/governor.rs`), the breaker parses
-        // the raw string (`src/glue/cron.rs` env_budget) - so a
-        // whitespace-padded BUDGET_* value would silently revert to the
-        // default at runtime and must be refused here, while the same
-        // padding on a GOVERNOR_* var is fine. A value past u64::MAX
-        // fails Rust's parse like any malformed value (zero for
-        // GOVERNOR_*, the default for BUDGET_*), so the range is checked
-        // too.
+        // the raw string (`src/breaker.rs`) - so a whitespace-padded
+        // BUDGET_* value would revert to the default at
+        // runtime and must be refused here, while the same padding on a
+        // GOVERNOR_* var is fine. A value past u64::MAX fails Rust's
+        // parse like any malformed value (zero for GOVERNOR_*, the
+        // default for BUDGET_*), so the range is checked too.
         let parsed = value.as_str().map(|text| {
             if name.starts_with("GOVERNOR_") {
                 text.trim()
