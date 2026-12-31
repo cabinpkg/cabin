@@ -266,6 +266,7 @@ const FETCH: &[&str] = &[
     "--cache-dir",
     "cache",
 ];
+const FETCH_HTTP_RTT: &[&str] = &["fetch", "--index-url", "{http-rtt}", "--cache-dir", "cache"];
 
 pub fn catalog() -> Vec<Scenario> {
     let mut all = vec![Scenario::new("startup/version", Fixture::Empty, &["--version"]).smoke()];
@@ -363,6 +364,15 @@ fn shared_scenarios() -> Vec<Scenario> {
         Scenario::new("artifact/fetch-cold", Fixture::Consumer("blobs"), FETCH)
             .prepare(Mutation::Remove("cache".to_owned()))
             .expect(archives(fixture::BLOBS.packages)),
+        Scenario::new(
+            "artifact/fetch-rtt",
+            Fixture::Consumer("blobs"),
+            FETCH_HTTP_RTT,
+        )
+        // Leaves the lockfile that every timed run finds.
+        .setup(FETCH_HTTP_RTT)
+        .prepare(Mutation::Remove("cache".to_owned()))
+        .expect(archives(fixture::BLOBS.packages)),
         Scenario::new("artifact/fetch-warm", Fixture::Consumer("blobs"), FETCH)
             .setup(FETCH)
             .expect(archives(fixture::BLOBS.packages))

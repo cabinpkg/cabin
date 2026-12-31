@@ -10,9 +10,10 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context, Result};
 use vstd::prelude::*;
 
-/// Bumped whenever a generator's output changes, so results from
-/// different inputs are never compared silently.
-pub const FIXTURE_VERSION: u32 = 1;
+/// Bumped whenever a generator's output changes, or how the harness
+/// serves it, so results from different inputs are never compared
+/// silently.
+pub const FIXTURE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lang {

@@ -1,10 +1,11 @@
-//! A loopback static server for the HTTP index scenarios: it serves a
-//! file registry the way a static host would, each request on a thread
-//! of its own.  Below `rtt/` every response first waits [`RTT`], a
+//! A loopback static server for the scenarios over HTTP: it serves a file
+//! registry the way a static host would, each request on a thread of its
+//! own.  Below `rtt/` every response first waits [`RTT`], a
 //! nearby registry's round trip, so concurrent requests overlap their
 //! waits as they would over a network.
 
 use std::fs::File;
+use std::io::{self, Read, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -45,8 +46,8 @@ pub fn serve(root: PathBuf) -> Result<Server> {
                     .and_then(|path| File::open(path).ok())
                     .filter(|file| file.metadata().is_ok_and(|m| m.is_file()));
                 let _ = match file {
-                    Some(file) => request.respond(tiny_http::Response::from_file(file)),
-                    None => request.respond(tiny_http::Response::empty(404)),
+                    Some(file) => respond(request, tiny_http::Response::from_file(file)),
+                    None => respond(request, tiny_http::Response::empty(404)),
                 };
             });
         }
@@ -56,6 +57,23 @@ pub fn serve(root: PathBuf) -> Result<Server> {
         thread: Some(thread),
         url: format!("http://127.0.0.1:{port}"),
     })
+}
+
+/// `Request::respond`, but the headers and the body go out together.  It
+/// writes them apart, and the system can hold the body back until the
+/// client acknowledges the headers, which Linux may delay by 40 ms: more
+/// than most scenarios take.
+fn respond<R: Read>(
+    request: tiny_http::Request,
+    response: tiny_http::Response<R>,
+) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let version = request.http_version().clone();
+    let bodyless = *request.method() == tiny_http::Method::Head;
+    response.raw_print(&mut bytes, version, request.headers(), bodyless, None)?;
+    let mut writer = request.into_writer();
+    writer.write_all(&bytes)?;
+    writer.flush()
 }
 
 /// The file a request URL names below `root`: plain names only, no
