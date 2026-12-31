@@ -47,10 +47,7 @@ function readingOrder(id: string): number {
     return index < 0 ? Number.MAX_SAFE_INTEGER : index;
 }
 
-export function buildExcerpt(
-    text: string,
-    maxLength = EXCERPT_MAX_LENGTH,
-): string {
+function buildExcerpt(text: string, maxLength = EXCERPT_MAX_LENGTH): string {
     if (text.length <= maxLength) {
         return text;
     }

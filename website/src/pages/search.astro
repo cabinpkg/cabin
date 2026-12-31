@@ -5,10 +5,10 @@ import Button from "../components/ui/Button.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { DOCS_SEARCH_PATH, INSTALL_DOC_URL, REGISTRY_PRIVATE_ALPHA } from "../lib/constants";
 import { joinClasses, resultsClass } from "../lib/classes";
-import { getCatalog, getPackageSearchIndex } from "../lib/packages";
+import { getPackageSearchIndex, hasCatalog } from "../lib/packages";
 import { browsePackages, getSearchCountLabel, getSearchTitle } from "../lib/search";
 
-const available = getCatalog().provenance.state === "available";
+const available = hasCatalog();
 const packages = getPackageSearchIndex();
 const initialPagination = browsePackages(packages);
 ---

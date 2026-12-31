@@ -3,9 +3,9 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
 import {
     getPackageHref,
     getPackageVersionHref,
-    type PackageRecord,
     type PackageVersionListItem,
 } from "../../lib/packages";
+import type { PackageRecord } from "../../lib/types";
 import InstallSnippet from "./InstallSnippet.astro";
 import PackageDependencies from "./PackageDependencies.astro";
 import PackageDownloads from "./PackageDownloads.astro";

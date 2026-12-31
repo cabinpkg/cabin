@@ -10,7 +10,7 @@ import {
     SIGNIN_GITHUB_REASON,
     SIGNIN_RESTRICTION,
 } from "../lib/constants";
-import { getCatalog } from "../lib/packages";
+import { hasCatalog } from "../lib/packages";
 import {
     buttonBaseClass,
     buttonVariantClasses,
@@ -29,8 +29,8 @@ interface Props {
     typeahead?: boolean;
 }
 
-const hasCatalog = getCatalog().provenance.state === "available";
-const { searchMode = hasCatalog ? "packages" : "docs", typeahead = true } =
+const showPackages = hasCatalog();
+const { searchMode = showPackages ? "packages" : "docs", typeahead = true } =
     Astro.props;
 
 const search =
@@ -53,7 +53,7 @@ const links = [
         ...NAV_LINKS.install,
         current: inInstall,
         // Narrow phones have room for two links beside the controls.
-        class: hasCatalog ? "max-[24rem]:hidden" : "",
+        class: showPackages ? "max-[24rem]:hidden" : "",
     },
     {
         ...NAV_LINKS.docs,
@@ -65,7 +65,7 @@ const links = [
         current: /^\/(search|packages)\//.test(path),
         class: "",
     },
-].slice(0, hasCatalog ? 3 : 2);
+].slice(0, showPackages ? 3 : 2);
 
 const toggleClass = joinClasses(
     buttonBaseClass,

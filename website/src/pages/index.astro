@@ -11,12 +11,12 @@ import {
     SITE_DESCRIPTION,
 } from "../lib/constants";
 import { docPath } from "../lib/docsNav";
-import { getCatalog } from "../lib/packages";
+import { hasCatalog } from "../lib/packages";
 
 const EXAMPLES_URL =
     "https://github.com/cabinpkg/cabin/tree/main/examples";
 
-const hasCatalog = getCatalog().provenance.state === "available";
+const showPackages = hasCatalog();
 
 // `cabin new` scaffolds a binary package whose main prints this exact
 // greeting (crates/cabin-package/src/scaffold/template.rs).
@@ -307,7 +307,7 @@ const tools = [
             <div>
                 <h2 class="text-heading">Packages</h2>
                 {
-                    hasCatalog ? (
+                    showPackages ? (
                         <p class="mt-3 max-w-[36rem] text-ink-soft">
                             Cabin Ports prepares source packages for zlib and other
                             C and C++ libraries. Cabin 0.19.0 and later builds
@@ -327,7 +327,7 @@ const tools = [
                 }
                 <div class="mt-6 flex flex-wrap gap-3">
                     {
-                        hasCatalog ? (
+                        showPackages ? (
                             <Button href={`${SEARCH_PATH}/`} variant="secondary">
                                 Browse packages
                             </Button>

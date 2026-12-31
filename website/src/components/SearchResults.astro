@@ -2,15 +2,15 @@
 // The search page's listing and the script that re-renders it client-side
 // (scripts/search.ts).  A component, so the page renders it - script
 // included - only while the catalog is available.
-import type { PackageSearchIndexItem } from "../lib/types";
+import type { PackageListItem } from "../lib/types";
 import { SEARCH_PATH } from "../lib/constants";
 import Icon from "./Icon.astro";
 import PackageResult from "./package/PackageResult.astro";
 import Button from "./ui/Button.astro";
 
 interface Props {
-    first: PackageSearchIndexItem[];
-    remaining: PackageSearchIndexItem[];
+    first: PackageListItem[];
+    remaining: PackageListItem[];
 }
 
 const { first, remaining } = Astro.props;

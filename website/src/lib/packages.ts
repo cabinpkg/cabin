@@ -1,27 +1,11 @@
 import { type Catalog, type CatalogPackage, loadCatalog } from "./catalog.ts";
 import { ARCHIVES_ORIGIN } from "./constants.ts";
-import type { PackageRecord, PackageSearchIndexItem } from "./types.ts";
-
-export type { PackageRecord };
-
-export interface PackageRouteParts {
-    group: string;
-    name: string;
-}
-
-export interface PackageVersionRouteParts extends PackageRouteParts {
-    version: string;
-}
+import type { PackageListItem, PackageRecord } from "./types.ts";
 
 export interface PackageVersionListItem {
     version: string;
     href: string;
     isLatest: boolean;
-}
-
-export interface PackageDetailData {
-    pack: PackageRecord;
-    versions: PackageVersionListItem[];
 }
 
 let catalogCache: Catalog | undefined;
@@ -30,6 +14,11 @@ let catalogCache: Catalog | undefined;
 export function getCatalog(): Catalog {
     catalogCache ??= loadCatalog();
     return catalogCache;
+}
+
+// False while the registry does not serve the catalog anonymously.
+export function hasCatalog(): boolean {
+    return getCatalog().provenance.state === "available";
 }
 
 // The navigation between a package's versions, in the registry's order
@@ -44,7 +33,7 @@ export function buildVersionList(
     }));
 }
 
-export function getPackageSearchIndex(): PackageSearchIndexItem[] {
+export function getPackageSearchIndex(): PackageListItem[] {
     return getCatalog().packages.map((pack) => ({
         name: pack.name,
         version: pack.latest.version,
@@ -55,31 +44,15 @@ export function getPackageSearchIndex(): PackageSearchIndexItem[] {
 }
 
 export function getPackageStaticPaths() {
-    return getCatalog().packages.flatMap((pack) => {
-        const parts = getPackageRouteParts(pack.name);
-        return parts === null
-            ? []
-            : [
-                  {
-                      params: parts,
-                      props: {
-                          pack: pack.latest,
-                          versions: buildVersionList(pack),
-                      },
-                  },
-              ];
-    });
+    return getCatalog().packages.map((pack) => ({
+        params: getPackageRouteParts(pack.name),
+        props: { pack: pack.latest, versions: buildVersionList(pack) },
+    }));
 }
 
-export function getPackageVersionStaticPaths(): Array<{
-    params: PackageVersionRouteParts;
-    props: PackageDetailData;
-}> {
+export function getPackageVersionStaticPaths() {
     return getCatalog().packages.flatMap((pack) => {
         const parts = getPackageRouteParts(pack.name);
-        if (parts === null) {
-            return [];
-        }
         const versions = buildVersionList(pack);
         return pack.versions.map((record) => ({
             params: { ...parts, version: record.version },
@@ -89,30 +62,15 @@ export function getPackageVersionStaticPaths(): Array<{
 }
 
 export function getPackageHref(packageName: string): string {
-    const parts = getPackageRouteParts(packageName);
-
-    if (parts === null) {
-        throw new Error(
-            `Package name "${packageName}" cannot be represented by /packages/<group>/<name>.`,
-        );
-    }
-
-    return `/packages/${encodeURIComponent(parts.group)}/${encodeURIComponent(parts.name)}`;
+    const { group, name } = getPackageRouteParts(packageName);
+    return `/packages/${encodeURIComponent(group)}/${encodeURIComponent(name)}`;
 }
 
 export function getPackageVersionHref(
     packageName: string,
     version: string,
 ): string {
-    const parts = getPackageRouteParts(packageName);
-
-    if (parts === null) {
-        throw new Error(
-            `Package name "${packageName}" cannot be represented by /packages/<group>/<name>/<version>.`,
-        );
-    }
-
-    return `/packages/${encodeURIComponent(parts.group)}/${encodeURIComponent(parts.name)}/${encodeURIComponent(version)}`;
+    return `${getPackageHref(packageName)}/${encodeURIComponent(version)}`;
 }
 
 // A version's public source viewer page.
@@ -132,15 +90,14 @@ export function getPackageArchiveUrl(pack: PackageRecord): string {
     return `${ARCHIVES_ORIGIN}/archives/${scope}/${name}/${scope}-${name}-${pack.version}-${pack.revision}.zip`;
 }
 
-function getPackageRouteParts(packageName: string): PackageRouteParts | null {
+function getPackageRouteParts(packageName: string) {
     const parts = packageName.split("/");
 
     if (parts.length !== 2 || parts.some((part) => part.length === 0)) {
-        return null;
+        throw new Error(
+            `Package name "${packageName}" cannot be represented by /packages/<group>/<name>.`,
+        );
     }
 
-    return {
-        group: parts[0],
-        name: parts[1],
-    };
+    return { group: parts[0], name: parts[1] };
 }
