@@ -1,4 +1,5 @@
-//! The files each [`BuildAction`] writes.
+//! The files each [`BuildAction`] writes, and [those it
+//! reads](BuildAction::reads).
 //!
 //! The `spec` functions here are the one table of who writes what.
 //! Verus proves the code that depends on it against it:
@@ -14,9 +15,11 @@ use vstd::prelude::*;
 use crate::Dialect;
 #[cfg(verus_only)]
 use crate::action::HeaderMap;
-use crate::action::{BuildAction, CompileMode, LinkOutput, SharedLibraryFormat};
+use crate::action::{BuildAction, CompileMode, LinkOutput, PchUse, SharedLibraryFormat};
 #[cfg(verus_only)]
 use crate::action::{CollateUnit, PchFormat};
+#[cfg(verus_only)]
+use crate::lower::{edge_implicit_inputs, edge_inputs, unit_scans};
 #[cfg(verus_only)]
 use crate::trusted::same_path;
 
@@ -25,6 +28,13 @@ verus! {
 /// The paths `files` borrows.
 pub open spec fn paths(files: Seq<&Utf8PathBuf>) -> Seq<Utf8PathBuf> {
     files.map_values(|file: &Utf8PathBuf| *file)
+}
+
+broadcast proof fn paths_push(files: Seq<&Utf8PathBuf>, file: &Utf8PathBuf)
+    ensures
+        #[trigger] paths(files.push(file)) == paths(files).push(*file),
+{
+    assert(paths(files.push(file)) =~= paths(files).push(*file));
 }
 
 /// `path`, if there is one.
@@ -122,8 +132,71 @@ pub open spec fn products(action: BuildAction) -> Seq<Utf8PathBuf> {
 }
 
 impl BuildAction {
+    /// What the action reads: the `inputs` and then the `implicit_inputs`
+    /// of its [`LoweredAction`](crate::LoweredAction), in their order.
+    #[must_use]
+    pub fn reads(&self) -> (files: Vec<&Utf8PathBuf>)
+        ensures
+            paths(files@) == edge_inputs(*self) + edge_implicit_inputs(*self),
+    {
+        broadcast use paths_push;
+
+        let mut files = Vec::new();
+        match self {
+            BuildAction::Compile(compile) => {
+                if !matches!(compile.mode, CompileMode::HeaderUnit { system: true, .. }) {
+                    files.push(&compile.source);
+                }
+                if let (false, Some(modules)) =
+                    (matches!(compile.mode, CompileMode::Scan { .. }), &compile.modules) {
+                    files.push(&modules.map);
+                }
+                if let Some(PchUse::Binary(pch)) = &compile.pch {
+                    files.push(&pch.artifact);
+                }
+                push_each(&mut files, &compile.flag_files);
+                if let Some(map) = &compile.header_map {
+                    files.push(&map.file);
+                }
+                push_each(&mut files, &compile.header_units);
+            },
+            BuildAction::Assemble(assemble) => files.push(&assemble.source),
+            BuildAction::Archive(archive) => push_each(&mut files, &archive.inputs),
+            BuildAction::Link(link) => {
+                push_each(&mut files, &link.inputs);
+                if let Some(stamp) = &link.rerun_stamp {
+                    files.push(stamp);
+                }
+                push_each(&mut files, &link.flag_files);
+            },
+            BuildAction::Collate(collate) => {
+                for unit in seen: &collate.units
+                    invariant
+                        files@.len() == seen.index(),
+                        forall|i: int| 0 <= i < seen.index() ==> *#[trigger] files@[i] == collate.units@[i].scan,
+                {
+                    files.push(&unit.scan);
+                }
+                let ghost scans = files@;
+                assert(paths(scans) =~= unit_scans(collate.units@));
+                for dependency in seen: &collate.dependencies
+                    invariant
+                        files@.len() == scans.len() + seen.index(),
+                        scans.is_prefix_of(files@),
+                        forall|i: int| scans.len() <= i < files@.len()
+                            ==> *#[trigger] files@[i] == collate.dependencies@[i - scans.len()].0,
+                {
+                    files.push(&dependency.0);
+                }
+            },
+        }
+        assert(paths(files@) =~= edge_inputs(*self) + edge_implicit_inputs(*self));
+        files
+    }
+
     /// The outputs of the action's Ninja edge, in the edge's order.
-    pub(crate) fn outputs(&self) -> (files: Vec<&Utf8PathBuf>)
+    #[must_use]
+    pub fn outputs(&self) -> (files: Vec<&Utf8PathBuf>)
         ensures
             paths(files@) == edge_outputs(*self),
     {
@@ -256,6 +329,24 @@ impl BuildAction {
         }
         files
     }
+}
+
+/// Put `more` at the end of `files`.
+fn push_each<'a>(files: &mut Vec<&'a Utf8PathBuf>, more: &'a [Utf8PathBuf])
+    ensures
+        paths(final(files)@) == paths(old(files)@) + more@,
+{
+    let ghost before = files@;
+    for file in seen: more
+        invariant
+            files@.len() == before.len() + seen.index(),
+            before.is_prefix_of(files@),
+            forall|i: int| before.len() <= i < files@.len()
+                ==> *#[trigger] files@[i] == more@[i - before.len()],
+    {
+        files.push(file);
+    }
+    assert(paths(files@) =~= paths(before) + more@);
 }
 
 /// Copies of `files`.
