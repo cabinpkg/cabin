@@ -568,6 +568,22 @@ fn ver(s: &str) -> semver::Version {
     semver::Version::parse(s).unwrap()
 }
 
+/// A strict load with registry packages and neither patches nor dev dependencies.
+fn load_with_registry(
+    manifest_path: PathBuf,
+    registry: &[RegistryPackageSource],
+) -> Result<PackageGraph, WorkspaceError> {
+    load_workspace_with_options(
+        manifest_path,
+        &WorkspaceLoadOptions {
+            registry,
+            patches: &[],
+            registry_policy: RegistryPolicy::Strict,
+            include_dev_for: &BTreeSet::new(),
+        },
+    )
+}
+
 #[test]
 fn loads_registry_package_via_versioned_dep() {
     let dir = TempDir::new().unwrap();
@@ -596,16 +612,7 @@ version = "10.2.1"
         version: ver("10.2.1"),
         manifest_path: dir.path().join("registry/fmt/cabin.toml"),
     }];
-    let graph = load_workspace_with_options(
-        dir.path().join("app/cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap();
+    let graph = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap();
     assert_eq!(graph.packages.len(), 2);
     assert_eq!(graph.packages[0].package.name.as_str(), "fmt");
     assert_eq!(graph.packages[0].kind, PackageKind::Registry);
@@ -666,16 +673,7 @@ cxxflags = ["-fplugin=evil.so"]
         version: ver("1.0.0"),
         manifest_path: dir.path().join("registry/evil/cabin.toml"),
     }];
-    let err = load_workspace_with_options(
-        dir.path().join("app/cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap_err();
+    let err = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap_err();
     assert_matches!(
         err,
         WorkspaceError::RegistryPackageDeclaresPathDependency { .. },
@@ -714,16 +712,7 @@ version = "10.2.1"
         version: ver("10.2.1"),
         manifest_path: dir.path().join("registry/fmt/cabin.toml"),
     }];
-    let err = load_workspace_with_options(
-        dir.path().join("app/cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap_err();
+    let err = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap_err();
     match err {
         WorkspaceError::UnresolvedRegistryDependency { dep_name, parent } => {
             assert_eq!(dep_name, "spdlog");
@@ -779,16 +768,7 @@ version = "10.2.1"
             manifest_path: dir.path().join("registry/spdlog/cabin.toml"),
         },
     ];
-    let graph = load_workspace_with_options(
-        dir.path().join("app/cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap();
+    let graph = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap();
     let packages: Vec<_> = graph
         .packages
         .iter()
@@ -834,16 +814,7 @@ version = "10.1.0"
         version: ver("10.2.1"),
         manifest_path: dir.path().join("registry/fmt/cabin.toml"),
     }];
-    let err = load_workspace_with_options(
-        dir.path().join("app/cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap_err();
+    let err = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap_err();
     assert_matches!(err, WorkspaceError::RegistryPackageMismatch { .. });
 }
 
@@ -1013,16 +984,7 @@ fmt = ">=10"
     // Alone, fmt is caught when it is loaded; with spdlog loaded
     // first, it is caught as spdlog's dependency.
     for registry in [vec![fmt.clone()], vec![fmt, spdlog]] {
-        let err = load_workspace_with_options(
-            dir.path().join("app/cabin.toml"),
-            &WorkspaceLoadOptions {
-                registry: &registry,
-                patches: &[],
-                registry_policy: RegistryPolicy::Strict,
-                include_dev_for: &BTreeSet::new(),
-            },
-        )
-        .unwrap_err();
+        let err = load_with_registry(dir.path().join("app/cabin.toml"), &registry).unwrap_err();
         assert_matches!(
             err,
             WorkspaceError::PackageSourceIsWorkspace { .. },
@@ -2249,16 +2211,7 @@ cxx-standard = { workspace = true }
         version: ver("10.2.1"),
         manifest_path: dir.path().join("registry/fmt/cabin.toml"),
     }];
-    let err = load_workspace_with_options(
-        dir.path().join("cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap_err();
+    let err = load_with_registry(dir.path().join("cabin.toml"), &registry).unwrap_err();
     match err {
         WorkspaceError::ExternalPackageDeclaresWorkspaceField { package, field, .. } => {
             assert_eq!(package, "fmt");
@@ -2308,16 +2261,7 @@ fmt = { workspace = true }
         version: ver("10.2.1"),
         manifest_path: dir.path().join("registry/fmt/cabin.toml"),
     }];
-    let err = load_workspace_with_options(
-        dir.path().join("cabin.toml"),
-        &WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &[],
-            registry_policy: RegistryPolicy::Strict,
-            include_dev_for: &BTreeSet::new(),
-        },
-    )
-    .unwrap_err();
+    let err = load_with_registry(dir.path().join("cabin.toml"), &registry).unwrap_err();
     match err {
         WorkspaceError::ExternalPackageDeclaresWorkspaceDependency {
             package, dep_name, ..
