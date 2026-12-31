@@ -25,7 +25,9 @@ use crate::bytes::{frame, replace_all, retarget_hash, revision_of, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::uniform_401_with;
 use crate::legs::session;
-use crate::servers::{DevServers, d1, d1_quiet, d1_rows, delete_upload, stored_upload};
+use crate::servers::{
+    DevServers, RESET_PUBLISH_BUCKET, d1, d1_quiet, d1_rows, delete_upload, stored_upload,
+};
 use crate::step;
 use crate::text::{capture, contains, grep_anywhere, grep_lines, read, text, write};
 
@@ -65,12 +67,6 @@ const CRON_TROUBLE_OVER: &str = "
     WHERE key IN ('alerts_checked_at', 'notifications_sent_at');
   UPDATE alerts SET attempts = 0 WHERE kind = 'service_mode';
   DELETE FROM notifications WHERE event = '/!cron';";
-
-/// The publish burst (bucket size 5) reset before each leg that
-/// publishes, so a rate limit can never stand in for the refusal a leg
-/// is actually asserting.
-const BURST_RESET: &str = "
-  UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke');";
 
 /// The frozen fixture's own version, which the metadata names in
 /// several places and every derived fixture textually replaces.
@@ -367,7 +363,7 @@ fn upload_limits(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
         );
     }
     let publish = |smoke: &mut Smoke, version: &str, expected: u16| -> Result<()> {
-        d1_quiet(BURST_RESET)?;
+        d1_quiet(RESET_PUBLISH_BUCKET)?;
         let zip = min_zip(&format!("limit{version}"));
         let body = publish_payload(inputs, version, &zip);
         smoke.publish(&publish_route(inputs, version), &body, &[expected])?;
@@ -382,7 +378,7 @@ fn upload_limits(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     d1(&user_row(Some((1024, 29))))?;
     // Refused before admission: a malformed frame draws nothing.
     let rows = d1_rows(DAY_ROWS)?;
-    d1_quiet(BURST_RESET)?;
+    d1_quiet(RESET_PUBLISH_BUCKET)?;
     smoke.publish(
         &publish_route(inputs, REFUSED_VERSION),
         b"not a frame",
@@ -561,7 +557,7 @@ fn upload_cleanup(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     let before = stored_bytes()?;
     let mut sizes = Vec::new();
     for version in [LOST_VERSION, FOUND_VERSION] {
-        d1_quiet(BURST_RESET)?;
+        d1_quiet(RESET_PUBLISH_BUCKET)?;
         let zip = min_zip(&format!("cleanup{version}"));
         let body = publish_payload(inputs, version, &zip);
         let upload_id = smoke.publish(&publish_route(inputs, version), &body, &[201])?;
@@ -735,7 +731,7 @@ fn admin_cron(smoke: &mut Smoke) -> Result<()> {
 /// Both publishes charge the publish bucket, so the leg opens with its
 /// own burst.
 fn zip_profile(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
-    d1(BURST_RESET)?;
+    d1(RESET_PUBLISH_BUCKET)?;
     non_zip_body(smoke, inputs)?;
     traversal_archive(smoke, inputs)
 }
@@ -773,10 +769,9 @@ fn traversal_archive(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()>
     let archive = inputs.work.join("evil-download.zip");
     write(&archive, &downloaded)?;
     let entry_path = inputs.work.join("entry-profile.json");
-    session::listing_entry(&pending, &package(inputs), PROFILE_VERSION, &entry_path)?;
+    let entry = session::listing_entry(&pending, &package(inputs), PROFILE_VERSION, &entry_path)?;
     let verdict_path = inputs.work.join("verdict-profile.json");
-    session::run_verifier(inputs.verifier_bin, &archive, &entry_path, &verdict_path)?;
-    let verdict = read(&verdict_path)?;
+    let verdict = session::run_verifier(inputs.verifier_bin, &archive, &entry_path, &verdict_path)?;
     let rendered = String::from_utf8_lossy(&verdict).into_owned();
     if !rendered.contains(r#""verdict":"rejected""#) {
         bail!("the verifier did not reject the traversal archive: {rendered}");
@@ -787,13 +782,8 @@ fn traversal_archive(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()>
     // The reason comes from the binary; the checksum and published_at
     // bind the verdict to what the listing reported.
     let parsed: Value = serde_json::from_slice(&verdict).context("parse the verifier verdict")?;
-    let entry = parse_entry(&entry_path)?;
-    let mut patch = Map::new();
-    patch.insert("verdict".to_owned(), Value::String("rejected".to_owned()));
-    copy_field(&mut patch, "reason", parsed.pointer("/reasons/0"));
-    copy_field(&mut patch, "checksum", entry.get("checksum"));
-    copy_field(&mut patch, "published_at", entry.get("published_at"));
-    let patch = json_bytes(&Value::Object(patch))?;
+    let reason = parsed.pointer("/reasons/0").and_then(Value::as_str);
+    let patch = session::verdict_body(&entry, "rejected", reason)?;
     smoke.verdict_patch(&verdict_route(inputs, PROFILE_VERSION), &patch, &[200])?;
     smoke.expect_body(r#""verification":"rejected""#)?;
     smoke.expect_body(r#""changed":true"#)?;
@@ -811,7 +801,7 @@ fn traversal_archive(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()>
 /// included.
 fn driver_pass(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     step("the verification driver leaves everything pending when its inspector cannot run");
-    d1_quiet(BURST_RESET)?;
+    d1_quiet(RESET_PUBLISH_BUCKET)?;
     let manifest = WITHDEP_MANIFEST.replace(FIXTURE_VERSION, DRIVER_VERIFIED_VERSION);
     let clean = stored_zip(&[
         ("cabin.toml", manifest.as_bytes()),
@@ -957,7 +947,7 @@ pub fn driver(args: &[String]) -> Result<()> {
 /// (`api/src/quota.rs`), and two are already held.
 fn governor_fixtures(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<Fixtures> {
     step("seeding isolation fixtures for the governor legs");
-    d1_quiet(BURST_RESET)?;
+    d1_quiet(RESET_PUBLISH_BUCKET)?;
     let iso_pending = min_zip("isopending");
     let iso_verified = min_zip("isoverified");
     publish_min_version(smoke, inputs, ISO_PENDING_VERSION, &iso_pending)?;
@@ -977,7 +967,7 @@ fn governor_fixtures(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<Fix
     let mut load = Vec::new();
     for version in LOAD_VERSIONS {
         // The publish token bucket is reset per publish, as above.
-        d1_quiet(BURST_RESET)?;
+        d1_quiet(RESET_PUBLISH_BUCKET)?;
         let zip = min_zip(&format!("load{version}"));
         publish_min_version(smoke, inputs, version, &zip)?;
         load.push((version, Arc::new(zip)));
@@ -1069,7 +1059,7 @@ fn verifier_isolation(smoke: &mut Smoke, pending: &str) -> Result<()> {
 
 fn blocked_publish(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     step("a fresh publish is refused before any r2 write when the publish pool is exhausted");
-    d1_quiet(BURST_RESET)?;
+    d1_quiet(RESET_PUBLISH_BUCKET)?;
     let blocked = min_zip("isoblocked");
     let body = publish_payload(inputs, BLOCKED_VERSION, &blocked);
     let upload_id = smoke.publish(&publish_route(inputs, BLOCKED_VERSION), &body, &[503])?;
@@ -1149,7 +1139,7 @@ fn concurrency(
     let used_before = used_before + 1;
 
     step("concurrent downloads with retries never take the pool past its limit");
-    d1_quiet(BURST_RESET)?;
+    d1_quiet(RESET_PUBLISH_BUCKET)?;
     let wave = Wave {
         base: smoke.url(Base::Registry, ""),
         token: inputs.token.to_owned(),
@@ -1452,21 +1442,10 @@ fn verify_version(
     entry_file: &str,
 ) -> Result<()> {
     let entry_path = inputs.work.join(entry_file);
-    session::listing_entry(pending, &package(inputs), version, &entry_path)?;
-    let entry = parse_entry(&entry_path)?;
-    let mut verdict = Map::new();
-    verdict.insert("verdict".to_owned(), Value::String("verified".to_owned()));
-    copy_field(&mut verdict, "checksum", entry.get("checksum"));
-    copy_field(&mut verdict, "published_at", entry.get("published_at"));
-    let body = json_bytes(&Value::Object(verdict))?;
+    let entry = session::listing_entry(pending, &package(inputs), version, &entry_path)?;
+    let body = session::verdict_body(&entry, "verified", None)?;
     smoke.verdict_patch(&verdict_route(inputs, version), &body, &[200])?;
     smoke.expect_body(r#""verification":"verified""#)
-}
-
-/// The listing entry, read back from the file `listing_entry` just
-/// wrote.
-fn parse_entry(path: &Path) -> Result<Value> {
-    serde_json::from_slice(&read(path)?).with_context(|| format!("parse {}", path.display()))
 }
 
 /// The download is the subject and neither shared buffer is written, so
@@ -1629,18 +1608,6 @@ fn rows<'a>(snapshot: &'a Value, field: &str) -> impl Iterator<Item = &'a Value>
 
 fn pool(row: &Value) -> Option<&str> {
     row.get("pool").and_then(Value::as_str)
-}
-
-/// A field the source document does not carry stays absent, not null;
-/// an explicit `null` is copied.
-fn copy_field(into: &mut Map<String, Value>, field: &str, value: Option<&Value>) {
-    if let Some(value) = value {
-        into.insert(field.to_owned(), value.clone());
-    }
-}
-
-fn json_bytes(value: &Value) -> Result<Vec<u8>> {
-    serde_json::to_vec(value).context("serialize a request body")
 }
 
 /// `wc -l <log>` + 1: the line the next `tail -n +N` starts at, which
