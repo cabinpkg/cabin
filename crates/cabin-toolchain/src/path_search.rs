@@ -1,4 +1,5 @@
-//! Shared `$PATH` executable lookup.
+//! Shared `$PATH` executable lookup, and the program-name rules more
+//! than one module reads.
 //!
 //! Compiler/archiver resolution ([`crate::resolve`]), compiler-wrapper
 //! resolution ([`crate::wrapper`]), and Ninja discovery ([`crate::ninja`])
@@ -53,6 +54,21 @@ where
     } else {
         None
     }
+}
+
+/// `file` without a lowercase `.exe`, and the `.exe` taken off, empty if
+/// none.
+pub(crate) fn split_exe(file: &str) -> (&str, &str) {
+    file.strip_suffix(".exe")
+        .map_or((file, ""), |stem| (stem, ".exe"))
+}
+
+/// What follows `clang-cl` in the name, without `.exe`, of LLVM's
+/// `cl.exe`-compatible driver: nothing, or a suffix such as `-18`.  `None`
+/// for any other program.
+pub(crate) fn clang_cl_suffix(stem: &str) -> Option<&str> {
+    stem.strip_prefix("clang-cl")
+        .filter(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
 /// Whether resolution looks `spec` up on `PATH`, which the user

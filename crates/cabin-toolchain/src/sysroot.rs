@@ -13,7 +13,7 @@ use cabin_env::BuildScriptToolchain;
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
-use crate::detect::{DetectionError, ToolRunner, detect_toolchain};
+use crate::detect::{DetectionError, ToolRunner, detect_toolchain, join};
 
 /// A sysroot requested for a compiler that takes none.
 #[derive(Debug, Error)]
@@ -77,9 +77,7 @@ pub fn detect_toolchain_and_apple_sdk(
     thread::scope(|scope| {
         let sdk = scope.spawn(|| apple_sdk(platform, sdkroot, runner));
         let report = detect_toolchain(toolchain, runner)?;
-        let sdk = sdk
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let sdk = join(sdk);
         let apple_clang = |kind| kind == CompilerKind::AppleClang;
         let applies = report
             .cxx
@@ -175,10 +173,9 @@ fn is_apple(platform: &TargetPlatform) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::test_support::FakeRunner;
+    use crate::detect::test_support::{FakeRunner, ar_at};
     use cabin_core::{
-        ArchiverIdentity, ArchiverKind, CompilerIdentity, ResolvedTool, ToolDetection, ToolKind,
-        ToolSource, ToolSpec,
+        CompilerIdentity, ResolvedTool, ToolDetection, ToolKind, ToolSource, ToolSpec,
     };
 
     fn report(cxx: CompilerKind, cc: Option<CompilerKind>) -> ToolchainDetectionReport {
@@ -195,19 +192,10 @@ mod tests {
                 identity,
             }
         };
-        let ar = ArchiverIdentity {
-            kind: ArchiverKind::Ar,
-            version: None,
-            raw_version_line: String::new(),
-        };
         ToolchainDetectionReport {
             cxx: Some(compiler(cxx)),
             cc: cc.map(compiler),
-            ar: ToolDetection {
-                path: "/usr/bin/ar".into(),
-                capabilities: cabin_core::derive_ar_capabilities(&ar),
-                identity: ar,
-            },
+            ar: ar_at("/usr/bin/ar"),
         }
     }
 

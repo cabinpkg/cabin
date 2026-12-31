@@ -18,6 +18,7 @@ use cabin_core::{CompilerIdentity, CompilerKind, CompilerVersion, ToolchainDetec
 use cabin_driver::path_text;
 use cabin_driver::{BuildAction, CompileMode, ModuleFormat, ModuleSupport, path_str};
 
+use crate::path_search::{clang_cl_suffix, split_exe};
 use crate::{ProbeRunner, ProcessRunner, RunError, ToolRunner};
 
 /// The absolute directories where GCC searches for `<...>` headers under
@@ -639,17 +640,12 @@ fn clang_scan_deps(compiler: &Utf8Path) -> Option<Utf8PathBuf> {
     find_scanner(compiler, version, exe)
 }
 
-// Match the basename accepted by detect::invoked_as_clang_cl without
-// folding the case of a GNU driver's version suffix on Unix.
+// Lowercased as `detect` reads the name; a GNU driver's version suffix
+// keeps its case on Unix.
 fn clang_cl_scan_deps(compiler: &Utf8Path) -> Option<Utf8PathBuf> {
     let file = compiler.file_name()?.to_ascii_lowercase();
     let (stem, exe) = split_exe(&file);
-    find_scanner(compiler, stem.strip_prefix("clang-cl")?, exe)
-}
-
-fn split_exe(file: &str) -> (&str, &str) {
-    file.strip_suffix(".exe")
-        .map_or((file, ""), |stem| (stem, ".exe"))
+    find_scanner(compiler, clang_cl_suffix(stem)?, exe)
 }
 
 fn find_scanner(compiler: &Utf8Path, version: &str, exe: &str) -> Option<Utf8PathBuf> {
@@ -755,7 +751,6 @@ lines" "-x" "c" "-"
     }
 
     fn support_at(path: Utf8PathBuf, cxx: &CompilerIdentity) -> Result<ModuleSupport, String> {
-        let ar = cabin_core::parse_ar_version_output("GNU ar 2.40");
         module_support(&ToolchainDetectionReport {
             cxx: Some(cabin_core::ToolDetection {
                 path,
@@ -763,11 +758,7 @@ lines" "-x" "c" "-"
                 identity: cxx.clone(),
             }),
             cc: None,
-            ar: cabin_core::ToolDetection {
-                path: "ar".into(),
-                capabilities: cabin_core::derive_ar_capabilities(&ar),
-                identity: ar,
-            },
+            ar: crate::detect::test_support::ar_at("ar"),
         })
     }
 

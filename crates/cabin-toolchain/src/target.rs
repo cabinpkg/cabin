@@ -393,8 +393,7 @@ fn banner_target(identity: &CompilerIdentity) -> Option<TargetPlatform> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::test_support::FakeRunner;
-    use cabin_core::{ArchiverIdentity, ArchiverKind};
+    use crate::detect::test_support::{FakeRunner, ar_at};
     use std::assert_matches;
 
     fn compiler(
@@ -419,19 +418,10 @@ mod tests {
         cxx: ToolDetection<CompilerIdentity, CompilerCapabilities>,
         cc: Option<ToolDetection<CompilerIdentity, CompilerCapabilities>>,
     ) -> ToolchainDetectionReport {
-        let ar = ArchiverIdentity {
-            kind: ArchiverKind::Ar,
-            version: None,
-            raw_version_line: String::new(),
-        };
         ToolchainDetectionReport {
             cxx: Some(cxx),
             cc,
-            ar: ToolDetection {
-                path: "/bin/ar".into(),
-                capabilities: cabin_core::derive_ar_capabilities(&ar),
-                identity: ar,
-            },
+            ar: ar_at("/bin/ar"),
         }
     }
 
