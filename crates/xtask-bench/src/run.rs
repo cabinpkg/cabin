@@ -385,6 +385,8 @@ pub fn check(
         let modified = fs::metadata(prepared.dir.join(file)).and_then(|file| file.modified());
         modified.with_context(|| format!("reading `{file}`"))
     };
+    // Verus has no specification of file times.  This assumes that a write
+    // changes the time of the file.
     let kept = scenario.keeps.map(written).transpose()?;
     let check_traces = prepared.traces.join("check");
     let output = cabin(ctx, binary, prepared, &prepared.args)
@@ -442,6 +444,13 @@ fn verify_plan(dir: &Path, expected: usize) -> Result<()> {
 
 /// Confirm the check run, which printed `stdout`, did what the scenario
 /// claims.  `actions` reads the Ninja actions the run appended to the log.
+///
+/// Verus has no specifications for file I/O, `serde_json`, `Path` and
+/// `anyhow`, so it checks neither this nor [`verify_plan`].  They assume
+/// that Ninja's log and `compile_commands.json` describe the run.  For
+/// `Idle`, `Checked`, `Rebuilds` and `Prints` they decide only that each
+/// count is the one the scenario names, which
+/// `a_check_accepts_only_the_work_of_its_scenario` covers.
 fn verify(
     expect: &Expect,
     dir: &Path,
@@ -951,6 +960,74 @@ mod tests {
         // would start inside the new action and miss it.
         let compacted = b"# ninja log v7\n0\t9\t1\t/b/old.o\taa\n5\t20\t2\t/b/longer-name.o\tbb\n";
         assert!(ninja_actions(before, compacted).is_err());
+    }
+
+    #[test]
+    fn a_check_accepts_only_the_work_of_its_scenario() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let profile = dir.path().join("build/dev");
+        fs::create_dir_all(&profile).unwrap();
+        let accepts = |expect: Expect, stdout: &str, ran: &[&str]| {
+            let actions = || Ok(ran.iter().map(ToString::to_string).collect());
+            verify(&expect, dir.path(), stdout.as_bytes(), actions).is_ok()
+        };
+        let plan = |objects: &[&str]| {
+            let compile = |object| serde_json::json!({ "output": object });
+            let commands: Vec<_> = objects.iter().map(compile).collect();
+            let commands = serde_json::to_vec(&commands).unwrap();
+            fs::write(profile.join("compile_commands.json"), commands).unwrap();
+        };
+        let rebuild = || Expect::Rebuilds {
+            planned: 2,
+            compiles: 1,
+            others: 1,
+        };
+
+        for object in ["a.o", "b.o"] {
+            fs::write(dir.path().join(object), "").unwrap();
+        }
+        plan(&["a.o", "b.o"]);
+        assert!(accepts(Expect::Idle(2), "", &[]));
+        assert!(!accepts(Expect::Idle(2), "", &["a.o"]));
+        assert!(accepts(rebuild(), "", &["a.o", "lib.a"]));
+        for ran in [
+            &[][..],
+            &["a.o"],
+            &["lib.a"],
+            &["a.o", "b.o", "lib.a"],
+            &["a.o", "lib.a", "app"],
+        ] {
+            assert!(!accepts(rebuild(), "", ran), "{ran:?}");
+        }
+        // Too few packages, too many, and one that was never compiled.
+        for planned in [
+            &["a.o"][..],
+            &["a.o", "b.o", "missing.o"],
+            &["a.o", "missing.o"],
+        ] {
+            plan(planned);
+            assert!(!accepts(Expect::Idle(2), "", &[]), "{planned:?}");
+            assert!(!accepts(rebuild(), "", &["a.o", "lib.a"]), "{planned:?}");
+        }
+
+        for (logged, checked) in [
+            (&["a.check"][..], false),
+            (&["a.check", "b.check", "b.o"], false),
+            (&["a.check", "b.check"], true),
+        ] {
+            let line = |output: &&str| ["0\t9\t1\t", output, "\taa\n"].concat();
+            let log: String = logged.iter().map(line).collect();
+            fs::write(profile.join(".ninja_log"), log).unwrap();
+            assert_eq!(accepts(Expect::Checked(2), "", &[]), checked, "{logged:?}");
+        }
+        assert!(!accepts(Expect::Checked(2), "", &["a.check"]));
+
+        assert!(accepts(
+            Expect::Prints(2),
+            "app\n  a 1.0.0\n  b 1.0.0\n",
+            &[]
+        ));
+        assert!(!accepts(Expect::Prints(2), "app\n  a 1.0.0\n", &[]));
     }
 
     #[test]
