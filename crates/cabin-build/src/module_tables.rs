@@ -15,19 +15,17 @@
 
 use std::collections::HashMap;
 
-use cabin_driver::{
-    BuildAction, CompileAction, CompileMode, Dialect, LoweredAction, Unlowerable, lower, path_str,
-};
+use cabin_driver::{BuildAction, CompileAction, CompileMode, path_str};
 #[cfg(verus_only)]
 use cabin_driver::{
-    lower::{edge_implicit_inputs, edge_inputs, lowerable, lowers, texts},
+    lower::{edge_implicit_inputs, edge_inputs, texts},
     path_text,
-    products::edge_outputs,
+    products::{edge_outputs, paths},
 };
 use camino::Utf8PathBuf;
+use vstd::prelude::verus;
 #[cfg(verus_only)]
 use vstd::prelude::*;
-use vstd::prelude::{Ghost, Seq, verus};
 #[cfg(verus_only)]
 use vstd::std_specs::hash::{
     hash_map_deep_view_impl, hash_map_inv, lemma_hash_map_get_ensures_if_obeys_deep_eq,
@@ -130,12 +128,7 @@ pub open spec fn named(paths: Seq<&Utf8PathBuf>) -> Seq<Seq<char>> {
     paths.map_values(|path: &Utf8PathBuf| path_text(*path))
 }
 
-spec fn lowered(actions: Seq<BuildAction>, steps: Seq<LoweredAction>, dialect: Dialect) -> bool {
-    &&& steps.len() == actions.len()
-    &&& forall|i: int| 0 <= i < steps.len() ==> lowers(dialect, actions[i], #[trigger] steps[i])
-}
-
-/// `index` holds the last writer of each file that one of `steps` writes.
+/// `index` holds the last writer of each file that one of `actions` writes.
 spec fn indexed(actions: Seq<BuildAction>, index: HashMap<String, usize>) -> bool {
     let at = index.deep_view();
     &&& hash_map_inv(&index)
@@ -145,11 +138,10 @@ spec fn indexed(actions: Seq<BuildAction>, index: HashMap<String, usize>) -> boo
 }
 
 /// The writer of each file.
-fn writers(steps: &[LoweredAction], Ghost(actions): Ghost<Seq<BuildAction>>, Ghost(dialect): Ghost<Dialect>)
-    -> (index: HashMap<String, usize>)
-    requires lowered(actions, steps@, dialect),
-    ensures indexed(actions, index),
+fn writers(steps: &[BuildAction]) -> (index: HashMap<String, usize>)
+    ensures indexed(steps@, index),
 {
+    let ghost actions = steps@;
     broadcast use {
         lemma_hash_map_insert_ensures_if_obeys_deep_eq,
         vstd::std_specs::hash::group_hash_axioms,
@@ -166,48 +158,50 @@ fn writers(steps: &[LoweredAction], Ghost(actions): Ghost<Seq<BuildAction>>, Gho
     }
     for (at, step) in rest: steps.iter().enumerate()
         invariant
-            lowered(actions, steps@, dialect),
+            actions == steps@,
             vstd::laws_eq::obeys_deep_eq::<String>(),
             indexed(actions.take(rest.index() as int), index),
     {
         let ghost before = actions.take(at as int);
         let ghost after = actions.take(at + 1);
-        let outputs = &step.outputs;
-        assert(lowers(dialect, actions[at as int], steps@[at as int]));
+        let outputs = step.outputs();
+        let ghost written = paths(outputs@);
         assert(after.drop_last() =~= before);
-        for output in seen: outputs
+        for output in seen: &outputs
             invariant
                 vstd::laws_eq::obeys_deep_eq::<String>(),
                 hash_map_inv(&index),
                 at < actions.len(),
                 before == actions.take(at as int),
-                outputs@ == edge_outputs(actions[at as int]),
+                written == paths(outputs@),
+                written == edge_outputs(actions[at as int]),
                 forall|file: Seq<char>| #[trigger] index.deep_view().contains_key(file) ==> {
                     ||| index.deep_view()[file] == at && writes(actions[at as int], file)
                     ||| written_at(before, file, index.deep_view()[file] as int)
-                        && !texts(outputs@.take(seen.index() as int)).contains(file)
+                        && !texts(written.take(seen.index() as int)).contains(file)
                 },
                 forall|file: Seq<char>, i: int| 0 <= i < before.len() && writes(#[trigger] before[i], file)
                     ==> #[trigger] index.deep_view().contains_key(file),
                 forall|i: int| 0 <= i < seen.index()
-                    ==> #[trigger] index.deep_view().contains_key(path_text(outputs@[i])),
+                    ==> #[trigger] index.deep_view().contains_key(path_text(written[i])),
         {
             let ghost n = seen.index() as int;
             let ghost old = index.deep_view();
             proof {
-                assert(texts(outputs@)[n] == path_text(outputs@[n]));
-                assert forall|file: Seq<char>| texts(outputs@.take(n + 1)).contains(file) implies
-                    file == path_text(outputs@[n]) || texts(outputs@.take(n)).contains(file) by {
-                    let i = choose|i: int| 0 <= i <= n && #[trigger] texts(outputs@.take(n + 1))[i] == file;
+                assert(written[n] == **output);
+                assert(texts(written)[n] == path_text(written[n]));
+                assert forall|file: Seq<char>| texts(written.take(n + 1)).contains(file) implies
+                    file == path_text(written[n]) || texts(written.take(n)).contains(file) by {
+                    let i = choose|i: int| 0 <= i <= n && #[trigger] texts(written.take(n + 1))[i] == file;
                     if i < n {
-                        assert(texts(outputs@.take(n))[i] == file);
+                        assert(texts(written.take(n))[i] == file);
                     }
                 }
             }
             index.insert(path_str(output).to_owned(), at);
-            assert(index.deep_view() =~= old.insert(path_text(outputs@[n]), at));
+            assert(index.deep_view() =~= old.insert(path_text(written[n]), at));
         }
-        assert(outputs@.take(outputs@.len() as int) =~= outputs@);
+        assert(written.take(written.len() as int) =~= written);
         assert forall|file: Seq<char>| #[trigger] index.deep_view().contains_key(file) implies
             written_at(after, file, index.deep_view()[file] as int) by {
             let i = index.deep_view()[file] as int;
@@ -224,8 +218,8 @@ fn writers(steps: &[LoweredAction], Ghost(actions): Ghost<Seq<BuildAction>>, Gho
             if i < at {
                 assert(before[i] == after[i]);
             } else {
-                let o = choose|o: int| 0 <= o < outputs@.len() && #[trigger] texts(outputs@)[o] == file;
-                assert(index.deep_view().contains_key(path_text(outputs@[o])));
+                let o = choose|o: int| 0 <= o < written.len() && #[trigger] texts(written)[o] == file;
+                assert(index.deep_view().contains_key(path_text(written[o])));
             }
         }
         assert(indexed(after, index));
@@ -284,19 +278,12 @@ impl BuildGraph {
     /// The dyndep files and then the compiles that Ninja has to build, each in
     /// a run of its own, before it builds `targets`, or by default the
     /// [`default_outputs`](Self::default_outputs).
-    ///
-    /// # Errors
-    /// [`Unlowerable`] when [`lower()`] refuses a step.
-    pub fn before_build(&self, targets: Option<Vec<String>>)
-        -> (result: Result<(Vec<&Utf8PathBuf>, Vec<&Utf8PathBuf>), Unlowerable>)
+    #[must_use]
+    pub fn before_build(&self, targets: Option<Vec<String>>) -> (first: (Vec<&Utf8PathBuf>, Vec<&Utf8PathBuf>))
         ensures
-            result matches Ok((found, compiles)) ==> {
-                &&& exists|wanted: Seq<String>| #[trigger] asked(*self, targets, wanted)
-                    && found_for(self.actions@, wanted, named(found@))
-                &&& named(compiles@) == if targets is Some { interfaces(self.actions@, named(found@)) } else { seq![] }
-            },
-            result is Err ==> exists|i: int| 0 <= i < self.actions.len()
-                && !#[trigger] lowerable(self.dialect, self.actions@[i]),
+            exists|wanted: Seq<String>| #[trigger] asked(*self, targets, wanted)
+                && found_for(self.actions@, wanted, named(first.0@)),
+            named(first.1@) == if targets is Some { interfaces(self.actions@, named(first.0@)) } else { seq![] },
     {
         let partial = targets.is_some();
         let wanted = if let Some(targets) = targets {
@@ -313,37 +300,25 @@ impl BuildGraph {
             all
         };
         assert(asked(*self, targets, wanted@));
-        let found = self.module_tables(wanted)?;
+        let found = self.module_tables(wanted);
         let compiles = if partial { self.module_interfaces(&found) } else { Vec::new() };
         assert(!partial ==> named(compiles@) =~= seq![]);
-        Ok((found, compiles))
+        (found, compiles)
     }
 
     /// The dyndep files of the collations that `targets` reach.  Without
-    /// a collation, no step is lowered to find out that there are none.
-    fn module_tables(&self, targets: Vec<String>) -> (result: Result<Vec<&Utf8PathBuf>, Unlowerable>)
-        ensures
-            result matches Ok(found) ==> found_for(self.actions@, targets@, named(found@)),
-            result is Err ==> exists|i: int| 0 <= i < self.actions.len()
-                && !#[trigger] lowerable(self.dialect, self.actions@[i]),
+    /// a collation, the steps are not searched for them.
+    fn module_tables(&self, targets: Vec<String>) -> (found: Vec<&Utf8PathBuf>)
+        ensures found_for(self.actions@, targets@, named(found@)),
     {
         let mut found: Vec<&Utf8PathBuf> = Vec::new();
         if !collates(&self.actions) {
-            return Ok(found);
+            return found;
         }
         let ghost actions = self.actions@;
         let ghost wanted = targets@;
-        let mut steps: Vec<LoweredAction> = Vec::new();
-        for action in seen: &self.actions
-            invariant
-                actions == self.actions@,
-                steps@.len() == seen.index(),
-                forall|i: int| 0 <= i < steps@.len() ==> lowers(self.dialect, actions[i], #[trigger] steps@[i]),
-        {
-            steps.push(lower(self.dialect, action)?);
-        }
-        let writers = writers(&steps, Ghost(actions), Ghost(self.dialect));
-        let mut taken = vec![false; steps.len()];
+        let writers = writers(&self.actions);
+        let mut taken = vec![false; self.actions.len()];
         let mut files = targets;
         let mut next = 0;
         proof {
@@ -354,7 +329,7 @@ impl BuildGraph {
         while next < files.len()
             invariant
                 vstd::laws_eq::obeys_deep_eq::<String>(),
-                lowered(actions, steps@, self.dialect),
+                actions == self.actions@,
                 indexed(actions, writers),
                 followed(actions, wanted, files@, next as int, taken@),
             decreases usize::MAX - files.len(), files.len() - next,
@@ -370,29 +345,18 @@ impl BuildGraph {
                 assert(written_at(actions, file, at as int));
                 if !taken[at] {
                     taken[at] = true;
-                    let step = &steps[at];
-                    assert(lowers(self.dialect, actions[at as int], *step));
-                    for input in seen: &step.inputs
+                    let inputs = self.actions[at].reads();
+                    for input in seen: &inputs
                         invariant
                             files@.len() == before.len() + seen.index(),
                             before.is_prefix_of(files@),
                             forall|i: int| 0 <= i < seen.index()
-                                ==> (#[trigger] files@[before.len() + i])@ == path_text(step.inputs@[i]),
-                    {
-                        files.push(path_str(input).to_owned());
-                    }
-                    let ghost first = files@;
-                    for input in seen: &step.implicit_inputs
-                        invariant
-                            files@.len() == first.len() + seen.index(),
-                            first.is_prefix_of(files@),
-                            forall|i: int| 0 <= i < seen.index()
-                                ==> (#[trigger] files@[first.len() + i])@ == path_text(step.implicit_inputs@[i]),
+                                ==> (#[trigger] files@[before.len() + i])@ == path_text(*inputs@[i]),
                     {
                         files.push(path_str(input).to_owned());
                     }
                     proof {
-                        lemma_step(actions, wanted, before, first, files@, next as int, marked, at as int);
+                        lemma_step(actions, wanted, before, files@, next as int, marked, at as int);
                     }
                     assert(followed(actions, wanted, files@, next as int, taken@));
                 }
@@ -432,7 +396,7 @@ impl BuildGraph {
             }
         }
         assert(actions.take(actions.len() as int) =~= actions);
-        Ok(found)
+        found
     }
 
     /// The objects of the compiles that write the compiled interfaces of
@@ -471,37 +435,27 @@ impl BuildGraph {
 /// The step at `at` writes `before[next]`, and all it reads is now behind
 /// `before`.
 proof fn lemma_step(
-    actions: Seq<BuildAction>, targets: Seq<String>, before: Seq<String>, first: Seq<String>, files: Seq<String>, next: int,
+    actions: Seq<BuildAction>, targets: Seq<String>, before: Seq<String>, files: Seq<String>, next: int,
     marked: Seq<bool>, at: int,
 )
     requires
         followed(actions, targets, before, next, marked),
         next < before.len(),
         written_at(actions, before[next]@, at),
-        before.is_prefix_of(first),
-        first.is_prefix_of(files),
-        first.len() == before.len() + edge_inputs(actions[at]).len(),
-        files.len() == first.len() + edge_implicit_inputs(actions[at]).len(),
-        forall|i: int| 0 <= i < edge_inputs(actions[at]).len()
-            ==> (#[trigger] first[before.len() + i])@ == path_text(edge_inputs(actions[at])[i]),
-        forall|i: int| 0 <= i < edge_implicit_inputs(actions[at]).len()
-            ==> (#[trigger] files[first.len() + i])@ == path_text(edge_implicit_inputs(actions[at])[i]),
+        before.is_prefix_of(files),
+        files.len() == before.len() + (edge_inputs(actions[at]) + edge_implicit_inputs(actions[at])).len(),
+        forall|i: int| 0 <= i < files.len() - before.len() ==> (#[trigger] files[before.len() + i])@
+            == path_text((edge_inputs(actions[at]) + edge_implicit_inputs(actions[at]))[i]),
     ensures
         followed(actions, targets, files, next, marked.update(at, true)),
 {
     let taken = marked.update(at, true);
-    let (inputs, implicit) = (edge_inputs(actions[at]), edge_implicit_inputs(actions[at]));
-    let read = texts(inputs + implicit);
+    let read = texts(edge_inputs(actions[at]) + edge_implicit_inputs(actions[at]));
     assert forall|i: int, file: Seq<char>| 0 <= i < taken.len() && #[trigger] taken[i] && #[trigger] reads(actions[i], file)
         implies lists(files, file) by {
         if i == at {
             let k = choose|k: int| 0 <= k < read.len() && #[trigger] read[k] == file;
-            if k < inputs.len() {
-                assert(first[before.len() + k]@ == file);
-                assert(files[before.len() + k]@ == file);
-            } else {
-                assert(files[first.len() + (k - inputs.len())]@ == file);
-            }
+            assert(files[before.len() + k]@ == file);
         } else {
             assert(marked[i]);
             let f = choose|f: int| 0 <= f < before.len() && (#[trigger] before[f])@ == file;
@@ -515,13 +469,7 @@ proof fn lemma_step(
         } else {
             assert(other.contains(at));
             let k = f - before.len();
-            assert(files[f]@ == read[k]) by {
-                if k < inputs.len() {
-                    assert(first[before.len() + k] == files[f]);
-                } else {
-                    assert(files[first.len() + (k - inputs.len())] == files[f]);
-                }
-            }
+            assert(files[before.len() + k]@ == read[k]);
             assert(reads(actions[at], files[f]@));
         }
     }

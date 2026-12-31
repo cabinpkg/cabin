@@ -955,7 +955,7 @@ fn write_and_run(
     }
     // `cabin_build::module_tables` says why Ninja has to build these first.
     let named = targets.map(|targets| targets.iter().map(ToString::to_string).collect());
-    let (tables, interfaces) = req.plan_graph.before_build(named)?;
+    let (tables, interfaces) = req.plan_graph.before_build(named);
     let build_started = std::time::Instant::now();
     let mut announced = HashSet::new();
     let mut run = |targets: Option<&[&camino::Utf8Path]>| {
