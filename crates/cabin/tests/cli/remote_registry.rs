@@ -1603,7 +1603,8 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
 /// the user declared both the replaced source and the replacement in
 /// their own config: a resolution records the hops it walked, not
 /// which file declared each of them, so the safe answer is the only
-/// available one.  Covers `resolve` and `fetch`; the control,
+/// available one.  Replacing the default registry, used with nothing
+/// configured, is no different.  Covers `resolve` and `fetch`; the control,
 /// `a_user_config_loopback_index_still_receives_the_env_token` below,
 /// covers `fetch` only - the same user config reaching the same server
 /// *without* a hop keeps the token.
@@ -1612,21 +1613,24 @@ fn a_user_config_source_replacement_hop_loses_the_env_token() {
     let dir = TempDir::new().unwrap();
     let registry = stage_auth_required_registry(dir.path());
     let server = auth_registry(registry, TEST_TOKEN);
-    let declared = dead_loopback_url();
+    let configured = dead_loopback_url();
     let home = dir.path().join("config-home");
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!(
-            r#"[registry]
-index-url = "{declared}"
 
-[source-replacement]
-"{declared}" = {{ index-url = "{}" }}
-"#,
-            server.url
-        ))
-        .unwrap();
-
-    for command in ["resolve", "fetch"] {
+    for (declared, command) in [
+        (Some(&configured), "resolve"),
+        (Some(&configured), "fetch"),
+        (None, "resolve"),
+        (None, "fetch"),
+    ] {
+        let registry =
+            declared.map_or_default(|url| format!("[registry]\nindex-url = \"{url}\"\n"));
+        let replaced = declared.map_or(cabin_core::registry::DEFAULT_INDEX_URL, String::as_str);
+        assert_fs::fixture::ChildPath::new(home.join("config.toml"))
+            .write_str(&format!(
+                "{registry}[source-replacement]\n\"{replaced}\" = {{ index-url = \"{}\" }}\n",
+                server.url
+            ))
+            .unwrap();
         let mut cmd = cabin();
         cmd.args([command, "--manifest-path"])
             .arg(dir.path().join("app/cabin.toml"));
@@ -1642,7 +1646,7 @@ index-url = "{declared}"
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(
             flat_contains(&stderr, &auth_required_for(&server.url)),
-            "`cabin {command}` must reach a replaced origin unauthenticated: {stderr}"
+            "`cabin {command}` must reach the replacement of {replaced} unauthenticated: {stderr}"
         );
     }
 }

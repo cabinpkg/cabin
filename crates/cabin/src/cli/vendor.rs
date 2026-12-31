@@ -21,9 +21,8 @@
 //! include the selected packages' dev dependencies.
 //!
 //! This module is orchestration only.  Resolution lives in
-//! `cabin-resolver`, the artifact pipeline lives in `cabin`'s
-//! existing `run_artifact_pipeline` helper, and the deterministic
-//! write is owned by `cabin-vendor`.
+//! `cabin-resolver`, `cabin fetch` shares [`fetch_closure`], and the
+//! deterministic write is owned by `cabin-vendor`.
 
 use std::path::PathBuf;
 
@@ -35,11 +34,10 @@ use cabin_vendor::{
     materialize as vendor_materialize,
 };
 
-use crate::cli::seed::{ResolutionSeed, SeedInputs};
+use crate::cli::resolve::{ArtifactUse, ClosureRequest, fetch_closure};
 use crate::cli::{
-    ArtifactPipeline, ArtifactPipelineRequest, LockPolicy, WorkspaceSelectionArgs, absolutise,
-    build_selection_request, build_workspace_selection, enforce_locked_patch_state,
-    resolve_invocation_manifest, run_artifact_pipeline,
+    ArtifactPipeline, LockPolicy, WorkspaceSelectionArgs, absolutise, build_selection_request,
+    resolve_invocation_manifest,
 };
 use crate::plural;
 
@@ -192,96 +190,30 @@ fn vendor_entries(
     offline: bool,
     reporter: crate::cli::term_verbosity::Reporter,
 ) -> Result<Vec<VendorEntry>> {
-    let crate::cli::workspace_prep::WorkspacePrep {
-        effective_config,
-        active_patches,
-        graph: initial_graph,
-        ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(
-        manifest_path,
-        args.no_patches,
-        reporter,
-    )?;
-    let patched_names = active_patches.owned_patched_names();
-
-    // The seed scopes the index requirement to the user's chosen
-    // packages, exactly like `cabin fetch` does, and validates local
-    // claims, including activated patch forks', even when nothing is
-    // versioned and the artifact pipeline is never reached.
-    let workspace_selection = build_workspace_selection(&args.workspace_selection);
-    let selection_request =
-        build_selection_request(&args.features, args.all_features, args.no_default_features);
-    let (initial_graph, dev_for) = super::workspace_prep::probe_workspace(
-        manifest_path,
-        initial_graph,
-        &workspace_selection,
-        &active_patches.workspace_sources(),
-        args.include_dev,
-        reporter,
-    )?;
-    let seed = ResolutionSeed::compute(&SeedInputs {
-        graph: &initial_graph,
-        selection: &workspace_selection,
-        request: &selection_request,
-        patched_names: &patched_names,
-        active_patches: &active_patches,
-        dev_for: &dev_for,
-    })?;
-    let resolved_index_source = crate::cli::config::resolve_index_source(
-        args.index_path.as_deref(),
-        args.index_url.as_deref(),
-        &effective_config,
-    )?;
-    if !seed.has_versioned_deps() {
-        enforce_locked_patch_state(
+    let pipeline = fetch_closure(
+        ClosureRequest {
             manifest_path,
-            &LockPolicy::from_flags(args.locked, args.frozen),
-            &active_patches,
-            &effective_config.source_replacements,
-            args.no_patches,
-        )?;
-        return Ok(Vec::new());
-    }
-
-    let resolved_cache_dir =
-        crate::cli::config::resolve_cache_dir(args.cache_dir.as_deref(), &effective_config);
-    let inputs = crate::cli::config::resolve_pipeline_inputs(
-        resolved_index_source.as_ref(),
-        &effective_config,
-        resolved_cache_dir.as_ref(),
-        &initial_graph.root_dir,
-        LockPolicy::from_flags(args.locked, args.frozen),
-        args.no_patches,
+            workspace_selection: &args.workspace_selection,
+            selection_request: build_selection_request(
+                &args.features,
+                args.all_features,
+                args.no_default_features,
+            ),
+            include_dev: args.include_dev,
+            index_path: args.index_path.as_deref(),
+            index_url: args.index_url.as_deref(),
+            cache_dir: args.cache_dir.as_deref(),
+            policy: LockPolicy::from_flags(args.locked, args.frozen),
+            offline,
+            no_patches: args.no_patches,
+            purpose: ArtifactUse::Vendor,
+        },
         reporter,
     )?;
-
-    let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {
-        manifest_path,
-        initial_graph: &initial_graph,
-        index_source: &inputs.index_source,
-        index_user_chosen: inputs.index_user_chosen,
-        policy: inputs.policy,
-        offline,
-        purpose: super::resolve::ArtifactUse::Vendor,
-        upstream_mirrors: effective_config
-            .upstream_mirrors
-            .as_ref()
-            .map_or(&[], |mirrors| mirrors.value.as_slice()),
-        cache: &inputs.cache,
-        reporter,
-        seed: &seed,
-        patched_names: &patched_names,
-        active_patches: &active_patches,
-        source_replacements: &effective_config.source_replacements,
-        incompatible_standards: crate::cli::config::resolve_incompatible_standards(
-            &effective_config,
-        )?,
-        no_patches: args.no_patches,
-        dev_for: &dev_for,
-        candidates: None,
-    })?;
-
-    pair_with_index_entries(&pipeline)
+    pipeline.map_or_else(
+        || Ok(Vec::new()),
+        |pipeline| pair_with_index_entries(&pipeline),
+    )
 }
 
 fn resolve_vendor_dir(args: &VendorArgs, manifest_path: &std::path::Path) -> Result<PathBuf> {
