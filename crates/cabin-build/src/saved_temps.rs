@@ -200,11 +200,11 @@ pub(crate) fn splits_gcc(flag: &str, language: SourceLanguage) -> (splits: bool)
 
 /// Whether a compile of `c` with `flag` precompiles a header without the
 /// macros it defines: GCC and Clang then compile its preprocessed text,
-/// which has none.  `cl` ignores the flags.
+/// which has none, or Clang does not read it.  `cl` ignores the flags.
 pub open spec fn flag_loses_macros(flag: Seq<char>, c: CompileAction) -> bool {
     c.mode matches CompileMode::Precompile(pch) && match pch.format {
         PchFormat::Gcc => flag_saves_temps(flag, false) || flag_splits_gcc(flag, language_of(c.standard)),
-        PchFormat::Clang => flag_saves_temps(flag, false),
+        PchFormat::Clang => flag_saves_temps(flag, false) || flag == "-ignore-pch"@,
         PchFormat::Msvc => c.clang_cl && flag_saves_temps(flag, true),
     }
 }
@@ -224,7 +224,7 @@ fn losing_flag<'a>(flags: &'a [String], c: &CompileAction) -> (found: Option<&'a
         let CompileMode::Precompile(pch) = &c.mode else { return None };
         let loses = match pch.format {
             PchFormat::Gcc => is_save_temps(flag, false) || splits_gcc(flag, c.standard.language()),
-            PchFormat::Clang => is_save_temps(flag, false),
+            PchFormat::Clang => is_save_temps(flag, false) || flag.as_str() == "-ignore-pch",
             PchFormat::Msvc => c.clang_cl && is_save_temps(flag, true),
         };
         if loses {

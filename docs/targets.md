@@ -894,7 +894,8 @@ miss a flag in a configuration file that Clang loads by itself, in a file named 
 `-Xclang=`, or behind `-Wp,` or `-Xpreprocessor` in a file that GCC reads.  Include such a header
 from the precompiled one instead.  GCC and Clang cannot precompile the header with
 [`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) either, nor can GCC with
-`-no-integrated-cpp` or, for a C header, `-traditional-cpp`.
+`-no-integrated-cpp` or, for a C header, `-traditional-cpp`, or Clang with `-ignore-pch`.  Cabin
+does not see `-ignore-pch` in a response or configuration file, since Clang does not list it.
 
 Cabin precompiles the header once for each set of compile flags the target's sources of that
 language share; the flags a source's `instruction-sets` add are part of its set.
