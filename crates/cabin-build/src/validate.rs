@@ -16,7 +16,7 @@ use cabin_core::language_standard::{language_of, lemma_c_levels_are_a_chain};
 use cabin_core::{
     ArchiverKind, CStandard, CompilerKind, CxxStandard, FpContract, LanguageStandard,
     ResolvedLanguageStandards, ResolvedToolchain, SourceLanguage, ToolKind,
-    ToolchainDetectionReport, classify_source, effective_c, effective_cxx, validate_ar_for_backend,
+    ToolchainDetectionReport, classify_source, effective_c, validate_ar_for_backend,
     validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
     validate_cxx_standards, validate_fp_contract_off,
 };
@@ -38,21 +38,17 @@ use crate::error::BuildError;
 /// language exists, which is the signal the C-compiler checks key
 /// on.
 ///
-/// The authoritative form is [`requested_standards_of`], derived
-/// from a planned [`crate::BuildGraph`] so it covers exactly the compiles
-/// the build will run - no more (an unbuilt sibling target must not
-/// gate validation) and no less. [`collect_requested_standards`]
-/// is the pre-plan package-level approximation used only where a
-/// value is needed *before* planning (the MSVC `/external:I`
-/// fallback decision).
+/// [`requested_standards_of`] derives it from a planned
+/// [`crate::BuildGraph`], so it covers exactly the compiles the build
+/// will run - no more (an unbuilt sibling target must not gate
+/// validation) and no less.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct RequestedStandards {
     pub c: BTreeSet<CStandard>,
     pub cxx: BTreeSet<CxxStandard>,
     /// The languages with a compile whose target sets
-    /// `fp-contract = "off"`.  Only [`requested_standards_of`] fills
-    /// it.
+    /// `fp-contract = "off"`.
     pub fp_contract_off: Vec<SourceLanguage>,
 }
 
@@ -139,52 +135,33 @@ pub fn requested_standards_of(graph: &crate::BuildGraph) -> (requested: Requeste
 
 } // verus!
 
-/// Pre-plan approximation of [`requested_standards_of`]: walk every
-/// selected package's targets and classify each declared source.
-/// Over-approximates per target (it cannot know which targets the
-/// plan will reach), so it must not gate validation - use it only
-/// for decisions needed before planning, like the MSVC
-/// `/external:I` fallback.  Dev-only targets (`test` / `example`)
-/// contribute only for packages in `dev_for`, mirroring
-/// dev-dependency activation.
+/// Whether a target of a `selected` package declares a C source and has
+/// a C standard to compile it by.  It serves decisions needed before
+/// planning, like the MSVC `/external:I` fallback, and must not gate
+/// validation: it cannot know which targets the plan will reach.
+/// Dev-only targets (`test` / `example`) count only for packages in
+/// `dev_for`, mirroring dev-dependency activation.
 #[must_use]
-pub fn collect_requested_standards<S: BuildHasher>(
+pub fn declares_c_sources<S: BuildHasher>(
     graph: &PackageGraph,
     selected: &BTreeSet<usize>,
     standards: &HashMap<usize, ResolvedLanguageStandards, S>,
     dev_for: &BTreeSet<String>,
-) -> RequestedStandards {
-    let mut out = RequestedStandards::default();
-    for &idx in selected {
-        let Some(pkg) = graph.packages.get(idx) else {
-            continue;
+) -> bool {
+    selected.iter().any(|idx| {
+        let Some(pkg) = graph.packages.get(*idx) else {
+            return false;
         };
-        let resolved = standards.get(&idx).copied().unwrap_or_default();
+        let resolved = standards.get(idx).copied().unwrap_or_default();
         let include_dev = dev_for.contains(pkg.package.name.as_str());
-        for target in &pkg.package.targets {
-            if target.kind.is_dev_only() && !include_dev {
-                continue;
-            }
-            // A missing effective standard is a manifest-load error;
-            // this over-approximation simply skips such sources.
-            for source in target.declared_sources() {
-                match classify_source(source) {
-                    Some(SourceLanguage::C) => {
-                        if let Some(resolved) = effective_c(&resolved, target) {
-                            out.c.insert(resolved.standard);
-                        }
-                    }
-                    Some(SourceLanguage::Cxx) => {
-                        if let Some(resolved) = effective_cxx(&resolved, target) {
-                            out.cxx.insert(resolved.standard);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-    out
+        pkg.package.targets.iter().any(|target| {
+            (include_dev || !target.kind.is_dev_only())
+                && effective_c(&resolved, target).is_some()
+                && target
+                    .declared_sources()
+                    .any(|source| classify_source(source) == Some(SourceLanguage::C))
+        })
+    })
 }
 
 /// Validate that the lead compiler and archiver in `report` can
@@ -569,10 +546,12 @@ pub fn pch_formats(
 mod tests {
     use super::*;
     use cabin_core::{
-        ArchiverIdentity, ArchiverKind, CompilerIdentity, CompilerKind, CompilerVersion,
-        ResolvedTool, ResolvedToolchain, StandardDeclaration, ToolDetection, ToolKind, ToolSource,
+        ArchiverIdentity, ArchiverKind, CompilerCapabilities, CompilerIdentity, CompilerKind,
+        CompilerVersion, Package, PackageName, ResolvedTool, ResolvedToolchain,
+        StandardDeclaration, Target, TargetKind, TargetName, ToolDetection, ToolKind, ToolSource,
         ToolSpec, derive_ar_capabilities, derive_cxx_capabilities,
     };
+    use cabin_workspace::{PackageKind, WorkspacePackage};
     use camino::Utf8PathBuf;
     use std::assert_matches;
 
@@ -590,6 +569,41 @@ mod tests {
             requested(&[CStandard::C11], &[CxxStandard::Cxx17])
         } else {
             requested(&[], &[CxxStandard::Cxx17])
+        }
+    }
+
+    fn compiler(kind: CompilerKind, version: &str) -> CompilerIdentity {
+        CompilerIdentity {
+            kind,
+            version: CompilerVersion::parse(version),
+            target: None,
+            raw_version_line: format!("version {version}"),
+        }
+    }
+
+    fn gnu_ar() -> ArchiverIdentity {
+        ArchiverIdentity {
+            kind: ArchiverKind::Ar,
+            version: CompilerVersion::parse("2.40"),
+            raw_version_line: "GNU ar".into(),
+        }
+    }
+
+    fn msvc_lib() -> ArchiverIdentity {
+        ArchiverIdentity {
+            kind: ArchiverKind::Lib,
+            version: None,
+            raw_version_line: "Microsoft Library Manager".into(),
+        }
+    }
+
+    fn detected_cc(
+        identity: CompilerIdentity,
+    ) -> ToolDetection<CompilerIdentity, CompilerCapabilities> {
+        ToolDetection {
+            path: Utf8PathBuf::from("/bin/cc"),
+            capabilities: derive_cxx_capabilities(&identity),
+            identity,
         }
     }
 
@@ -632,57 +646,22 @@ mod tests {
     #[test]
     fn accepts_clang_with_gnu_ar() {
         let toolchain = make_toolchain("clang++", "ar");
-        let report = report_for(
-            CompilerIdentity {
-                kind: CompilerKind::Clang,
-                version: CompilerVersion::parse("17.0.6"),
-                target: None,
-                raw_version_line: "clang version 17.0.6".into(),
-            },
-            ArchiverIdentity {
-                kind: ArchiverKind::Ar,
-                version: CompilerVersion::parse("2.40"),
-                raw_version_line: "GNU ar".into(),
-            },
-        );
+        let report = report_for(compiler(CompilerKind::Clang, "17.0.6"), gnu_ar());
         validate_toolchain_for_backend(&toolchain, &report).unwrap();
     }
 
     #[test]
     fn accepts_full_msvc_toolchain() {
         let toolchain = make_toolchain("cl.exe", "lib.exe");
-        let report = report_for(
-            CompilerIdentity {
-                kind: CompilerKind::Msvc,
-                version: None,
-                target: None,
-                raw_version_line: "Microsoft Optimizing Compiler".into(),
-            },
-            ArchiverIdentity {
-                kind: ArchiverKind::Lib,
-                version: None,
-                raw_version_line: "Microsoft Library Manager".into(),
-            },
-        );
+        let report = report_for(compiler(CompilerKind::Msvc, ""), msvc_lib());
         validate_toolchain_for_backend(&toolchain, &report).unwrap();
     }
 
     #[test]
     fn msvc_external_includes_follow_the_cl_version() {
-        let lib = || ArchiverIdentity {
-            kind: ArchiverKind::Lib,
-            version: None,
-            raw_version_line: "Microsoft Library Manager".into(),
-        };
-        let cl = |version: &str| CompilerIdentity {
-            kind: CompilerKind::Msvc,
-            version: CompilerVersion::parse(version),
-            target: None,
-            raw_version_line: format!("Microsoft Optimizing Compiler {version}"),
-        };
-        let modern = report_for(cl("19.29.30133"), lib());
+        let modern = report_for(compiler(CompilerKind::Msvc, "19.29.30133"), msvc_lib());
         assert!(msvc_external_includes_supported(&modern, false));
-        let old = report_for(cl("19.20.27508"), lib());
+        let old = report_for(compiler(CompilerKind::Msvc, "19.20.27508"), msvc_lib());
         assert!(!msvc_external_includes_supported(&old, false));
     }
 
@@ -690,30 +669,8 @@ mod tests {
     fn msvc_external_includes_consider_cc_only_with_c_sources() {
         // A modern C++ `cl` paired with an old C `cl`: the C compiler
         // only matters when a C source will be compiled.
-        let lib = ArchiverIdentity {
-            kind: ArchiverKind::Lib,
-            version: None,
-            raw_version_line: "Microsoft Library Manager".into(),
-        };
-        let modern_cl = CompilerIdentity {
-            kind: CompilerKind::Msvc,
-            version: CompilerVersion::parse("19.39.33523"),
-            target: None,
-            raw_version_line: "Microsoft Optimizing Compiler 19.39".into(),
-        };
-        let old_cl = CompilerIdentity {
-            kind: CompilerKind::Msvc,
-            version: CompilerVersion::parse("19.20.27508"),
-            target: None,
-            raw_version_line: "Microsoft Optimizing Compiler 19.20".into(),
-        };
-        let mut report = report_for(modern_cl, lib);
-        let old_caps = derive_cxx_capabilities(&old_cl);
-        report.cc = Some(ToolDetection {
-            path: Utf8PathBuf::from("/bin/cc"),
-            identity: old_cl,
-            capabilities: old_caps,
-        });
+        let mut report = report_for(compiler(CompilerKind::Msvc, "19.39.33523"), msvc_lib());
+        report.cc = Some(detected_cc(compiler(CompilerKind::Msvc, "19.20.27508")));
         assert!(msvc_external_includes_supported(&report, false));
         assert!(!msvc_external_includes_supported(&report, true));
     }
@@ -722,26 +679,11 @@ mod tests {
     fn accepts_clang_cl_with_lib_and_rejects_it_with_gnu_ar() {
         // `clang-cl` speaks the MSVC dialect, so it pairs with
         // `lib.exe` (coherent) but not with GNU `ar` (mixed).
-        let clang_cl = CompilerIdentity {
-            kind: CompilerKind::ClangCl,
-            version: CompilerVersion::parse("17.0.6"),
-            target: None,
-            raw_version_line: "clang version 17.0.6".into(),
-        };
-        let lib = ArchiverIdentity {
-            kind: ArchiverKind::Lib,
-            version: None,
-            raw_version_line: "Microsoft Library Manager".into(),
-        };
-        let report = report_for(clang_cl.clone(), lib);
+        let clang_cl = compiler(CompilerKind::ClangCl, "17.0.6");
+        let report = report_for(clang_cl.clone(), msvc_lib());
         validate_toolchain_for_backend(&make_toolchain("clang-cl", "lib.exe"), &report).unwrap();
 
-        let gnu_ar = ArchiverIdentity {
-            kind: ArchiverKind::Ar,
-            version: CompilerVersion::parse("2.40"),
-            raw_version_line: "GNU ar".into(),
-        };
-        let mixed = report_for(clang_cl, gnu_ar);
+        let mixed = report_for(clang_cl, gnu_ar());
         let err =
             validate_toolchain_for_backend(&make_toolchain("clang-cl", "ar"), &mixed).unwrap_err();
         assert_matches!(
@@ -755,35 +697,18 @@ mod tests {
     /// the lead's checks before planning.
     #[test]
     fn a_c_only_toolchain_validates_its_c_compiler_as_the_lead() {
-        let c_only = |compiler: CompilerIdentity, archiver: ArchiverIdentity, ar_spec: &str| {
-            let mut toolchain = make_toolchain("cl", ar_spec);
+        let c_only = |cc_identity| {
+            let mut toolchain = make_toolchain("cl", "ar");
             let mut cc = toolchain.cxx.take().unwrap();
             cc.kind = ToolKind::CCompiler;
             toolchain.cc = Some(cc);
-            let mut report = report_for(compiler, archiver);
+            let mut report = report_for(cc_identity, gnu_ar());
             report.cc = report.cxx.take();
             validate_toolchain_for_backend(&toolchain, &report)
         };
-        let msvc = CompilerIdentity {
-            kind: CompilerKind::Msvc,
-            version: CompilerVersion::parse("19.40.33811"),
-            target: None,
-            raw_version_line: "Microsoft (R) C/C++ Optimizing Compiler".into(),
-        };
-        let gnu_ar = ArchiverIdentity {
-            kind: ArchiverKind::Ar,
-            version: CompilerVersion::parse("2.40"),
-            raw_version_line: "GNU ar".into(),
-        };
-        let err = c_only(msvc, gnu_ar.clone(), "ar").unwrap_err();
+        let err = c_only(compiler(CompilerKind::Msvc, "19.40.33811")).unwrap_err();
         assert_matches!(err, BuildError::MixedToolchainDialects { .. }, "{err}");
-        let unknown = CompilerIdentity {
-            kind: CompilerKind::Unknown,
-            version: None,
-            target: None,
-            raw_version_line: "mystery".into(),
-        };
-        let err = c_only(unknown, gnu_ar, "ar").unwrap_err();
+        let err = c_only(compiler(CompilerKind::Unknown, "")).unwrap_err();
         assert_matches!(err, BuildError::UnsupportedToolchain(_), "{err}");
     }
 
@@ -792,19 +717,7 @@ mod tests {
         // A GCC/Clang compiler with an MSVC archiver runs each tool
         // individually but cannot be driven as one dialect.
         let toolchain = make_toolchain("clang++", "lib.exe");
-        let report = report_for(
-            CompilerIdentity {
-                kind: CompilerKind::Clang,
-                version: CompilerVersion::parse("17.0.6"),
-                target: None,
-                raw_version_line: "clang version 17.0.6".into(),
-            },
-            ArchiverIdentity {
-                kind: ArchiverKind::Lib,
-                version: None,
-                raw_version_line: "Microsoft Library Manager".into(),
-            },
-        );
+        let report = report_for(compiler(CompilerKind::Clang, "17.0.6"), msvc_lib());
         let err = validate_toolchain_for_backend(&toolchain, &report).unwrap_err();
         assert_matches!(
             err,
@@ -827,30 +740,8 @@ mod tests {
             spec: ToolSpec::Name("cl".into()),
             source: ToolSource::Default,
         });
-        let cc_identity = CompilerIdentity {
-            kind: CompilerKind::Msvc,
-            version: CompilerVersion::parse("19.39.0"),
-            target: None,
-            raw_version_line: "Microsoft Optimizing Compiler".into(),
-        };
-        let mut report = report_for(
-            CompilerIdentity {
-                kind: CompilerKind::Clang,
-                version: CompilerVersion::parse("17.0.6"),
-                target: None,
-                raw_version_line: "clang version 17.0.6".into(),
-            },
-            ArchiverIdentity {
-                kind: ArchiverKind::Ar,
-                version: CompilerVersion::parse("2.40"),
-                raw_version_line: "GNU ar".into(),
-            },
-        );
-        report.cc = Some(ToolDetection {
-            path: Utf8PathBuf::from("/bin/cl.exe"),
-            capabilities: derive_cxx_capabilities(&cc_identity),
-            identity: cc_identity,
-        });
+        let mut report = report_for(compiler(CompilerKind::Clang, "17.0.6"), gnu_ar());
+        report.cc = Some(detected_cc(compiler(CompilerKind::Msvc, "19.39.0")));
 
         // The backend-shape pass never consults `cc`.
         validate_toolchain_for_backend(&toolchain, &report).unwrap();
@@ -867,26 +758,9 @@ mod tests {
     /// Each language follows its own compiler, whichever leads.
     #[test]
     fn languages_follow_their_own_compiler() {
-        let identity = |kind| CompilerIdentity {
-            kind,
-            version: CompilerVersion::parse("13.2.0"),
-            target: None,
-            raw_version_line: String::new(),
-        };
         let report = |cc, cxx| {
-            let mut report = report_for(
-                identity(cxx),
-                ArchiverIdentity {
-                    kind: ArchiverKind::Ar,
-                    version: CompilerVersion::parse("2.40"),
-                    raw_version_line: "GNU ar".into(),
-                },
-            );
-            report.cc = Some(ToolDetection {
-                path: Utf8PathBuf::from("/bin/cc"),
-                capabilities: derive_cxx_capabilities(&identity(cc)),
-                identity: identity(cc),
-            });
+            let mut report = report_for(compiler(cxx, "13.2.0"), gnu_ar());
+            report.cc = Some(detected_cc(compiler(cc, "13.2.0")));
             report
         };
         let (gcc, clang) = (CompilerKind::Gcc, CompilerKind::Clang);
@@ -917,187 +791,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn c_source_detection_is_scoped_to_the_selected_closure() {
-        use cabin_core::{Package, PackageName, Target, TargetKind, TargetName};
-        use cabin_workspace::{PackageKind, WorkspacePackage};
-
-        fn pkg(name: &str, source: &str) -> WorkspacePackage {
-            let target = Target {
-                name: TargetName::new("lib").unwrap(),
-                kind: TargetKind::Library,
-                sources: vec![Utf8PathBuf::from(source)],
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: cabin_core::LanguageStandardSettings {
-                    c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
-                    ..Default::default()
-                },
-                links: None,
-                interface_defines: Vec::new(),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: Vec::new(),
-                instruction_sets: std::collections::BTreeMap::new(),
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                header_units: std::collections::BTreeMap::new(),
-                pch: cabin_core::PrecompiledHeaders::default(),
-            };
-            let package = Package::new(
-                PackageName::new(name).unwrap(),
-                semver::Version::parse("0.1.0").unwrap(),
-                vec![target],
-                Vec::new(),
-            )
-            .unwrap();
-            let dir = std::path::PathBuf::from("/tmp").join(name);
-            WorkspacePackage {
-                package,
-                manifest_path: dir.join("cabin.toml"),
-                manifest_dir: dir,
-                inherits_from: None,
-                deps: Vec::new(),
-                kind: PackageKind::Local,
-            }
-        }
-
-        // Package 0 carries a C source; package 1 is C++-only.
-        let graph = PackageGraph {
+    /// Local packages with one target each, as `(target kind, source,
+    /// C standard)`.
+    fn graph_of(packages: &[(TargetKind, &str, Option<CStandard>)]) -> PackageGraph {
+        let packages: Vec<_> = packages
+            .iter()
+            .enumerate()
+            .map(|(idx, (kind, source, c_standard))| {
+                let target = Target {
+                    name: TargetName::new("t").unwrap(),
+                    kind: *kind,
+                    sources: vec![Utf8PathBuf::from(source)],
+                    include_dirs: Vec::new(),
+                    defines: Vec::new(),
+                    deps: Vec::new(),
+                    required_features: Vec::new(),
+                    language: cabin_core::LanguageStandardSettings {
+                        c_standard: c_standard.map(StandardDeclaration::Declared),
+                        cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
+                        ..Default::default()
+                    },
+                    links: None,
+                    interface_defines: Vec::new(),
+                    conditional_sources: Vec::new(),
+                    conditional_interface_defines: Vec::new(),
+                    instruction_sets: std::collections::BTreeMap::new(),
+                    fp_contract: None,
+                    float_store: false,
+                    strict_aliasing: true,
+                    wrapv: false,
+                    objc_arc: false,
+                    header_units: std::collections::BTreeMap::new(),
+                    pch: cabin_core::PrecompiledHeaders::default(),
+                };
+                let name = format!("package{idx}");
+                let manifest_dir = std::path::PathBuf::from("/tmp").join(&name);
+                WorkspacePackage {
+                    package: Package::new(
+                        PackageName::new(name).unwrap(),
+                        semver::Version::parse("0.1.0").unwrap(),
+                        vec![target],
+                        Vec::new(),
+                    )
+                    .unwrap(),
+                    manifest_path: manifest_dir.join("cabin.toml"),
+                    manifest_dir,
+                    inherits_from: None,
+                    deps: Vec::new(),
+                    kind: PackageKind::Local,
+                }
+            })
+            .collect();
+        PackageGraph {
             root_manifest_path: std::path::PathBuf::from("/tmp/cabin.toml"),
             root_dir: std::path::PathBuf::from("/tmp"),
             is_workspace_root: true,
             root_package: None,
             root_settings: Default::default(),
-            primary_packages: vec![0, 1],
-            default_members: vec![0, 1],
+            primary_packages: (0..packages.len()).collect(),
+            default_members: (0..packages.len()).collect(),
             excluded_members: Vec::new(),
-            packages: vec![pkg("with_c", "a.c"), pkg("cpp_only", "b.cc")],
-        };
-
-        // Selecting only the C++-only package must not observe the
-        // sibling's `.c` source.
-        let standards = HashMap::new();
-        let no_dev = BTreeSet::new();
-        let cpp_only =
-            collect_requested_standards(&graph, &BTreeSet::from([1usize]), &standards, &no_dev);
-        assert!(!cpp_only.has_c_sources());
-        assert_eq!(cpp_only.cxx, BTreeSet::from([CxxStandard::Cxx17]));
-        // Selecting the C package, or the whole workspace, does.
-        let with_c =
-            collect_requested_standards(&graph, &BTreeSet::from([0usize]), &standards, &no_dev);
-        assert!(with_c.has_c_sources());
-        assert_eq!(with_c.c, BTreeSet::from([CStandard::C11]));
-        let both = collect_requested_standards(
-            &graph,
-            &BTreeSet::from([0usize, 1usize]),
-            &standards,
-            &no_dev,
-        );
-        assert!(both.has_c_sources());
+            packages,
+        }
     }
 
     #[test]
-    fn requested_standards_skip_dev_only_targets_unless_activated() {
-        use cabin_core::{
-            CxxStandard, LanguageStandardSettings, Package, PackageName, Target, TargetKind,
-            TargetName,
+    fn c_source_detection_is_scoped_to_the_selected_closure() {
+        let c11 = Some(CStandard::C11);
+        let graph = graph_of(&[
+            (TargetKind::Library, "a.c", c11),
+            (TargetKind::Library, "b.cc", c11),
+            // Loading a manifest refuses this one; no standard, no compile.
+            (TargetKind::Library, "c.c", None),
+        ]);
+        let declares = |selected: &[usize]| {
+            let selected = selected.iter().copied().collect();
+            declares_c_sources(&graph, &selected, &HashMap::new(), &BTreeSet::new())
         };
-        use cabin_workspace::{PackageKind, WorkspacePackage};
+        assert!(declares(&[0]));
+        // The sibling's `.c` source does not count.
+        assert!(!declares(&[1]));
+        assert!(!declares(&[2]));
+        assert!(declares(&[0, 1]));
+    }
 
-        let test_target = Target {
-            name: TargetName::new("t").unwrap(),
-            kind: TargetKind::Test,
-            sources: vec![Utf8PathBuf::from("t.cc")],
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            deps: Vec::new(),
-            required_features: Vec::new(),
-            language: LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                ..Default::default()
-            },
-            links: None,
-            interface_defines: Vec::new(),
-            conditional_sources: Vec::new(),
-            conditional_interface_defines: Vec::new(),
-            instruction_sets: std::collections::BTreeMap::new(),
-            fp_contract: None,
-            float_store: false,
-            strict_aliasing: true,
-            wrapv: false,
-            objc_arc: false,
-            header_units: std::collections::BTreeMap::new(),
-            pch: cabin_core::PrecompiledHeaders::default(),
+    #[test]
+    fn c_source_detection_skips_dev_only_targets_unless_activated() {
+        let graph = graph_of(&[(TargetKind::Test, "t.c", Some(CStandard::C17))]);
+        let declares = |dev_for: &[&str]| {
+            let dev_for = dev_for.iter().map(|name| (*name).to_owned()).collect();
+            declares_c_sources(&graph, &BTreeSet::from([0]), &HashMap::new(), &dev_for)
         };
-        let package = Package::new(
-            PackageName::new("demo").unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            vec![test_target],
-            Vec::new(),
-        )
-        .unwrap();
-        let dir = std::path::PathBuf::from("/tmp/demo");
-        let graph = PackageGraph {
-            root_manifest_path: dir.join("cabin.toml"),
-            root_dir: dir.clone(),
-            is_workspace_root: false,
-            root_package: Some(0),
-            root_settings: Default::default(),
-            primary_packages: vec![0],
-            default_members: vec![0],
-            excluded_members: Vec::new(),
-            packages: vec![WorkspacePackage {
-                package,
-                manifest_path: dir.join("cabin.toml"),
-                manifest_dir: dir,
-                inherits_from: None,
-                deps: Vec::new(),
-                kind: PackageKind::Local,
-            }],
-        };
-        let standards = HashMap::new();
-        // `cabin build` (no dev activation): the test target's c++20
-        // does not gate the build.
-        let plain = collect_requested_standards(
-            &graph,
-            &BTreeSet::from([0usize]),
-            &standards,
-            &BTreeSet::new(),
-        );
-        assert!(plain.cxx.is_empty());
-        // `cabin test` activates the package's dev targets.
-        let dev = collect_requested_standards(
-            &graph,
-            &BTreeSet::from([0usize]),
-            &standards,
-            &BTreeSet::from(["demo".to_owned()]),
-        );
-        assert_eq!(dev.cxx, BTreeSet::from([CxxStandard::Cxx20]));
+        // `cabin build` compiles no test target; `cabin test` does.
+        assert!(!declares(&[]));
+        assert!(declares(&["package0"]));
     }
 
     #[test]
     fn standards_validation_rejects_unsupported_requested_standard() {
         use cabin_core::CxxStandard;
         let toolchain = make_toolchain("cl.exe", "lib.exe");
-        let report = report_for(
-            CompilerIdentity {
-                kind: CompilerKind::Msvc,
-                version: CompilerVersion::parse("19.39.33523"),
-                target: None,
-                raw_version_line: "Microsoft Optimizing Compiler 19.39".into(),
-            },
-            ArchiverIdentity {
-                kind: ArchiverKind::Lib,
-                version: None,
-                raw_version_line: "Microsoft Library Manager".into(),
-            },
-        );
+        let report = report_for(compiler(CompilerKind::Msvc, "19.39.33523"), msvc_lib());
         // The backend shape is fine, and the default request passes...
         validate_toolchain_for_backend(&toolchain, &report).unwrap();
         validate_toolchain_standards(&toolchain, &report, &requested_defaults(false)).unwrap();
@@ -1120,13 +914,7 @@ mod tests {
     /// C++ compiler are each held to it for their own compiles.
     #[test]
     fn fp_contract_off_needs_cl_19_30() {
-        let identity = |kind, version: &str| CompilerIdentity {
-            kind,
-            version: CompilerVersion::parse(version),
-            target: None,
-            raw_version_line: format!("version {version}"),
-        };
-        let check_with = |requested: RequestedStandards, cc: CompilerIdentity, cxx| {
+        let check_with = |requested: RequestedStandards, cc, cxx| {
             let mut toolchain = make_toolchain("cl.exe", "lib.exe");
             toolchain.cc = Some(ResolvedTool {
                 kind: ToolKind::CCompiler,
@@ -1134,17 +922,8 @@ mod tests {
                 spec: ToolSpec::Name("cl.exe".into()),
                 source: ToolSource::Default,
             });
-            let lib = ArchiverIdentity {
-                kind: ArchiverKind::Lib,
-                version: None,
-                raw_version_line: "Microsoft Library Manager".into(),
-            };
-            let mut report = report_for(cxx, lib);
-            report.cc = Some(ToolDetection {
-                path: Utf8PathBuf::from("/bin/cl.exe"),
-                capabilities: derive_cxx_capabilities(&cc),
-                identity: cc,
-            });
+            let mut report = report_for(cxx, msvc_lib());
+            report.cc = Some(detected_cc(cc));
             validate_toolchain_standards(&toolchain, &report, &requested)
         };
         let check = |language, cc, cxx| {
@@ -1152,8 +931,8 @@ mod tests {
             requested.fp_contract_off.push(language);
             check_with(requested, cc, cxx)
         };
-        let old = || identity(CompilerKind::Msvc, "19.29.30133");
-        let new = || identity(CompilerKind::Msvc, "19.30.30705");
+        let old = || compiler(CompilerKind::Msvc, "19.29.30133");
+        let new = || compiler(CompilerKind::Msvc, "19.30.30705");
         for (language, label) in [(SourceLanguage::C, "C"), (SourceLanguage::Cxx, "C++")] {
             let (cc, cxx) = match language {
                 SourceLanguage::C => (old(), new()),
@@ -1179,17 +958,17 @@ mod tests {
             check(language, new(), new()).unwrap();
             // `clang-cl` takes a flag; an unparsed `cl` version passes,
             // as it does the `/std:` checks.
-            let clang_cl = || identity(CompilerKind::ClangCl, "13.0.0");
+            let clang_cl = || compiler(CompilerKind::ClangCl, "13.0.0");
             check(language, clang_cl(), clang_cl()).unwrap();
             check(
                 language,
-                identity(CompilerKind::Msvc, ""),
-                identity(CompilerKind::Msvc, ""),
+                compiler(CompilerKind::Msvc, ""),
+                compiler(CompilerKind::Msvc, ""),
             )
             .unwrap();
         }
         // A `cl` too old for a `/std:` too names the higher floor.
-        let older = || identity(CompilerKind::Msvc, "19.27.29112");
+        let older = || compiler(CompilerKind::Msvc, "19.27.29112");
         for (language, cc, cxx) in [
             (SourceLanguage::C, older(), new()),
             (SourceLanguage::Cxx, new(), older()),

@@ -326,13 +326,12 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         msvc_external_includes: detection_report.as_ref().is_some_and(|report| {
             cabin_build::msvc_external_includes_supported(
                 report,
-                cabin_build::collect_requested_standards(
+                cabin_build::declares_c_sources(
                     &graph,
                     selected_closure,
                     &language_standards,
                     &dev_for,
-                )
-                .has_c_sources(),
+                ),
             )
         }),
         clang_cl: detection_report

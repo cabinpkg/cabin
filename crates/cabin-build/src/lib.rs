@@ -66,7 +66,7 @@ pub use standard_compat::{
     ClashingBound, DeclScope, DeclSite, EdgeRequirement, RequirementOrigin, StandardCompatViolation,
 };
 pub use validate::{
-    RequestedStandards, clang_cl_languages, collect_requested_standards, gcc_languages,
+    RequestedStandards, clang_cl_languages, declares_c_sources, gcc_languages,
     msvc_external_includes_supported, pch_formats, requested_standards_of,
     validate_compile_standards, validate_output_paths, validate_planned_standards,
     validate_toolchain_for_backend, validate_toolchain_standards,
