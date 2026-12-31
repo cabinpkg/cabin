@@ -266,8 +266,7 @@ pub(crate) fn run(
     // Registry credentials (the registry token and the GitHub Actions
     // OIDC request token) are Cabin's inputs: scrub them so package code
     // cannot read them.
-    command.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-    command.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    cabin_env::without_registry_credentials(&mut command);
     command.args(args.args.iter());
     let status = command.status().with_context(|| {
         format!(

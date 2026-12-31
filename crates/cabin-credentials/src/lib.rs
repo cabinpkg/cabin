@@ -352,6 +352,12 @@ pub struct SessionLoad {
     pub warning: Option<String>,
 }
 
+/// `CABIN_CONFIG_HOME`, when set and non-empty.  It holds the
+/// credentials file, and the keychain is then not used.
+fn config_home_override() -> Option<std::ffi::OsString> {
+    std::env::var_os(cabin_env::CABIN_CONFIG_HOME).filter(|dir| !dir.is_empty())
+}
+
 /// Handle to the on-disk credential store - the fallback backend.
 #[derive(Debug, Clone)]
 pub struct CredentialStore {
@@ -369,9 +375,7 @@ impl CredentialStore {
     /// Returns [`CredentialsError::NoConfigHome`] when no user
     /// config home can be determined.
     pub fn from_env() -> Result<Self, CredentialsError> {
-        if let Some(dir) = std::env::var_os(cabin_env::CABIN_CONFIG_HOME)
-            && !dir.is_empty()
-        {
+        if let Some(dir) = config_home_override() {
             return Ok(Self::at(PathBuf::from(dir).join(CREDENTIALS_FILENAME)));
         }
         let home = choose_base_strategy()
@@ -701,8 +705,7 @@ impl SessionStorage {
     /// home-less environments.
     #[must_use]
     pub fn from_env() -> Self {
-        let hermetic =
-            std::env::var_os(cabin_env::CABIN_CONFIG_HOME).is_some_and(|dir| !dir.is_empty());
+        let hermetic = config_home_override().is_some();
         Self {
             keychain: (!hermetic).then(|| Box::new(KeychainSessionStore) as Box<dyn SessionStore>),
             file: CredentialStore::from_env()

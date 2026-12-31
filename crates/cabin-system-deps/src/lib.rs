@@ -48,12 +48,7 @@ pub fn resolve_pkg_config_executable<F>(env: F) -> OsString
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    if let Some(value) = env(CABIN_PKG_CONFIG_ENV)
-        && !value.is_empty()
-    {
-        return value;
-    }
-    OsString::from(DEFAULT_PKG_CONFIG_EXECUTABLE)
+    cabin_env::resolve_tool_executable(env, CABIN_PKG_CONFIG_ENV, DEFAULT_PKG_CONFIG_EXECUTABLE)
 }
 
 /// Typed `pkg-config` tool handle.
@@ -653,8 +648,7 @@ where
     // The registry credentials are Cabin's input, not
     // pkg-config's: scrub them so the spawned tool can never
     // read them.
-    cmd.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-    cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    cabin_env::without_registry_credentials(&mut cmd);
     cmd.args(args);
     tool.apply_extra_env(&mut cmd);
     match cmd.output() {

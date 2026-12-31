@@ -1008,7 +1008,7 @@ fn run_targets(
 
     let mut ninja_cmd = std::process::Command::new(req.ninja);
     ninja_cmd.envs(ninja_env.iter().map(|(name, value)| (name, value)));
-    without_credentials(&mut ninja_cmd);
+    cabin_env::without_registry_credentials(&mut ninja_cmd);
     if let Some(jobs) = jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
     }
@@ -1042,16 +1042,6 @@ fn run_targets(
     Ok(())
 }
 
-/// Registry credentials (the registry token and the GitHub Actions
-/// OIDC request token) are Cabin's input, not the build backend's:
-/// scrub them so Ninja and every compile / wrapper command it spawns
-/// can never read them.
-fn without_credentials(command: &mut std::process::Command) -> &mut std::process::Command {
-    command
-        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
-        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-}
-
 /// Runs a scan of the finished build again as Ninja did, and has it
 /// write the files it reads to `list`.
 pub(crate) fn rescan(
@@ -1067,7 +1057,7 @@ pub(crate) fn rescan(
     std::fs::write(&response, contents)?;
     let mut command = std::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
-    let output = without_credentials(&mut command)
+    let output = cabin_env::without_registry_credentials(&mut command)
         .envs(msvc_overlay(req))
         .current_dir(cabin_build::layout::profile_dir(
             req.build_dir,

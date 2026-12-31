@@ -12,7 +12,8 @@
 //!
 //! Crate boundaries:
 //! - this crate must not run processes, read configuration
-//!   files, or touch the filesystem;
+//!   files, or touch the filesystem (it may edit the environment of a
+//!   [`Command`] that another crate starts);
 //! - it must not depend on `cabin`, `cabin-build`, or other
 //!   higher-level crates that would create cyclic dependencies;
 //! - it consumes typed inputs and produces typed outputs (the
@@ -55,6 +56,7 @@ pub use build_script::{
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::process::Command;
 
 use thiserror::Error;
 
@@ -367,6 +369,31 @@ pub fn package_env(inputs: &PackageEnvInputs<'_>) -> BTreeMap<String, OsString> 
     in_use.push(inputs.build_root);
     out.insert(CABIN_BUILD_DIRS_IN_USE.to_owned(), in_use);
     out
+}
+
+// ---------------------------------------------------------------------------
+// Programs Cabin starts
+// ---------------------------------------------------------------------------
+
+/// Registry credentials (the registry token and the GitHub Actions
+/// OIDC request token) are Cabin's input, not that of a program it
+/// starts: remove them so that neither the program nor anything it
+/// starts can read them.
+pub fn without_registry_credentials(command: &mut Command) -> &mut Command {
+    command
+        .env_remove(CABIN_REGISTRY_TOKEN)
+        .env_remove(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+}
+
+/// The program to start for a tool: the value of `var` when `env` has
+/// a non-empty one, else `default`, which the spawn looks up on `PATH`.
+pub fn resolve_tool_executable<F>(env: F, var: &str, default: &str) -> OsString
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    env(var)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| OsString::from(default))
 }
 
 // ---------------------------------------------------------------------------

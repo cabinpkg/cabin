@@ -142,12 +142,10 @@ pub(crate) fn run_command_with_stdin(
     stdin: Stdio,
 ) -> Result<RunOutput, RunError> {
     let child = SharedChild::spawn(
-        command
-            // The registry credentials are Cabin's input, not the probed
-            // tool's: scrub them so a custom compiler / archiver / wrapper
-            // binary can never read them from its environment.
-            .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
-            .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        // The registry credentials are Cabin's input, not the probed
+        // tool's: scrub them so a custom compiler / archiver / wrapper
+        // binary can never read them from its environment.
+        cabin_env::without_registry_credentials(&mut command)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),

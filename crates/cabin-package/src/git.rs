@@ -94,10 +94,7 @@ fn ignored_files(root: &Path, files: &[PackageFile]) -> io::Result<Vec<String>> 
 /// `default_archive_distinguishes_git_tracking_from_pattern_matches` checks
 /// this with tracked and untracked inputs and repository-local exclusions.
 fn list_ignored(base: &Path, rules: &[String], paths: &[String]) -> io::Result<String> {
-    let output = Command::new("git")
-        .current_dir(base)
-        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
-        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+    let output = cabin_env::without_registry_credentials(Command::new("git").current_dir(base))
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
