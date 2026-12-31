@@ -934,10 +934,10 @@ fn standard_field_from_raw<S>(
         Some(RawStandardField::Value(value)) => Ok(Some(
             cabin_core::StandardDeclaration::Declared(parse(value)?),
         )),
-        Some(RawStandardField::Marker(marker)) if marker.workspace => {
+        Some(RawStandardField::Marker { workspace: true }) => {
             Ok(Some(cabin_core::StandardDeclaration::Workspace))
         }
-        Some(RawStandardField::Marker(_)) => {
+        Some(RawStandardField::Marker { .. }) => {
             Err(ManifestError::WorkspaceStandardExplicitlyDisabled { field })
         }
         Some(RawStandardField::Range(_)) => {
@@ -963,10 +963,10 @@ fn interface_field_from_raw<S: cabin_core::StandardLevel>(
         Some(RawStandardField::Value(value)) => Ok(Some(
             cabin_core::StandardDeclaration::Declared(parse_value(value)?),
         )),
-        Some(RawStandardField::Marker(marker)) if marker.workspace => {
+        Some(RawStandardField::Marker { workspace: true }) => {
             Ok(Some(cabin_core::StandardDeclaration::Workspace))
         }
-        Some(RawStandardField::Marker(_)) => {
+        Some(RawStandardField::Marker { .. }) => {
             Err(ManifestError::WorkspaceStandardExplicitlyDisabled { field })
         }
         Some(RawStandardField::Range(range)) => {
@@ -1127,7 +1127,7 @@ fn workspace_standards_from_raw(
         match raw {
             None => Ok(None),
             Some(RawStandardField::Value(value)) => Ok(Some(parse_value(value)?)),
-            Some(RawStandardField::Marker(_)) => {
+            Some(RawStandardField::Marker { .. }) => {
                 Err(ManifestError::WorkspaceMarkerOnWorkspaceTable { field })
             }
             Some(RawStandardField::Range(range)) => {

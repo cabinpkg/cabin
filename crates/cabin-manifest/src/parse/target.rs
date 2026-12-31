@@ -102,7 +102,10 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         (&interface_c_standard, "interface-c-standard"),
         (&interface_cxx_standard, "interface-cxx-standard"),
     ] {
-        if matches!(raw_field, Some(RawStandardField::Marker(m)) if m.workspace) {
+        if matches!(
+            raw_field,
+            Some(RawStandardField::Marker { workspace: true })
+        ) {
             return Err(ManifestError::WorkspaceStandardOnTarget {
                 target: name.clone(),
                 field,
@@ -682,17 +685,11 @@ pub(super) fn parse_target_kind(
     target_name: &str,
     value: &str,
 ) -> Result<TargetKind, ManifestError> {
-    match value {
-        "library" => Ok(TargetKind::Library),
-        "shared-library" => Ok(TargetKind::SharedLibrary),
-        "plugin" => Ok(TargetKind::Plugin),
-        "header-only" => Ok(TargetKind::HeaderOnly),
-        "executable" => Ok(TargetKind::Executable),
-        "test" => Ok(TargetKind::Test),
-        "example" => Ok(TargetKind::Example),
-        other => Err(ManifestError::UnknownTargetType {
+    let mut kinds = TargetKind::all().iter().copied();
+    kinds
+        .find(|kind| kind.as_str() == value)
+        .ok_or_else(|| ManifestError::UnknownTargetType {
             target: target_name.to_owned(),
-            value: other.to_owned(),
-        }),
-    }
+            value: value.to_owned(),
+        })
 }

@@ -487,10 +487,6 @@ pub struct ManifestParseError {
     /// Snippet text without credentials, with a virtual line ending when the
     /// parser points at EOF.
     pub source_text: miette::NamedSource<String>,
-    /// The parser's explanation, shown next to the caret or in the help.
-    pub label_message: String,
-    /// Only the span of `source` distinguishes a missing span from a real `0..0`.
-    pub span: miette::SourceSpan,
     #[source]
     pub source: TomlError,
 }
@@ -505,7 +501,7 @@ impl Diagnostic for ManifestParseError {
         Some(Box::new(if self.source.span.is_some() {
             format!("{help}; the caret above marks where the parser stopped")
         } else {
-            format!("{help}: {}", self.label_message)
+            format!("{help}: {}", self.source.message)
         }))
     }
 
@@ -514,9 +510,10 @@ impl Diagnostic for ManifestParseError {
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
-        self.source.span.as_ref()?;
+        let span = self.source.span.clone()?;
+        let message = Some(self.source.message.clone());
         Some(Box::new(std::iter::once(
-            miette::LabeledSpan::new_with_span(Some(self.label_message.clone()), self.span),
+            miette::LabeledSpan::new_with_span(message, span),
         )))
     }
 }
@@ -552,26 +549,21 @@ impl ManifestError {
 impl ManifestParseError {
     /// Build a [`ManifestParseError`] from a [`TomlError`]
     /// plus the path and full text Cabin already has at parse
-    /// time.  Falls back to a zero-width span at byte 0 when the
-    /// underlying error has no span.
+    /// time.  An underlying error without a span gets no label.
     pub fn from_toml(path: PathBuf, source_text: &str, source: TomlError) -> Self {
         let mut source_text = hide_credentials(source_text);
-        let span = if let Some(range) = source.span.clone() {
-            // miette only draws labels inside a line, including its terminator.
-            if range.start == source_text.len() {
-                source_text.push('\n');
-            }
-            range.into()
-        } else {
-            (0, 0).into()
-        };
+        // miette only draws labels inside a line, including its terminator.
+        if source
+            .span
+            .as_ref()
+            .is_some_and(|range| range.start == source_text.len())
+        {
+            source_text.push('\n');
+        }
         let display_path = path.display().to_string();
-        let label_message = source.message.clone();
         Self {
             path,
             source_text: miette::NamedSource::new(display_path, source_text),
-            label_message,
-            span,
             source,
         }
     }

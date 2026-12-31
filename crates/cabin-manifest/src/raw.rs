@@ -468,7 +468,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawDependency<T> {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawDependencyTable {
     #[serde(default)]
@@ -533,17 +533,14 @@ pub(crate) struct RawWorkspaceDependencyTable {
 #[derive(Debug, Clone)]
 pub(crate) enum RawStandardField {
     Value(String),
-    Marker(RawStandardMarker),
+    /// The `{ workspace = <bool> }` marker table.
+    Marker {
+        workspace: bool,
+    },
     /// The `{ min = "...", max = "..." }` bounded-requirement table,
     /// valid on interface fields only (the parse layer rejects it on
     /// implementation fields).
     Range(RawStandardRange),
-}
-
-/// The `{ workspace = <bool> }` marker table.
-#[derive(Debug, Clone)]
-pub(crate) struct RawStandardMarker {
-    pub(crate) workspace: bool,
 }
 
 /// The bounded-requirement table: `min` is required (validated at
@@ -606,9 +603,7 @@ impl<'de> Deserialize<'de> for RawStandardField {
             {
                 let table = RawStandardTable::deserialize(MapAccessDeserializer::new(map))?;
                 match (table.workspace, &table.min, &table.max) {
-                    (Some(_), None, None) => Ok(RawStandardField::Marker(RawStandardMarker {
-                        workspace: table.workspace.unwrap_or(false),
-                    })),
+                    (Some(workspace), None, None) => Ok(RawStandardField::Marker { workspace }),
                     (None, _, _) => Ok(RawStandardField::Range(RawStandardRange {
                         min: table.min,
                         max: table.max,

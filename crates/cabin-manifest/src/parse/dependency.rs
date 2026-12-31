@@ -8,71 +8,37 @@ use camino::Utf8PathBuf;
 use std::collections::BTreeSet;
 use vstd::prelude::*;
 
-/// Resolved dependency fields before assembling the final
-/// `Dependency`.
-struct ResolvedDep {
-    source: DependencySource,
-    optional: bool,
-    features: Vec<String>,
-    default_features: bool,
-    ignore_interface_standard: bool,
-    targets: BTreeSet<TargetName>,
-}
-
 pub(super) fn package_dependency_from_raw(
     name: String,
     raw: RawDependency,
     kind: DependencyKind,
     condition: Option<Condition>,
 ) -> Result<Dependency, ManifestError> {
-    let raw_outcome: ResolvedDep = match raw {
-        RawDependency::String(s) => ResolvedDep {
-            source: DependencySource::Version(parse_version_req(&name, &s)?),
-            optional: false,
-            features: Vec::new(),
-            default_features: true,
-            ignore_interface_standard: false,
-            targets: BTreeSet::new(),
+    // A bare string is a table that sets the version alone.
+    let table = match raw {
+        RawDependency::String(requirement) => RawDependencyTable {
+            version: Some(requirement),
+            ..Default::default()
         },
-        RawDependency::Table(table) => {
-            if table.system.is_some() {
-                return Err(ManifestError::SystemDependencyRemoved {
-                    name,
-                    table: kind.manifest_table(condition.as_ref()),
-                });
-            }
-            ordinary_dep_from_table(&name, table, kind)?
-        }
+        RawDependency::Table(table) => table,
     };
-    let ResolvedDep {
-        source,
-        optional,
-        features,
-        default_features,
-        ignore_interface_standard,
-        targets,
-    } = raw_outcome;
-    let package_name = PackageName::new(name)?;
-    Ok(Dependency {
-        name: package_name,
-        source,
-        kind,
-        optional,
-        features,
-        default_features,
-        condition,
-        ignore_interface_standard,
-        targets,
-    })
+    if table.system.is_some() {
+        return Err(ManifestError::SystemDependencyRemoved {
+            name,
+            table: kind.manifest_table(condition.as_ref()),
+        });
+    }
+    ordinary_dep_from_table(name, table, kind, condition)
 }
 
 /// Resolve an ordinary dependency table whose source is one of
 /// `path`, `version`, or `workspace = true`.
 fn ordinary_dep_from_table(
-    name: &str,
+    name: String,
     table: RawDependencyTable,
     kind: DependencyKind,
-) -> Result<ResolvedDep, ManifestError> {
+    condition: Option<Condition>,
+) -> Result<Dependency, ManifestError> {
     let RawDependencyTable {
         path,
         version,
@@ -87,27 +53,19 @@ fn ordinary_dep_from_table(
     // `optional = true` is not supported for dev dependencies.
     let optional_flag = optional.unwrap_or(false);
     if optional_flag && kind == DependencyKind::Dev {
-        return Err(ManifestError::OptionalNotSupportedForKind {
-            name: name.to_owned(),
-            kind,
-        });
+        return Err(ManifestError::OptionalNotSupportedForKind { name, kind });
     }
 
     let features_vec = features.unwrap_or_default();
-    check_feature_names(name, &features_vec)?;
+    check_feature_names(&name, &features_vec)?;
 
     let targets = match targets {
         None => BTreeSet::new(),
         Some(_) if kind != DependencyKind::Build => {
-            return Err(ManifestError::TargetsNotSupportedForKind {
-                name: name.to_owned(),
-                kind,
-            });
+            return Err(ManifestError::TargetsNotSupportedForKind { name, kind });
         }
         Some(names) if names.is_empty() => {
-            return Err(ManifestError::EmptyDependencyTargets {
-                name: name.to_owned(),
-            });
+            return Err(ManifestError::EmptyDependencyTargets { name });
         }
         Some(names) => names
             .into_iter()
@@ -115,11 +73,15 @@ fn ordinary_dep_from_table(
             .collect::<Result<_, _>>()?,
     };
 
-    Ok(ResolvedDep {
-        source: dependency_source(name, path, version.as_deref(), workspace, default_features)?,
+    let source = dependency_source(&name, path, version.as_deref(), workspace, default_features)?;
+    Ok(Dependency {
+        name: PackageName::new(name)?,
+        source,
+        kind,
         optional: optional_flag,
         features: features_vec,
         default_features: default_features.unwrap_or(true),
+        condition,
         ignore_interface_standard: ignore_interface_standard.unwrap_or(false),
         targets,
     })
