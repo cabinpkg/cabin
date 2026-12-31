@@ -13,7 +13,7 @@
 //! check, test and doc differ in `RUSTFLAGS`, feature set, or compiler), so they
 //! run concurrently, each cargo phase in its own target directory -
 //! cargo's target-dir lock is exclusive, so a shared directory would
-//! serialize them right back.  The first run in a checkout pays a cold
+//! run them one after another.  The first run in a checkout pays a cold
 //! build in each directory; after that every run is incremental, and
 //! keeping the gate's `-D warnings` builds out of `target/` also stops
 //! them from invalidating ordinary iteration builds.

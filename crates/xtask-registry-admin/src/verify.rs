@@ -1163,8 +1163,8 @@ fn read_stream(documents: &[Value], read: impl Fn(&Value) -> Result<String>) -> 
     Ok(captured(&lines.join("\n")))
 }
 
-/// jq's `.<key>`: an object answers with its member or `null`, `null`
-/// answers `null`, and anything else is an error.
+/// `value`'s member `key`: `null` when an object lacks it or `value` is
+/// `null`; any other `value` is an error.
 fn index(value: &Value, key: &str) -> Result<Value> {
     match value {
         Value::Object(map) => Ok(map.get(key).cloned().unwrap_or(Value::Null)),
@@ -1173,7 +1173,7 @@ fn index(value: &Value, key: &str) -> Result<Value> {
     }
 }
 
-/// jq's `.[<n>]`, on the same terms.
+/// `value`'s element at `position`, on the same terms.
 fn at(value: &Value, position: usize) -> Result<Value> {
     match value {
         Value::Array(items) => Ok(items.get(position).cloned().unwrap_or(Value::Null)),
@@ -1182,7 +1182,7 @@ fn at(value: &Value, position: usize) -> Result<Value> {
     }
 }
 
-/// The type name jq puts in its error text.
+/// The name of `value`'s JSON type, for an error message.
 fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -1211,7 +1211,7 @@ fn compact(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-/// jq's `length`, as text: `null` counts 0, a string counts
+/// The length of `value`, as text: `null` counts 0, a string its
 /// codepoints, an array its elements, an object its keys, and a number
 /// is its own absolute value.  A boolean has no length, which aborts
 /// the run.
@@ -1229,11 +1229,10 @@ fn length(value: &Value) -> Result<String> {
     })
 }
 
-/// jq's `join(",")`: `null` elements render empty, strings render
-/// themselves, numbers and booleans render as JSON - and an element
-/// that is itself an array or an object cannot be added to the
-/// accumulated string, which is an error, as is joining anything that
-/// cannot be iterated.  An object iterates its values.
+/// The elements of an array, or the values of an object, with `,`
+/// between them: `null` renders empty, a string as itself, a number or
+/// boolean as JSON.  An element that is itself an array or an object is
+/// an error, and so is any other `value`.
 fn join(value: &Value) -> Result<String> {
     let items: Vec<&Value> = match value {
         Value::Array(items) => items.iter().collect(),
@@ -1255,10 +1254,10 @@ fn join(value: &Value) -> Result<String> {
     Ok(joined)
 }
 
-/// `.metadata.upstream.url // empty`.  `//` takes its left side as
-/// absent when it is null *or* false, so a stored `url: false` reads
-/// as "no upstream" rather than as corrupt state; a `metadata` that is
-/// not indexable is an error.
+/// The entry's `metadata.upstream.url`, empty when there is no upstream:
+/// it, `metadata` or `upstream` is missing or `null`, or it is `false`.
+/// A `metadata` or `upstream` that is neither `null` nor an object is an
+/// error.
 fn upstream_url(entry: &Value) -> Result<String> {
     let url = index(&index(&index(entry, "metadata")?, "upstream")?, "url")?;
     Ok(match url {
@@ -1459,10 +1458,10 @@ mod tests {
         assert!(advice(r#"{"advice":"proceed"} "oops""#).is_err());
     }
 
-    /// `.versions | length` decides between "nothing pending" and the
-    /// loop, so every shape it can meet matters.
+    /// The length of `versions` decides between "nothing pending" and
+    /// the loop, so every shape it can meet matters.
     #[test]
-    fn the_pending_count_is_jqs_length() {
+    fn the_pending_count_is_the_length_of_the_versions() {
         let length = |json: &str| length(&serde_json::from_str(json).unwrap());
         assert_eq!(length("null").unwrap(), "0");
         assert_eq!(length("[]").unwrap(), "0");
@@ -1489,10 +1488,9 @@ mod tests {
     }
 
     /// The findings and reason codes reach a log line and a PATCH body
-    /// through `join`, whose element rules are not `tojson`'s: a
-    /// composite element is an error.
+    /// through `join`.
     #[test]
-    fn join_renders_the_elements_jq_could_add() {
+    fn join_renders_scalar_elements_and_refuses_composite_ones() {
         let join = |json: &str| join(&serde_json::from_str(json).unwrap());
         assert_eq!(join("[]").unwrap(), "");
         assert_eq!(join(r#"["one"]"#).unwrap(), "one");
@@ -1506,8 +1504,7 @@ mod tests {
         assert!(join("null").is_err());
     }
 
-    /// `// empty` reads `false` as absent, which is the difference
-    /// between "no upstream" and an operational refusal.
+    /// No URL, `null` and `false` mean no upstream.
     #[test]
     fn an_upstream_url_is_absent_when_it_is_null_or_false() {
         let url = |json: &str| upstream_url(&serde_json::from_str(json).unwrap());

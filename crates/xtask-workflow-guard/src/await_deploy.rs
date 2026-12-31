@@ -1,100 +1,64 @@
 //! The registry-deploy wait: the "Wait for a registry deploy
 //! containing the pinned Cabin commit" step of `cabin-ports/ports`'
-//! `.github/workflows/publish.yml`. Its target is explicit
-//! (`--repository`, `--sha`) rather than the run's own context, because
-//! that publisher's client is built from a pinned Cabin commit and the
-//! wait runs from its own repository's workflow.
-//! It runs in a clone of `--repository`, whose `origin` it fetches.
+//! `.github/workflows/publish.yml`. That workflow builds its client from
+//! a pinned Cabin commit, so the target is explicit (`--repository`,
+//! `--sha`) and not the run's own context. The step runs in a clone of
+//! `--repository`, whose `origin` it fetches. The clone must have the
+//! full history: in a shallow one, a landed deploy may not be recognized
+//! as containing the SHA.
 //!
-//! - A same-SHA Registry run whose `deploy-registry` JOB itself
-//!   concluded `skipped` - the workflow's change gate found no
-//!   registry-relevant files in the push, so the deploy job's own
-//!   `if` skipped it - answers 0 immediately: the gate is a
-//!   deterministic property of the commit (a rerun re-answers the
-//!   same), such a run can never deploy, and the deployed Worker is
-//!   already current for this SHA.
-//!   See `SameShaDeploy`.  SAFETY INVARIANT this arm leans on, pinned
-//!   here because the gate lives in `.github/path-filters.yml`: every
-//!   path that can change the Worker's accepted schema or the publish
-//!   client (`api/`, `crates/`, the root manifests, `.cargo/`,
-//!   the filter file itself) must stay in `registry.yml`'s `registry`
-//!   filter, so the only pushes that reach this arm - the registry
-//!   jobs skipped - are ones touching nothing any Worker or client
-//!   code reads.  A client-changing path absent from that filter would
-//!   let its push publish against a Worker whose conformance never ran
-//!   for it.  Residual: an earlier registry commit whose deploy is
-//!   still running or never landed is not detected here, since a later
-//!   commit that skips the deploy reads as current. A failed deploy's
-//!   red job is the alert; a publish racing a running one fails against
-//!   the older Worker, and a rerun once that deploy lands publishes.
-//! - A same-SHA Registry run that succeeded with its Deploy step
-//!   *skipped* takes the failure path's pending-descendant exit
-//!   instead of idling into the hour ceiling - see
-//!   `SameShaDeploy`.  Only the freshness checks skip that step (a
-//!   migration awaiting its by-hand apply fails the job instead), so
-//!   the stop means the newer run owning the deploy failed; an
-//!   operator reruns this workflow once a deploy lands.
-//! - A terminal Stop (every arm) requires a CONFIRMED absence: an
-//!   iteration only Stops when its own `git fetch` succeeded (a
-//!   failed fetch can leave a fresh head unknown, so its ancestor
-//!   check reads false) and its candidate scan was not blind, and
-//!   `poll` demands two CONSECUTIVE such iterations, so a sampling
-//!   race - a deploy landing between the candidate and pending
-//!   listings, a head pushed after the fetch - resolves on the second
-//!   pass.  Anything less retries.
-//! - An empty same-SHA listing waits. `registry.yml` runs on
-//!   every main push and the dispatched SHA is a main push, so an
-//!   empty same-SHA listing means the push run is not registered
-//!   yet (the seconds after a merge-queue fast-forward, or API lag),
-//!   never that nothing needs deploying.  The iteration waits;
-//!   past `NO_RUN_PATIENCE` waits a verified empty listing Stops
-//!   (a run deleted by retention needs a fresh main push before a
-//!   re-dispatch).  The listing is also filtered to `branch=main`
-//!   and `event=push`: the merge queue's same-SHA `merge_group` run,
-//!   and a fork's pull-request run from its own `main` branch, skip
-//!   the deploy job by event and would otherwise read as the
-//!   change-gate skip above.
-//! - **A failing `gh` never fails the step.** A failed candidate
-//!   listing skips the scan, and a failed same-SHA or pending listing
-//!   takes its transient branch. A failed deploy-step lookup appends
-//!   `transient` to whatever it already printed, so a `gh` that
-//!   *prints and then fails* captures `success\ntransient`, which
-//!   correctly loses the comparison - hence the append rather than a
-//!   replace.
-//! - **`merge-base --is-ancestor` answers only true or false.** Exit 1
-//!   (not an ancestor) and exit 128 (an unknown revision, a shallow
-//!   clone) both fold to false, and its stderr is discarded.
-//! - **An empty `runs` capture waits rather than exits.** `jq` prints
-//!   nothing for empty input, which is not an integer, so the list
-//!   reads as non-empty with a diagnostic, and the conclusion then
-//!   reads empty - neither `failure` nor `cancelled` - so the
-//!   iteration falls through to the wait.
-//! - **A failing conclusion query fails the step.** A `jq` that fails
-//!   there - the malformed capture the length check just survived, a
-//!   missing binary - exits 1 with only its own diagnostic, where
-//!   every other tool failure falls into a branch.
-//! - **Timing is fixed**: 90 iterations, and every iteration that does
-//!   not exit waits 40 seconds exactly once - every transient/retry
-//!   branch, the fall-through, and a provisional Stop alike. The
-//!   ceiling is 90 waits and then the timeout.
-//! - **`--sha` and `--repository` are spliced into URLs and
-//!   arguments as-is.**
+//! Each iteration fetches and takes the first of these that applies:
 //!
-//! Stated ceilings:
+//! - **The listed successful `main` runs include one whose head contains
+//!   the SHA and whose Deploy step succeeded:** exit 0.
+//! - **No run is listed for the SHA itself:** wait. The SHA must be the
+//!   head of a main push, and `registry.yml` runs on each of those, so
+//!   the push run is not registered yet; an empty list never means that
+//!   nothing needs deploying. After `NO_RUN_PATIENCE` iterations, stop:
+//!   retention can delete a run, and then a fresh main push must precede
+//!   a re-dispatch.
+//! - **The SHA's run succeeded with its `deploy-registry` job skipped:**
+//!   exit 0. The change gate found no registry file in the push. A rerun
+//!   compares the same push and answers the same, and the deployed
+//!   Worker is already current for the SHA.
+//! - **The SHA's run failed, was cancelled, or succeeded with that job's
+//!   Deploy step skipped:** stop, unless one of the 100 latest `main` runs
+//!   is pending and contains the SHA. In a successful run only the
+//!   freshness checks skip that step (a migration awaiting its by-hand
+//!   apply fails the job instead), so a newer run owned the deploy. A
+//!   newer run that failed may have activated its Worker all the same, but
+//!   only a successful run counts here. An operator reruns the publishing
+//!   workflow once a deploy lands.
+//! - **Anything else:** wait.
 //!
+//! The skipped job is safe to accept only while every path that can
+//! change the Worker's accepted schema or the publish client (`api/`,
+//! `crates/`, the root manifests, `.cargo/`, the filter file itself)
+//! stays in the `registry` list of `.github/path-filters.yml`. A push
+//! that changes the client through a path outside that list would publish
+//! against a Worker whose conformance never ran for it. An earlier
+//! registry commit whose deploy is still running or never landed is not
+//! detected: a failed deploy's red job is the alert, and a publish that
+//! overtakes a running deploy and fails against the older Worker succeeds
+//! when rerun after it.
+//!
+//! A stop needs a confirmed absence: two consecutive iterations (`poll`)
+//! whose `git fetch` and every lookup of a landed deploy succeeded.
+//!
+//! Failing tools:
+//!
+//! - **A failing `gh` never fails the step.** An iteration in which one
+//!   failed can wait or exit 0, but not stop.
+//! - **A `jq` that fails to read the conclusion fails the step.** Its
+//!   exit code becomes 1, and nothing downstream reads more than pass or
+//!   fail.
 //! - **`jq` and `gh` stay child processes.** The `--jq` projections run
-//!   inside `gh`, so no JSON is parsed here; the standalone `jq`
-//!   invocations spawn the same way. Reimplementing either in Rust
-//!   would be a divergence risk for no gain.
+//!   inside `gh`, so no JSON is parsed here. Reimplementing either in
+//!   Rust would risk a difference for no gain.
 //! - **Captured bytes are read as UTF-8, lossily.** `gh` emits
-//!   JSON-derived UTF-8; an invalid byte becomes U+FFFD here, in a run
-//!   id or head SHA that could not have matched anything anyway. The
-//!   `runs` capture is kept as raw bytes, since it is only piped back
-//!   into `jq`.
-//! - **A failing conclusion query's exit status collapses to 1.**
-//!   `jq`'s own code - parse failures vary by jq version, and a
-//!   missing binary has none - is not propagated, and nothing
-//!   downstream reads more than pass or fail.
+//!   JSON-derived UTF-8; an invalid byte becomes U+FFFD, in a run id or
+//!   head SHA that could not have matched anything anyway. The `runs`
+//!   capture is kept as raw bytes, since it is only piped back into `jq`.
 
 use std::io::Write as _;
 use std::process::{Command, ExitCode, Stdio};
@@ -109,8 +73,7 @@ const TRANSIENT_PENDING: &str = "transient API error listing pending Registry ru
 // See the terminal confirmation in `iteration`.
 const TRANSIENT_SCAN: &str = "could not confirm that no deploy containing this SHA has landed \
      (a transient fetch or API failure); retrying";
-// The empty same-SHA listing's wait, with its own ceiling in
-// iterations - see the module doc.
+// How many iterations wait for the SHA's run to be listed.
 const NO_RUN_PATIENCE: usize = 5;
 const NO_RUN_YET: &str = "no Registry run listed for this SHA yet (a main push registers one within \
      seconds); waiting";
@@ -139,10 +102,10 @@ const IFS: [char; 2] = [' ', '\t'];
 
 /// Wait for a successful `main` Registry deploy of `repository` whose
 /// head contains `sha`, or for one of the answers that ends the wait
-/// early.
+/// early (module doc).
 pub fn run(sha: &str, repository: &str) -> ExitCode {
-    // Anything else splices into the same-SHA listing as no filter at
-    // all, whose newest run would answer for this SHA.
+    // An empty value, or one that starts with a `#`, would list every
+    // main run, and the newest of them would answer for this SHA.
     if !crate::superseded::is_commit_id(sha) {
         eprintln!("--sha must be a full lowercase commit id, not {sha:?}");
         return ExitCode::FAILURE;
@@ -207,13 +170,14 @@ impl Report {
 /// The loop, its ceiling and the timeout below it.
 ///
 /// A `Stop` is terminal only when two CONSECUTIVE iterations conclude
-/// it.  One iteration samples the world piecewise - fetch, candidate
-/// listing, same-SHA run, pending listing - so a deploy that lands
-/// between two samplings, or a head pushed after the fetch (unknown
-/// revisions fold `merge-base` to false), can read as a confirmed
-/// absence.  The second iteration re-takes every sample from its own
-/// fresh fetch, so any such race resolves to Done or Retry there; the
-/// first Stop just waits, as silently as the fall-through.
+/// it.  One iteration asks for its facts one after another - fetch,
+/// candidate listing, same-SHA run, pending listing - so a deploy that
+/// lands between two of them, or a head pushed after the fetch (for an
+/// unknown revision `merge-base` answers false), can read as a confirmed
+/// absence.  The second iteration asks for all of them again after its
+/// own fetch.  That makes such a wrong Stop unlikely, not impossible: a
+/// head pushed just after the second fetch can still be missed.  The
+/// first Stop waits without printing anything.
 fn poll(shell: &mut dyn Shell, output: &mut dyn Output, sha: &str, repository: &str) -> u8 {
     let mut provisional_stop = false;
     for n in 0..ITERATIONS {
@@ -238,11 +202,10 @@ fn poll(shell: &mut dyn Shell, output: &mut dyn Output, sha: &str, repository: &
 /// The loop's `n`th pass. `None` is the fall-through, which waits
 /// without saying anything.
 fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Option<Report> {
-    // A failed fetch can leave fresh heads unknown to the local clone,
-    // so their `merge-base --is-ancestor` answers false (exit 128
-    // folds to false) and a landed deploy is indistinguishable from a
-    // missing one.  The terminal confirmation at the bottom
-    // refuses to Stop on such an iteration.
+    // After a failed fetch the clone may not know the newest heads.
+    // `merge-base --is-ancestor` exits 128 for those, which reads as
+    // false like its exit 1, so a landed deploy looks like a missing
+    // one.  No arm below Stops on such an iteration.
     let (fetched, _) = shell.capture(&["git", "fetch", "--quiet", "origin", "main"], &[]);
 
     let scan_blind = match landed_deploy(shell, sha, repository) {
@@ -270,10 +233,8 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
     }
     let runs = crate::substitute(runs);
 
-    // An empty listing is a push run not registered yet, never a
-    // deploy that is unnecessary (module doc).  Wait for it; past the
-    // patience a Stop needs the same verified absence as the arms
-    // below, then `poll`'s second consecutive pass.
+    // The push run is not registered yet (module doc).  Past the
+    // patience, a Stop needs the same verified absence as the one below.
     if empty_list(shell, &runs) {
         return Some(if n < NO_RUN_PATIENCE {
             Report::Retry(NO_RUN_YET.to_owned())
@@ -283,20 +244,16 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
             Report::Stop(NO_RUN_STOP.to_owned())
         });
     }
-    // The one tool failure that fails the step rather than falling
-    // into a branch, the malformed capture the length check survived
-    // included. jq's own diagnostic passes through on the inherited
-    // stderr.
+    // This is where a malformed capture fails the step.  `empty_list`
+    // reads one as non-empty, unless `jq` prints a length of 0 before it
+    // fails (`[]x`).
     let (ran, conclusion) = shell.capture(&["jq", "-r", ".[0].conclusion"], &runs);
     if !ran {
         return Some(Report::Die);
     }
     let conclusion = text(conclusion);
-    // A same-SHA run that succeeded without deploying exits instead of
-    // idling the publish job into its hour ceiling: a job skip exits 0
-    // at once, and a Deploy-step skip takes the failure path's
-    // pending-descendant exit (`SameShaDeploy`, module doc).  A query
-    // failure keeps the safe answer (wait).
+    // A run that succeeded without deploying never deploys this SHA, so
+    // waiting for it would only reach the ceiling.  A failed query waits.
     let same_sha = if conclusion == "success" {
         same_sha_deploy(shell, repository, &runs)
     } else {
@@ -310,11 +267,9 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
         return None;
     }
 
-    // Terminal only when nothing pending could still satisfy the
-    // ancestor gate: a queued or in-progress run whose head contains
-    // this SHA (a rerun, or main already carrying the fix) delivers the
-    // deploy on a later iteration, while failing here would strand this
-    // run - a registry deploy landing later never restarts it.
+    // A queued or in-progress run whose head contains this SHA (a rerun,
+    // or main already carrying the fix) can still deploy it.  Stopping
+    // would lose this run: a later deploy does not restart it.
     let (listed, pending) = shell.capture(
         &[
             "gh",
@@ -343,10 +298,8 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
             )
         }));
     }
-    // Never Stop - even provisionally (see `poll`) - from an
-    // iteration that could not VERIFY absence: a failed fetch folds
-    // every ancestor check to false, and a blind scan may have missed
-    // a landed deploy outright.
+    // This iteration could not verify the absence, so it must not
+    // count towards `poll`'s two Stops either.
     if !fetched || scan_blind {
         return Some(Report::Retry(TRANSIENT_SCAN.to_owned()));
     }
@@ -378,10 +331,9 @@ enum Landed {
 /// List the successful main runs and scan them for a deploy
 /// containing this SHA.
 fn landed_deploy(shell: &mut dyn Shell, sha: &str, repository: &str) -> Landed {
-    // per_page=100: successive skipped-Deploy successes (a burst of
-    // superseded runs) must not push the qualifying run out of the
-    // scanned window - a buried qualifying candidate reads as a clean
-    // miss, which a confirmed Stop would trust and fast-fail on.
+    // per_page=100: a burst of superseded runs, which succeed without
+    // deploying, must not push the qualifying run out of the listing.
+    // Its absence would read as a miss and allow a Stop.
     let (listed, candidates) = shell.capture(
         &[
             "gh",
@@ -442,9 +394,6 @@ fn same_sha_deploy(shell: &mut dyn Shell, repository: &str, runs: &[u8]) -> Same
     if !ran {
         return SameShaDeploy::Other;
     }
-    // A skipped job has an empty steps array, so its step half is
-    // jq's interpolated `null` (probed against the live API,
-    // 2026-08-19: run 32216610154 answers exactly `skipped null`).
     match crate::substitute(outcome).as_slice() {
         b"skipped null" => SameShaDeploy::JobSkipped,
         b"success skipped" => SameShaDeploy::StepSkipped,
@@ -609,9 +558,8 @@ impl Shell for Spawn {
 mod tests {
     use super::*;
 
-    /// An empty or `#`-carrying `--sha` would list every main run, and
-    /// the newest one's verdict would answer for it; neither reaches
-    /// the API.
+    /// An empty `--sha`, or one that starts with a `#`, would list every
+    /// main run, and the newest one's result would answer for it.
     #[test]
     fn run_refuses_anything_but_a_full_commit_id() {
         for sha in ["", "#", "-h", "54227ced1", &"A".repeat(40)] {
@@ -1104,8 +1052,8 @@ mod tests {
 
     /// The change-gated shape: the same-SHA run succeeded with its
     /// `deploy-registry` job itself skipped - an empty steps array,
-    /// which the outcome projection reads as `skipped null` (probed
-    /// against the live jobs API) - so no deploy can ever come from
+    /// which the outcome projection reads as `skipped null` - so no
+    /// deploy can ever come from
     /// this push and the Worker is already current.  Immediate: the
     /// change gate's answer is a deterministic
     /// property of the commit, so there is no sampling race for a

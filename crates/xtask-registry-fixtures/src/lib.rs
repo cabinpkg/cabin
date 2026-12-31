@@ -1,7 +1,7 @@
-//! Publish-conformance fixtures generated with the IN-TREE `cabin`
-//! binary: real `cabin package` archive + canonical-metadata pairs, so
-//! the registry's publish validation is tested against exactly what the
-//! client uploads and the two sides can never silently drift.
+//! Publish-conformance fixtures generated with this checkout's `cabin`:
+//! the archive and canonical metadata that `cabin package` writes, so the
+//! registry's publish validation is tested against exactly what the
+//! client uploads.
 //!
 //! The frozen pair under `api/tests/fixtures/` is a checked-in copy
 //! of the `withdep` output; regenerate it here if the canonical metadata

@@ -77,9 +77,8 @@ struct Database {
 }
 
 impl Database {
-    /// `db.uuid || db.database_id`, which is a *falsy* fallback: an
-    /// empty `uuid` falls through to `database_id` exactly as a
-    /// missing one does.
+    /// The database's id: `uuid`, or `database_id` when `uuid` is
+    /// missing or empty.
     fn bound(&self) -> Option<&str> {
         fn held(value: Option<&String>) -> Option<&str> {
             value.map(String::as_str).filter(|value| !value.is_empty())
@@ -136,17 +135,10 @@ fn launched(rows: &[serde_json::Map<String, serde_json::Value>]) -> String {
     let Some(row) = rows.first() else {
         return "__MISSING__".to_owned();
     };
-    // `String(row.value)`, which is `display`'s coercion and not
-    // `console.log`'s: a missing key renders as the word `undefined`,
-    // and a one-element array renders as its element, so a `["false"]`
-    // passes.
-    //
-    // The coercion widens the encoding, never the meaning. Every value
-    // it renders as `false` - the string, the JSON boolean, arrays
-    // nesting either - is a spelling of "not launched"; `true`,
-    // `["true"]`, `null`, `0`, `""` and `{}` all render as something
-    // else and refuse. Narrowing this to a JSON string would refuse
-    // more states without refusing any it should catch.
+    // Every value that `display` renders as `false` - the string, the
+    // JSON boolean, arrays nesting either - is a spelling of "not
+    // launched" and passes. `true`, `["true"]`, `null`, `0`, `""` and
+    // `{}` render as something else and refuse, as does a missing key.
     match row.get("value") {
         Some(value) => display(value),
         None => "undefined".to_owned(),
@@ -161,9 +153,8 @@ fn same_database() -> Result<()> {
         .with_context(|| refusal("could not list the account's databases"))?;
     let databases: Vec<Database> =
         serde_json::from_str(&answer).with_context(|| refusal("unexpected wrangler output"))?;
-    // `list.find(...)`: the FIRST entry of that name wins. Two
-    // databases sharing it would leave the check proving the config
-    // matches whichever wrangler listed first.
+    // If two databases shared the name, this would check the config
+    // against the one that wrangler lists first.
     let account = databases
         .iter()
         .find(|database| database.name.as_deref() == Some(DATABASE))

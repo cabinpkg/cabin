@@ -1,8 +1,8 @@
 //! The release archive: the "Package binary" step of
 //! `.github/workflows/dist.yml`.
 //!
-//! - **Every step is fatal.** A failing copy or archiver ends the step
-//!   then and there, and no path is printed.
+//! - **Every failure is fatal.** After a failed copy or archiver no path
+//!   is printed.
 //! - **Unset is not empty.** The ref name and the SHA are required
 //!   arguments. A set-but-empty one is a value, and is spliced in
 //!   as-is: an empty ref name on a tag build names the package
@@ -29,11 +29,8 @@
 //!
 //! - **The archivers stay child processes.** `crates/cabin/Cargo.toml`
 //!   declares `pkg-fmt = "txz"`, so these archive names and formats are
-//!   a cargo-binstall contract, and `AGENTS.md` puts binstall behavior
-//!   off limits to unrelated work. Compressing in Rust instead would
-//!   change the published bytes for no gain - the same reasoning that
-//!   keeps `gh`, `git` and `jq` as child processes in
-//!   `xtask-workflow-guard`.
+//!   a cargo-binstall contract. Compressing in Rust instead would change
+//!   the published bytes for no gain.
 //! - **The runner's OS is `cfg!(windows)`.** It decides the binary's
 //!   suffix and zip-versus-tar. Every Windows target in the matrix runs
 //!   on a Windows runner and every other target does not, so on each

@@ -25,7 +25,7 @@
 //! "not superseded" can ship an older Worker over a newer one, and an
 //! unscoped "superseded" can skip a run whose newer commit's own run
 //! never deploys (its change gate found nothing relevant), leaving a
-//! stale Worker behind a green job. A red step is the affordance: a
+//! stale Worker behind a green job. The red step tells an operator: a
 //! transient failure clears on a rerun, and a broken list clears with
 //! the commit that fixes it, whose own run deploys.
 //!
