@@ -40,8 +40,7 @@ pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
         .with_name(args.name.as_deref())
         .with_kind(kind)
         .with_c(args.c)
-        .with_modules(args.modules)
-        .with_gitignore(true);
+        .with_modules(args.modules);
     let report = scaffold::scaffold(request)?;
     // `cabin init` and `cabin new` share the same `Created …`
     // status line so scripts can parse either path uniformly.
@@ -78,8 +77,7 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
         .with_name(args.name.as_deref())
         .with_kind(kind)
         .with_c(args.c)
-        .with_modules(args.modules)
-        .with_gitignore(true);
+        .with_modules(args.modules);
     match scaffold::scaffold(request) {
         Ok(report) => {
             report_scaffold(reporter, "Created", &report, &target);

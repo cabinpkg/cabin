@@ -161,11 +161,14 @@ pub enum FeatureResolverError {
     #[error("unknown feature {feature:?} for package {package:?}")]
     UnknownRootFeature { package: String, feature: String },
 
-    #[error("unknown feature {feature:?} for package {package:?} (requested by {referrer})")]
+    #[error(
+        "unknown feature {feature:?} for package {package:?} (requested by feature {referrer:?})"
+    )]
     UnknownFeature {
         package: String,
         feature: String,
-        referrer: FeatureRequestSource,
+        /// The feature whose entry asks for it.
+        referrer: String,
     },
 
     #[error(
@@ -219,26 +222,6 @@ pub enum FeatureResolverError {
         entry: String,
         message: &'static str,
     },
-}
-
-/// Where a feature request originated from.  Used in error
-/// messages so the user can find the chain that asked for a
-/// missing feature.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FeatureRequestSource {
-    Root,
-    LocalImplication { from_feature: String },
-}
-
-impl std::fmt::Display for FeatureRequestSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FeatureRequestSource::Root => f.write_str("root request"),
-            FeatureRequestSource::LocalImplication { from_feature } => {
-                write!(f, "feature {from_feature:?}")
-            }
-        }
-    }
 }
 
 /// Resolve feature requests across the package graph.
@@ -297,8 +280,10 @@ pub fn resolve_features(
         seeds.push(Ok(resolver.number(Fact::Included { package: root })));
         let package = &graph.packages[root].package;
         let declared = &package.features.features;
-        let mut enable =
-            |name: &str| seeds.push(resolver.feature(root, name, FeatureRequestSource::Root));
+        let mut enable = |feature: &str| {
+            let package = root;
+            seeds.push(Ok(resolver.number(Fact::Feature { package, feature })));
+        };
 
         if request.include_defaults {
             // Even when the package has no `default` group declared
@@ -518,14 +503,14 @@ impl<'a> Resolver<'a> {
         &self,
         package: usize,
         feature: &str,
-        source: FeatureRequestSource,
+        referrer: &str,
     ) -> closure::Step<FeatureResolverError> {
         self.facts
             .binary_search(&Fact::Feature { package, feature })
             .map_err(|_| FeatureResolverError::UnknownFeature {
                 package: self.name(package).to_owned(),
                 feature: feature.to_owned(),
-                referrer: source,
+                referrer: referrer.to_owned(),
             })
     }
 
@@ -633,17 +618,13 @@ impl<'a> Resolver<'a> {
         feature: &'a str,
         steps: &mut Steps,
     ) -> Result<(), FeatureResolverError> {
-        let implied = || FeatureRequestSource::LocalImplication {
-            from_feature: feature.to_owned(),
-        };
         let features = &self.graph.packages[package].package.features;
 
         // The reserved `default` key expands to the package's
         // declared default features.
         if feature == DEFAULT_FEATURE_KEY {
-            steps.extend(
-                (features.default.iter()).map(|name| self.feature(package, name, implied())),
-            );
+            steps
+                .extend((features.default.iter()).map(|name| self.feature(package, name, feature)));
             return Ok(());
         }
 
@@ -651,7 +632,7 @@ impl<'a> Resolver<'a> {
             let entry = FeatureEntry::parse(raw)
                 .map_err(|kind| map_invalid_entry(self.name(package), feature, raw, kind))?;
             match entry {
-                FeatureEntry::Local(local) => steps.push(self.feature(package, &local, implied())),
+                FeatureEntry::Local(local) => steps.push(self.feature(package, &local, feature)),
                 FeatureEntry::OptionalDep(dep_name) => {
                     // When inactive on the evaluated platform, a
                     // `dep:foo` entry is a silent no-op.  When active,

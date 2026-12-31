@@ -22,7 +22,7 @@ pub use template::BINARY_MAIN_CC_TEMPLATE;
 use thiserror::Error;
 
 /// Conventional manifest filename used by every Cabin command.
-pub const MANIFEST_FILENAME: &str = "cabin.toml";
+pub const MANIFEST_FILENAME: &str = crate::archive::ROOT_MANIFEST_NAME;
 
 /// Package name used when no `--name` is given and the target
 /// directory's final component is not a usable package name.
@@ -63,9 +63,8 @@ impl ScaffoldKind {
 }
 
 /// Typed request for [`scaffold`].  Construct with
-/// [`ScaffoldRequest::new`] for the default (binary, no
-/// `.gitignore`) and adjust before passing to the scaffold
-/// function.
+/// [`ScaffoldRequest::new`] for the default (binary) and adjust
+/// before passing to the scaffold function.
 #[derive(Debug, Clone, Copy)]
 pub struct ScaffoldRequest<'a> {
     /// Directory the scaffold writes into.  Must already exist
@@ -83,9 +82,6 @@ pub struct ScaffoldRequest<'a> {
     /// Scaffold kind.  Selects between binary and library
     /// layouts.
     pub kind: ScaffoldKind,
-    /// Whether to write a `.gitignore` when one does not already
-    /// exist. `cabin new` and `cabin init` both pass `true`.
-    pub emit_gitignore: bool,
     /// Generate C17 sources. Incompatible with `modules`.
     pub c: bool,
     /// Whether the package's code is a C++ named module in
@@ -95,15 +91,13 @@ pub struct ScaffoldRequest<'a> {
 
 impl<'a> ScaffoldRequest<'a> {
     /// Build a default request that targets `dest_dir`.  The
-    /// kind defaults to [`ScaffoldKind::Binary`], no
-    /// `.gitignore` is emitted, and the package name is derived
-    /// from the target directory.
+    /// kind defaults to [`ScaffoldKind::Binary`], and the package
+    /// name is derived from the target directory.
     pub fn new(dest_dir: &'a Path) -> Self {
         Self {
             dest_dir,
             name_override: None,
             kind: ScaffoldKind::Binary,
-            emit_gitignore: false,
             c: false,
             modules: false,
         }
@@ -120,14 +114,6 @@ impl<'a> ScaffoldRequest<'a> {
     #[must_use]
     pub fn with_kind(mut self, kind: ScaffoldKind) -> Self {
         self.kind = kind;
-        self
-    }
-
-    /// Enable `.gitignore` emission (only writes the file when
-    /// none exists at the destination).
-    #[must_use]
-    pub fn with_gitignore(mut self, emit: bool) -> Self {
-        self.emit_gitignore = emit;
         self
     }
 
@@ -205,8 +191,7 @@ pub enum ScaffoldError {
 /// - so is an existing program, `main.cc`, `main.cpp`, `main.cxx` or
 ///   `main.c` in `src/` or beside the manifest, which the manifest of a
 ///   binary without modules then builds; with `request.c`, only a C one;
-/// - an existing `.gitignore` is preserved unchanged regardless
-///   of `request.emit_gitignore`.
+/// - an existing `.gitignore` is preserved unchanged.
 ///
 /// # Errors
 /// Returns [`ScaffoldError::ModulesInC`] for a C module request,
@@ -305,12 +290,10 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
         }
     }
 
-    if request.emit_gitignore {
-        let gitignore_path = request.dest_dir.join(".gitignore");
-        if !entry_exists(&gitignore_path)? {
-            write_new_file(&gitignore_path, GITIGNORE_TEMPLATE.as_bytes())?;
-            files_created.push(gitignore_path);
-        }
+    let gitignore_path = request.dest_dir.join(".gitignore");
+    if !entry_exists(&gitignore_path)? {
+        write_new_file(&gitignore_path, GITIGNORE_TEMPLATE.as_bytes())?;
+        files_created.push(gitignore_path);
     }
 
     Ok(ScaffoldReport {
@@ -786,7 +769,7 @@ mod tests {
             .with_kind(ScaffoldKind::Library)
             .with_modules(true);
         let report = scaffold(request).unwrap();
-        assert_eq!(report.files_created.len(), 2, "{report:?}");
+        assert_eq!(report.files_created.len(), 3, "{report:?}");
         let manifest = std::fs::read_to_string(dir.child("cabin.toml").path()).unwrap();
         assert!(manifest.contains(r#"cxx-standard = "c++20""#), "{manifest}");
         assert!(
@@ -846,9 +829,9 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_emits_gitignore_when_requested() {
+    fn scaffold_emits_gitignore() {
         let dir = TempDir::new().unwrap();
-        let request = binary_request(dir.path()).with_gitignore(true);
+        let request = binary_request(dir.path());
         scaffold(request).unwrap();
 
         let body = std::fs::read_to_string(dir.child(".gitignore").path()).unwrap();
@@ -861,18 +844,11 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_does_not_emit_gitignore_when_not_requested() {
-        let dir = TempDir::new().unwrap();
-        scaffold(binary_request(dir.path())).unwrap();
-        dir.child(".gitignore").assert(predicate::path::missing());
-    }
-
-    #[test]
     fn scaffold_preserves_existing_gitignore() {
         let dir = TempDir::new().unwrap();
         let gitignore = dir.child(".gitignore");
         gitignore.write_str("# user gitignore\n").unwrap();
-        let request = binary_request(dir.path()).with_gitignore(true);
+        let request = binary_request(dir.path());
         scaffold(request).unwrap();
         let after = std::fs::read_to_string(gitignore.path()).unwrap();
         assert_eq!(after, "# user gitignore\n");
@@ -912,7 +888,7 @@ mod tests {
         for link in &links {
             link.symlink_to_file("missing").unwrap();
         }
-        let report = scaffold(binary_request(dir.path()).with_gitignore(true)).unwrap();
+        let report = scaffold(binary_request(dir.path())).unwrap();
         assert_eq!(report.files_created, [dir.path().join(MANIFEST_FILENAME)]);
         for link in links {
             assert_eq!(link.read_link().unwrap(), Path::new("missing"));
@@ -987,7 +963,7 @@ mod tests {
                 dir.child(path).assert("// user code\n");
             }
             let created = !existing.contains(&main);
-            assert_eq!(report.files_created.len(), 1 + usize::from(created));
+            assert_eq!(report.files_created.len(), 2 + usize::from(created));
             let has_src = existing
                 .iter()
                 .chain([&main])
@@ -1116,8 +1092,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let request = ScaffoldRequest::new(dir.path())
             .with_name(Some("hello"))
-            .with_kind(ScaffoldKind::Library)
-            .with_gitignore(true);
+            .with_kind(ScaffoldKind::Library);
         let report = scaffold(request).unwrap();
 
         let suffixes: Vec<String> = report
