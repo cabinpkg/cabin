@@ -2694,3 +2694,48 @@ keywords = ["text", "utf8"]"#
         );
     }
 }
+
+#[test]
+fn the_last_queued_source_manifest_reports_its_error_first() {
+    let dir = TempDir::new().unwrap();
+    dir.child("app/cabin.toml")
+        .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    for name in ["fmt", "zlib", "logging"] {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"
+            ))
+            .unwrap();
+    }
+    // Every source is pinned to a version its manifest does not have.
+    let manifest = |name: &str| dir.path().join(name).join("cabin.toml");
+    let registry = ["fmt", "zlib"].map(|name| RegistryPackageSource {
+        name: pkg(name),
+        version: ver("2.0.0"),
+        manifest_path: manifest(name),
+    });
+    let patches = [PatchedPackageSource {
+        name: pkg("logging"),
+        version: ver("2.0.0"),
+        manifest_path: manifest("logging"),
+    }];
+    let first_refused = |patches: &[PatchedPackageSource]| {
+        let err = load_workspace_with_options(
+            manifest("app"),
+            &WorkspaceLoadOptions {
+                registry: &registry,
+                patches,
+                registry_policy: RegistryPolicy::Strict,
+                include_dev_for: &BTreeSet::new(),
+            },
+        )
+        .unwrap_err();
+        match err {
+            WorkspaceError::RegistryPackageMismatch { name, .. } => name,
+            other => panic!("expected RegistryPackageMismatch, got {other:?}"),
+        }
+    };
+    assert_eq!(first_refused(&patches), "logging");
+    assert_eq!(first_refused(&[]), "zlib");
+}

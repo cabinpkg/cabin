@@ -350,7 +350,7 @@ fn collect_closure_versioned_deps_excluding_patches(
 ) -> Result<ClosureVersionedDeps> {
     let (closure, is_optional_dep_enabled) =
         closure_and_optional_filter(graph, selection, contexts);
-    cabin_workspace::collect_closure_versioned_deps_excluding_with_dev(
+    cabin_workspace::collect_closure_versioned_deps(
         graph,
         &closure,
         is_optional_dep_enabled,

@@ -20,9 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cabin_core::{
-    DependencySource, Package, PackageName, PatchProvenance, PatchSource, PatchValidationError,
-};
+use cabin_core::{Package, PackageName, PatchProvenance, PatchSource, PatchValidationError};
 use cabin_manifest::ManifestError;
 use camino::Utf8PathBuf;
 use miette::Diagnostic;
@@ -148,24 +146,11 @@ impl ActivePatchSet {
     }
 }
 
-/// The per-dependency filter shared by the patch-side collectors
-/// below: active kind (dev deps are declaration-only here),
-/// non-optional, and a registry `Version` source, whatever the
-/// `cfg(...)` condition (the lockfile serves every platform).
-/// Returns the requirement when `dep` passes, keeping
-/// [`collect_patched_versioned_deps`] and
-/// [`collect_version_requirements`] on the same policy.
+/// The requirement `dep` places on the package it names, before features
+/// are resolved: the selection's rule with no dev and no optional
+/// dependency active.
 fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::VersionReq> {
-    if !dep.kind.is_resolved_by_default() {
-        return None;
-    }
-    if dep.optional {
-        return None;
-    }
-    match &dep.source {
-        DependencySource::Version(req) => Some(req),
-        DependencySource::Path(_) | DependencySource::Workspace { .. } => None,
-    }
+    crate::selection::versioned_dep_active(dep, 0, false, &|_, _| false)
 }
 
 /// Versioned dependencies declared by the patched manifests
@@ -176,7 +161,7 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
 /// resolution happens earlier, so callers use this helper to add
 /// registry dependencies introduced by patched packages to the
 /// resolver input.  The filtering policy matches
-/// `collect_closure_versioned_deps_excluding_with_dev` for a
+/// `collect_closure_versioned_deps` for a
 /// non-test build with no optional dependency enabled: `Normal` and
 /// `Build` deps are active, dev deps are declaration-only, optional
 /// deps are skipped, target predicates are ignored, and patched names
@@ -251,11 +236,10 @@ pub fn activated_fork_indices(
         .collect()
 }
 
-/// Inputs to [`resolve_active_patches`].
+/// Inputs to [`load_patch_manifests`].
 pub struct PatchResolutionInputs<'a> {
     /// Loaded initial workspace graph.  Its `root_dir` anchors
-    /// relative manifest patch paths, and its packages supply the
-    /// version requirements on patched names.
+    /// relative manifest patch paths.
     pub graph: &'a PackageGraph,
     /// Manifest-declared patches.
     pub manifest_patches: &'a cabin_core::PatchManifestSettings,
@@ -277,30 +261,16 @@ pub struct ConfigPatchInput {
     pub declared_in: PathBuf,
 }
 
-/// Load patches and check mandatory requirements across the whole input
-/// graph. For a package selection, start with [`load_patch_manifests`].
-///
-/// # Errors
-/// Returns a [`PatchResolutionError`] when a merged patch fails to
-/// resolve: [`PatchResolutionError::Validation`] when the patched
-/// `cabin.toml` is missing, declares no `[package]`, names a
-/// different package, or violates a non-optional normal or build
-/// requirement; and [`PatchResolutionError::ManifestParse`] when the
-/// patched manifest cannot be loaded or its path canonicalized.
-pub fn resolve_active_patches(
-    inputs: &PatchResolutionInputs<'_>,
-) -> Result<ActivePatchSet, PatchResolutionError> {
-    let patches = load_patch_manifests(inputs)?;
-    patches.validate_versions(inputs.graph.packages.iter().map(|p| &p.package))?;
-    Ok(patches)
-}
-
 /// Load local forks before package selection. Config entries override
 /// manifest entries of the same name. Version checks depend on which
 /// packages the command reaches through the resulting graph.
 ///
 /// # Errors
-/// Returns [`PatchResolutionError`] for an invalid path, manifest or name.
+/// Returns [`PatchResolutionError::Validation`] when the patched
+/// `cabin.toml` is missing, has a `[workspace]` but no `[package]`, names
+/// a different package or inherits its version, and
+/// [`PatchResolutionError::ManifestParse`] when the patched manifest
+/// cannot be loaded or its path canonicalized.
 pub fn load_patch_manifests(
     inputs: &PatchResolutionInputs<'_>,
 ) -> Result<ActivePatchSet, PatchResolutionError> {
@@ -337,8 +307,6 @@ pub fn load_patch_manifests(
         let resolved = resolve_one_patch(&name, entry)?;
         entries.push(resolved);
     }
-    entries.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-
     Ok(ActivePatchSet { entries })
 }
 
@@ -564,11 +532,13 @@ fmt = {{ path = "../fmt" }}
     fn resolve_with(graph: &PackageGraph) -> Result<ActivePatchSet, PatchResolutionError> {
         let manifest_patches = &graph.root_settings.patches;
         let empty: BTreeMap<PackageName, ConfigPatchInput> = BTreeMap::new();
-        resolve_active_patches(&PatchResolutionInputs {
+        let patches = load_patch_manifests(&PatchResolutionInputs {
             graph,
             manifest_patches,
             config_patches: &empty,
-        })
+        })?;
+        patches.validate_versions(graph.packages.iter().map(|p| &p.package))?;
+        Ok(patches)
     }
 
     #[test]
@@ -660,7 +630,7 @@ version = "bad"
         let selection =
             crate::resolve_package_selection(&graph, &crate::PackageSelection::current_package())
                 .unwrap();
-        let deps = crate::collect_closure_versioned_deps_excluding_with_dev(
+        let deps = crate::collect_closure_versioned_deps(
             &graph,
             &selection.closure(&graph),
             |_, _| false,

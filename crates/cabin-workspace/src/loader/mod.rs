@@ -231,10 +231,13 @@ fn load_workspace_inner(
     );
     let mut workspaces = Workspaces::new(&manifest_path, root_manifest.workspace.as_ref());
 
-    let registry_lookup = build_registry_lookup(registry, patches)?;
+    let (registry_lookup, source_manifest_paths) = build_registry_lookup(registry, patches)?;
 
     let mut loader = Loader::default();
-    let mut to_load = initial_load_queue(&primary_manifest_paths, registry, patches)?;
+    // Registry and patch packages must be in the package graph too.
+    // That alone does not make them primary.
+    let mut to_load = primary_manifest_paths.clone();
+    to_load.extend(source_manifest_paths);
     let root_manifest_path = manifest_path.clone();
     let ctx = DepResolutionContext {
         registry: &registry_lookup,
@@ -444,14 +447,18 @@ impl RegistryLookup<'_> {
     }
 }
 
+/// Build the lookup and list the canonical manifest paths: registry
+/// sources, then patches, each in the given order.
 fn build_registry_lookup<'a>(
     registry: &'a [RegistryPackageSource],
     patches: &'a [PatchedPackageSource],
-) -> Result<RegistryLookup<'a>, WorkspaceError> {
+) -> Result<(RegistryLookup<'a>, Vec<PathBuf>), WorkspaceError> {
+    let mut manifest_paths = Vec::with_capacity(registry.len() + patches.len());
     let mut by_name: HashMap<&str, PathBuf> = HashMap::new();
     let mut entries: HashMap<PathBuf, RegistryEntry<'a>> = HashMap::new();
     for entry in registry {
         let canonical = canonicalize(&entry.manifest_path)?;
+        manifest_paths.push(canonical.clone());
         by_name.insert(entry.name.as_str(), canonical.clone());
         entries.insert(
             canonical,
@@ -466,6 +473,7 @@ fn build_registry_lookup<'a>(
     // into a trusted local patch.
     for entry in patches {
         let canonical = canonicalize(&entry.manifest_path)?;
+        manifest_paths.push(canonical.clone());
         if entries.contains_key(&canonical) {
             return Err(WorkspaceError::PatchConflictsWithRegistry {
                 package: entry.name.as_str().to_owned(),
@@ -488,25 +496,7 @@ fn build_registry_lookup<'a>(
             },
         );
     }
-    Ok(RegistryLookup { by_name, entries })
-}
-
-/// Assemble the initial load queue: every primary manifest plus the
-/// registry and patch manifests.  The externals are not primary, but
-/// they must appear in the package graph.
-fn initial_load_queue(
-    primary_manifest_paths: &[PathBuf],
-    registry: &[RegistryPackageSource],
-    patches: &[PatchedPackageSource],
-) -> Result<Vec<PathBuf>, WorkspaceError> {
-    let mut to_load: Vec<PathBuf> = primary_manifest_paths.to_vec();
-    for entry in registry {
-        to_load.push(canonicalize(&entry.manifest_path)?);
-    }
-    for entry in patches {
-        to_load.push(canonicalize(&entry.manifest_path)?);
-    }
-    Ok(to_load)
+    Ok((RegistryLookup { by_name, entries }, manifest_paths))
 }
 
 /// Refuse a package that declares `[profile.*]`, `[toolchain]` or
