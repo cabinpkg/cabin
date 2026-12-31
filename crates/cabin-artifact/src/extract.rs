@@ -12,6 +12,10 @@ use vstd::prelude::*;
 
 use crate::error::ArtifactError;
 
+#[verus_verify]
+mod end_record;
+use end_record::{EndRecordError, end_record};
+
 /// Maximum decompressed bytes Cabin will write for a single archive
 /// entry.  Single source files larger than 256 MiB do not occur in
 /// any C/C++ package this tool is expected to ingest; the cap
@@ -566,7 +570,7 @@ fn write_zip_entry<R: Read>(
 }
 
 /// Refuse, before the parser runs, a zip whose end record is not one
-/// it settles on at once.  The parser tries the last record signature
+/// it settles on at once.  The parser tries the last whole record
 /// first, and returns with it, whether or not the directory parses,
 /// when the directory ends at the record; otherwise it searches for
 /// other readings, in time and memory the caps do not bound.  A ZIP64
@@ -595,33 +599,18 @@ fn check_zip_end_record(
         .take(WINDOW)
         .read_to_end(&mut tail)
         .map_err(io_error)?;
-    let at = tail
-        .windows(4)
-        .rposition(|w| w == b"PK\x05\x06")
-        .ok_or_else(|| refused("it has no end record"))?;
-    let Some((record, rest)) = tail[at..].split_first_chunk::<22>() else {
-        return Err(refused("its end record is cut short"));
-    };
-    let u16_at = |i: usize| u16::from_le_bytes([record[i], record[i + 1]]);
-    let u32_at = |i: usize| u64::from(u16_at(i)) | u64::from(u16_at(i + 2)) << 16;
-    if rest.len() < usize::from(u16_at(20)) {
-        return Err(refused("its end record is cut short"));
-    }
-    if at >= 20 && tail[at - 20..].starts_with(b"PK\x06\x07") {
-        return Err(ArtifactError::ArchiveZip64);
-    }
-    if u16_at(4) != 0 || u16_at(6) != 0 || u16_at(8) != u16_at(10) {
-        return Err(refused("it spans several disks"));
-    }
-    let count = usize::from(u16_at(10));
-    if count > max_entries {
-        return Err(ArtifactError::ArchiveTooManyEntries { limit: max_entries });
-    }
     let misplaced = || refused("its central directory does not end at its end record");
-    let start = (tail_start + at as u64)
-        .checked_sub(u32_at(12))
-        .filter(|start| *start >= u32_at(16))
-        .ok_or_else(misplaced)?;
+    let (count, start) =
+        end_record(&tail, tail_start, max_entries).map_err(|error| match error {
+            EndRecordError::Missing => refused("it has no end record"),
+            EndRecordError::CutShort => refused("its end record is cut short"),
+            EndRecordError::Zip64 => ArtifactError::ArchiveZip64,
+            EndRecordError::SeveralDisks => refused("it spans several disks"),
+            EndRecordError::TooManyEntries => {
+                ArtifactError::ArchiveTooManyEntries { limit: max_entries }
+            }
+            EndRecordError::Misplaced => misplaced(),
+        })?;
     if count > 0 {
         let mut signature = [0; 4];
         f.seek(io::SeekFrom::Start(start)).map_err(io_error)?;
@@ -2876,6 +2865,45 @@ version = "10.2.1"
             result,
             Err(ArtifactError::Extract { detail, .. }) if detail.contains("does not end")
         );
+    }
+
+    #[test]
+    fn zip_extracts_when_the_end_record_holds_its_own_signature() {
+        let entry = RawEntry {
+            name: "a.c",
+            data: b"x",
+            uncompressed: 1,
+        };
+        let ending = |cd_start: usize| {
+            let mut out = Vec::new();
+            push_central_header(&mut out, &entry, 0);
+            push_end_record(&mut out, 1, 0);
+            let offset = out.len() - 6;
+            out.truncate(offset);
+            u32len(&mut out, cd_start);
+            u16le(&mut out, 0);
+            out
+        };
+        // The directory offset that reads `PK\x05\x06`.
+        let at = 0x0605_4b50;
+        for start in [at - 1, at, at + 1] {
+            let read = end_record(&ending(start), start as u64, 1);
+            assert_eq!(read, Ok((1, start as u64)));
+        }
+
+        // Zeros between the file and the directory stand for more files.
+        let mut local = Vec::new();
+        push_local_header(&mut local, &entry);
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("offset.zip");
+        let mut file = File::create(archive.path()).unwrap();
+        file.write_all(&local).unwrap();
+        file.seek(io::SeekFrom::Start(at as u64)).unwrap();
+        file.write_all(&ending(at)).unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
+        dest.child("a.c").assert("x");
     }
 
     #[test]

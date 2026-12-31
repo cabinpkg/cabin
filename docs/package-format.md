@@ -103,7 +103,8 @@ many times its size on disk, so reading it is limited to 10 MiB; the archive fil
 the aggregate limit.
 A zip with a ZIP64 end record is refused: nothing within the entry and size caps needs one.
 So is one whose last end record is incomplete or does not directly follow its central directory;
-the last end-record signature in the file counts, one inside the archive comment included.
+the last end-record signature in the file counts, one inside the archive comment included, unless
+the file ends in a complete end record without a comment.
 
 Cabin and the hosted verifier read a tar up to its terminator, and neither decompress nor check
 content after that.
