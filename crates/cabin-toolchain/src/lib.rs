@@ -44,8 +44,8 @@ pub use sysroot::{
     SysrootDialectError, build_script_toolchain, detect_toolchain_and_apple_sdk, explicit_sysroot,
 };
 pub use target::{
-    BuildMachineToolchainError, CompilerTargetError, CompilerTargets, check_build_machine_beside,
-    check_build_machine_compilers, check_compiler_targets,
+    BuildMachineToolchainError, CompilerTargetError, check_build_machine_beside,
+    check_build_machine_compilers, check_compiler_targets, foreign_compiler_warnings,
 };
 pub use wrapper::{
     CompilerWrapperResolutionError, ConfigWrapperLayer, WrapperInputs, resolve_compiler_wrapper,

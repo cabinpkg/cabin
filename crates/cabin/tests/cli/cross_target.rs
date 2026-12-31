@@ -112,6 +112,32 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
+/// Without `--target`, a Clang whose default target is another machine
+/// gets a warning and no `--target=` of Cabin's own.
+#[test]
+fn a_native_build_with_a_foreign_clang_warns_and_passes_no_target() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    let bin = TempDir::new().unwrap();
+    let banner = "clang version 17.0.6\nTarget: riscv64-unknown-linux-gnu\n";
+    let clang = fake_tool_with_output(bin.path(), "fake-clang++", banner, "", 0);
+    let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
+    // The fakes compile nothing, so only the plan is checked.
+    cabin()
+        .current_dir(dir.path())
+        .args(["build", "--cxx"])
+        .arg(&clang)
+        .arg("--ar")
+        .arg(&ar)
+        .assert()
+        .stderr(predicate::str::contains(
+            "builds for riscv64-unknown-linux-gnu, not the build machine",
+        ));
+    dir.child("build/dev/compile_commands.json").assert(
+        predicate::str::contains("fake-clang++").and(predicate::str::contains("\"--target").not()),
+    );
+}
+
 #[test]
 fn a_cross_build_checks_the_script_against_the_host_compiler() {
     let dir = TempDir::new().unwrap();
