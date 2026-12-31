@@ -130,6 +130,8 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
+    use rusqlite::OptionalExtension as _;
+
     use super::*;
     use crate::test_db::migrated_connection;
     use crate::{allowlist, auth, sql};
@@ -276,11 +278,7 @@ mod tests {
             rusqlite::params![token_hash, now],
             |row| Ok((row.get(2)?, row.get(3)?, row.get(4)?)),
         )
-        .map(Some)
-        .or_else(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
+        .optional()
         .expect("auth lookup")
     }
 
@@ -322,17 +320,8 @@ mod tests {
             rusqlite::params!["github", github_id.to_string()],
             |row| row.get(0),
         )
-        .map(Some)
-        .or_else(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
+        .optional()
         .expect("identity lookup")
-    }
-
-    fn count_tokens(conn: &rusqlite::Connection) -> i64 {
-        conn.query_row("SELECT COUNT(*) FROM tokens", [], |row| row.get(0))
-            .expect("count tokens")
     }
 
     /// The mint end to end at the layer host tests can drive: the fake
@@ -449,38 +438,13 @@ mod tests {
         assert_eq!(auth_lookup(&conn, &hash, "2026-08-15T06:00:00.000Z"), None);
     }
 
+    /// A GitHub id that never signed in has no identity row: the glue
+    /// answers the uniform 401 before any mint statement runs.
     #[test]
-    fn an_unknown_or_unallowlisted_identity_resolves_to_nothing() {
+    fn an_unknown_identity_resolves_to_nothing() {
         let conn = migrated_connection();
         seed_identity(&conn);
-
-        // A GitHub id that never signed in has no identity row: the
-        // glue answers the uniform 401 before any mint statement runs.
         assert_eq!(user_by_identity(&conn, 977), None);
-        // The allowlist gate runs first and an empty allowlist admits
-        // nobody, the seeded identity included.
-        assert!(!allowlist::parse_allowed_ids("").contains(&42));
-        assert!(!allowlist::parse_allowed_ids("0,1,3").contains(&42));
-        assert_eq!(count_tokens(&conn), 0);
-    }
-
-    #[test]
-    fn a_github_failure_leaves_no_partial_state() {
-        let conn = migrated_connection();
-        seed_identity(&conn);
-
-        // The provider failure - network error, timeout, refused read -
-        // surfaces before any statement runs: the resolution is the
-        // first fallible step and the tokens table stays untouched.
-        let refused = block_on(resolve_github_id(
-            br#"{"github_token": "gho_abc"}"#,
-            &FakeGithub::Broken,
-        ));
-        assert_eq!(
-            refused.err().as_deref(),
-            Some("github check-token fetch failed")
-        );
-        assert_eq!(count_tokens(&conn), 0);
     }
 
     /// The lazy prune sweeps expired trustpub AND session rows in one

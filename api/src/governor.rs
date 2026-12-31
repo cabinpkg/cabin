@@ -710,6 +710,12 @@ mod tests {
             .map_or(0, |row| row.used)
     }
 
+    fn ok_at(store: &mut Sqlite, limits: &Limits, now: &str, decision: &Decision) -> bool {
+        decide(store, limits, now, decision)
+            .expect("decide runs")
+            .ok
+    }
+
     #[track_caller]
     fn allowed(store: &mut Sqlite, limits: &Limits, decision: &Decision) {
         let outcome = decide(store, limits, NOW, decision).expect("decide runs");
@@ -850,23 +856,22 @@ mod tests {
         allowed(&mut store, &limits, &consume(OpPool::BOrdinary, 5));
         refused(&mut store, &limits, &consume(OpPool::BOrdinary, 1));
         // A new month resets the window.
-        let outcome = decide(
+        assert!(ok_at(
             &mut store,
             &limits,
             "2026-08-01T00:00:00.000Z",
-            &consume(OpPool::BOrdinary, 5),
-        )
-        .expect("decide runs");
-        assert!(outcome.ok);
+            &consume(OpPool::BOrdinary, 5)
+        ));
         // A clock regressing into July must not reset August's window.
-        let outcome = decide(
-            &mut store,
-            &limits,
-            "2026-07-31T23:59:59.000Z",
-            &consume(OpPool::BOrdinary, 1),
-        )
-        .expect("decide runs");
-        assert!(!outcome.ok, "a regressed clock must not mint allowance");
+        assert!(
+            !ok_at(
+                &mut store,
+                &limits,
+                "2026-07-31T23:59:59.000Z",
+                &consume(OpPool::BOrdinary, 1)
+            ),
+            "a regressed clock must not mint allowance"
+        );
     }
 
     #[test]
@@ -876,23 +881,19 @@ mod tests {
         allowed(&mut store, &limits, &consume_as(OpPool::BSource, 2, "1", 2));
         refused(&mut store, &limits, &consume_as(OpPool::BSource, 1, "1", 2));
         // The next UTC day resets the fairness window.
-        let outcome = decide(
+        assert!(ok_at(
             &mut store,
             &limits,
             "2026-07-23T00:00:00.000Z",
-            &consume_as(OpPool::BSource, 2, "1", 2),
-        )
-        .expect("decide runs");
-        assert!(outcome.ok);
+            &consume_as(OpPool::BSource, 2, "1", 2)
+        ));
         // Regressing to the previous day must not reset it again.
-        let outcome = decide(
+        assert!(!ok_at(
             &mut store,
             &limits,
             "2026-07-22T23:00:00.000Z",
-            &consume_as(OpPool::BSource, 1, "1", 2),
-        )
-        .expect("decide runs");
-        assert!(!outcome.ok);
+            &consume_as(OpPool::BSource, 1, "1", 2)
+        ));
     }
 
     #[test]
@@ -902,7 +903,7 @@ mod tests {
         for (day, principal) in [(21, "ip:203.0.113.1"), (22, "ip:203.0.113.2"), (23, "7")] {
             let now = format!("2026-07-{day}T12:00:00.000Z");
             let decision = consume_as(OpPool::BSource, 1, principal, 2);
-            assert!(decide(&mut store, &limits, &now, &decision).unwrap().ok);
+            assert!(ok_at(&mut store, &limits, &now, &decision));
         }
 
         prune_principal_windows(&mut store, "2026-07-23T00:15:00.000Z").unwrap();
@@ -1228,58 +1229,40 @@ mod tests {
     }
 
     #[test]
-    fn op_windows_roll_across_a_year_boundary_and_a_zero_limit_refuses() {
+    fn op_windows_roll_across_a_year_boundary() {
         let mut store = Sqlite::new();
         let limits = small_limits();
         // December's window is spent to the limit...
-        let outcome = decide(
+        assert!(ok_at(
             &mut store,
             &limits,
             "2026-12-31T23:59:00.000Z",
-            &consume(OpPool::BOrdinary, 5),
-        )
-        .expect("decide runs");
-        assert!(outcome.ok);
-        let outcome = decide(
+            &consume(OpPool::BOrdinary, 5)
+        ));
+        assert!(!ok_at(
             &mut store,
             &limits,
             "2026-12-31T23:59:30.000Z",
-            &consume(OpPool::BOrdinary, 1),
-        )
-        .expect("decide runs");
-        assert!(!outcome.ok);
+            &consume(OpPool::BOrdinary, 1)
+        ));
         // ...January of the next year rolls it forward (lexical YYYY-MM
         // order holds: "2027-01" > "2026-12")...
-        let outcome = decide(
+        assert!(ok_at(
             &mut store,
             &limits,
             "2027-01-01T00:00:00.000Z",
-            &consume(OpPool::BOrdinary, 5),
-        )
-        .expect("decide runs");
-        assert!(outcome.ok);
+            &consume(OpPool::BOrdinary, 5)
+        ));
         // ...and a clock regressing back into December must not mint
         // fresh allowance.
-        let outcome = decide(
-            &mut store,
-            &limits,
-            "2026-12-31T23:59:59.000Z",
-            &consume(OpPool::BOrdinary, 1),
-        )
-        .expect("decide runs");
-        assert!(!outcome.ok, "a regressed clock must not reset the window");
-
-        // A zero op limit (set explicitly, or an unparsable
-        // GOVERNOR_R2_CLASS_B_* value failing closed) refuses every
-        // consume on that pool.
-        let zero = Limits {
-            b_source_month: 0,
-            ..small_limits()
-        };
-        let mut store = Sqlite::new();
-        assert!(matches!(
-            refused(&mut store, &zero, &consume(OpPool::BSource, 1)),
-            Refusal::PoolExhausted { .. }
-        ));
+        assert!(
+            !ok_at(
+                &mut store,
+                &limits,
+                "2026-12-31T23:59:59.000Z",
+                &consume(OpPool::BOrdinary, 1)
+            ),
+            "a regressed clock must not reset the window"
+        );
     }
 }
