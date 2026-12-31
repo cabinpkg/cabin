@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use cabin_core::redact_userinfo;
@@ -54,7 +54,7 @@ mod keychain;
 mod keychain;
 
 /// File name of the credential store inside the user config home.
-pub const CREDENTIALS_FILENAME: &str = "credentials.toml";
+const CREDENTIALS_FILENAME: &str = "credentials.toml";
 
 /// Required prefix of every Cabin registry token.
 const TOKEN_PREFIX: &str = "cabin_";
@@ -93,15 +93,12 @@ impl Token {
     /// Returns [`CredentialsError::InvalidToken`] naming what is
     /// wrong; the raw value is never echoed.
     pub fn parse(raw: &str) -> Result<Self, CredentialsError> {
+        let refuse = |reason| Err(CredentialsError::InvalidToken { reason });
         let Some(payload) = raw.strip_prefix(TOKEN_PREFIX) else {
-            return Err(CredentialsError::InvalidToken {
-                reason: "expected the `cabin_` prefix",
-            });
+            return refuse("expected the `cabin_` prefix");
         };
         if !TOKEN_PAYLOAD_LEN.contains(&payload.len()) {
-            return Err(CredentialsError::InvalidToken {
-                reason: "unexpected length",
-            });
+            return refuse("unexpected length");
         }
         if let Some(minted) = payload
             .strip_prefix(TRUSTPUB_MARKER)
@@ -111,15 +108,13 @@ impl Token {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             {
-                return Err(CredentialsError::InvalidToken {
-                    reason: "expected only base64url characters after the \
-                             `cabin_tp_` or `cabin_ses_` prefix",
-                });
+                return refuse(
+                    "expected only base64url characters after the \
+                     `cabin_tp_` or `cabin_ses_` prefix",
+                );
             }
         } else if !payload.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(CredentialsError::InvalidToken {
-                reason: "expected only ASCII letters and digits after the prefix",
-            });
+            return refuse("expected only ASCII letters and digits after the prefix");
         }
         Ok(Self(raw.to_owned()))
     }
@@ -182,30 +177,22 @@ impl Session {
 /// malformed, is not `http(s)`, has no host, or carries `userinfo`
 /// credentials (which are never echoed back).
 pub fn normalize_origin(url: &str) -> Result<String, CredentialsError> {
-    let parsed = url::Url::parse(url).map_err(|err| CredentialsError::InvalidOrigin {
+    let invalid = |message: String| CredentialsError::InvalidOrigin {
         url: redact_userinfo(url),
-        message: err.to_string(),
-    })?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(CredentialsError::InvalidOrigin {
-                url: redact_userinfo(url),
-                message: format!("unsupported URL scheme {other:?}"),
-            });
-        }
+        message,
+    };
+    let parsed = url::Url::parse(url).map_err(|err| invalid(err.to_string()))?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return Err(invalid(format!("unsupported URL scheme {scheme:?}")));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(CredentialsError::InvalidOrigin {
-            url: redact_userinfo(url),
-            message: "URL must not contain credentials (userinfo)".to_owned(),
-        });
+        return Err(invalid(
+            "URL must not contain credentials (userinfo)".to_owned(),
+        ));
     }
     if parsed.host_str().is_none() {
-        return Err(CredentialsError::InvalidOrigin {
-            url: redact_userinfo(url),
-            message: "URL has no host".to_owned(),
-        });
+        return Err(invalid("URL has no host".to_owned()));
     }
     Ok(parsed.origin().ascii_serialization())
 }
@@ -264,37 +251,12 @@ pub fn url_is_loopback(url: &str) -> bool {
     }
 }
 
-/// In-memory view of `credentials.toml`: normalized origin -> session.
-#[derive(Debug, Clone, Default)]
-pub struct Credentials {
-    registries: BTreeMap<String, Session>,
-}
-
-impl Credentials {
-    /// Session stored for `origin` (already normalized), if any.
-    #[must_use]
-    pub fn session_for(&self, origin: &str) -> Option<&Session> {
-        self.registries.get(origin)
-    }
-
-    /// Store `session` for `origin` (already normalized), replacing
-    /// any previous entry.
-    pub fn set_session(&mut self, origin: String, session: Session) {
-        self.registries.insert(origin, session);
-    }
-
-    /// Remove the entry for `origin`.  Returns whether one existed.
-    pub fn remove_session(&mut self, origin: &str) -> bool {
-        self.registries.remove(origin).is_some()
-    }
-}
-
-/// Result of loading the credential store: the parsed credentials
-/// plus an optional permissions warning the caller should surface
-/// once per invocation (this crate never prints).
+/// Result of loading the credential store: the sessions by
+/// normalized origin, plus an optional permissions warning the caller
+/// should surface once per invocation (this crate never prints).
 #[derive(Debug)]
-pub struct LoadedCredentials {
-    pub credentials: Credentials,
+struct LoadedCredentials {
+    pub sessions: BTreeMap<String, Session>,
     /// Set on Unix when an existing file is group- or
     /// world-readable.
     pub permissions_warning: Option<String>,
@@ -304,7 +266,7 @@ pub struct LoadedCredentials {
 /// override first, then the stored session) plus any warning from
 /// reading the fallback file (loose permissions, or an unreadable
 /// file), for the caller to surface once per invocation.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TokenLookup {
     pub token: Option<Token>,
     /// The API a stored session's token was minted for
@@ -323,7 +285,7 @@ pub struct TokenLookup {
 /// serve this process at all (no keychain daemon, no D-Bus session)
 /// with [`CredentialsError::KeychainUnavailable`], which
 /// [`SessionStorage`] treats as "try the next backend".
-pub trait SessionStore {
+trait SessionStore {
     /// The stored session for `origin`, plus any warning to surface.
     ///
     /// # Errors
@@ -343,7 +305,8 @@ pub trait SessionStore {
     fn remove(&self, origin: &str) -> Result<bool, CredentialsError>;
 }
 
-/// Result of one backend's [`SessionStore::load`].
+/// The session stored for one origin, by one backend or, from
+/// [`SessionStorage::load`], by the one that wins.
 #[derive(Debug, Default)]
 pub struct SessionLoad {
     pub session: Option<Session>,
@@ -354,7 +317,7 @@ pub struct SessionLoad {
 
 /// Handle to the on-disk credential store - the fallback backend.
 #[derive(Debug, Clone)]
-pub struct CredentialStore {
+struct CredentialStore {
     path: PathBuf,
 }
 
@@ -387,12 +350,6 @@ impl CredentialStore {
         Self { path: path.into() }
     }
 
-    /// Path of the backing `credentials.toml`.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Read and parse the store.  A missing file is an empty store,
     /// not an error.  On Unix, an existing file that is group- or
     /// world-readable produces a `permissions_warning` for the
@@ -412,7 +369,7 @@ impl CredentialStore {
             Ok(body) => body,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(LoadedCredentials {
-                    credentials: Credentials::default(),
+                    sessions: BTreeMap::new(),
                     permissions_warning: None,
                 });
             }
@@ -429,7 +386,7 @@ impl CredentialStore {
             path: self.path.clone(),
             message: err.message().to_owned(),
         })?;
-        let mut credentials = Credentials::default();
+        let mut sessions = BTreeMap::new();
         for (key, entry) in raw.registries {
             // The check is `url`'s, of which Verus has no model;
             // `an_unusable_key_reads_as_absent_and_is_replaced_by_store`
@@ -439,7 +396,7 @@ impl CredentialStore {
                     key: redact_userinfo(&key),
                 });
             }
-            credentials.set_session(
+            sessions.insert(
                 key,
                 Session {
                     token: Token::parse(&entry.token)?,
@@ -449,7 +406,7 @@ impl CredentialStore {
             );
         }
         Ok(LoadedCredentials {
-            credentials,
+            sessions,
             permissions_warning: self.permissions_warning(),
         })
     }
@@ -484,7 +441,7 @@ impl CredentialStore {
     /// # Errors
     /// Returns [`CredentialsError::Io`] when creating the parent
     /// directory or writing the file fails.
-    pub fn save(&self, credentials: &Credentials) -> Result<(), CredentialsError> {
+    pub fn save(&self, sessions: &BTreeMap<String, Session>) -> Result<(), CredentialsError> {
         let io_err = |source| CredentialsError::Io {
             path: self.path.clone(),
             source,
@@ -493,8 +450,7 @@ impl CredentialStore {
             std::fs::create_dir_all(parent).map_err(io_err)?;
         }
         let raw = RawCredentialsOut {
-            registries: credentials
-                .registries
+            registries: sessions
                 .iter()
                 .map(|(origin, session)| {
                     (
@@ -558,7 +514,7 @@ impl SessionStore for CredentialStore {
     fn load(&self, origin: &str) -> Result<SessionLoad, CredentialsError> {
         match Self::load(self) {
             Ok(loaded) => Ok(SessionLoad {
-                session: loaded.credentials.session_for(origin).cloned(),
+                session: loaded.sessions.get(origin).cloned(),
                 warning: loaded.permissions_warning,
             }),
             Err(err) if file_unreadable(&err) => {
@@ -577,25 +533,25 @@ impl SessionStore for CredentialStore {
     }
 
     fn store(&self, origin: &str, session: &Session) -> Result<(), CredentialsError> {
-        let mut credentials = match Self::load(self) {
-            Ok(loaded) => loaded.credentials,
-            Err(err) if file_unreadable(&err) => Credentials::default(),
+        let mut sessions = match Self::load(self) {
+            Ok(loaded) => loaded.sessions,
+            Err(err) if file_unreadable(&err) => BTreeMap::new(),
             Err(err) => return Err(err),
         };
-        credentials.set_session(origin.to_owned(), session.clone());
-        self.save(&credentials)
+        sessions.insert(origin.to_owned(), session.clone());
+        self.save(&sessions)
     }
 
     fn remove(&self, origin: &str) -> Result<bool, CredentialsError> {
-        let mut credentials = match Self::load(self) {
-            Ok(loaded) => loaded.credentials,
+        let mut sessions = match Self::load(self) {
+            Ok(loaded) => loaded.sessions,
             Err(err) if file_unreadable(&err) => return Ok(false),
             Err(err) => return Err(err),
         };
-        if !credentials.remove_session(origin) {
+        if sessions.remove(origin).is_none() {
             return Ok(false);
         }
-        self.save(&credentials)?;
+        self.save(&sessions)?;
         Ok(true)
     }
 }
@@ -611,7 +567,7 @@ const KEYCHAIN_SERVICE: &str = "cabin-registry";
 /// falls back to the file - a headless Linux box without a D-Bus
 /// session must degrade, never fail.
 #[derive(Debug, Clone, Copy)]
-pub struct KeychainSessionStore;
+struct KeychainSessionStore;
 
 /// Serde shape of the keychain entry's value: the session as a small
 /// JSON object.  Private so token strings never travel outside this
@@ -711,13 +667,16 @@ impl SessionStorage {
         }
     }
 
-    /// Storage from explicit backends, for tests.
-    #[must_use]
-    pub fn from_parts(
-        keychain: Option<Box<dyn SessionStore>>,
-        file: Option<Box<dyn SessionStore>>,
-    ) -> Self {
-        Self { keychain, file }
+    /// The keychain's answer, or `None` when there is no keychain or
+    /// it answers [`CredentialsError::KeychainUnavailable`].
+    fn ask_keychain<T>(
+        &self,
+        ask: impl FnOnce(&dyn SessionStore) -> Result<T, CredentialsError>,
+    ) -> Result<Option<T>, CredentialsError> {
+        match self.keychain.as_deref().map(ask) {
+            None | Some(Err(CredentialsError::KeychainUnavailable { .. })) => Ok(None),
+            Some(answer) => answer.map(Some),
+        }
     }
 
     /// The stored session for `origin`.  A store that fell back to
@@ -732,14 +691,9 @@ impl SessionStorage {
     /// Propagates file-backend errors; an unavailable keychain is a
     /// fallback, not an error.
     pub fn load(&self, origin: &str) -> Result<SessionLoad, CredentialsError> {
-        let mut keychain_load = None;
-        if let Some(keychain) = &self.keychain {
-            match keychain.load(origin) {
-                Ok(load) if load.session.is_some() => keychain_load = Some(load),
-                Ok(_) | Err(CredentialsError::KeychainUnavailable { .. }) => {}
-                Err(err) => return Err(err),
-            }
-        }
+        let keychain_load = self
+            .ask_keychain(|keychain| keychain.load(origin))?
+            .filter(|load| load.session.is_some());
         let file_load = match &self.file {
             Some(file) => file.load(origin)?,
             None => SessionLoad::default(),
@@ -774,12 +728,8 @@ impl SessionStorage {
     /// Propagates file-backend errors.
     pub fn load_each(&self, origin: &str) -> Result<Vec<Session>, CredentialsError> {
         let mut sessions = Vec::new();
-        if let Some(keychain) = &self.keychain {
-            match keychain.load(origin) {
-                Ok(load) => sessions.extend(load.session),
-                Err(CredentialsError::KeychainUnavailable { .. }) => {}
-                Err(err) => return Err(err),
-            }
+        if let Some(load) = self.ask_keychain(|keychain| keychain.load(origin))? {
+            sessions.extend(load.session);
         }
         if let Some(file) = &self.file {
             sessions.extend(file.load(origin)?.session);
@@ -795,25 +745,17 @@ impl SessionStorage {
     /// [`CredentialsError::NoConfigHome`] when the keychain is
     /// unavailable and no file location can be resolved either.
     pub fn store(&self, origin: &str, session: &Session) -> Result<StoredIn, CredentialsError> {
-        let mut fell_back = false;
-        if let Some(keychain) = &self.keychain {
-            match keychain.store(origin, session) {
-                Ok(()) => return Ok(StoredIn::Keychain),
-                Err(CredentialsError::KeychainUnavailable { .. }) => fell_back = true,
-                Err(err) => return Err(err),
-            }
+        let stored = self.ask_keychain(|keychain| keychain.store(origin, session))?;
+        if stored.is_some() {
+            return Ok(StoredIn::Keychain);
         }
-        match &self.file {
-            Some(file) => {
-                file.store(origin, session)?;
-                Ok(if fell_back {
-                    StoredIn::FileFallback
-                } else {
-                    StoredIn::File
-                })
-            }
-            None => Err(CredentialsError::NoConfigHome),
-        }
+        let file = self.file.as_ref().ok_or(CredentialsError::NoConfigHome)?;
+        file.store(origin, session)?;
+        Ok(if self.keychain.is_some() {
+            StoredIn::FileFallback
+        } else {
+            StoredIn::File
+        })
     }
 
     /// Remove the entry for `origin` from every backend.
@@ -824,23 +766,15 @@ impl SessionStorage {
     /// stored there survives the removal and would resurface when the
     /// keychain recovers, so `cabin logout` must not claim otherwise.
     pub fn remove(&self, origin: &str) -> Result<Removal, CredentialsError> {
-        let mut removal = Removal {
-            removed: false,
-            keychain_unreachable: false,
+        let from_keychain = self.ask_keychain(|keychain| keychain.remove(origin))?;
+        let from_file = match &self.file {
+            Some(file) => file.remove(origin)?,
+            None => false,
         };
-        if let Some(keychain) = &self.keychain {
-            match keychain.remove(origin) {
-                Ok(hit) => removal.removed |= hit,
-                Err(CredentialsError::KeychainUnavailable { .. }) => {
-                    removal.keychain_unreachable = true;
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        if let Some(file) = &self.file {
-            removal.removed |= file.remove(origin)?;
-        }
-        Ok(removal)
+        Ok(Removal {
+            removed: from_keychain == Some(true) || from_file,
+            keychain_unreachable: self.keychain.is_some() && from_keychain.is_none(),
+        })
     }
 }
 
@@ -868,10 +802,11 @@ pub struct Removal {
     pub keychain_unreachable: bool,
 }
 
-/// The environment override under the caller's origin-trust
-/// decision: disallowed means the value is not consulted at all - a
-/// malformed value is irrelevant to an origin the override does not
-/// apply to.
+/// The environment override, whose raw value is `env_value`, under
+/// the caller's origin-trust decision: disallowed means the value is
+/// not consulted at all - a malformed value is irrelevant to an
+/// origin the override does not apply to.  Unset and empty are "no
+/// override"; anything else must be a valid token.
 fn gated_env_token(
     env_value: Option<&OsStr>,
     allow_env_override: bool,
@@ -879,12 +814,6 @@ fn gated_env_token(
     if !allow_env_override {
         return Ok(None);
     }
-    token_from_env_value(env_value)
-}
-
-/// Parse a raw `CABIN_REGISTRY_TOKEN` environment value: unset and
-/// empty are "no override"; anything else must be a valid token.
-fn token_from_env_value(env_value: Option<&OsStr>) -> Result<Option<Token>, CredentialsError> {
     let Some(raw) = env_value.filter(|raw| !raw.is_empty()) else {
         return Ok(None);
     };
@@ -923,31 +852,13 @@ pub fn lookup_token(
     origin: &str,
     allow_env_override: bool,
 ) -> Result<TokenLookup, CredentialsError> {
-    lookup_token_with_env(
-        std::env::var_os(cabin_env::CABIN_REGISTRY_TOKEN).as_deref(),
-        origin,
-        allow_env_override,
-    )
-}
-
-/// [`lookup_token`] with the environment value injected for tests.
-///
-/// # Errors
-/// Same as [`lookup_token`].
-pub fn lookup_token_with_env(
-    env_value: Option<&OsStr>,
-    origin: &str,
-    allow_env_override: bool,
-) -> Result<TokenLookup, CredentialsError> {
-    if let Some(token) = gated_env_token(env_value, allow_env_override)? {
-        return Ok(TokenLookup {
+    match env_token(allow_env_override)? {
+        Some(token) => Ok(TokenLookup {
             token: Some(token),
-            api_url: None,
-            expired_at: None,
-            warning: None,
-        });
+            ..TokenLookup::default()
+        }),
+        None => stored_token(origin),
     }
-    stored_token(origin)
 }
 
 /// The environment-override leg of [`lookup_token`] alone, for
@@ -981,6 +892,10 @@ fn stored_token_in(
     origin: &str,
 ) -> Result<TokenLookup, CredentialsError> {
     let load = storage.load(origin)?;
+    let mut lookup = TokenLookup {
+        warning: load.warning,
+        ..TokenLookup::default()
+    };
     // A token under a plain-http non-loopback key could never be
     // attached to that origin's reads, so handing it out would only
     // let the origin's unauthenticated `config.json` route it to an
@@ -988,26 +903,17 @@ fn stored_token_in(
     // hand-written one is treated as absent. The store's own warning
     // (an exposed or malformed `credentials.toml`) is kept.
     if origin.starts_with("http://") && !url_is_loopback(origin) {
-        return Ok(TokenLookup {
-            token: None,
-            api_url: None,
-            expired_at: None,
-            warning: load.warning,
-        });
+        return Ok(lookup);
     }
-    let (token, api_url, expired_at) = match load.session {
-        Some(session) if session.expired_at(SystemTime::now()) => {
-            (None, None, Some(session.expires_at))
+    if let Some(session) = load.session {
+        if session.expired_at(SystemTime::now()) {
+            lookup.expired_at = Some(session.expires_at);
+        } else {
+            lookup.token = Some(session.token);
+            lookup.api_url = Some(session.api_url);
         }
-        Some(session) => (Some(session.token), Some(session.api_url), None),
-        None => (None, None, None),
-    };
-    Ok(TokenLookup {
-        token,
-        api_url,
-        expired_at,
-        warning: load.warning,
-    })
+    }
+    Ok(lookup)
 }
 
 /// Raw serde shape of `credentials.toml`.  Private so token strings
@@ -1217,14 +1123,12 @@ mod tests {
                 "token bytes leaked: {rendered:?}"
             );
         }
-        // The containers that can hold tokens redact through the
-        // newtype too.
-        let mut credentials = Credentials::default();
-        credentials.set_session("https://example.com".to_owned(), session());
-        let rendered = format!("{credentials:?}");
+        // A session that holds a token redacts through the newtype
+        // too.
+        let rendered = format!("{:?}", session());
         assert!(
             !rendered.contains("abcDEF12345"),
-            "token bytes leaked through Credentials: {rendered:?}"
+            "token bytes leaked through Session: {rendered:?}"
         );
     }
 
@@ -1286,7 +1190,12 @@ mod tests {
 
     #[test]
     fn normalize_origin_rejects_non_http_hostless_and_userinfo() {
-        for input in ["file:///tmp/reg", "not a url", "data:text/plain,x"] {
+        for input in [
+            "ftp://example.com/index",
+            "file:///tmp/reg",
+            "not a url",
+            "data:text/plain,x",
+        ] {
             assert!(normalize_origin(input).is_err(), "{input}");
         }
         let err = normalize_origin("https://user:pw@example.com/index").unwrap_err();
@@ -1375,11 +1284,10 @@ mod tests {
     fn round_trip_set_save_load() {
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
-        let mut credentials = Credentials::default();
-        credentials.set_session("https://registry.cabinpkg.com".to_owned(), session());
-        store.save(&credentials).unwrap();
+        let sessions = BTreeMap::from([("https://registry.cabinpkg.com".to_owned(), session())]);
+        store.save(&sessions).unwrap();
 
-        let body = std::fs::read_to_string(store.path()).unwrap();
+        let body = std::fs::read_to_string(&store.path).unwrap();
         assert_eq!(
             body,
             format!(
@@ -1391,20 +1299,7 @@ api-url = "{API}"
             )
         );
 
-        let loaded = CredentialStore::load(&store).unwrap();
-        assert_eq!(
-            loaded
-                .credentials
-                .session_for("https://registry.cabinpkg.com")
-                .unwrap(),
-            &session()
-        );
-        assert!(
-            loaded
-                .credentials
-                .session_for("https://other.example")
-                .is_none()
-        );
+        assert_eq!(CredentialStore::load(&store).unwrap().sessions, sessions);
     }
 
     #[test]
@@ -1412,21 +1307,8 @@ api-url = "{API}"
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
         let loaded = CredentialStore::load(&store).unwrap();
-        assert!(
-            loaded
-                .credentials
-                .session_for("https://example.com")
-                .is_none()
-        );
+        assert!(loaded.sessions.is_empty());
         assert!(loaded.permissions_warning.is_none());
-    }
-
-    #[test]
-    fn remove_session_reports_whether_an_entry_existed() {
-        let mut credentials = Credentials::default();
-        credentials.set_session("https://example.com".to_owned(), session());
-        assert!(credentials.remove_session("https://example.com"));
-        assert!(!credentials.remove_session("https://example.com"));
     }
 
     #[cfg(unix)]
@@ -1435,13 +1317,9 @@ api-url = "{API}"
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("nested").join("credentials.toml"));
-        let mut credentials = Credentials::default();
-        credentials.set_session("https://example.com".to_owned(), session());
-        store.save(&credentials).unwrap();
-        let mode = std::fs::metadata(store.path())
-            .unwrap()
-            .permissions()
-            .mode();
+        let sessions = BTreeMap::from([("https://example.com".to_owned(), session())]);
+        store.save(&sessions).unwrap();
+        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "mode was {:03o}", mode & 0o777);
     }
 
@@ -1451,13 +1329,10 @@ api-url = "{API}"
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
-        std::fs::write(store.path(), "").unwrap();
-        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
-        store.save(&Credentials::default()).unwrap();
-        let mode = std::fs::metadata(store.path())
-            .unwrap()
-            .permissions()
-            .mode();
+        std::fs::write(&store.path, "").unwrap();
+        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.save(&BTreeMap::new()).unwrap();
+        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "mode was {:03o}", mode & 0o777);
     }
 
@@ -1467,8 +1342,8 @@ api-url = "{API}"
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
-        store.save(&Credentials::default()).unwrap();
-        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.save(&BTreeMap::new()).unwrap();
+        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let warning = CredentialStore::load(&store)
             .unwrap()
             .permissions_warning
@@ -1476,7 +1351,7 @@ api-url = "{API}"
         assert!(warning.contains("chmod 600"), "{warning}");
         assert!(warning.contains("644"), "{warning}");
 
-        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(
             CredentialStore::load(&store)
                 .unwrap()
@@ -1510,7 +1385,7 @@ api-url = "{API}"
 "#
             ),
         ] {
-            std::fs::write(store.path(), &body).unwrap();
+            std::fs::write(&store.path, &body).unwrap();
             let err = CredentialStore::load(&store).unwrap_err();
             let message = err.to_string();
             assert_matches!(
@@ -1534,7 +1409,7 @@ api-url = "{API}"
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
         std::fs::write(
-            store.path(),
+            &store.path,
             format!("[registries.\"https://example.com\"]\ntoken = \"{SECRET}\"\n"),
         )
         .unwrap();
@@ -1560,7 +1435,7 @@ api-url = "{API}"
             "https://example.com:443",
         ] {
             std::fs::write(
-                store.path(),
+                &store.path,
                 format!(
                     r#"[registries."{key}"]
 token = "{SECRET}"
@@ -1584,18 +1459,6 @@ api-url = "{API}"
         for env in [None, Some(OsStr::new(""))] {
             assert!(gated_env_token(env, true).unwrap().is_none());
         }
-    }
-
-    #[test]
-    fn lookup_token_env_override_applies_before_the_store_is_located() {
-        let lookup = lookup_token_with_env(
-            Some(OsStr::new("cabin_envToken12345")),
-            "https://x.example",
-            true,
-        )
-        .unwrap();
-        assert_eq!(lookup.token.unwrap().expose(), "cabin_envToken12345");
-        assert!(lookup.expired_at.is_none());
     }
 
     /// The caller's origin-trust decision is binding: with the
@@ -1624,9 +1487,7 @@ api-url = "{API}"
 
     #[test]
     fn malformed_env_override_is_rejected_not_sent() {
-        let err =
-            lookup_token_with_env(Some(OsStr::new("not-a-token")), "https://example.com", true)
-                .unwrap_err();
+        let err = gated_env_token(Some(OsStr::new("not-a-token")), true).unwrap_err();
         assert_matches!(err, CredentialsError::InvalidToken { .. });
     }
 
@@ -1634,11 +1495,10 @@ api-url = "{API}"
     fn saved_file_is_deterministic_and_sorted() {
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
-        let mut credentials = Credentials::default();
-        credentials.set_session("https://zeta.example".to_owned(), session());
-        credentials.set_session("https://alpha.example".to_owned(), session());
-        store.save(&credentials).unwrap();
-        let body = std::fs::read_to_string(store.path()).unwrap();
+        let sessions = ["https://zeta.example", "https://alpha.example"]
+            .map(|origin| (origin.to_owned(), session()));
+        store.save(&BTreeMap::from(sessions)).unwrap();
+        let body = std::fs::read_to_string(&store.path).unwrap();
         let alpha = body.find("alpha.example").unwrap();
         let zeta = body.find("zeta.example").unwrap();
         assert!(
@@ -1724,6 +1584,15 @@ api-url = "{API}"
 
     const ORIGIN: &str = "https://registry.cabinpkg.com";
 
+    impl SessionStorage {
+        fn from_parts(
+            keychain: Option<Box<dyn SessionStore>>,
+            file: Option<Box<dyn SessionStore>>,
+        ) -> Self {
+            Self { keychain, file }
+        }
+    }
+
     /// A session keyed to a plain-http non-loopback origin is never
     /// handed out, whichever backend holds it; loopback keeps working.
     #[test]
@@ -1754,8 +1623,8 @@ api-url = "{API}"
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         let store = CredentialStore::at(dir.path().join("credentials.toml"));
-        store.save(&Credentials::default()).unwrap();
-        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.save(&BTreeMap::new()).unwrap();
+        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let storage = SessionStorage::from_parts(None, Some(Box::new(store)));
         let lookup = stored_token_in(&storage, "http://registry.example.com").unwrap();
         assert!(lookup.token.is_none());
@@ -1802,6 +1671,35 @@ api-url = "{API}"
     fn storage_without_a_keychain_chooses_the_file_without_a_fallback_receipt() {
         let storage = SessionStorage::from_parts(None, Some(Box::new(MemoryStore::new(false))));
         assert_eq!(storage.store(ORIGIN, &session()).unwrap(), StoredIn::File);
+        assert!(!storage.remove(ORIGIN).unwrap().keychain_unreachable);
+    }
+
+    /// Of the failures of a keychain, only `KeychainUnavailable` leads to
+    /// the file.  Any other is the answer of every operation, and the
+    /// file stays as it was.
+    #[test]
+    fn storage_reports_any_other_keychain_failure() {
+        // Reading a directory as the credentials file fails with `Io`.
+        let dir = TempDir::new().unwrap();
+        let file = std::rc::Rc::new(MemoryStore::new(false));
+        let storage = SessionStorage::from_parts(
+            Some(Box::new(CredentialStore::at(dir.path()))),
+            Some(Box::new(std::rc::Rc::clone(&file))),
+        );
+        file.store(ORIGIN, &session()).unwrap();
+        let other = Session {
+            api_url: "https://other.example".to_owned(),
+            ..session()
+        };
+        for err in [
+            storage.load(ORIGIN).unwrap_err(),
+            storage.load_each(ORIGIN).unwrap_err(),
+            storage.store(ORIGIN, &other).unwrap_err(),
+            storage.remove(ORIGIN).unwrap_err(),
+        ] {
+            assert_matches!(err, CredentialsError::Io { .. });
+        }
+        assert_eq!(file.load(ORIGIN).unwrap().session, Some(session()));
     }
 
     /// A keychain outage spanning login and logout: the fresh session
@@ -1921,6 +1819,8 @@ api-url = "{API}"
             storage.load_each(ORIGIN).unwrap(),
             vec![older, newer.clone()]
         );
+        storage.remove(ORIGIN).unwrap();
+        assert!(storage.load_each(ORIGIN).unwrap().is_empty());
 
         let file = Box::new(MemoryStore::new(false));
         file.store(ORIGIN, &newer).unwrap();
@@ -1966,12 +1866,17 @@ api-url = "{API}"
                 .is_none()
         );
         SessionStore::store(&store, ORIGIN, &session()).unwrap();
+        // Another origin's session takes nothing from this one.
+        let other = "https://other.example";
+        SessionStore::store(&store, other, &session()).unwrap();
         assert_eq!(
             SessionStore::load(&store, ORIGIN).unwrap().session.unwrap(),
             session()
         );
-        assert!(SessionStore::remove(&store, ORIGIN).unwrap());
-        assert!(!SessionStore::remove(&store, ORIGIN).unwrap());
+        for origin in [ORIGIN, other] {
+            assert!(SessionStore::remove(&store, origin).unwrap());
+            assert!(!SessionStore::remove(&store, origin).unwrap());
+        }
     }
 
     /// A file this client cannot read - here the pre-session
@@ -2029,7 +1934,7 @@ api-url = "{API}"
             ("https://user:pw@example.com", "`https://***@example.com`"),
         ] {
             std::fs::write(
-                store.path(),
+                &store.path,
                 format!(
                     r#"[registries."{key}"]
 token = "{SECRET}"
@@ -2068,5 +1973,15 @@ api-url = "{API}"
         // `Session::expired_at` above) so callers that need the
         // session itself - `cabin logout` revoking - still see it.
         assert!(load.session.unwrap().expired_at(SystemTime::now()));
+
+        let lookup = stored_token_in(&storage, ORIGIN).unwrap();
+        assert_eq!((lookup.token, lookup.api_url), (None, None));
+        assert_eq!(lookup.expired_at, Some(expired.expires_at));
+
+        storage.store(ORIGIN, &session()).unwrap();
+        let lookup = stored_token_in(&storage, ORIGIN).unwrap();
+        assert_eq!(lookup.token, Some(token()));
+        assert_eq!(lookup.api_url.as_deref(), Some(API));
+        assert_eq!(lookup.expired_at, None);
     }
 }
