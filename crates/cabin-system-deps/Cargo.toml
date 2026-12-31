@@ -20,7 +20,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+assert_cmd = { workspace = true }
 assert_fs = { workspace = true }
+predicates = { workspace = true }
 
 # Tiny stand-in for `pkg-config` used by the test suite. Pinned
 # behind the `test-fake-pkg-config` feature so a plain

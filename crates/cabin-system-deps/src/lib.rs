@@ -670,7 +670,95 @@ mod tests {
     #[test]
     fn default_executable_is_pkg_config_when_env_unset() {
         let resolved = resolve_pkg_config_executable(|_| None);
-        assert_eq!(resolved, OsString::from(DEFAULT_PKG_CONFIG_EXECUTABLE));
+        assert_eq!(resolved, "pkg-config");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_override_that_is_not_utf8_stays_as_it_is() {
+        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        let dir = assert_fs::TempDir::new().unwrap();
+        let name = OsString::from_vec(b"pkg-config-\xff".to_vec());
+        let path = dir.path().join(name).into_os_string();
+        let env = |name: &str| (name == CABIN_PKG_CONFIG_ENV).then(|| path.clone());
+        assert_eq!(resolve_pkg_config_executable(env), path);
+        let tool = PkgConfigTool::from_env(env);
+        assert_eq!(tool.executable, path);
+        // Some file systems refuse the name, or to follow a link.
+        let _ = symlink(std::env::current_exe().unwrap(), &path);
+        let mut started = assert_cmd::Command::new(&path);
+        if started.arg("--version").output().is_ok() {
+            tool.check_available().unwrap();
+        }
+    }
+
+    /// The program of these tests refuses the option, but it starts.
+    #[test]
+    fn a_tool_is_available_whatever_its_exit_status() {
+        let program = std::env::current_exe().unwrap();
+        let mut refused = assert_cmd::Command::new(&program);
+        refused.arg("--version").assert().failure();
+        PkgConfigTool::new(program.into())
+            .check_available()
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_cannot_start_is_named_with_its_stage_and_the_reason() {
+        let file = assert_fs::NamedTempFile::new("pkg-config").unwrap();
+        std::fs::write(file.path(), "").unwrap();
+        let started = assert_cmd::Command::new(file.path()).output();
+        let reason = started.unwrap_err().to_string();
+        let tool = PkgConfigTool::new(file.path().into());
+        let probe = probe_system_dependency(&SystemDependencyProbeRequest {
+            name: "zlib",
+            version_requirement: "",
+            tool: &tool,
+        });
+        for (error, failed) in [
+            (tool.check_available().unwrap_err(), "--version"),
+            (probe.unwrap_err(), "--exists"),
+        ] {
+            let PkgConfigError::InvocationFailed {
+                executable,
+                stage,
+                detail,
+            } = error
+            else {
+                panic!("{error:?}");
+            };
+            assert_eq!(executable, file.path().to_string_lossy());
+            assert_eq!((&*stage, &detail), (failed, &reason));
+        }
+    }
+
+    #[test]
+    fn text_of_a_tool_loses_only_the_space_at_its_end() {
+        assert_eq!(trim_output(b"  a b \t\r\n\n"), "  a b");
+        let odd = trim_output(b"  a \xff b\n");
+        assert!(odd.starts_with("  a ") && odd.ends_with(" b"), "{odd}");
+    }
+
+    #[test]
+    fn a_message_has_what_pkg_config_told() {
+        let mismatch = PkgConfigError::VersionMismatch {
+            name: "fmt".to_owned(),
+            requirement: ">=9".to_owned(),
+            installed: Some("8.1.1".to_owned()),
+        };
+        let failed = PkgConfigError::PkgConfigFailed {
+            name: "fmt".to_owned(),
+            stage: "--libs".to_owned(),
+            stderr: "bad file".to_owned(),
+        };
+        for (error, parts) in [
+            (mismatch, &["fmt", ">=9", "8.1.1"][..]),
+            (failed, &["fmt", "bad file"]),
+        ] {
+            let message = error.to_string();
+            assert!(parts.iter().all(|part| message.contains(part)), "{message}");
+        }
     }
 
     #[test]
@@ -825,10 +913,57 @@ mod tests {
         assert_eq!(pairs("^1.2.0-rc1"), [">= 1.2.0-rc1", "< 2"]);
     }
 
+    /// What the installed pkg-config answers, or `None` without one.
+    #[cfg(unix)]
+    fn installed_pkg_config(command: &mut assert_cmd::Command) -> Option<std::process::Output> {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping: pkg-config is not on PATH");
+                None
+            }
+            output => Some(output.unwrap()),
+        }
+    }
+
+    /// `program` without the settings of the user.
+    #[cfg(unix)]
+    fn without_settings(program: impl AsRef<std::ffi::OsStr>) -> assert_cmd::Command {
+        let mut command = assert_cmd::Command::new(program);
+        command.env_clear();
+        // A program may need the libraries that these point it to, and one
+        // built to measure coverage writes where the last one says.
+        for name in [
+            "PATH",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "LLVM_PROFILE_FILE",
+        ] {
+            if let Some(dirs) = std::env::var_os(name) {
+                command.env(name, dirs);
+            }
+        }
+        command
+    }
+
+    /// A directory for the modules of a test, or `None` where a search path
+    /// cannot name it.
+    #[cfg(unix)]
+    fn module_dir() -> Option<assert_fs::TempDir> {
+        let dir = assert_fs::TempDir::new().unwrap();
+        if std::env::join_paths([dir.path()]).is_err() {
+            eprintln!("skipping: the temporary directory has a `:` in its path");
+            return None;
+        }
+        Some(dir)
+    }
+
     #[cfg(unix)]
     #[test]
     fn pkg_config_accepts_the_releases_that_a_requirement_does() {
-        let dir = assert_fs::TempDir::new().unwrap();
+        let Some(dir) = module_dir() else {
+            return;
+        };
         // Without an exact version that ends in zero: `=1.2.0` refuses an
         // installed `1.2`, as docs/system-dependencies.md says.
         for requirement in [
@@ -854,25 +989,79 @@ mod tests {
             ] {
                 let module = format!("Name: x\nDescription: x\nVersion: {version}\n");
                 std::fs::write(dir.path().join("installed.pc"), module).unwrap();
-                let answer = std::process::Command::new("pkg-config")
-                    .arg("--exists")
-                    .args(&argv)
-                    .env("PKG_CONFIG_PATH", dir.path())
-                    .status();
-                if answer
-                    .as_ref()
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                {
-                    eprintln!("skipping: pkg-config is not on PATH");
+                let mut ask = without_settings("pkg-config");
+                ask.arg("--exists").args(&argv);
+                ask.env("PKG_CONFIG_LIBDIR", dir.path());
+                let Some(answer) = installed_pkg_config(&mut ask) else {
                     return;
-                }
+                };
                 assert_eq!(
-                    answer.unwrap().success(),
+                    answer.status.success(),
                     allowed.matches(&release.parse().unwrap()),
                     "installed {version}, required {requirement}"
                 );
             }
         }
+    }
+
+    /// Runs itself again with an environment that says where the modules are.
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_pkg_config_is_asked_as_the_user_set_it_up() {
+        const AGAIN: &str = "PKG_CONFIG_TEST_RUNS_AGAIN";
+        if std::env::var_os(AGAIN).is_none() {
+            let Some(dir) = module_dir() else {
+                return;
+            };
+            for (place, name, version) in [
+                ("path", "installed", "1.2"),
+                ("libdir", "installed", "1.1"),
+                ("libdir", "another", "1.2"),
+            ] {
+                let module = format!(
+                    "prefix=/opt/{place}\nName: x\nDescription: x\nVersion: {version}\n\
+                     Cflags: -I${{prefix}}/include\nLibs: -lfrom-{place}\n"
+                );
+                let place = dir.path().join(place);
+                std::fs::create_dir_all(&place).unwrap();
+                std::fs::write(place.join(format!("{name}.pc")), module).unwrap();
+            }
+            let test = "tests::an_installed_pkg_config_is_asked_as_the_user_set_it_up";
+            without_settings(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(AGAIN, "1")
+                .env("PKG_CONFIG_PATH", dir.path().join("path"))
+                .env("PKG_CONFIG_LIBDIR", dir.path().join("libdir"))
+                .env("PKG_CONFIG_SYSROOT_DIR", "/sysroot")
+                .assert()
+                .success()
+                .stdout(predicates::str::contains("1 passed"));
+            return;
+        }
+        let mut ask = assert_cmd::Command::new("pkg-config");
+        if installed_pkg_config(ask.arg("--version")).is_none() {
+            return;
+        }
+        let tool = PkgConfigTool::from_env(|_| None);
+        let probe = |name, version_requirement| {
+            probe_system_dependency(&SystemDependencyProbeRequest {
+                name,
+                version_requirement,
+                tool: &tool,
+            })
+        };
+        for (name, place) in [("installed", "path"), ("another", "libdir")] {
+            let include = format!("/sysroot/opt/{place}/include");
+            let flags = probe(name, ">=1.2.0").unwrap().flags;
+            assert_eq!(flags.system_include_dirs, [include.as_str()]);
+            assert_eq!(flags.ldflags, [format!("-lfrom-{place}")]);
+        }
+        // As `docs/system-dependencies.md` says of an exact version.
+        assert_matches!(
+            probe("installed", "=1.2.0"),
+            Err(PkgConfigError::VersionMismatch { installed: Some(version), .. })
+                if version == "1.2"
+        );
     }
 
     #[test]
@@ -1024,6 +1213,14 @@ mod tests {
             argv,
             ["openssl", "openssl", ">=", "1.0.1f"].map(OsString::from)
         );
+        for op in ["=", "!=", "<", "<=", ">", ">="] {
+            let version = "a_1+2-3~4.B";
+            let argv = build_constraints("openssl", &format!("{op} {version}")).unwrap();
+            assert_eq!(
+                argv,
+                ["openssl", "openssl", op, version].map(OsString::from)
+            );
+        }
     }
 
     #[test]
@@ -1154,6 +1351,29 @@ mod tests {
             flags.system_include_dirs,
             vec![Utf8PathBuf::from("/opt/x/include")]
         );
+    }
+
+    #[test]
+    fn classify_keeps_the_order_of_directories_and_of_every_other_flag() {
+        let tokens = [
+            "-UB",
+            "-I/z",
+            "-DB=1",
+            "-I/usr/local/include",
+            "-I/a",
+            "-DA",
+            "-I",
+            "/z",
+            "-DB=1",
+            "-I/usr/include",
+            "-I/usr/local/include",
+            "-pthread",
+        ];
+        let flags = classify_cflag_tokens(tokens.map(str::to_owned).to_vec()).unwrap();
+        assert_eq!(flags.system_include_dirs, ["/z", "/a"]);
+        assert_eq!(flags.include_dirs, ["/usr/local/include", "/usr/include"]);
+        let others = ["-UB", "-DB=1", "-DA", "-DB=1", "-pthread"];
+        assert_eq!(flags.extra_compile_args, others);
     }
 
     #[test]

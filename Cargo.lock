@@ -794,11 +794,13 @@ dependencies = [
 name = "cabinpkg-system-deps"
 version = "0.18.0"
 dependencies = [
+ "assert_cmd",
  "assert_fs",
  "cabinpkg-core",
  "cabinpkg-env",
  "camino",
  "miette",
+ "predicates",
  "semver",
  "thiserror",
  "tracing",
