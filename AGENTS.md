@@ -68,22 +68,12 @@ evidence of current behavior, not proof that the behavior is correct.
 - Prefer reducing the state space or simplifying an invariant over adding
   logic to make every possible state behave perfectly. Once supported
   behavior is correct and secure, stop.
-- Comments state non-obvious contracts, preconditions, invariants,
-  compatibility requirements, or design rationale. Do not restate
-  mechanics already clear from the code.
 - Prefer raw string literals for multi-line embedded text in Rust,
   especially TOML, JSON, and C/C++ source code in tests. Avoid long
   escaped strings with repeated `\n` and `\"` sequences. Keep small
   fixtures inline; use separate files when size or reuse justifies them.
   Preserve exact string contents, including whitespace and trailing
   newlines, when converting existing strings.
-- For non-obvious correctness or safety claims, state the premises,
-  relevant cases, and why the conclusion follows. A proof may be written
-  in prose and be as long as needed; never omit necessary steps for brevity.
-- Ground explanations in code, tests, user-facing contracts, or applicable
-  external specifications. Treat these sources as fallible. Avoid speculative
-  rationale, filler, rhetorical contrasts, and repeated justification.
-  Preserve negations and exceptions that affect correctness.
 - Do not implement unrequested features solely to satisfy a roadmap or a
   historical plan. Determine supported behavior from code, tests, and current
   public documentation. Unknown future syntax must use generic
@@ -107,6 +97,32 @@ evidence of current behavior, not proof that the behavior is correct.
   relevant failure. Report checks run and any relevant checks skipped.
 - Do not edit `typos.toml` or add allowlist entries unless a reviewer asks;
   fix the spelling.
+
+### Writing
+
+These rules apply to all English written for Cabin: comments, proofs, tests,
+messages, help, documentation, website copy, commits, pull requests, reviews,
+and reports.
+
+- Use plain English. State the fact, rule, or action first, and name the actor
+  when it matters. Use concrete terms and familiar technical names. Leave out
+  filler, rhetorical contrasts, vague qualifiers, and repeated explanations.
+- Describe what the software does and what the reader needs to know. A comment
+  explains a contract, constraint, assumption, failure mode, or reason that
+  the code does not show. Do not restate what the code already shows, and
+  delete a comment that only does that.
+- Keep implementation and task history in commits and pull requests. Mention
+  past behavior only where a reader needs it to use, maintain, migrate, or
+  verify the software. Preserve release notes and required records.
+- Keep every condition, negation, exception, warning, and proof step that
+  accuracy needs, however long the text gets. For a non-obvious correctness
+  or safety claim, state the premises, the relevant cases, and why the
+  conclusion follows. A proof may be written in prose.
+- Check each claim against code, tests, user-facing contracts, or external
+  specifications, any of which can be wrong. Do not guess at reasons.
+  Distinguish measured results from estimates and unverified claims.
+- In the final diff review, check changed English for accuracy, clarity,
+  repetition, and unnecessary history.
 
 ## Cabin invariants
 
@@ -187,20 +203,19 @@ evidence of current behavior, not proof that the behavior is correct.
   policy alone.
 - Keep public documentation focused on current user-visible behavior and
   contracts. Do not publish internal design plans, task ledgers, implementation
-  diaries, or one-time validation transcripts as product documentation.
-  Keep task history in commits and pull requests.
+  diaries, or one-time validation transcripts as product documentation, and
+  do not move obsolete design history into new public archive pages.
 - When a change resolves a gap, remove stale TODOs, blockers, and claims
   where they occur. Preserve accurate distinctions between implemented,
   published, and verified behavior.
 - Preserve user-facing compatibility boundaries, reproducible measurements,
-  release notes, and migration guidance. Do not relocate obsolete design
-  history into new public archive pages.
-- Write for the reader who acts on a passage, and keep each fact in the one
-  page that owns it: link there instead of restating it, though a short
-  warning may repeat where the reader acts. The owning page keeps the
-  contract, its rationale, and any recovery steps. Do not copy setting
-  inventories, workflow job summaries, test lists, or source code into
-  prose; a reader must not need the Rust or Terraform source to use Cabin.
+  and migration guidance.
+- Keep each fact in the one page that owns it: link there instead of
+  restating it, though a short warning may repeat where the reader acts. The
+  owning page keeps the contract, its rationale, and any recovery steps. Do
+  not copy setting inventories, workflow job summaries, test lists, or source
+  code into prose; a reader must not need the Rust or Terraform source to use
+  Cabin.
 
 ## Git and pull requests
 
