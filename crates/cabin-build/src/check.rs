@@ -1424,7 +1424,7 @@ mod tests {
         lower,
     };
     use std::assert_matches;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn compile(language: SourceLanguage, object: &str) -> BuildAction {
         let depfile = format!("{object}.d");
@@ -1508,6 +1508,26 @@ mod tests {
         })
     }
 
+    /// A graph of `actions` for a GNU-like compiler, and nothing else.
+    fn graph(actions: Vec<BuildAction>) -> BuildGraph {
+        BuildGraph {
+            actions,
+            dialect: Dialect::GnuLike,
+            default_outputs: Vec::new(),
+            target_outputs: BTreeMap::new(),
+            shared_libraries: BTreeMap::new(),
+            exports: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+            compile_commands: Vec::new(),
+            standard_violations: Vec::new(),
+            standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
+            flag_stamps: BTreeMap::new(),
+            planned_packages: BTreeSet::new(),
+            build_context_packages: BTreeSet::new(),
+        }
+    }
+
     #[test]
     fn syntax_checks_preserve_msvc_extension_refusals() {
         for language in [SourceLanguage::C, SourceLanguage::Cxx] {
@@ -1534,20 +1554,8 @@ mod tests {
     fn rewrites_workspace_compile_to_syntax_only() {
         let object = "/b/dev/packages/app/obj/app/src/a.cc.o";
         let graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![compile(SourceLanguage::Cxx, object)],
             default_outputs: vec![Utf8PathBuf::from("/b/dev/packages/app/app")],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
+            ..graph(vec![compile(SourceLanguage::Cxx, object)])
         };
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
 
@@ -1606,22 +1614,7 @@ mod tests {
     #[test]
     fn rewrites_c_compile_to_c_syntax_check() {
         let object = "/b/dev/packages/app/obj/app/src/a.c.o";
-        let graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![compile(SourceLanguage::C, object)],
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
-        };
+        let graph = graph(vec![compile(SourceLanguage::C, object)]);
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
         assert_eq!(
             lower(Dialect::GnuLike, &out.actions[0]).unwrap().kind,
@@ -1632,26 +1625,11 @@ mod tests {
     #[test]
     fn drops_archive_and_link_actions() {
         let object = "/b/dev/packages/app/obj/app/src/a.cc.o";
-        let graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![
-                compile(SourceLanguage::Cxx, object),
-                archive(object, "/b/dev/packages/app/libfoo.a"),
-                link(object, "/b/dev/packages/app/app"),
-            ],
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
-        };
+        let graph = graph(vec![
+            compile(SourceLanguage::Cxx, object),
+            archive(object, "/b/dev/packages/app/libfoo.a"),
+            link(object, "/b/dev/packages/app/app"),
+        ]);
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
         assert_eq!(out.actions.len(), 1, "only the compile survives");
         assert_matches!(
@@ -1670,22 +1648,7 @@ mod tests {
             unreachable!("compile builds a compile action");
         };
         c.compiler_wrapper = Some(Utf8PathBuf::from("/usr/local/bin/ccache"));
-        let graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![BuildAction::Compile(c)],
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
-        };
+        let graph = graph(vec![BuildAction::Compile(c)]);
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
         let lowered = lower(Dialect::GnuLike, &out.actions[0]).unwrap();
         assert_eq!(lowered.command[0], "/usr/local/bin/ccache");
@@ -1697,25 +1660,10 @@ mod tests {
     fn drops_dependency_package_compiles() {
         let app_obj = "/b/dev/packages/app/obj/app/src/a.cc.o";
         let dep_obj = "/b/dev/packages/tools/math/obj/dep/src/d.cc.o";
-        let mut graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![
-                compile(SourceLanguage::Cxx, app_obj),
-                compile(SourceLanguage::Cxx, dep_obj),
-            ],
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
-        };
+        let mut graph = graph(vec![
+            compile(SourceLanguage::Cxx, app_obj),
+            compile(SourceLanguage::Cxx, dep_obj),
+        ]);
         // Only app is both selected and planned. The selected tools
         // must not bring in the dependency tools/math.
         let packages = ["tools/math", "app", "tools"].map(|s| PackageName::new(s).unwrap());
@@ -1815,23 +1763,11 @@ mod tests {
         ]));
         let checked = into_check_graph(
             BuildGraph {
-                actions,
-                dialect: Dialect::GnuLike,
-                default_outputs: vec![],
-                target_outputs: std::collections::BTreeMap::new(),
-                shared_libraries: std::collections::BTreeMap::new(),
-                exports: std::collections::BTreeMap::new(),
-                plugins: std::collections::BTreeMap::new(),
-                compile_commands: vec![],
                 standard_violations: vec![
                     violation(format!("{dep}/m.cppm.o")),
                     violation(format!("{dep}/impl.cc.o")),
                 ],
-                standard_compat_violations: Vec::new(),
-                pch_notes: Vec::new(),
-                flag_stamps: std::collections::BTreeMap::new(),
-                planned_packages: BTreeSet::default(),
-                build_context_packages: BTreeSet::default(),
+                ..graph(actions)
             },
             &[PathBuf::from("/build/dev/packages/app")],
         );
@@ -1887,20 +1823,8 @@ mod tests {
             output: Utf8PathBuf::from("/b/dev/packages/app/obj/app/src/a.cc.o"),
         };
         let graph = BuildGraph {
-            dialect: Dialect::GnuLike,
-            actions: vec![],
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
             compile_commands: vec![cc.clone()],
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
+            ..graph(vec![])
         };
         let out = into_check_graph(graph, &[]);
         assert_eq!(out.compile_commands, vec![cc]);
@@ -1930,17 +1854,7 @@ mod tests {
             "c++23",
         );
         let graph = BuildGraph {
-            actions: vec![compile(
-                SourceLanguage::Cxx,
-                "/abs/build/dev/packages/app/app/main.o",
-            )],
             dialect: Dialect::Msvc,
-            default_outputs: Vec::new(),
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::new(),
             standard_violations: vec![
                 violation(
                     "/abs/build/dev/packages/dep/lib/dep.o",
@@ -1951,11 +1865,10 @@ mod tests {
                 first.clone(),
                 last.clone(),
             ],
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
+            ..graph(vec![compile(
+                SourceLanguage::Cxx,
+                "/abs/build/dev/packages/app/app/main.o",
+            )])
         };
         let selected = vec![PathBuf::from("/abs/build/dev/packages/app")];
         let checked = into_check_graph(graph, &selected);
