@@ -48,9 +48,9 @@ fn cabin_metadata_reports_declarations_and_selections() {
             .arg(dir.path().join("cabin.toml")),
     );
     let pkg = &json["packages"][0];
-    assert_eq!(pkg["features"]["default"][0], "simd");
+    assert_eq!(pkg["features"]["default"], serde_json::json!(["simd"]));
     let cfg = &pkg["configuration"];
-    assert_eq!(cfg["features"][0], "simd");
+    assert_eq!(cfg["features"], serde_json::json!(["simd"]));
     assert_eq!(cfg["fingerprint"].as_str().unwrap().len(), 64);
 }
 

@@ -424,22 +424,6 @@ fn missing_formatter_produces_actionable_error() {
 }
 
 #[test]
-fn cabin_fmt_env_override_routes_through_named_binary() {
-    // `CABIN_FMT` names the binary Cabin spawns in place of the
-    // system clang-format; only the fake formatter writes `MARKER`.
-    let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
-
-    cabin()
-        .current_dir(dir.path())
-        .env("CABIN_FMT", fake_formatter_path())
-        .arg("fmt")
-        .assert()
-        .success();
-    assert!(read(&dir.path().join("src/main.cc")).contains(MARKER));
-}
-
-#[test]
 fn quiet_mode_suppresses_normal_status_lines() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());

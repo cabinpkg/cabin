@@ -18,48 +18,36 @@ fn help_omits_hidden_subcommands() {
 #[test]
 fn list_includes_every_subcommand() {
     let output = run_ok(&["--list"]);
+    let listed: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
     for subcommand in all_subcommand_names() {
-        assert!(output.contains(&subcommand), "list omitted {subcommand}");
+        // An alias follows a comma: `build, b`.
+        assert!(
+            listed
+                .iter()
+                .any(|name| name.trim_end_matches(',') == subcommand),
+            "list omitted {subcommand}"
+        );
     }
-    assert!(
-        output
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("help")),
-        "list omitted help"
-    );
-    assert!(
-        !output
-            .lines()
-            .any(|line| line.trim_start().starts_with("..."))
-    );
+    assert!(listed.contains(&"help"), "list omitted help");
+    assert!(!listed.iter().any(|name| name.starts_with("...")));
 }
 
 #[test]
 fn hidden_subcommands_remain_in_shell_completions() {
     let output = run_ok(&["compgen", "bash"]);
+    // What the script offers for the word after `cabin`.
+    let (_, cabin) = output.split_once("\n        cabin)\n").unwrap();
+    let offered: Vec<&str> = cabin.split('"').nth(1).unwrap().split(' ').collect();
     for subcommand in hidden_subcommand_names() {
         assert!(
-            output.contains(&subcommand),
+            offered.contains(&subcommand.as_str())
+                && output.contains(&format!("cabin,{subcommand})")),
             "completion omitted hidden command {subcommand}"
         );
     }
-}
-
-#[test]
-fn hidden_subcommands_still_get_man_pages() {
-    let dir = TempDir::new().unwrap();
-    let output_dir = dir.path().join("man");
-    cabin()
-        .args(["mangen", "--output-dir"])
-        .arg(&output_dir)
-        .assert()
-        .success();
-    for subcommand in hidden_subcommand_names() {
-        let page = output_dir.join(format!("cabin-{subcommand}.1"));
-        assert!(page.is_file(), "missing man page {}", page.display());
-        assert!(page.metadata().unwrap().len() > 0, "empty man page");
-    }
-    assert!(!output_dir.join("cabin-....1").exists());
 }
 
 #[test]

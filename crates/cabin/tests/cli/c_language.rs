@@ -130,8 +130,8 @@ fn build_c_only_project_emits_c_compile_rule_and_c_link_driver() {
     // The link line must use the C compiler driver - never `c++`
     // - so the binary stays off the C++ runtime.
     assert!(
-        ninja.contains("c_compile"),
-        "expected c_compile rule to be referenced: {ninja}"
+        !compile_command_lines_for_rule(&ninja, "c_compile").is_empty(),
+        "expected a C compile edge: {ninja}"
     );
     assert!(
         !ninja
@@ -463,11 +463,11 @@ fn build_mixed_project_uses_cxx_link_driver_when_any_object_is_cxx() {
         .success();
     let ninja = fs::read_to_string(dir.path().join("build/dev/build.ninja")).unwrap();
     assert!(
-        ninja.contains("c_compile"),
+        !compile_command_lines_for_rule(&ninja, "c_compile").is_empty(),
         "expected a C compile edge for mixed package: {ninja}"
     );
     assert!(
-        ninja.contains("cxx_compile"),
+        !compile_command_lines_for_rule(&ninja, "cxx_compile").is_empty(),
         "expected a C++ compile edge for mixed package: {ninja}"
     );
     let link_cmds = compile_command_lines_for_rule(&ninja, "link_executable");
@@ -837,13 +837,13 @@ sources = ["src/file.txt"]
         .arg(dir.path().join("build"))
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("unrecognized extension"),
+        stderr.contains("`src/file.txt`withanunrecognizedextension"),
         "expected explicit extension diagnostic, got: {stderr}"
     );
     assert!(
-        stderr.contains(".c") && stderr.contains(".cc"),
+        stderr.contains("supportedextensionsare.c(C),.m(Objective-C),.cc/.cpp/.cxx/.c++/.C(C++)"),
         "diagnostic should list supported extensions, got: {stderr}"
     );
 }
@@ -1121,20 +1121,15 @@ sources = ["src/lib.c"]
     dir.child("src/lib.c")
         .write_str("int needscc_value(void) { return 0; }\n")
         .unwrap();
-    let missing_cc = dir.path().join("missing-cc");
     let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .arg("--cc")
-        .arg(&missing_cc)
+        .current_dir(dir.path())
+        .args(["build", "--cc", "./missing-cc"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("C compiler") || stderr.contains("`cc`"),
-        "expected error to mention the C compiler, got: {stderr}"
+        stderr.contains("C compiler `./missing-cc` was requested by --cc but could not be found"),
+        "{stderr}"
     );
 }
 

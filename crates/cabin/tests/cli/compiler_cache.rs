@@ -351,12 +351,10 @@ version = "0.1.0"
         .arg(dir.path().join("cabin.toml"))
         .args(["--compiler-wrapper", "ccache", "--no-compiler-wrapper"])
         .assert()
-        .failure();
+        .code(2);
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("--no-compiler-wrapper")
-            || stderr.contains("--compiler-wrapper")
-            || stderr.contains("cannot be used"),
+        stderr.contains("cannot be used with '--no-compiler-wrapper'"),
         "expected mutually-exclusive error, got: {stderr}"
     );
 }
@@ -460,11 +458,10 @@ compiler-wrapper = "ccache"
         .env_remove("AR")
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("compiler-wrapper")
-            || stderr.contains("[build]")
-            || stderr.contains("workspace root"),
+        stderr.contains("package`member`at")
+            && stderr.contains("compiler-wrappersettingsmayonlyappearintheworkspacerootmanifest"),
         "expected member-rejection error, got: {stderr}"
     );
 }

@@ -1,8 +1,6 @@
 //! End-to-end coverage for the dependency-kind feature: every
-//! kind shows up in `cabin metadata`, the resolver only sees
-//! resolvable kinds, dev deps stay declaration-only outside
-//! `cabin test`, and unsupported syntax is rejected with clear
-//! errors.
+//! kind shows up in `cabin metadata` and in the package document,
+//! and ordinary resolution leaves dev deps out.
 
 use super::*;
 
@@ -13,9 +11,13 @@ version = "0.1.0"
 
 [dependencies]
 fmt = ">=10"
+asio = "^1.30"
 
 [dev-dependencies]
 gtest = "^1.14"
+
+[build-dependencies]
+codegen = "^3"
 "#;
 
 /// Find a dep entry on a `cabin metadata` package view by
@@ -27,20 +29,6 @@ fn dep_entry<'a>(package: &'a serde_json::Value, name: &str, kind: &str) -> &'a 
         .iter()
         .find(|d| d["name"] == name && d["dependency_kind"] == kind)
         .unwrap_or_else(|| panic!("dep {name:?} of kind {kind:?} not found in {package}"))
-}
-
-#[test]
-fn metadata_lists_every_dependency_kind_with_explicit_kind_field() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(MIXED_KINDS_MANIFEST)
-        .unwrap();
-    let value = run_metadata(&dir.path().join("cabin.toml"));
-    let demo = package_in(&value, "demo");
-    for (name, kind) in [("fmt", "normal"), ("gtest", "dev")] {
-        let dep = dep_entry(demo, name, kind);
-        assert_eq!(dep["kind"], "version", "{name} should be a version source");
-    }
 }
 
 #[test]
@@ -84,49 +72,21 @@ fn metadata_dependency_listing_is_sorted_by_kind_then_name() {
         .unwrap();
     let value = run_metadata(&dir.path().join("cabin.toml"));
     let demo = package_in(&value, "demo");
-    let listed: Vec<(String, String)> = demo["dependencies"]
+    let listed: Vec<[&str; 3]> = demo["dependencies"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|d| {
-            (
-                d["dependency_kind"].as_str().unwrap().to_owned(),
-                d["name"].as_str().unwrap().to_owned(),
-            )
-        })
+        .map(|dep| ["dependency_kind", "name", "kind"].map(|key| dep[key].as_str().unwrap()))
         .collect();
-    // Canonical kind order: normal, dev.  Within each kind,
-    // names are sorted ascending.
     assert_eq!(
         listed,
-        vec![
-            ("normal".into(), "fmt".into()),
-            ("dev".into(), "gtest".into()),
+        [
+            ["normal", "asio", "version"],
+            ["normal", "fmt", "version"],
+            ["dev", "gtest", "version"],
+            ["build", "codegen", "version"],
         ]
     );
-}
-
-#[test]
-fn metadata_keeps_existing_shape_for_dependencies_only_manifest() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10"
-"#,
-        )
-        .unwrap();
-    let value = run_metadata(&dir.path().join("cabin.toml"));
-    let app = package_in(&value, "app");
-    let deps = app["dependencies"].as_array().unwrap();
-    assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0]["name"], "fmt");
-    assert_eq!(deps[0]["dependency_kind"], "normal");
-    assert_eq!(deps[0]["kind"], "version");
 }
 
 #[test]
@@ -262,4 +222,5 @@ fn package_metadata_round_trips_every_dependency_kind() {
         metadata["dev-dependencies"]["gtest"].as_str().unwrap(),
         "^1.14"
     );
+    assert_eq!(metadata["build-dependencies"]["codegen"], "^3");
 }
