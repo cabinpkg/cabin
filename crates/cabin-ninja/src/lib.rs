@@ -5,8 +5,10 @@
 //! - `build.ninja` describing the same actions in Ninja's syntax;
 //! - `compile_commands.json`, the Clang JSON Compilation Database.
 //!
-//! It also reads back the GCC-style depfiles that Ninja's own parser
-//! would misread (see [`depfile`]).
+//! It also reads back what a build writes: the GCC-style depfiles that
+//! Ninja's own parser would misread (see [`depfile`]), and the module
+//! scans that [`collate_modules`] turns into the dyndep file and the
+//! module maps of the compiles.
 //!
 //! Ninja-specific concerns (rule layout, escaping, depfile wiring) live
 //! here.  The build planner stays Ninja-agnostic.
@@ -43,4 +45,4 @@ pub use collate::{CollateError, CollatedModule, collate_modules, read_modules};
 pub use compile_commands::write_compile_commands;
 pub use depfile::msvc_deps_report;
 pub use error::NinjaError;
-pub use writer::{action_products, write_build_ninja, write_empty_header};
+pub use writer::{write_build_ninja, write_empty_header};

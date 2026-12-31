@@ -28,8 +28,8 @@ use crate::writer::Changed;
 /// puts beside the file; without one, call [`crate::write_empty_header`].
 ///
 /// # Errors
-/// Propagates [`NinjaError::Json`] from [`render_compile_commands`], and
-/// returns [`NinjaError::Io`] when the atomic write to `path` fails (for
+/// Returns [`NinjaError::Json`] if `serde_json` fails to serialize the
+/// entries, and [`NinjaError::Io`] when the atomic write to `path` fails (for
 /// example, when the parent directory is missing).
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_compile_commands(path: &Path, graph: &BuildGraph) -> Result<bool, NinjaError> {
@@ -51,7 +51,7 @@ pub fn write_compile_commands(path: &Path, graph: &BuildGraph) -> Result<bool, N
 /// Returns [`NinjaError::Json`] if `serde_json` fails to serialize the
 /// entries.
 #[tracing::instrument(level = "debug", skip_all)]
-pub fn render_compile_commands(graph: &BuildGraph) -> Result<String, NinjaError> {
+fn render_compile_commands(graph: &BuildGraph) -> Result<String, NinjaError> {
     Ok(serde_json::to_string_pretty(&entries(graph))?)
 }
 
@@ -147,14 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn produces_valid_json_array() {
-        let body = render_compile_commands(&graph_with_single_compile()).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&body).expect("must be valid JSON");
-        let arr = value.as_array().expect("top level must be an array");
-        assert_eq!(arr.len(), 1);
-    }
-
-    #[test]
     fn keeps_multiple_commands_for_a_source_in_graph_order() {
         let mut graph = graph_with_single_compile();
         for output in ["one.o", "two.o"] {
@@ -181,8 +173,10 @@ mod tests {
     #[test]
     fn entry_has_required_fields() {
         let body = render_compile_commands(&graph_with_single_compile()).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let entry = &value[0];
+        let value: serde_json::Value = serde_json::from_str(&body).expect("must be valid JSON");
+        let [entry] = value.as_array().unwrap().as_slice() else {
+            panic!("expected one entry: {value}");
+        };
         assert_eq!(entry["directory"], "/abs/build");
         assert_eq!(entry["file"], "/abs/src/main.cc");
         assert_eq!(entry["output"], "/abs/build/main.o");
@@ -204,20 +198,8 @@ mod tests {
     #[test]
     fn empty_graph_renders_empty_array() {
         let graph = BuildGraph {
-            actions: Vec::new(),
-            dialect: Dialect::GnuLike,
-            default_outputs: Vec::new(),
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
+            ..graph_with_single_compile()
         };
         let body = render_compile_commands(&graph).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();

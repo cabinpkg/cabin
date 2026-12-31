@@ -543,12 +543,12 @@ pub(crate) fn append_escaped(out: &mut String, s: &str, path: bool) -> (r: Resul
 /// In token positions, Ninja recognizes `$$` for a literal `$`, `$ ` for a
 /// literal space, and `$:` for a literal colon.  A `|` would separate
 /// implicit inputs and `$|` is no escape, so it is spelled `${pipe}`, a
-/// reference to the file-level `pipe = |` [`render_build_ninja`] writes.
+/// reference to the file-level `pipe = |` [`write_build_ninja`] writes.
 /// A literal newline cannot be represented and is rejected; a lone
 /// carriage return is a lexing error in Ninja and a NUL ends its input,
 /// with no escape for either, so they are rejected the same way.
 ///
-/// [`render_build_ninja`]: crate::writer::render_build_ninja
+/// [`write_build_ninja`]: crate::write_build_ninja
 pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {

@@ -84,18 +84,16 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// compiler and stamp the check output without a shell, the
 /// archive rule and compiles that can write an interface as `cabin recreate`,
 /// links and assembly without a depfile as `cabin discard`, and depfile-bearing
-/// commands as `cabin depfile` or `cabin gcc-depfile` (see
-/// [`render_build_ninja`]).
+/// commands as `cabin depfile` or `cabin gcc-depfile`.
 ///
 /// The stamp's modification time changes only with
 /// `toolchain_identity`, and that is what makes Ninja rebuild every
 /// edge.
 ///
 /// # Errors
-/// Propagates rendering failures from [`render_build_ninja`]
-/// ([`NinjaError::PathHasNewline`], [`NinjaError::EmptyPath`],
-/// [`NinjaError::DyndepPathHasPipe`], [`NinjaError::ValueHasNewline`],
-/// [`NinjaError::UnquotableArgument`],
+/// Propagates rendering failures ([`NinjaError::PathHasNewline`],
+/// [`NinjaError::EmptyPath`], [`NinjaError::DyndepPathHasPipe`],
+/// [`NinjaError::ValueHasNewline`], [`NinjaError::UnquotableArgument`],
 /// [`NinjaError::UnlinkableByClangCl`], or [`NinjaError::Unlowerable`]),
 /// and returns [`NinjaError::Io`] when a write fails: of `path` (for
 /// example, when the parent directory is missing), of a directory or
@@ -384,10 +382,7 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 /// cannot hand a long link on, and [`NinjaError::Unlowerable`] when the
 /// graph's dialect has no command line for one of its compiles.
 #[tracing::instrument(level = "debug", skip_all)]
-pub fn render_build_ninja(
-    graph: &BuildGraph,
-    check_stamp_runner: &Path,
-) -> Result<String, NinjaError> {
+fn render_build_ninja(graph: &BuildGraph, check_stamp_runner: &Path) -> Result<String, NinjaError> {
     render_with_inline_limit(graph, check_stamp_runner, MAX_INLINE_COMMAND)
 }
 
@@ -881,7 +876,7 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (transla
 
 /// Files the writer requests for this action. Only a clang-cl depfile
 /// can disappear when the writer switches to `/showIncludes`.
-pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&Utf8PathBuf>)
+fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&Utf8PathBuf>)
     ensures
         ({
             let written = crate::statement::shown(*action, translation_needed(dialect, *action));
