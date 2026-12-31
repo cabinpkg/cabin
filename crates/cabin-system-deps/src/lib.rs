@@ -21,8 +21,8 @@
 #![deny(missing_docs)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
-use std::process::Command;
+use std::ffi::OsString;
+use std::process::{Command, Output};
 
 use camino::Utf8PathBuf;
 
@@ -34,7 +34,7 @@ use cabin_env::CABIN_PKG_CONFIG as CABIN_PKG_CONFIG_ENV;
 
 /// Default executable name Cabin spawns when [`CABIN_PKG_CONFIG_ENV`]
 /// is not set.  Resolved against `PATH` by the child process spawn.
-pub const DEFAULT_PKG_CONFIG_EXECUTABLE: &str = "pkg-config";
+const DEFAULT_PKG_CONFIG_EXECUTABLE: &str = "pkg-config";
 
 /// Resolve the `pkg-config` executable Cabin should spawn.
 ///
@@ -96,11 +96,6 @@ impl PkgConfigTool {
     pub fn with_extra_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.extra_env.insert(key.into(), value.into());
         self
-    }
-
-    /// Executable path / command name Cabin will spawn.
-    pub fn executable(&self) -> &OsStr {
-        &self.executable
     }
 
     /// Verify the executable can be spawned by running
@@ -173,17 +168,6 @@ pub struct SystemDependencyFlags {
     /// Every token reported by `--libs`, in order.  The link
     /// driver appends these verbatim to the link command.
     pub ldflags: Vec<String>,
-}
-
-impl SystemDependencyFlags {
-    /// Whether this contribution is empty (no `-I`, no compile
-    /// args, no link args).
-    pub fn is_empty(&self) -> bool {
-        self.include_dirs.is_empty()
-            && self.system_include_dirs.is_empty()
-            && self.extra_compile_args.is_empty()
-            && self.ldflags.is_empty()
-    }
 }
 
 /// Compiler default search directories that must not be re-spelled
@@ -368,16 +352,18 @@ pub fn probe_system_dependency(
     let exists_output = run_pkg_config(
         req.tool,
         "--exists",
-        std::iter::once(OsString::from("--print-errors"))
-            .chain(std::iter::once(OsString::from("--exists")))
-            .chain(constraints.argv.iter().cloned()),
+        [OsString::from("--print-errors"), OsString::from("--exists")]
+            .into_iter()
+            .chain(constraints.iter().cloned()),
     )?;
     if !exists_output.status.success() {
         let stderr = trim_output(&exists_output.stderr);
         return Err(classify_exists_failure(
             req.name,
             req.version_requirement,
-            constraints.had_constraint,
+            // A constraint is there exactly when tokens follow the
+            // leading module name.
+            constraints.len() > 1,
             stderr,
             req.tool,
         )?);
@@ -390,54 +376,20 @@ pub fn probe_system_dependency(
     // constraints all refer to the same module; passing the
     // bare name keeps the response unambiguous across
     // implementations.
-    let cflags_output = run_pkg_config(
-        req.tool,
-        "--cflags",
-        std::iter::once(OsString::from("--cflags"))
-            .chain(std::iter::once(OsString::from(req.name))),
-    )?;
-    if !cflags_output.status.success() {
-        return Err(PkgConfigError::PkgConfigFailed {
-            name: req.name.to_owned(),
-            stage: "--cflags".to_owned(),
-            stderr: trim_output(&cflags_output.stderr),
-        });
-    }
-    let libs_output = run_pkg_config(
-        req.tool,
-        "--libs",
-        std::iter::once(OsString::from("--libs")).chain(std::iter::once(OsString::from(req.name))),
-    )?;
-    if !libs_output.status.success() {
-        return Err(PkgConfigError::PkgConfigFailed {
-            name: req.name.to_owned(),
-            stage: "--libs".to_owned(),
-            stderr: trim_output(&libs_output.stderr),
-        });
-    }
-
-    let cflags_text = trim_output(&cflags_output.stdout);
-    let libs_text = trim_output(&libs_output.stdout);
-    let cflag_tokens = split_pkg_config_output(&cflags_text).map_err(|detail| {
-        PkgConfigError::MalformedOutput {
-            name: req.name.to_owned(),
-            detail: detail.to_owned(),
-            raw: cflags_text.clone(),
-        }
-    })?;
+    let cflags_text = query(req.tool, "--cflags", req.name)?;
+    let libs_text = query(req.tool, "--libs", req.name)?;
+    let malformed = |detail: &str, raw: &str| PkgConfigError::MalformedOutput {
+        name: req.name.to_owned(),
+        detail: detail.to_owned(),
+        raw: raw.to_owned(),
+    };
+    let cflag_tokens =
+        split_pkg_config_output(&cflags_text).map_err(|detail| malformed(detail, &cflags_text))?;
     let lib_tokens =
-        split_pkg_config_output(&libs_text).map_err(|detail| PkgConfigError::MalformedOutput {
-            name: req.name.to_owned(),
-            detail: detail.to_owned(),
-            raw: libs_text.clone(),
-        })?;
+        split_pkg_config_output(&libs_text).map_err(|detail| malformed(detail, &libs_text))?;
 
     let mut flags =
-        classify_cflag_tokens(cflag_tokens).map_err(|detail| PkgConfigError::MalformedOutput {
-            name: req.name.to_owned(),
-            detail: detail.to_owned(),
-            raw: cflags_text,
-        })?;
+        classify_cflag_tokens(cflag_tokens).map_err(|detail| malformed(detail, &cflags_text))?;
     flags.ldflags = lib_tokens;
 
     Ok(SystemDependencyResolution {
@@ -482,19 +434,9 @@ fn classify_cflag_tokens(tokens: Vec<String>) -> Result<SystemDependencyFlags, &
     Ok(flags)
 }
 
-/// pkg-config argv built from a Cabin version requirement.
-#[derive(Debug, Clone)]
-struct ConstraintArgv {
-    /// Positional pkg-config tokens.  Always starts with the
-    /// module name; followed by zero or more `name op version`
-    /// triples when a requirement was supplied.
-    argv: Vec<OsString>,
-    /// Whether a version constraint contributed to `argv` (used
-    /// to disambiguate "not found" from "version mismatch" later).
-    had_constraint: bool,
-}
-
-fn build_constraints(name: &str, requirement: &str) -> Result<ConstraintArgv, PkgConfigError> {
+/// The pkg-config argv for a Cabin version requirement: the module
+/// name, then one `name op version` triple for each constraint.
+fn build_constraints(name: &str, requirement: &str) -> Result<Vec<OsString>, PkgConfigError> {
     let raw = requirement.trim();
     let mut argv: Vec<OsString> = Vec::new();
     argv.push(OsString::from(name));
@@ -547,14 +489,7 @@ fn build_constraints(name: &str, requirement: &str) -> Result<ConstraintArgv, Pk
             }
         }
     }
-    // Single rule shared by every path above: a constraint
-    // contributed exactly when op/version tokens follow the
-    // leading module name.
-    let had_constraint = argv.len() > 1;
-    Ok(ConstraintArgv {
-        argv,
-        had_constraint,
-    })
+    Ok(argv)
 }
 
 /// Convert a Cabin / npm-flavored `SemVer` requirement into a
@@ -572,9 +507,9 @@ fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
     }
     // `*` parses as `VersionReq` with no comparators; the call site
     // treats `Some(empty)` as "no pkg-config version constraint"
-    // (nothing follows the module name, so `had_constraint` stays
-    // false) and the wildcard does not flow into the `op version`
-    // fallback path that would reject `*` as unparsable.
+    // (nothing follows the module name) and the wildcard does not flow
+    // into the `op version` fallback path that would reject `*` as
+    // unparsable.
     Some(out)
 }
 
@@ -635,17 +570,7 @@ fn split_pkg_config_output(input: &str) -> Result<Vec<String>, &'static str> {
     cabin_env::split_flag_text(input).ok_or("unbalanced quotes or trailing backslash")
 }
 
-struct PkgConfigOutput {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn run_pkg_config<I>(
-    tool: &PkgConfigTool,
-    stage: &str,
-    args: I,
-) -> Result<PkgConfigOutput, PkgConfigError>
+fn run_pkg_config<I>(tool: &PkgConfigTool, stage: &str, args: I) -> Result<Output, PkgConfigError>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -657,23 +582,31 @@ where
     cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
     cmd.args(args);
     tool.apply_extra_env(&mut cmd);
-    match cmd.output() {
-        Ok(out) => Ok(PkgConfigOutput {
-            status: out.status,
-            stdout: out.stdout,
-            stderr: out.stderr,
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Err(PkgConfigError::ExecutableNotFound {
-                executable: tool.executable.to_string_lossy().into_owned(),
-            })
+    cmd.output().map_err(|err| {
+        let executable = tool.executable.to_string_lossy().into_owned();
+        if err.kind() == std::io::ErrorKind::NotFound {
+            PkgConfigError::ExecutableNotFound { executable }
+        } else {
+            PkgConfigError::InvocationFailed {
+                executable,
+                stage: stage.to_owned(),
+                detail: err.to_string(),
+            }
         }
-        Err(err) => Err(PkgConfigError::InvocationFailed {
-            executable: tool.executable.to_string_lossy().into_owned(),
+    })
+}
+
+/// The trimmed stdout of `pkg-config <stage> <name>`, which must succeed.
+fn query(tool: &PkgConfigTool, stage: &str, name: &str) -> Result<String, PkgConfigError> {
+    let output = run_pkg_config(tool, stage, [stage, name].map(OsString::from))?;
+    if !output.status.success() {
+        return Err(PkgConfigError::PkgConfigFailed {
+            name: name.to_owned(),
             stage: stage.to_owned(),
-            detail: err.to_string(),
-        }),
+            stderr: trim_output(&output.stderr),
+        });
     }
+    Ok(trim_output(&output.stdout))
 }
 
 fn classify_exists_failure(
@@ -687,12 +620,7 @@ fn classify_exists_failure(
     // If we attached a constraint, re-run --exists without it;
     // if that succeeds, the failure is a version mismatch.
     if had_constraint {
-        let bare = run_pkg_config(
-            tool,
-            "--exists",
-            std::iter::once(OsString::from("--exists"))
-                .chain(std::iter::once(OsString::from(name))),
-        )?;
+        let bare = run_pkg_config(tool, "--exists", ["--exists", name].map(OsString::from))?;
         if bare.status.success() {
             let installed = best_effort_modversion(tool, name);
             return Ok(PkgConfigError::VersionMismatch {
@@ -721,8 +649,7 @@ fn best_effort_modversion(tool: &PkgConfigTool, name: &str) -> Option<String> {
     match run_pkg_config(
         tool,
         "--modversion",
-        std::iter::once(OsString::from("--modversion"))
-            .chain(std::iter::once(OsString::from(name))),
+        ["--modversion", name].map(OsString::from),
     ) {
         Ok(out) if out.status.success() => Some(trim_output(&out.stdout)),
         _ => None,
@@ -915,7 +842,7 @@ mod tests {
             "<=1.2.3", "~1", "~1.2.3", "^0", "^0.0", "^0.0.0", "^0.1.0", "^1.2.0", ">1, <10", "*",
         ] {
             let allowed = parse_lenient(requirement).unwrap();
-            let argv = build_constraints("installed", requirement).unwrap().argv;
+            let argv = build_constraints("installed", requirement).unwrap();
             for (version, release) in [
                 ("0", "0.0.0"),
                 ("0.0.0", "0.0.0"),
@@ -1069,23 +996,20 @@ mod tests {
     #[test]
     fn build_constraints_emits_bare_name_when_requirement_empty() {
         let argv = build_constraints("zlib", "").unwrap();
-        assert!(!argv.had_constraint);
-        assert_eq!(argv.argv, vec![OsString::from("zlib")]);
+        assert_eq!(argv, vec![OsString::from("zlib")]);
     }
 
     #[test]
     fn build_constraints_treats_wildcard_as_unconstrained() {
         let argv = build_constraints("zlib", "*").unwrap();
-        assert!(!argv.had_constraint);
-        assert_eq!(argv.argv, vec![OsString::from("zlib")]);
+        assert_eq!(argv, vec![OsString::from("zlib")]);
     }
 
     #[test]
     fn build_constraints_emits_name_op_version_for_caret() {
         let argv = build_constraints("zlib", "^1.2").unwrap();
-        assert!(argv.had_constraint);
         assert_eq!(
-            argv.argv,
+            argv,
             vec![
                 OsString::from("zlib"),
                 OsString::from("zlib"),
@@ -1100,14 +1024,11 @@ mod tests {
 
     #[test]
     fn build_constraints_forwards_raw_for_pkg_config_native_syntax() {
-        // `>= 1.0` parses as SemVer (via parse_lenient), so it
-        // uses the converted path.  Use a custom-format vendor
-        // string with an explicit operator instead.
+        // `1.0.1f` is not SemVer, so the pair goes through as written.
         let argv = build_constraints("openssl", ">= 1.0.1f").unwrap();
-        assert!(argv.had_constraint);
-        assert!(
-            argv.argv.windows(2).any(|w| w[0] == "openssl"),
-            "should reference the module name",
+        assert_eq!(
+            argv,
+            ["openssl", "openssl", ">=", "1.0.1f"].map(OsString::from)
         );
     }
 
@@ -1117,9 +1038,8 @@ mod tests {
         // `name op ver name op ver`; a single leading name would
         // make pkg-config read the second operator as a module.
         let argv = build_constraints("openssl", ">= 1.0.1f < 3.0.0z").unwrap();
-        assert!(argv.had_constraint);
         assert_eq!(
-            argv.argv,
+            argv,
             vec![
                 OsString::from("openssl"),
                 OsString::from("openssl"),
@@ -1189,28 +1109,7 @@ mod tests {
     #[test]
     fn build_constraints_treats_whitespace_only_requirement_as_empty() {
         let argv = build_constraints("zlib", "   ").unwrap();
-        assert!(!argv.had_constraint);
-        assert_eq!(argv.argv, vec![OsString::from("zlib")]);
-    }
-
-    #[test]
-    fn build_constraints_had_constraint_matches_argv_shape_on_every_path() {
-        for requirement in [
-            "",
-            "   ",
-            "*",
-            "1.2.3",
-            "^1.2",
-            ">= 1.0.1f",
-            ">= 1.0.1f < 3.0.0z",
-        ] {
-            let constraints = build_constraints("zlib", requirement).unwrap();
-            assert_eq!(
-                constraints.had_constraint,
-                constraints.argv.len() > 1,
-                "requirement: {requirement:?}"
-            );
-        }
+        assert_eq!(argv, vec![OsString::from("zlib")]);
     }
 
     #[test]
@@ -1266,22 +1165,5 @@ mod tests {
     #[test]
     fn classify_rejects_trailing_include_flag() {
         assert!(classify_cflag_tokens(vec!["-I".to_owned()]).is_err());
-    }
-
-    #[test]
-    fn flags_is_not_empty_when_any_field_populated() {
-        let mut f = SystemDependencyFlags::default();
-        f.include_dirs.push(Utf8PathBuf::from("/usr/include"));
-        assert!(!f.is_empty());
-        let mut f = SystemDependencyFlags::default();
-        f.system_include_dirs
-            .push(Utf8PathBuf::from("/opt/zlib/include"));
-        assert!(!f.is_empty());
-        let mut f = SystemDependencyFlags::default();
-        f.extra_compile_args.push("-pthread".into());
-        assert!(!f.is_empty());
-        let mut f = SystemDependencyFlags::default();
-        f.ldflags.push("-lssl".into());
-        assert!(!f.is_empty());
     }
 }

@@ -223,3 +223,35 @@ fn probe_returns_executable_not_found_for_missing_binary() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn probe_reports_the_query_that_pkg_config_failed() {
+    let h = Harness::new();
+    for (stage, stderr) in [("--cflags", "bad cflags"), ("--libs", "bad libs")] {
+        let key = stage.trim_start_matches('-');
+        write_fixture(
+            &h.temp,
+            "broken",
+            &format!(
+                r#"{{
+                    "version": "1.0",
+                    "{key}_exit": 1,
+                    "{key}_stderr": "{stderr}"
+                }}"#
+            ),
+        );
+        let err = h.probe("broken", "").unwrap_err();
+        match err {
+            PkgConfigError::PkgConfigFailed {
+                name,
+                stage: failed,
+                stderr: reported,
+            } => {
+                assert_eq!(name, "broken");
+                assert_eq!(failed, stage);
+                assert_eq!(reported, stderr);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+}
