@@ -1089,6 +1089,8 @@ mod tests {
         for value in [
             "https://evil.example/pkgs",
             "http:evil.example",
+            "http://registry.example.com:443/registry/pkgs",
+            "https://registry.example.com:8443/registry/pkgs",
             "https://user:pw@registry.example.com/registry/pkgs",
         ] {
             assert_matches!(
