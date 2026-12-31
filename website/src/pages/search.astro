@@ -15,7 +15,6 @@ const initialPagination = browsePackages(packages);
 
 <BaseLayout
     title={available ? getSearchTitle("") : "Packages"}
-    canonicalPath="/search"
     contentClass={joinClasses("container-shell py-8 md:py-12", available && resultsClass)}
     searchMode={available ? "packages" : "docs"}
     typeahead={!available}

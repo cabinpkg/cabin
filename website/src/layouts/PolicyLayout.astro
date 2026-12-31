@@ -6,18 +6,16 @@ import BaseLayout from "./BaseLayout.astro";
 interface Props {
     title: string;
     description: string;
-    path: string;
     headings: Heading[];
 }
 
-const { title, description, path, headings } = Astro.props;
+const { title, description, headings } = Astro.props;
 const sections = headings.filter((heading) => heading.depth === 2);
 ---
 
 <BaseLayout
     title={title}
     description={description}
-    canonicalPath={path}
     contentClass="container-shell grid grid-cols-1 gap-x-12 py-8 md:py-12 lg:grid-cols-[minmax(0,1fr)_16rem]"
 >
     <div class="min-w-0">

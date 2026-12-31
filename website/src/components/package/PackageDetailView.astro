@@ -22,11 +22,9 @@ interface Props {
     currentVersion: string | null;
     title: string;
     description: string;
-    canonicalPath: string;
 }
 
-const { pack, versions, currentVersion, title, description, canonicalPath } =
-    Astro.props;
+const { pack, versions, currentVersion, title, description } = Astro.props;
 const latest = versions.find((item) => item.isLatest)?.version;
 const linkClass = "text-link underline underline-offset-4 hover:text-ink";
 ---
@@ -34,7 +32,6 @@ const linkClass = "text-link underline underline-offset-4 hover:text-ink";
 <BaseLayout
     title={title}
     description={description}
-    canonicalPath={canonicalPath}
     contentClass="container-shell py-8 md:py-12"
 >
     <header class="mb-6 max-w-[72ch] wrap-anywhere md:mb-8">

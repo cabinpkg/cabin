@@ -1,7 +1,6 @@
 ---
 import PackageDetailView from "../../../../components/package/PackageDetailView.astro";
 import {
-    getPackageVersionHref,
     getPackageVersionStaticPaths,
     type PackageRecord,
     type PackageVersionListItem,
@@ -25,5 +24,4 @@ const { pack, versions } = Astro.props;
     currentVersion={pack.version}
     title={`${pack.name} (v${pack.version})`}
     description={`Cabin package ${pack.name} v${pack.version}`}
-    canonicalPath={getPackageVersionHref(pack.name, pack.version)}
 />
