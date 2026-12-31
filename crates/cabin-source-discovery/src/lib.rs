@@ -19,8 +19,8 @@
 //!   walk from package A does not pick up package B's sources);
 //! - accepts caller-supplied per-path excludes (the `--exclude`
 //!   CLI flag);
-//! - returns [`DiscoveredSourceFile`]s sorted by their absolute
-//!   path so output is byte-stable across platforms and walks.
+//! - returns absolute paths, sorted, so output is byte-stable
+//!   across platforms and walks.
 //!
 //! Only files whose extension matches the recognized C/C++
 //! source or header set (`RECOGNIZED_EXTENSIONS`) are returned.
@@ -74,13 +74,6 @@ pub struct SourceDiscoveryRequest {
     pub respect_vcs_ignore: bool,
 }
 
-/// A file the walker identified as a C/C++ source or header.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredSourceFile {
-    /// Absolute path of the file.
-    pub absolute_path: PathBuf,
-}
-
 /// Errors surfaced by the walker.
 ///
 /// The walker bails on the first hard error - e.g. an invalid
@@ -120,13 +113,6 @@ pub enum SourceDiscoveryError {
     #[error("source discovery failed: {0}")]
     #[diagnostic(code(cabin::source_discovery::error))]
     Walk(#[from] ignore::Error),
-}
-
-/// Canonicalize exclusion paths into a set, collapsing the
-/// platform-specific spellings so a `PathBuf` identity / prefix
-/// test matches the walked entries.
-fn canonicalize_paths(paths: &[PathBuf]) -> BTreeSet<PathBuf> {
-    paths.iter().map(cabin_fs::canonicalize_or_input).collect()
 }
 
 /// `paths`, the `--exclude` arguments of a command, as
@@ -175,7 +161,7 @@ pub fn resolve_excludes(
 /// [`ignore::Error`]) from the underlying tree walk.
 pub fn discover_sources(
     request: &SourceDiscoveryRequest,
-) -> Result<Vec<DiscoveredSourceFile>, SourceDiscoveryError> {
+) -> Result<Vec<PathBuf>, SourceDiscoveryError> {
     for path in request
         .excluded_paths
         .iter()
@@ -188,38 +174,33 @@ pub fn discover_sources(
         }
     }
 
-    // Compare exclusions against a canonical spelling of every path.
+    // Both fields exclude a file or a whole directory alike.  Compare
+    // them against a canonical spelling of every path.
     // The walker yields entries under the (already canonical) roots,
     // but caller-supplied excludes are absolutized against the process
     // working directory, which on Windows can carry an 8.3 short name
     // (`RUNNER~1`), a `\\?\` verbatim prefix, or `/` separators that
     // the walked path does not.  Canonicalizing both sides collapses
     // those spellings so a `PathBuf` identity / prefix test matches.
-    let excluded_paths = canonicalize_paths(&request.excluded_paths);
-    let excluded_dirs = canonicalize_paths(&request.excluded_directories);
+    let excluded: BTreeSet<PathBuf> = request
+        .excluded_paths
+        .iter()
+        .chain(&request.excluded_directories)
+        .map(cabin_fs::canonicalize_or_input)
+        .collect();
 
     let mut found: BTreeSet<PathBuf> = BTreeSet::new();
     for root in &request.roots {
-        walk_root(
-            root,
-            request.respect_vcs_ignore,
-            &excluded_paths,
-            &excluded_dirs,
-            &mut found,
-        )?;
+        walk_root(root, request.respect_vcs_ignore, &excluded, &mut found)?;
     }
 
-    Ok(found
-        .into_iter()
-        .map(|absolute_path| DiscoveredSourceFile { absolute_path })
-        .collect())
+    Ok(found.into_iter().collect())
 }
 
 fn walk_root(
     root: &Path,
     respect_vcs_ignore: bool,
-    excluded_paths: &BTreeSet<PathBuf>,
-    excluded_dirs: &BTreeSet<PathBuf>,
+    excluded: &BTreeSet<PathBuf>,
     found: &mut BTreeSet<PathBuf>,
 ) -> Result<(), SourceDiscoveryError> {
     if !root.exists() {
@@ -234,9 +215,7 @@ fn walk_root(
     // names the root or an ancestor of it must be resolved here or
     // the root's direct-child files would leak into the result.
     let canonical_root = cabin_fs::canonicalize_or_input(root);
-    if path_under_any(&canonical_root, excluded_paths)
-        || path_under_any(&canonical_root, excluded_dirs)
-    {
+    if path_under_any(&canonical_root, excluded) {
         return Ok(());
     }
 
@@ -266,8 +245,7 @@ fn walk_root(
     // whole walk for files the caller never asked about.  Exclusions
     // are matched against the canonical spelling (see the set
     // construction in `discover_sources`).
-    let excluded_paths_filter = excluded_paths.clone();
-    let excluded_dirs_filter = excluded_dirs.clone();
+    let excluded_filter = excluded.clone();
     builder.filter_entry(move |entry| {
         if !entry.file_type().is_some_and(|t| t.is_dir()) {
             return true;
@@ -279,12 +257,11 @@ fn walk_root(
         {
             return false;
         }
-        if excluded_paths_filter.is_empty() && excluded_dirs_filter.is_empty() {
+        if excluded_filter.is_empty() {
             return true;
         }
         let canonical = cabin_fs::canonicalize_or_input(entry.path());
-        !path_under_any(&canonical, &excluded_paths_filter)
-            && !path_under_any(&canonical, &excluded_dirs_filter)
+        !path_under_any(&canonical, &excluded_filter)
     });
 
     for entry in builder.build() {
@@ -302,7 +279,7 @@ fn walk_root(
         // excludes remain.  Store the raw walked path so returned
         // paths keep the walker's spelling, not the canonical one.
         let canonical = cabin_fs::canonicalize_or_input(path);
-        if excluded_paths.contains(&canonical) || excluded_dirs.contains(&canonical) {
+        if excluded.contains(&canonical) {
             continue;
         }
 
@@ -377,12 +354,11 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
 
-    fn relative(root: &Path, files: &[DiscoveredSourceFile]) -> Vec<String> {
+    fn relative(root: &Path, files: &[PathBuf]) -> Vec<String> {
         files
             .iter()
             .map(|f| {
-                f.absolute_path
-                    .strip_prefix(root)
+                f.strip_prefix(root)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/")

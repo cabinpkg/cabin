@@ -108,7 +108,7 @@ pub(crate) fn discover_selected_sources(
             respect_vcs_ignore,
         };
         let discovered = discover_sources(&request)?;
-        files.extend(discovered.into_iter().map(|file| file.absolute_path));
+        files.extend(discovered);
     }
     Ok(files.into_iter().collect())
 }
