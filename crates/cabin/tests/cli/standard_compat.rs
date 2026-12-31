@@ -50,75 +50,57 @@ fn flatten(stderr: &str) -> String {
         .join(" ")
 }
 
-/// Whitespace-insensitive phrase containment.  miette wraps long
-/// messages (which embed tempdir paths) at spaces *and* at hyphens
+/// `text` without whitespace and box-drawing characters.  miette wraps
+/// long messages (which embed tempdir paths) at spaces *and* at hyphens
 /// inside words like `interface-cxx-standard`, so the only stable
-/// comparison strips all whitespace from both sides.  Shared with
-/// sibling CLI test modules that assert on wrapped diagnostics.
+/// comparison strips all whitespace from both sides.
+fn squash(text: &str) -> String {
+    text.replace('\\', "/")
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '│' | '╰' | '╭' | '─' | '·'))
+        .collect()
+}
+
+/// Whitespace-insensitive phrase containment.  Shared with sibling CLI
+/// test modules that assert on wrapped diagnostics.
 pub(super) fn flat_contains(stderr: &str, phrase: &str) -> bool {
-    fn squash(text: &str) -> String {
-        text.replace('\\', "/")
-            .chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, '│' | '╰' | '╭' | '─' | '·'))
-            .collect()
-    }
     squash(stderr).contains(&squash(phrase))
 }
 
 const VIOLATION_CODE: &str = "cabin::language::standard_compat_violation";
 const UNCHECKED_CODE: &str = "cabin::language::standard_compat_unchecked_edge";
 
-/// app (c++17) -> lib declaring `interface-cxx-standard = "c++20"`.
-fn write_direct_minimum_fixture(dir: &Path) {
-    assert_fs::fixture::ChildPath::new(dir.join("lib/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "lib"
-version = "0.1.0"
-
-[target.lib]
-type = "library"
-sources = ["src/lib.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++20"
-interface-cxx-standard = "c++20"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("lib/include/lib.h"))
-        .write_str("#pragma once\nint lib_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("lib/src/lib.cc"))
-        .write_str("#include \"lib.h\"\nint lib_value() { return 7; }\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-lib = { path = "../lib" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["lib"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+/// Asserts that the wrapped diagnostics in `stderr` say `phrase`.
+#[track_caller]
+fn assert_says(stderr: &str, phrase: &str) {
+    assert!(
+        flat_contains(stderr, phrase),
+        "expected `{phrase}` in: {}",
+        flatten(stderr)
+    );
 }
 
-/// One library package whose C++ interface is declared `"none"`,
-/// plus headers/sources so the build itself is clean: the
-/// always-on build-time enforcement accepts these graphs, so any
-/// failure is the standard-compat gate itself.
-fn write_none_library(dir: &Path, name: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(format!("{name}/cabin.toml")))
+/// Asserts that `stderr` says `requirement`, which ends with the field
+/// that declares it, and that the first `path:line` after it ends with
+/// `place`.
+#[track_caller]
+fn assert_declared_at(stderr: &str, requirement: &str, place: &str) {
+    let squashed = squash(stderr);
+    let declared = squashed
+        .split_once(&squash(requirement))
+        .and_then(|(_, rest)| rest.split_once(&format!("{place})")));
+    assert!(
+        declared.is_some_and(|(before, _)| !before.contains("cabin.toml:")),
+        "expected `{requirement}` with `{place}` in: {}",
+        flatten(stderr)
+    );
+}
+
+/// The C++ library package `name`, whose `interface-cxx-standard` is the
+/// TOML value `interface`.
+fn write_library(dir: &TempDir, name: &str, standard: &str, interface: &str) {
+    let root = dir.child(name);
+    root.child("cabin.toml")
         .write_str(&format!(
             r#"[package]
 name = "{name}"
@@ -128,19 +110,83 @@ version = "0.1.0"
 type = "library"
 sources = ["src/{name}.cc"]
 include-dirs = ["include"]
-cxx-standard = "c++17"
-interface-cxx-standard = "none"
+cxx-standard = "{standard}"
+interface-cxx-standard = {interface}
 "#
         ))
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join(format!("{name}/include/{name}.h")))
+    root.child(format!("include/{name}.h"))
         .write_str(&format!("#pragma once\nint {name}_value();\n"))
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join(format!("{name}/src/{name}.cc")))
+    root.child(format!("src/{name}.cc"))
         .write_str(&format!(
             "#include \"{name}.h\"\nint {name}_value() {{ return 7; }}\n"
         ))
         .unwrap();
+}
+
+/// A library that C++ cannot use.  The always-on build-time enforcement
+/// accepts an edge to it, so any failure is the standard-compat gate
+/// itself.
+fn write_none_library(dir: &TempDir, name: &str) {
+    write_library(dir, name, "c++17", r#""none""#);
+}
+
+/// What a dependency entry says to leave its edge unchecked.
+const IGNORED: &str = ", ignore-interface-standard = true";
+
+/// The executable `app:app` in C++ at `standard`.  It depends on each
+/// package beside it that `dependencies` names, with what the entry says
+/// besides the path.
+fn write_app(dir: &TempDir, standard: &str, dependencies: &[(&str, &str)]) {
+    let entries = dependencies
+        .iter()
+        .map(|(name, extra)| format!("{name} = {{ path = \"../{name}\"{extra} }}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let deps: Vec<&str> = dependencies.iter().map(|(name, _)| *name).collect();
+    dir.child("app/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+{entries}
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = {deps:?}
+cxx-standard = "{standard}"
+"#
+        ))
+        .unwrap();
+    dir.child("app/src/main.cc")
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
+}
+
+/// `cabin <command>` on `app`, with the outputs in `app/<build_dir>`.
+fn on_app(dir: &TempDir, command: &str, build_dir: &str) -> Command {
+    let mut cmd = cabin();
+    cmd.args([command, "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.path().join(format!("app/{build_dir}")));
+    cmd
+}
+
+/// The error output of `cabin build` on `app`, which must fail over a
+/// standard violation.
+#[track_caller]
+fn refused_build(dir: &TempDir) -> String {
+    let assertion = on_app(dir, "build", "build").assert().failure().code(1);
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).into_owned();
+    assert!(
+        stderr.lines().any(|line| line.trim() == VIOLATION_CODE),
+        "expected the stable code in: {stderr}"
+    );
+    stderr
 }
 
 /// A violated dependency edge fails the build with exit code 1:
@@ -151,64 +197,37 @@ interface-cxx-standard = "none"
 fn direct_minimum_violation_fails_with_provenance_error() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_direct_minimum_fixture(dir.path());
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure()
-        .code(1);
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the stable code in: {stderr}"
-    );
+    write_library(&dir, "lib", "c++20", r#""c++20""#);
+    write_app(&dir, "c++17", &[("lib", "")]);
+    let stderr = refused_build(&dir);
     // The arrow reads `consumer (standard, path:line) -> dependency
     // requires ... (field, path:line)`.  `cxx-standard` sits on
     // line 12 of app/cabin.toml, `interface-cxx-standard` on line
     // 10 of lib/cabin.toml.
-    assert!(
-        flat_contains(&stderr, "`app:app` (c++17,"),
-        "expected the consumer half of the provenance arrow in: {flat}"
-    );
-    assert!(
-        flat_contains(
-            &stderr,
-            "app/cabin.toml:12) -> `lib:lib` requires C++ consumers at `c++20` or newer \
-             (`interface-cxx-standard`,"
-        ),
-        "expected the line-referenced provenance arrow in: {flat}"
-    );
-    assert!(
-        flat_contains(&stderr, "lib/cabin.toml:10)"),
-        "expected the origin declaration line in: {flat}"
+    assert_says(&stderr, "`app:app` (c++17,");
+    assert_declared_at(
+        &stderr,
+        "app/cabin.toml:12) -> `lib:lib` requires C++ consumers at `c++20` or newer \
+             (`interface-cxx-standard`,",
+        "lib/cabin.toml:10",
     );
     // The label points at the consumer's own standard declaration.
     assert!(
         stderr.contains(r#"cxx-standard = "c++17""#),
         "expected the consumer manifest snippet in: {stderr}"
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "raise `app:app`'s C++ standard to at least `c++20`"
-        ),
-        "expected the raise remedy in: {flat}"
+    assert_says(
+        &stderr,
+        "raise `app:app`'s C++ standard to at least `c++20`",
     );
     // The always-on build-time enforcement also rejects this
     // minimum violation, so the override remedy - which could not
     // unblock the command - is withheld.
     assert!(
         !flat_contains(&stderr, "ignore-interface-standard"),
-        "a minimum violation must not offer the override: {flat}"
+        "a minimum violation must not offer the override: {stderr}"
     );
-    assert!(
-        flat_contains(&stderr, "1 standard compatibility violation"),
-        "expected the gating summary in: {flat}"
-    );
+    assert_says(&stderr, "1 standard compatibility violation");
 }
 
 /// `interface-cxx-standard = "none"` is a violation the always-on
@@ -219,61 +238,21 @@ fn direct_minimum_violation_fails_with_provenance_error() {
 fn declared_none_fails_the_build_with_an_error() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_none_library(dir.path(), "lib");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-lib = { path = "../lib" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["lib"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure()
-        .code(1);
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the stable code in: {stderr}"
-    );
+    write_none_library(&dir, "lib");
+    write_app(&dir, "c++17", &[("lib", "")]);
+    let stderr = refused_build(&dir);
     assert!(stderr.contains('×'), "expected error severity in: {stderr}");
-    assert!(
-        flat_contains(
-            &stderr,
-            "-> `lib:lib` cannot be consumed from C++: C++ consumption was disabled by \
-             `interface-cxx-standard = \"none\"`"
-        ),
-        "expected the disabled-consumption wording in: {flat}"
+    assert_declared_at(
+        &stderr,
+        "-> `lib:lib` cannot be consumed from C++: C++ consumption was disabled by \
+             `interface-cxx-standard = \"none\"`",
+        "lib/cabin.toml:10",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "`lib:lib` cannot be consumed from C++ at any standard level"
-        ),
-        "expected the forbidden help in: {flat}"
+    assert_says(
+        &stderr,
+        "`lib:lib` cannot be consumed from C++ at any standard level",
     );
-    assert!(
-        flat_contains(&stderr, "1 standard compatibility violation"),
-        "expected the gating summary in: {flat}"
-    );
+    assert_says(&stderr, "1 standard compatibility violation");
 }
 
 /// The per-edge override suppresses exactly one edge: the
@@ -283,39 +262,10 @@ cxx-standard = "c++17"
 fn override_suppresses_exactly_one_edge() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_none_library(dir.path(), "liba");
-    write_none_library(dir.path(), "libb");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-liba = { path = "../liba", ignore-interface-standard = true }
-libb = { path = "../libb" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["liba", "libb"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure()
-        .code(1);
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
+    write_none_library(&dir, "liba");
+    write_none_library(&dir, "libb");
+    write_app(&dir, "c++17", &[("liba", IGNORED), ("libb", "")]);
+    let stderr = refused_build(&dir);
     assert_eq!(
         stderr.matches(VIOLATION_CODE).count(),
         1,
@@ -326,22 +276,13 @@ cxx-standard = "c++17"
         1,
         "the overridden edge downgrades to one note: {stderr}"
     );
-    assert!(
-        flat_contains(&stderr, "-> `libb:libb` cannot be consumed from C++"),
-        "expected the libb error in: {flat}"
+    assert_says(&stderr, "-> `libb:libb` cannot be consumed from C++");
+    assert_says(
+        &stderr,
+        "dependency edge `app:app` -> `liba:liba` is unchecked: \
+             `ignore-interface-standard = true` is set for `liba` in",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "dependency edge `app:app` -> `liba:liba` is unchecked: \
-             `ignore-interface-standard = true` is set for `liba` in"
-        ),
-        "expected the unchecked-edge note in: {flat}"
-    );
-    assert!(
-        flat_contains(&stderr, "1 standard compatibility violation"),
-        "the suppressed edge must not count toward the gate: {flat}"
-    );
+    assert_says(&stderr, "1 standard compatibility violation");
 }
 
 /// With every violated edge overridden, the command succeeds and
@@ -351,36 +292,10 @@ cxx-standard = "c++17"
 fn override_downgrades_to_note_and_succeeds() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_none_library(dir.path(), "liba");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-liba = { path = "../liba", ignore-interface-standard = true }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["liba"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .success();
+    write_none_library(&dir, "liba");
+    write_app(&dir, "c++17", &[("liba", IGNORED)]);
+    let assertion = on_app(&dir, "build", "build").assert().success();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
     assert!(
         stderr.contains(UNCHECKED_CODE),
         "expected the unchecked-edge note in: {stderr}"
@@ -393,13 +308,10 @@ cxx-standard = "c++17"
         !stderr.contains('×') && !stderr.contains('⚠'),
         "the note renders below warning severity: {stderr}"
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "remove `ignore-interface-standard` from the `[dependencies]` entry to \
-             re-enable the check"
-        ),
-        "expected the re-enable help in: {flat}"
+    assert_says(
+        &stderr,
+        "remove `ignore-interface-standard` from the `[dependencies]` entry to \
+             re-enable the check",
     );
 }
 
@@ -409,27 +321,7 @@ cxx-standard = "c++17"
 fn transitive_public_requirement_names_the_chain() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("libb/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "libb"
-version = "0.1.0"
-
-[target.libb]
-type = "library"
-sources = ["src/b.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++20"
-interface-cxx-standard = "c++20"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("libb/include/b.h"))
-        .write_str("#pragma once\nint b_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("libb/src/b.cc"))
-        .write_str("#include \"b.h\"\nint b_value() { return 2; }\n")
-        .unwrap();
+    write_library(&dir, "libb", "c++20", r#""c++20""#);
     assert_fs::fixture::ChildPath::new(dir.path().join("liba/cabin.toml"))
         .write_str(
             r#"[package]
@@ -454,55 +346,18 @@ cxx-standard = "c++20"
     assert_fs::fixture::ChildPath::new(dir.path().join("liba/src/a.cc"))
         .write_str(
             r#"#include "a.h"
-#include "b.h"
-int a_value() { return b_value() + 1; }
+#include "libb.h"
+int a_value() { return libb_value() + 1; }
 "#,
         )
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-liba = { path = "../liba" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["liba"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the stable code in: {stderr}"
-    );
-    assert!(
-        flat_contains(
-            &stderr,
-            "-> `liba:liba` requires C++ consumers at `c++20` or newer via public \
-             dependency `libb:libb` (`interface-cxx-standard`,"
-        ),
-        "expected the provenance chain in: {flat}"
-    );
-    assert!(
-        flat_contains(&stderr, "libb/cabin.toml:10)"),
-        "expected the origin declaration line in: {flat}"
+    write_app(&dir, "c++17", &[("liba", "")]);
+    let stderr = refused_build(&dir);
+    assert_declared_at(
+        &stderr,
+        "-> `liba:liba` requires C++ consumers at `c++20` or newer via public \
+             dependency `libb:libb` (`interface-cxx-standard`,",
+        "libb/cabin.toml:10",
     );
 }
 
@@ -533,7 +388,40 @@ interface-c-standard = "c99"
     assert_fs::fixture::ChildPath::new(dir.path().join("hdr/include/hdr.h"))
         .write_str("#pragma once\n#define HDR_VALUE 3\n")
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
+    write_app(&dir, "c++17", &[("hdr", "")]);
+    let stderr = refused_build(&dir);
+    assert_declared_at(
+        &stderr,
+        "-> `hdr:hdr` requires C++ consumers at `c++20` or newer (inferred from \
+             implementation standard `cxx-standard`,",
+        "hdr/cabin.toml:8",
+    );
+}
+
+/// The same for C, in a header-only dependency that declares only its C++
+/// interface.
+#[test]
+fn header_only_inference_covers_c() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("hdr/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "hdr"
+version = "0.1.0"
+
+[target.hdr]
+type = "header-only"
+include-dirs = ["include"]
+c-standard = "c17"
+interface-cxx-standard = "c++17"
+"#,
+        )
+        .unwrap();
+    dir.child("hdr/include/hdr.h")
+        .write_str("#pragma once\n")
+        .unwrap();
+    dir.child("app/cabin.toml")
         .write_str(
             r#"[package]
 name = "app"
@@ -544,35 +432,20 @@ hdr = { path = "../hdr" }
 
 [target.app]
 type = "executable"
-sources = ["src/main.cc"]
+sources = ["src/main.c"]
 deps = ["hdr"]
-cxx-standard = "c++17"
+c-standard = "c11"
 "#,
         )
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
+    dir.child("app/src/main.c")
+        .write_str("int main(void) { return 0; }\n")
         .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    let flat = flatten(&stderr);
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the stable code in: {stderr}"
-    );
-    assert!(
-        flat_contains(
-            &stderr,
-            "-> `hdr:hdr` requires C++ consumers at `c++20` or newer (inferred from \
-             implementation standard `cxx-standard`,"
-        ),
-        "expected the inference marker in: {flat}"
+    let stderr = refused_build(&dir);
+    assert_declared_at(
+        &stderr,
+        "requires C consumers at `c17` or newer (inferred from implementation standard `c-standard`,",
+        "hdr/cabin.toml:8",
     );
 }
 
@@ -728,27 +601,19 @@ deps = ["w"]
     assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
         .write_str("int main() { return 0; }\n")
         .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    let stderr = refused_build(&dir);
     let flat = flatten(&stderr);
-    assert!(
-        flat_contains(&stderr, "`app:app` (c11,")
-            && flat_contains(&stderr, "-> `w:w` requires C consumers at `c17` or newer"),
-        "expected the C-side error in: {flat}"
+    assert_says(&stderr, "`app:app` (c11,");
+    assert_declared_at(
+        &stderr,
+        "-> `w:w` requires C consumers at `c17` or newer (`interface-c-standard`,",
+        "w/cabin.toml:10",
     );
-    assert!(
-        flat_contains(&stderr, "`app:app` (c++20,")
-            && flat_contains(
-                &stderr,
-                "-> `w:w` requires C++ consumers at `c++23` or newer"
-            ),
-        "expected the C++-side error in: {flat}"
+    assert_says(&stderr, "`app:app` (c++20,");
+    assert_declared_at(
+        &stderr,
+        "-> `w:w` requires C++ consumers at `c++23` or newer (`interface-cxx-standard`,",
+        "w/cabin.toml:11",
     );
     assert!(
         flat.find("requires C consumers") < flat.find("requires C++ consumers"),
@@ -759,10 +624,7 @@ deps = ["w"]
         2,
         "expected exactly two errors in: {stderr}"
     );
-    assert!(
-        flat_contains(&stderr, "2 standard compatibility violations"),
-        "expected the gating summary to count both in: {flat}"
-    );
+    assert_says(&stderr, "2 standard compatibility violations");
 }
 
 /// A registry dependency errors on the fresh-resolution build -
@@ -774,37 +636,8 @@ fn registry_dependency_errors_on_fresh_and_lockfile_paths() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
 
-    let pkg_root = dir.path().join("pkg");
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/libnone"
-version = "0.1.0"
-license = "MIT"
-cxx-standard = "c++17"
-interface-cxx-standard = "none"
-
-[target.libnone]
-type = "library"
-sources = ["src/libnone.cc"]
-include-dirs = ["include"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/libnone.h"))
-        .write_str("#pragma once\nint libnone_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/libnone.cc"))
-        .write_str("#include \"libnone.h\"\nint libnone_value() { return 9; }\n")
-        .unwrap();
     let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
+    publish(dir.path(), "libnone", LIBNONE_FILES);
 
     let app_root = dir.path().join("app");
     assert_fs::fixture::ChildPath::new(app_root.join("cabin.toml"))
@@ -815,12 +648,12 @@ version = "0.1.0"
 cxx-standard = "c++17"
 
 [dependencies]
-"acme/libnone" = "0.1.0"
+"libs/libnone" = "0.1.0"
 
 [target.app]
 type = "executable"
 sources = ["src/main.cc"]
-deps = ["acme/libnone"]
+deps = ["libs/libnone"]
 "#,
         )
         .unwrap();
@@ -848,36 +681,26 @@ deps = ["acme/libnone"]
     assert!(!app_root.join("cabin.lock").exists());
     let first = build("build");
     let first_stderr = String::from_utf8_lossy(&first.get_output().stderr).to_string();
-    let first_flat = flatten(&first_stderr);
     assert!(
         first_stderr.contains(VIOLATION_CODE),
         "expected the error on the fresh-resolution path: {first_stderr}"
     );
-    assert!(
-        flat_contains(
-            &first_stderr,
-            "C++ consumption was disabled by `interface-cxx-standard = \"none\"`"
-        ),
-        "expected the disabled-consumption wording in: {first_flat}"
+    assert_says(
+        &first_stderr,
+        "C++ consumption was disabled by `interface-cxx-standard = \"none\"`",
     );
-    assert!(
-        flat_contains(
-            &first_stderr,
-            "or pin `acme/libnone` to an older version (currently 0.1.0)"
-        ),
-        "expected the pin remedy in: {first_flat}"
+    assert_says(
+        &first_stderr,
+        "or pin `libs/libnone` to an older version (currently 0.1.0)",
     );
-    assert!(
-        flat_contains(
-            &first_stderr,
-            "as a last resort, `\"acme/libnone\" = { ..., ignore-interface-standard = true }` in \
-             the `[dependencies]` table of"
-        ),
-        "expected the override remedy in: {first_flat}"
+    assert_says(
+        &first_stderr,
+        "as a last resort, `\"libs/libnone\" = { ..., ignore-interface-standard = true }` in \
+             the `[dependencies]` table of",
     );
     assert!(
         !flat_contains(&first_stderr, "cabin update"),
-        "a fresh-resolution error must not mention the lockfile: {first_flat}"
+        "a fresh-resolution error must not mention the lockfile: {first_stderr}"
     );
 
     // The failing first build still resolved and wrote the
@@ -886,17 +709,13 @@ deps = ["acme/libnone"]
     assert!(app_root.join("cabin.lock").exists());
     let second = build("build2");
     let second_stderr = String::from_utf8_lossy(&second.get_output().stderr).to_string();
-    let second_flat = flatten(&second_stderr);
     assert!(
         second_stderr.contains(VIOLATION_CODE),
         "expected the error on the lockfile-load path: {second_stderr}"
     );
-    assert!(
-        flat_contains(
-            &second_stderr,
-            "this dependency's resolved version was loaded from cabin.lock, which records version"
-        ),
-        "expected the lockfile note on the lockfile-load path: {second_flat}"
+    assert_says(
+        &second_stderr,
+        "this dependency's resolved version was loaded from cabin.lock, which records version",
     );
 }
 
@@ -911,10 +730,14 @@ fn lockfile_loaded_violation_explains_staleness_and_suggests_update() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
 
-    let pkg_root = dir.path().join("pkg");
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    let registry = dir.path().join("registry");
+    publish(
+        dir.path(),
+        "pkg",
+        &[
+            (
+                "cabin.toml",
+                r#"[package]
 name = "acme/libiface"
 version = "0.1.0"
 license = "MIT"
@@ -926,22 +749,17 @@ type = "library"
 sources = ["src/libiface.cc"]
 include-dirs = ["include"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/libiface.h"))
-        .write_str("#pragma once\nint libiface_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/libiface.cc"))
-        .write_str("#include \"libiface.h\"\nint libiface_value() { return 4; }\n")
-        .unwrap();
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
+            ),
+            (
+                "include/libiface.h",
+                "#pragma once\nint libiface_value();\n",
+            ),
+            (
+                "src/libiface.cc",
+                "#include \"libiface.h\"\nint libiface_value() { return 4; }\n",
+            ),
+        ],
+    );
 
     let app_root = dir.path().join("app");
     let app_manifest = |cxx_standard: &str| {
@@ -1015,7 +833,6 @@ deps = ["acme/libiface"]
         let assertion = run(subcommand, build_dir);
         let assertion = assertion.failure().code(1);
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-        let flat = flatten(&stderr);
         assert!(
             stderr.contains(VIOLATION_CODE),
             "expected the error from `cabin {subcommand}` on the lockfile path: {stderr}"
@@ -1024,17 +841,17 @@ deps = ["acme/libiface"]
             flat_contains(
                 &stderr,
                 "this dependency's resolved version was loaded from cabin.lock, which \
-                 records version pins only"
+             records version pins only"
             ),
-            "expected the pins-only explanation from `cabin {subcommand}`: {flat}"
+            "`cabin {subcommand}`: {stderr}"
         );
         assert!(
             flat_contains(
                 &stderr,
                 "if a standard declaration changed in a manifest after the lockfile was \
-                 generated, run `cabin update` to re-resolve"
+             generated, run `cabin update` to re-resolve"
             ),
-            "expected the staleness cause and update remedy from `cabin {subcommand}`: {flat}"
+            "`cabin {subcommand}`: {stderr}"
         );
     }
 
@@ -1055,21 +872,12 @@ deps = ["acme/libiface"]
 fn bounded_range_caps_consumers_above_the_maximum() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("legacy/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "legacy"
-version = "0.1.0"
-
-[target.legacy]
-type = "library"
-sources = ["src/legacy.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++14"
-interface-cxx-standard = { min = "c++11", max = "c++14" }
-"#,
-        )
-        .unwrap();
+    write_library(
+        &dir,
+        "legacy",
+        "c++14",
+        r#"{ min = "c++11", max = "c++14" }"#,
+    );
     // Compilers differ in whether they reject or only warn about
     // removed features, so the `#error` guard makes the cap's
     // compile-time meaning deterministic.
@@ -1089,105 +897,45 @@ inline int legacy_value() {
     assert_fs::fixture::ChildPath::new(dir.path().join("legacy/src/legacy.cc"))
         .write_str("#include \"legacy.h\"\nint legacy_anchor() { return legacy_value(); }\n")
         .unwrap();
-    let write_app = |standard: &str| {
-        assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-            .write_str(&format!(
-                r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-legacy = {{ path = "../legacy" }}
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["legacy"]
-cxx-standard = "{standard}"
-"#
-            ))
+    let write_consumer = |standard: &str, extra: &str| {
+        write_app(&dir, standard, &[("legacy", extra)]);
+        dir.child("app/src/main.cc")
+            .write_str(
+                "#include \"legacy.h\"\nint main() { return legacy_value() == 7 ? 0 : 1; }\n",
+            )
             .unwrap();
     };
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("#include \"legacy.h\"\nint main() { return legacy_value() == 7 ? 0 : 1; }\n")
-        .unwrap();
-
     // c++17 violates the cap: refused before any compiler runs.
-    write_app("c++17");
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the violation code in: {stderr}"
+    write_consumer("c++17", "");
+    let stderr = refused_build(&dir);
+    assert_declared_at(
+        &stderr,
+        "requires C++ consumers within `c++11..c++14` (`interface-cxx-standard`,",
+        "legacy/cabin.toml:10",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "requires C++ consumers within `c++11..c++14` (`interface-cxx-standard`,"
-        ),
-        "expected the bounded-range sentence in: {}",
-        flatten(&stderr)
-    );
-    assert!(
-        flat_contains(&stderr, "lower `app:app`'s C++ standard to at most `c++14`"),
-        "expected the lower remedy in: {}",
-        flatten(&stderr)
-    );
+    assert_says(&stderr, "lower `app:app`'s C++ standard to at most `c++14`");
     assert!(
         !flat_contains(&stderr, "raise `app:app`"),
         "an above-maximum violation must not suggest raising: {}",
         flatten(&stderr)
     );
 
-    // The per-edge override cannot silence a range violation: the
-    // always-on build-time enforcement rejects it independently.
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-legacy = { path = "../legacy", ignore-interface-standard = true }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["legacy"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        flat_contains(&stderr, "lower `app:app`'s C++ standard to at most `c++14`"),
-        "the build-time layer must still reject the cap violation: {}",
-        flatten(&stderr)
-    );
+    // The per-edge override turns the check's error into a note, but the
+    // planner still refuses a range violation, under its own code.
+    write_consumer("c++17", IGNORED);
+    let assertion = on_app(&dir, "build", "build").assert().failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).into_owned();
+    let codes: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("cabin::"))
+        .collect();
+    assert_eq!(codes, [UNCHECKED_CODE, "cabin::build::error"], "{stderr}");
+    assert_says(&stderr, "lower `app:app`'s C++ standard to at most `c++14`");
 
     // Capped at c++14 the whole graph builds and runs - the
     // removed-feature header genuinely compiles below the cap.
-    write_app("c++14");
-    cabin()
-        .args(["run", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build2"))
-        .assert()
-        .success();
+    write_consumer("c++14", "");
+    on_app(&dir, "run", "build2").assert().success();
 }
 
 /// The C twin: a C library whose header hard-errors above C17
@@ -1249,40 +997,16 @@ c-standard = "{standard}"
         .unwrap();
 
     write_app("c23");
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the violation code in: {stderr}"
+    let stderr = refused_build(&dir);
+    assert_declared_at(
+        &stderr,
+        "requires C consumers within `c99..c17` (`interface-c-standard`,",
+        "clib/cabin.toml:10",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "requires C consumers within `c99..c17` (`interface-c-standard`,"
-        ),
-        "expected the bounded-range sentence in: {}",
-        flatten(&stderr)
-    );
-    assert!(
-        flat_contains(&stderr, "lower `app:app`'s C standard to at most `c17`"),
-        "expected the lower remedy in: {}",
-        flatten(&stderr)
-    );
+    assert_says(&stderr, "lower `app:app`'s C standard to at most `c17`");
 
     write_app("c17");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build2"))
-        .assert()
-        .success();
+    on_app(&dir, "build", "build2").assert().success();
 }
 
 /// Two public requirements that cannot overlap - one floor above
@@ -1292,48 +1016,13 @@ c-standard = "{standard}"
 fn empty_intersection_names_both_clashing_origins() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("modern/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "modern"
-version = "0.1.0"
-
-[target.modern]
-type = "library"
-sources = ["src/modern.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++20"
-interface-cxx-standard = "c++20"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("modern/include/modern.h"))
-        .write_str("#pragma once\nint modern_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("modern/src/modern.cc"))
-        .write_str("#include \"modern.h\"\nint modern_value() { return 1; }\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("legacy/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "legacy"
-version = "0.1.0"
-
-[target.legacy]
-type = "library"
-sources = ["src/legacy.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++14"
-interface-cxx-standard = { min = "c++11", max = "c++14" }
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("legacy/include/legacy.h"))
-        .write_str("#pragma once\nint legacy_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("legacy/src/legacy.cc"))
-        .write_str("#include \"legacy.h\"\nint legacy_value() { return 2; }\n")
-        .unwrap();
+    write_library(&dir, "modern", "c++20", r#""c++20""#);
+    write_library(
+        &dir,
+        "legacy",
+        "c++14",
+        r#"{ min = "c++11", max = "c++14" }"#,
+    );
     // The header-only aggregator re-exports both libraries: its
     // effective requirement intersects a c++20 floor with a c++14
     // cap - empty, so no consumer standard can satisfy the edge.
@@ -1366,70 +1055,24 @@ deps = [
 "#,
         )
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-mid = { path = "../mid" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["mid"]
-cxx-standard = "c++17"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("app/build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains(VIOLATION_CODE),
-        "expected the violation code in: {stderr}"
+    write_app(&dir, "c++17", &[("mid", "")]);
+    let stderr = refused_build(&dir);
+    assert_says(
+        &stderr,
+        "no C++ standard satisfies its combined interface requirements",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "no C++ standard satisfies its combined interface requirements"
-        ),
-        "expected the empty-intersection sentence in: {}",
-        flatten(&stderr)
+    assert_says(
+        &stderr,
+        "`modern:modern` requires at least `c++20` via public dependency `modern:modern`",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "`modern:modern` requires at least `c++20` via public dependency `modern:modern`"
-        ),
-        "expected the floor origin and chain in: {}",
-        flatten(&stderr)
+    assert_declared_at(
+        &stderr,
+        "modern/cabin.toml:10) while `legacy:legacy` accepts at most `c++14` via public dependency `legacy:legacy`",
+        "legacy/cabin.toml:10",
     );
-    assert!(
-        flat_contains(
-            &stderr,
-            "while `legacy:legacy` accepts at most `c++14` via public dependency `legacy:legacy`"
-        ),
-        "expected the cap origin and chain in: {}",
-        flatten(&stderr)
-    );
-    assert!(
-        flat_contains(
-            &stderr,
-            "no C++ standard satisfies both `modern:modern` (at least `c++20`) and              `legacy:legacy` (at most `c++14`)"
-        ),
-        "expected the conflicting-requirements help in: {}",
-        flatten(&stderr)
+    assert_says(
+        &stderr,
+        "no C++ standard satisfies both `modern:modern` (at least `c++20`) and `legacy:legacy` (at most `c++14`)",
     );
 }
 
@@ -1603,8 +1246,7 @@ deps = ["libs/mid"]
         );
         assert!(
             flat_contains(&stderr, &local_note),
-            "expected the local note from `cabin {args:?}` in: {}",
-            flatten(&stderr)
+            "`cabin {args:?}`: {stderr}"
         );
     }
 
@@ -1614,11 +1256,8 @@ deps = ["libs/mid"]
         2,
         "verbose shows one note per violated overridden edge: {stderr}"
     );
-    assert!(
-        flat_contains(&stderr, &local_note) && flat_contains(&stderr, &registry_note),
-        "expected both notes in: {}",
-        flatten(&stderr)
-    );
+    assert_says(&stderr, &local_note);
+    assert_says(&stderr, &registry_note);
     assert!(
         !flat_contains(&stderr, "`app:app` -> `libs/mid:mid`"),
         "an override without a violation reports nothing: {}",
@@ -1626,11 +1265,7 @@ deps = ["libs/mid"]
     );
 
     let stderr = run(&["test"], Some(("CABIN_TERM_VERBOSE", "1")));
-    assert!(
-        flat_contains(&stderr, &registry_note),
-        "CABIN_TERM_VERBOSE reveals the registry-internal note: {}",
-        flatten(&stderr)
-    );
+    assert_says(&stderr, &registry_note);
 
     // `mid`'s published source checked out and built as the local
     // root owns its override: the note shows at normal verbosity.
@@ -1651,11 +1286,7 @@ deps = ["libs/mid"]
         1,
         "one note for the two violated languages: {stderr}"
     );
-    assert!(
-        flat_contains(&stderr, &unchecked_libnone_note("libs/mid:mid")),
-        "expected the local package's note in: {}",
-        flatten(&stderr)
-    );
+    assert_says(&stderr, &unchecked_libnone_note("libs/mid:mid"));
 }
 
 /// Hiding is confined to overridden edges: a registry package's
@@ -1771,21 +1402,19 @@ deps = ["{dep}"]
             "both languages of the registry edge error under {verbosity:?}: {stderr}"
         );
         assert!(
-            flat_contains(&stderr, "`libs/strict:strict` (c11,")
-                && flat_contains(&stderr, "2 standard compatibility violations"),
-            "expected the registry consumer's gating errors under {verbosity:?} in: {}",
-            flatten(&stderr)
+            flat_contains(&stderr, "`libs/strict:strict` (c11,"),
+            "{verbosity:?}: {stderr}"
+        );
+        assert!(
+            flat_contains(&stderr, "2 standard compatibility violations"),
+            "{verbosity:?}: {stderr}"
         );
     }
 
     let stderr = build("libs/modern", &[]);
-    assert!(
-        flat_contains(
-            &stderr,
-            "lower `libs/modern:modern`'s C++ standard to at most `c++14`"
-        ),
-        "the build-time layer must still reject the overridden range violation: {}",
-        flatten(&stderr)
+    assert_says(
+        &stderr,
+        "lower `libs/modern:modern`'s C++ standard to at most `c++14`",
     );
     assert!(
         !stderr.contains(UNCHECKED_CODE),
