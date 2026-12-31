@@ -39,7 +39,6 @@ pub(crate) fn load_active_patches(
     if no_patches {
         return Ok(ActivePatchSet::default());
     }
-    let manifest_patches = graph.root_settings.patches.clone();
     let mut config_patches: BTreeMap<PackageName, ConfigPatchInput> = BTreeMap::new();
     for (name, entry) in &effective_config.patches {
         config_patches.insert(
@@ -55,7 +54,7 @@ pub(crate) fn load_active_patches(
     }
     let inputs = PatchResolutionInputs {
         graph,
-        manifest_patches: &manifest_patches,
+        manifest_patches: &graph.root_settings.patches,
         config_patches: &config_patches,
     };
     Ok(load_patch_manifests(&inputs)?)
@@ -242,8 +241,7 @@ fn without_private_parts(locator: &SourceLocator) -> Option<String> {
 }
 
 pub(crate) fn lockfile_patches(set: &ActivePatchSet) -> Vec<LockedPatch> {
-    let mut out: Vec<LockedPatch> = set
-        .iter()
+    set.iter()
         .map(|entry| {
             let PatchSource::Path { path } = &entry.source;
             LockedPatch {
@@ -253,14 +251,7 @@ pub(crate) fn lockfile_patches(set: &ActivePatchSet) -> Vec<LockedPatch> {
                 path: path.clone(),
             }
         })
-        .collect();
-    out.sort_by(|a, b| {
-        a.package
-            .as_str()
-            .cmp(b.package.as_str())
-            .then_with(|| a.version.cmp(&b.version))
-    });
-    out
+        .collect()
 }
 
 pub(crate) fn lockfile_source_replacements(

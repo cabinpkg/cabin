@@ -92,9 +92,9 @@ struct StandardCompatDiagnostic {
     help: String,
     severity: miette::Severity,
     code: &'static str,
-    source: Option<miette::NamedSource<String>>,
-    label: String,
-    span: Option<miette::SourceSpan>,
+    /// The manifest that sets the consumer's standard, and the
+    /// labeled declaration in it.
+    snippet: Option<(miette::NamedSource<String>, miette::LabeledSpan)>,
 }
 
 impl fmt::Display for StandardCompatDiagnostic {
@@ -119,17 +119,13 @@ impl miette::Diagnostic for StandardCompatDiagnostic {
     }
 
     fn source_code(&self) -> Option<&dyn miette::SourceCode> {
-        self.span?;
-        self.source
-            .as_ref()
-            .map(|source| source as &dyn miette::SourceCode)
+        let (source, _) = self.snippet.as_ref()?;
+        Some(source)
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
-        let span = self.span?;
-        Some(Box::new(std::iter::once(
-            miette::LabeledSpan::new_with_span(Some(self.label.clone()), span),
-        )))
+        let (_, label) = self.snippet.as_ref()?;
+        Some(Box::new(std::iter::once(label.clone())))
     }
 }
 
@@ -151,26 +147,17 @@ fn violation_diagnostic(
     let via = via_clause(&violation.chain, &violation.origin_target);
 
     let message = match (&violation.requirement, &violation.origin) {
-        (EdgeRequirement::Min(min), RequirementOrigin::Declared { site }) => format!(
-            "{consumer} -> `{}` requires {lang} consumers at `{min}` or newer{via} (`{}`, {})",
+        (EdgeRequirement::Min(min), origin) => format!(
+            "{consumer} -> `{}` requires {lang} consumers at `{min}` or newer{via} {}",
             violation.dependency,
-            site.field,
-            site_ref(site),
-        ),
-        (EdgeRequirement::Min(min), RequirementOrigin::HeaderOnlyInference { site }) => format!(
-            "{consumer} -> `{}` requires {lang} consumers at `{min}` or newer{via} (inferred \
-             from implementation standard `{}`, {})",
-            violation.dependency,
-            site.field,
-            site_ref(site),
+            origin_cite(origin),
         ),
         // A bounded requirement cites the failing bound's origin:
         // the minimum's for a too-old consumer, the maximum's for a
         // too-new one.
         (
             EdgeRequirement::BelowRange { min, max } | EdgeRequirement::AboveRange { min, max },
-            origin @ (RequirementOrigin::Declared { .. }
-            | RequirementOrigin::HeaderOnlyInference { .. }),
+            origin,
         ) => format!(
             "{consumer} -> `{}` requires {lang} consumers within `{min}..{max}`{via} {}",
             violation.dependency,
@@ -191,11 +178,7 @@ fn violation_diagnostic(
         ),
         // No single standard satisfies the composed requirements:
         // name both clashing origins, each with its own chain.
-        (
-            EdgeRequirement::EmptyIntersection { min, max },
-            origin @ (RequirementOrigin::Declared { .. }
-            | RequirementOrigin::HeaderOnlyInference { .. }),
-        ) => format!(
+        (EdgeRequirement::EmptyIntersection { min, max }, origin) => format!(
             "{consumer} -> `{}` cannot be consumed from {lang}: no {lang} standard satisfies \
              its combined interface requirements - `{}` requires at least `{min}`{via} {} \
              while `{}` accepts at most `{}`{} {}",
@@ -207,10 +190,9 @@ fn violation_diagnostic(
             via_clause(&max.chain, &max.origin_target),
             origin_cite(&max.origin),
         ),
-        // The pass pairs `Min` and the range shapes with a
-        // declaration or inference origin, and `Forbidden` with
-        // `none` or the cross-language default (D9 rows 1-3,
-        // 6); bounds never originate at a cross-language default.
+        // The pass pairs `Forbidden` with `none` or the
+        // cross-language default, and every bound with an origin that
+        // `origin_cite` takes.
         _ => unreachable!("requirement/origin combination violates D9: {violation:?}"),
     };
 
@@ -283,18 +265,18 @@ fn violation_diagnostic(
         ),
     };
 
-    let (source, span) = consumer_snippet(&violation.consumer_site);
     StandardCompatDiagnostic {
         message,
         help,
         severity: miette::Severity::Error,
         code: cabin_diagnostics::code::LANGUAGE_STANDARD_COMPAT_VIOLATION,
-        source: Some(source),
-        label: format!(
-            "`{}` compiles {lang} as `{}`",
-            violation.consumer, violation.consumer_standard,
+        snippet: consumer_snippet(
+            &violation.consumer_site,
+            format!(
+                "`{}` compiles {lang} as `{}`",
+                violation.consumer, violation.consumer_standard,
+            ),
         ),
-        span,
     }
 }
 
@@ -341,9 +323,7 @@ fn unchecked_note(violation: &StandardCompatViolation) -> StandardCompatDiagnost
         ),
         severity: miette::Severity::Advice,
         code: cabin_diagnostics::code::LANGUAGE_STANDARD_COMPAT_UNCHECKED_EDGE,
-        source: None,
-        label: String::new(),
-        span: None,
+        snippet: None,
     }
 }
 
@@ -411,20 +391,24 @@ fn field_scope(scope: &DeclScope) -> cabin_manifest::StandardFieldScope<'_> {
     }
 }
 
-/// Load the consumer's manifest and re-locate its standard
-/// declaration.  Best-effort: an unreadable file or a failed span
-/// lookup renders the diagnostic without a snippet.
-fn consumer_snippet(site: &DeclSite) -> (miette::NamedSource<String>, Option<miette::SourceSpan>) {
-    let text = std::fs::read_to_string(&site.manifest_path).unwrap_or_default();
-    let span = cabin_manifest::standard_field_span(&text, field_scope(&site.scope), site.field)
-        .map(|range| miette::SourceSpan::new(range.start.into(), range.len()));
-    (
-        miette::NamedSource::new(
-            site.manifest_path.display().to_string(),
-            cabin_core::hide_credentials(&text),
-        ),
-        span,
-    )
+/// The manifest that declares the consumer's standard, with the
+/// declaration marked with `label`.  Best-effort: an unreadable file or
+/// a failed span lookup renders the diagnostic without a snippet.
+fn consumer_snippet(
+    site: &DeclSite,
+    label: String,
+) -> Option<(miette::NamedSource<String>, miette::LabeledSpan)> {
+    let text = std::fs::read_to_string(&site.manifest_path).ok()?;
+    let range = cabin_manifest::standard_field_span(&text, field_scope(&site.scope), site.field)?;
+    let source = miette::NamedSource::new(
+        site.manifest_path.display().to_string(),
+        cabin_core::hide_credentials(&text),
+    );
+    let span = miette::SourceSpan::new(range.start.into(), range.len());
+    Some((
+        source,
+        miette::LabeledSpan::new_with_span(Some(label), span),
+    ))
 }
 
 #[cfg(test)]

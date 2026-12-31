@@ -11,7 +11,6 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use semver::VersionReq;
 
 use cabin_core::{DEFAULT_FEATURE_KEY, Features, PackageName};
 use cabin_manifest::edit::{self, NewDependency};
@@ -148,8 +147,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         bail!("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`");
     }
     for spec in &args.deps {
-        let (_, req) = split_dep_spec(spec);
-        let name = dep_spec_name(spec)?;
+        let (name, req) = parse_dep_spec(spec)?;
         // The last of the two would win, whatever is reported for the first.
         // Verus has no model of the name's type;
         // `add_takes_several_dependencies_or_adds_none` covers it.
@@ -161,7 +159,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         }
         deps.push(if let Some(req) = req {
             require_scope(&name)?;
-            parse_req(name.as_str(), req)?;
+            check_req(name.as_str(), req)?;
             NewDependency {
                 name: name.as_str().to_owned(),
                 version: Some(req.to_owned()),
@@ -441,7 +439,7 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
     Ok(path)
 }
 
-/// The package in a `<name>@<req>` spec.
+/// The package and the requirement in a `<name>@<req>` spec.
 ///
 /// The error is about the spec without the credentials of a URL given by
 /// mistake, since they cannot be found in a part of it.  The second parse
@@ -449,29 +447,33 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 ///
 /// Outside Verus: `str::split_once` has no specification.
 /// `a_mistake_on_the_command_line_is_shown_without_credentials` covers it.
-pub(super) fn dep_spec_name(spec: &str) -> Result<PackageName> {
+pub(super) fn parse_dep_spec(spec: &str) -> Result<(PackageName, Option<&str>)> {
     let parse = |spec: &str| {
         let (name, _) = split_dep_spec(spec);
         PackageName::new(name)
             .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))
     };
-    parse(spec).or_else(|_| parse(&cabin_core::hide_credentials_in_value(spec)))
+    let name = parse(spec).or_else(|_| parse(&cabin_core::hide_credentials_in_value(spec)))?;
+    Ok((name, split_dep_spec(spec).1))
 }
 
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no
 /// requirement.
-pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
+fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
     match spec.split_once('@') {
         Some((name, req)) => (name.trim(), Some(req.trim())),
         None => (spec, None),
     }
 }
 
-/// Parse a version requirement the same lenient way the manifest parser
-/// does, so `cabin add foo@1.2` and a hand-written `foo = "1.2"` agree.
-pub(super) fn parse_req(name: &str, raw: &str) -> Result<VersionReq> {
-    cabin_core::version_req::parse_lenient(raw)
-        .map_err(|err| anyhow::anyhow!("invalid version requirement `{raw}` for `{name}`: {err}"))
+/// Check a version requirement the same lenient way the manifest parser
+/// does, so `cabin add acme/foo@1.2` and a hand-written
+/// `"acme/foo" = "1.2"` agree.
+pub(super) fn check_req(name: &str, raw: &str) -> Result<()> {
+    match cabin_core::version_req::parse_lenient(raw) {
+        Ok(_) => Ok(()),
+        Err(err) => bail!("invalid version requirement `{raw}` for `{name}`: {err}"),
+    }
 }
 
 /// Flatten repeated and comma/space-separated `--features` values into a

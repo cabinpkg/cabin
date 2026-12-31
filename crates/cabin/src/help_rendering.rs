@@ -109,7 +109,6 @@ fn format_commands_block(cmd: &clap::Command) -> String {
     let _ = writeln!(out, "\x1b[1m\x1b[92mCommands:\x1b[0m");
     for row in &rows {
         out.push_str("  ");
-        let plain_width: usize = row.tokens.join(", ").len();
         for (i, token) in row.tokens.iter().enumerate() {
             if i > 0 {
                 // Cargo emits the `, ` between aliases as plain
@@ -122,7 +121,7 @@ fn format_commands_block(cmd: &clap::Command) -> String {
         if row.about.is_empty() {
             out.push('\n');
         } else {
-            let padding = width.saturating_sub(plain_width);
+            let padding = width.saturating_sub(row.width());
             for _ in 0..padding {
                 out.push(' ');
             }

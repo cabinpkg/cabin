@@ -134,25 +134,17 @@ pub(super) fn clean(args: &CleanArgs, reporter: Reporter) -> Result<()> {
     };
 
     if plan.removals.is_empty() {
-        if args.dry_run {
-            reporter.status(
-                "Removed",
-                format_args!("nothing under {} (dry-run)", build_dir.display()),
-            );
+        let note = if args.dry_run {
+            " (dry-run)"
         } else if build_dir.exists() {
-            reporter.status(
-                "Removed",
-                format_args!("nothing under {}", build_dir.display()),
-            );
+            ""
         } else {
-            reporter.status(
-                "Removed",
-                format_args!(
-                    "nothing under {} (build directory does not exist)",
-                    build_dir.display()
-                ),
-            );
-        }
+            " (build directory does not exist)"
+        };
+        reporter.status(
+            "Removed",
+            format_args!("nothing under {}{note}", build_dir.display()),
+        );
         return Ok(());
     }
 
@@ -215,7 +207,7 @@ pub(super) fn clean_protected_source_paths(graph: &cabin_workspace::PackageGraph
 /// `[profile.<name>]` table on the workspace root manifest.
 /// The set is sorted and deduplicated so the resulting clean
 /// scope is stable across invocations.
-pub(super) fn known_profile_names(
+fn known_profile_names(
     manifest_profiles: &BTreeMap<cabin_core::ProfileName, cabin_core::ProfileDefinition>,
 ) -> Vec<cabin_core::ProfileName> {
     let mut out: BTreeSet<cabin_core::ProfileName> = BTreeSet::new();
