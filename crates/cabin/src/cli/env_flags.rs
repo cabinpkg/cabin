@@ -10,7 +10,7 @@
 //!    [`Fn(&str) -> Option<OsString>`] closure so tests stay
 //!    pure);
 //! 2. parses them once, mapping any parse error onto the
-//!    typed [`EnvBuildFlagsError`];
+//!    typed [`cabin_env::EnvBuildFlagsError`];
 //! 3. appends the parsed tokens to every **primary** package's
 //!    [`ResolvedProfileFlags`] entry.
 //!
@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use cabin_core::ResolvedProfileFlags;
-use cabin_env::{EnvBuildFlags, EnvBuildFlagsError, parse_env_build_flags};
+use cabin_env::{EnvBuildFlags, parse_env_build_flags};
 use cabin_workspace::PackageGraph;
 
 use crate::cli::term_verbosity::Reporter;
@@ -45,7 +45,8 @@ use crate::plural;
 ///
 /// Empty / whitespace-only / unset variables are no-ops.  A
 /// malformed value surfaces as an `anyhow::Error` wrapping
-/// the typed [`EnvBuildFlagsError`].
+/// the typed [`cabin_env::EnvBuildFlagsError`], which names the
+/// offending variable.
 pub(crate) fn augment_build_flags_with_env<F>(
     graph: &PackageGraph,
     mut build_flags: HashMap<usize, ResolvedProfileFlags>,
@@ -55,10 +56,7 @@ pub(crate) fn augment_build_flags_with_env<F>(
 where
     F: Fn(&str) -> Option<std::ffi::OsString>,
 {
-    let parsed = match parse_env_build_flags(&env) {
-        Ok(flags) => flags,
-        Err(err) => return Err(format_parse_error(err)),
-    };
+    let parsed = parse_env_build_flags(&env)?;
     if parsed.is_empty() {
         return Ok(build_flags);
     }
@@ -84,14 +82,9 @@ pub(crate) fn add_env_build_flags<F>(
 where
     F: Fn(&str) -> Option<std::ffi::OsString>,
 {
-    let parsed = parse_env_build_flags(&env).map_err(format_parse_error)?;
+    let parsed = parse_env_build_flags(&env)?;
     apply_to_primary_packages(graph, &mut build_flags, &parsed);
     Ok(build_flags)
-}
-
-fn format_parse_error(err: EnvBuildFlagsError) -> anyhow::Error {
-    // The error message already names the offending variable.
-    anyhow::Error::new(err)
 }
 
 fn apply_to_primary_packages(
@@ -112,54 +105,32 @@ fn apply_to_primary_packages(
     }
 }
 
+/// The variables that hold flags, in the order they are reported.
+fn by_variable(parsed: &EnvBuildFlags) -> impl Iterator<Item = (&'static str, &[String])> {
+    [
+        (cabin_env::CPPFLAGS, parsed.cppflags.as_slice()),
+        (cabin_env::CFLAGS, parsed.cflags.as_slice()),
+        (cabin_env::CXXFLAGS, parsed.cxxflags.as_slice()),
+        (cabin_env::LDFLAGS, parsed.ldflags.as_slice()),
+    ]
+    .into_iter()
+    .filter(|(_, args)| !args.is_empty())
+}
+
 fn log_verbose(parsed: &EnvBuildFlags, reporter: Reporter) {
-    if !parsed.cppflags.is_empty() {
+    for (name, args) in by_variable(parsed) {
         reporter.verbose(format_args!(
-            "cabin: applying CPPFLAGS ({} arg{})",
-            parsed.cppflags.len(),
-            plural(parsed.cppflags.len()),
-        ));
-    }
-    if !parsed.cflags.is_empty() {
-        reporter.verbose(format_args!(
-            "cabin: applying CFLAGS ({} arg{})",
-            parsed.cflags.len(),
-            plural(parsed.cflags.len()),
-        ));
-    }
-    if !parsed.cxxflags.is_empty() {
-        reporter.verbose(format_args!(
-            "cabin: applying CXXFLAGS ({} arg{})",
-            parsed.cxxflags.len(),
-            plural(parsed.cxxflags.len()),
-        ));
-    }
-    if !parsed.ldflags.is_empty() {
-        reporter.verbose(format_args!(
-            "cabin: applying LDFLAGS ({} arg{})",
-            parsed.ldflags.len(),
-            plural(parsed.ldflags.len()),
+            "cabin: applying {name} ({} arg{})",
+            args.len(),
+            plural(args.len()),
         ));
     }
 }
 
 fn log_very_verbose(parsed: &EnvBuildFlags, reporter: Reporter) {
-    if !parsed.cppflags.is_empty() {
-        reporter.very_verbose(format_args!("cabin: CPPFLAGS = {}", join(&parsed.cppflags)));
+    for (name, args) in by_variable(parsed) {
+        reporter.very_verbose(format_args!("cabin: {name} = {}", args.join(" ")));
     }
-    if !parsed.cflags.is_empty() {
-        reporter.very_verbose(format_args!("cabin: CFLAGS = {}", join(&parsed.cflags)));
-    }
-    if !parsed.cxxflags.is_empty() {
-        reporter.very_verbose(format_args!("cabin: CXXFLAGS = {}", join(&parsed.cxxflags)));
-    }
-    if !parsed.ldflags.is_empty() {
-        reporter.very_verbose(format_args!("cabin: LDFLAGS = {}", join(&parsed.ldflags)));
-    }
-}
-
-fn join(args: &[String]) -> String {
-    args.join(" ")
 }
 
 #[cfg(test)]

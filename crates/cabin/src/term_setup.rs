@@ -18,15 +18,16 @@ use std::ffi::OsString;
 use std::io::IsTerminal as _;
 use std::process::ExitCode;
 
+use cabin_config::{
+    ConfigDiscoveryInputs, EffectiveConfig, discover_config_files, merge_loaded_files,
+};
 use cabin_core::{ColorChoice, ConfigValueSource, Verbosity};
 use clap::CommandFactory as _;
 use termcolor::StandardStream;
 
 use crate::cli::Cli;
 use crate::cli::term_color::CliColorChoice;
-use crate::cli::term_verbosity::{
-    CliVerbosity, Reporter, discover_early_config_verbosity, resolve_verbosity,
-};
+use crate::cli::term_verbosity::{CliVerbosity, Reporter, resolve_verbosity};
 use crate::error_rendering::write_plain_error;
 
 /// Resolved terminal state available before any subcommand runs.
@@ -138,7 +139,7 @@ pub(crate) fn early_color(arguments: &[OsString]) -> ColorChoice {
     crate::cli::term_color::resolve_color_choice(
         flag.map(Into::into),
         |key| std::env::var(key).ok(),
-        crate::cli::term_color::discover_early_config_color(),
+        config_color(&discover_early_config()),
     )
     .map_or(ColorChoice::Auto, |(color, _)| color)
 }
@@ -163,11 +164,12 @@ pub(crate) fn resolve_early_terminal_state(
     verbose_count: u8,
     quiet: bool,
 ) -> Result<EarlyTerminalState, ExitCode> {
-    let config_color = crate::cli::term_color::discover_early_config_color();
+    let env = |key: &str| std::env::var(key).ok();
+    let early_config = discover_early_config();
     let (color, _) = match crate::cli::term_color::resolve_color_choice(
         cli_color.map(Into::into),
-        |key| std::env::var(key).ok(),
-        config_color,
+        env,
+        config_color(&early_config),
     ) {
         Ok(choice) => choice,
         Err(env_err) => {
@@ -181,12 +183,7 @@ pub(crate) fn resolve_early_terminal_state(
         verbose_count,
         quiet,
     };
-    let early_config_verbosity = discover_early_config_verbosity();
-    let (verbosity, _) = match resolve_verbosity(
-        cli_verbosity,
-        |key| std::env::var(key).ok(),
-        &early_config_verbosity,
-    ) {
+    let (verbosity, _) = match resolve_verbosity(cli_verbosity, env, &early_config) {
         Ok(level) => level,
         Err(env_err) => {
             let mut stderr = stderr_stream(color);
@@ -199,23 +196,42 @@ pub(crate) fn resolve_early_terminal_state(
     Ok(EarlyTerminalState { color, reporter })
 }
 
+/// Read the user-level Cabin config, which is all that applies before a
+/// workspace is loaded.  Errors are swallowed: a missing or unparsable
+/// config must not block early output, and a command that loads its own
+/// [`EffectiveConfig`] reports them through its error chain.
+fn discover_early_config() -> EffectiveConfig {
+    let inputs = ConfigDiscoveryInputs::from_process(None);
+    match discover_config_files(&inputs) {
+        Ok(discovery) => merge_loaded_files(discovery.loaded_files),
+        Err(_) => EffectiveConfig::default(),
+    }
+}
+
+/// The `config` input of
+/// [`resolve_color_choice`](crate::cli::term_color::resolve_color_choice).
+fn config_color(config: &EffectiveConfig) -> Option<(ColorChoice, ConfigValueSource)> {
+    config
+        .term
+        .color
+        .as_ref()
+        .map(|c| (c.choice, crate::cli::config::config_value_source(c.source)))
+}
+
 /// The color choice and verbosity a command run without `--color`,
 /// `-v`, or `-q` uses: [`resolve_early_terminal_state`]'s resolution
 /// minus the flags.  `cabin metadata` reports these as `config.term`;
 /// like `-j`, the flags configure one invocation and are left out.
 pub(crate) fn configured_terminal_settings() -> anyhow::Result<TerminalSettings> {
     let env = |key: &str| std::env::var(key).ok();
-    let (color, color_source) = crate::cli::term_color::resolve_color_choice(
-        None,
-        env,
-        crate::cli::term_color::discover_early_config_color(),
-    )?;
+    let early_config = discover_early_config();
+    let (color, color_source) =
+        crate::cli::term_color::resolve_color_choice(None, env, config_color(&early_config))?;
     let no_flags = CliVerbosity {
         verbose_count: 0,
         quiet: false,
     };
-    let (verbosity, verbosity_source) =
-        resolve_verbosity(no_flags, env, &discover_early_config_verbosity())?;
+    let (verbosity, verbosity_source) = resolve_verbosity(no_flags, env, &early_config)?;
     Ok(TerminalSettings {
         color,
         color_source,

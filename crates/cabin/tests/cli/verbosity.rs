@@ -211,3 +211,45 @@ fn invalid_environment_verbosity_is_rejected() {
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(stderr.contains("invalid CABIN_TERM_VERBOSE value 'loud'"));
 }
+
+#[test]
+fn invalid_color_is_reported_before_invalid_verbosity() {
+    let dir = TempDir::new().unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .env("CABIN_TERM_COLOR", "sometimes")
+        .env("CABIN_TERM_VERBOSE", "loud")
+        .arg("version")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid CABIN_TERM_COLOR"))
+        .stderr(predicate::str::contains("CABIN_TERM_VERBOSE").not());
+}
+
+#[test]
+fn the_user_config_sets_verbosity_and_a_broken_one_is_silent_until_read() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    let config_home = TempDir::new().unwrap();
+    let config = config_home.child("config.toml");
+    let cabin_with_user_config = |args: &[&str]| {
+        let mut cmd = cabin_with_config();
+        cmd.current_dir(dir.path())
+            .env("CABIN_CONFIG_HOME", config_home.path())
+            .env("CPPFLAGS", "-DA")
+            .args(args);
+        cmd.assert()
+    };
+
+    config.write_str("[term]\nverbose = true\n").unwrap();
+    cabin_with_user_config(&["metadata"])
+        .success()
+        .stderr(predicate::str::contains("cabin: applying CPPFLAGS (1 arg)"));
+
+    config.write_str("[term\n").unwrap();
+    cabin_with_user_config(&["version"])
+        .success()
+        .stderr(predicate::str::is_empty());
+    let refused = cabin_with_user_config(&["metadata"]).failure();
+    assert!(stderr_with_wrapping_joined(&refused).contains("config.toml"));
+}

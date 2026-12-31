@@ -29,25 +29,8 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cabin_config::{
-    ConfigDiscoveryInputs, EffectiveConfig, discover_config_files, merge_loaded_files,
-};
+use cabin_config::EffectiveConfig;
 use cabin_core::{ConfigValueSource, Verbosity, VerbosityEnvError};
-
-/// Discover the user-level Cabin config (no workspace context)
-/// and return an [`EffectiveConfig`] suitable for passing to
-/// [`resolve_verbosity`].  Errors are swallowed and an empty
-/// effective config is returned: a missing or unparsable
-/// config must not block the early reporter setup.  The
-/// subcommand-level dispatcher will surface any parse errors
-/// later through its normal error chain.
-pub(crate) fn discover_early_config_verbosity() -> EffectiveConfig {
-    let inputs = ConfigDiscoveryInputs::from_process(None);
-    match discover_config_files(&inputs) {
-        Ok(discovery) => merge_loaded_files(discovery.loaded_files),
-        Err(_) => EffectiveConfig::default(),
-    }
-}
 
 /// Verbosity inputs at the CLI boundary.  Mirrors the raw `Cli`
 /// flags one-for-one.
