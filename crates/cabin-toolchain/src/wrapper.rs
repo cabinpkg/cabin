@@ -283,6 +283,11 @@ fn detect_identity(
 /// The version in the first line of a wrapper's `--version` output, as
 /// ccache's `ccache version 4.10.2` or sccache's `sccache 0.7.7`: the
 /// first run of digits and dots that [`CompilerVersion::parse`] accepts.
+///
+/// Outside Verus: `str::split` and `str::trim_matches` have no
+/// specification.  Assumed is that they yield the runs of digits and dots
+/// in order, each without the dots around it;
+/// `a_wrapper_version_is_the_first_number_on_the_first_line` covers it.
 fn parse_wrapper_version(line: &str) -> Option<CompilerVersion> {
     line.split(|c: char| !c.is_ascii_digit() && c != '.')
         .find_map(|token| CompilerVersion::parse(token.trim_matches('.')))
