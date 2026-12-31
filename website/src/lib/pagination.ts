@@ -1,4 +1,3 @@
-import { clamp } from "./clamp.ts";
 import { createSearchUrl } from "./search.ts";
 
 export interface PaginationItem {
@@ -12,13 +11,14 @@ export interface PaginationItem {
 
 export interface PaginationModelOptions {
     query: string;
+    /** In 1..totalPages, as `paginateItems` returns it. */
     currentPage: number;
     perPage: number;
     totalPages: number;
 }
 
-// The first and last page and those beside `currentPage`, which lies in
-// 1..totalPages; null stands for each run of pages left out.
+// The first and last page and those beside `currentPage`; null stands
+// for each run of pages left out.
 function getVisiblePageNumbers(
     currentPage: number,
     totalPages: number,
@@ -53,8 +53,6 @@ export function getPaginationItems({
     perPage,
     totalPages,
 }: PaginationModelOptions): PaginationItem[] {
-    const lastPage = Math.max(1, totalPages);
-    const page = clamp(currentPage, 1, lastPage);
     const link = (
         type: "previous" | "next" | "page",
         label: string,
@@ -63,15 +61,15 @@ export function getPaginationItems({
         type,
         label,
         href:
-            target >= 1 && target <= lastPage
+            target >= 1 && target <= totalPages
                 ? createSearchUrl({ query, page: target, perPage })
                 : null,
-        current: type === "page" && target === page,
+        current: type === "page" && target === currentPage,
     });
 
     return [
-        link("previous", "Previous", page - 1),
-        ...getVisiblePageNumbers(page, lastPage).map(
+        link("previous", "Previous", currentPage - 1),
+        ...getVisiblePageNumbers(currentPage, totalPages).map(
             (target): PaginationItem =>
                 target === null
                     ? {
@@ -82,6 +80,6 @@ export function getPaginationItems({
                       }
                     : link("page", String(target), target),
         ),
-        link("next", "Next", page + 1),
+        link("next", "Next", currentPage + 1),
     ];
 }

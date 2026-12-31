@@ -49,8 +49,6 @@ interface Slice {
     size: number;
 }
 
-type SliceResult = { ok: true; slice: Slice } | { ok: false; status: number };
-
 // The archive's size, learned from the first read; every later response
 // must report the same one.
 let archiveSize: number | null = null;
@@ -58,11 +56,12 @@ let archiveSize: number | null = null;
 // One ranged read: `length` bytes at `first`, or the archive's last
 // `length` bytes when `first` is null. Anything but a 206 for exactly
 // that span - or a body that disagrees with its own Content-Range -
-// reports a failure; status 0 stands for "unreachable or incoherent".
+// resolves to the HTTP status instead; 0 stands for "unreachable or
+// incoherent".
 async function fetchRange(
     first: number | null,
     length: number,
-): Promise<SliceResult> {
+): Promise<Slice | number> {
     let response: Response;
     try {
         response = await fetch(source.url, {
@@ -75,7 +74,7 @@ async function fetchRange(
             },
         });
     } catch {
-        return { ok: false, status: 0 };
+        return 0;
     }
     const span =
         response.status === 206
@@ -85,10 +84,7 @@ async function fetchRange(
         // Not the bytes that were asked for - a 200 would be the whole
         // archive - so the body is dropped unread.
         void response.body?.cancel();
-        return {
-            ok: false,
-            status: response.status === 206 ? 0 : response.status,
-        };
+        return response.status === 206 ? 0 : response.status;
     }
     // The connection can still fail while the body streams in; that is
     // the same "unreachable" outcome as a failed fetch.
@@ -98,13 +94,13 @@ async function fetchRange(
             response.body &&
             (await readExactly(response.body, span.last - span.first + 1));
     } catch {
-        return { ok: false, status: 0 };
+        return 0;
     }
     if (!bytes) {
-        return { ok: false, status: 0 };
+        return 0;
     }
     archiveSize = span.size;
-    return { ok: true, slice: { bytes, size: span.size } };
+    return { bytes, size: span.size };
 }
 
 // A span larger than one request's cap arrives in chunks. A deflated
@@ -118,14 +114,14 @@ async function fetchSpan(
 ): Promise<Uint8Array<ArrayBuffer> | number> {
     const bytes = new Uint8Array(length);
     for (let at = 0; at < length; at += MAX_REQUEST_BYTES) {
-        const result = await fetchRange(
+        const slice = await fetchRange(
             start + at,
             Math.min(MAX_REQUEST_BYTES, length - at),
         );
-        if (!result.ok) {
-            return result.status;
+        if (typeof slice === "number") {
+            return slice;
         }
-        bytes.set(result.slice.bytes, at);
+        bytes.set(slice.bytes, at);
     }
     return bytes;
 }
@@ -310,8 +306,8 @@ type OpenFailure = number | "malformed";
 // opens the manifest. Resolves to what stopped it, or null.
 async function openArchive(root: HTMLElement): Promise<OpenFailure | null> {
     const tail = await fetchRange(null, TAIL_BYTES);
-    if (!tail.ok) {
-        return tail.status;
+    if (typeof tail === "number") {
+        return tail;
     }
     const tree = root.querySelector("[data-source-tree]");
     const directoryTemplate = document.getElementById("source-dir-template");
@@ -326,8 +322,8 @@ async function openArchive(root: HTMLElement): Promise<OpenFailure | null> {
 
     let entries: ArchiveEntry[];
     try {
-        const layout = parseEocd(tail.slice.bytes, tail.slice.size);
-        const cd = await centralDirectory(tail.slice, layout);
+        const layout = parseEocd(tail.bytes, tail.size);
+        const cd = await centralDirectory(tail, layout);
         if (typeof cd === "number") {
             return cd;
         }
