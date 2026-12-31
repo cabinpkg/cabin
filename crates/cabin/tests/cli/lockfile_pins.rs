@@ -328,6 +328,84 @@ fn a_run_keeps_the_pin_of_an_optional_dependency_of_a_registry_package() {
     assert!(!updated.contains("simd"), "{updated}");
 }
 
+/// A newer packaging revision can ask for other versions of the omitted
+/// dependencies.  An update of another package keeps the old revision,
+/// and only the pin that this one admits.  An update of the package
+/// itself keeps only the pin that the new revision admits.
+#[test]
+fn omitted_pins_follow_the_locked_packaging_revision() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("cabin.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "=1.0.0"
+side = "^1"
+"#,
+    )
+    .unwrap();
+    let optional = |leaf, other| {
+        serde_json::json!({
+            "leaf": {"version": leaf, "optional": true},
+            "other": {"version": other, "optional": true},
+        })
+    };
+    let dependencies = optional("^1", "=1.1.0");
+    write_index(
+        root,
+        &[
+            ("fmt", &dependencies.to_string()),
+            ("leaf", "{}"),
+            ("other", "{}"),
+            ("side", "{}"),
+        ],
+    );
+    let file = root.join("index/fmt.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    index["schema"] = 2.into();
+    let fmt = &mut index["versions"]["1.0.0"];
+    let (old, new) = ("a".repeat(16), "c".repeat(16));
+    let mut current = fmt["revisions"][&old].clone();
+    current["checksum"] = format!("sha256:{}", "c".repeat(64)).into();
+    fmt["revisions"][&old]["resolution"] = serde_json::json!({"dependencies": dependencies});
+    fmt["revisions"][&new] = current;
+    fmt["revision"] = new.into();
+    fmt["dependencies"] = optional("=1.1.0", "^1");
+    fs::write(file, index.to_string()).unwrap();
+
+    for (package, pins) in [
+        ("side", &[("fmt", "a"), ("leaf", "a"), ("side", "b")][..]),
+        ("fmt", &[("fmt", "c"), ("other", "a"), ("side", "a")]),
+    ] {
+        write_lock(
+            root,
+            &[
+                ("fmt", "dependencies = [\"leaf\", \"other\"]\n"),
+                ("leaf", ""),
+                ("other", ""),
+                ("side", ""),
+            ],
+        );
+        run(root, &["update", "--package", package]);
+        let lock = cabin_lockfile::read_lockfile(root.join("cabin.lock")).unwrap();
+        let kept: Vec<_> = lock
+            .packages
+            .iter()
+            .map(|pin| {
+                (
+                    pin.name.as_str(),
+                    &pin.checksum.as_ref().unwrap().hex()[..1],
+                )
+            })
+            .collect();
+        assert_eq!(kept, pins, "update --package {package}");
+    }
+}
+
 /// `two` keeps its entry for the member that this run leaves out, but the
 /// package that this run selects uses the local copy.
 #[test]
