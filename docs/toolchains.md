@@ -523,9 +523,9 @@ Ninja compares commands and the times of files, so a build can keep an old resul
   main.c.orig main.c`, or with a symbolic link that now leads to one;
 - install another linker or assembler, or a compiler that reports the same version as before, or
   edit a script that you use as the compiler or as a [compiler wrapper](#compiler-wrappers);
-- undo a change of linker flags, when a link with the changed flags failed, or was killed, but left
-  the program or library that it had written;
-- edit a file that only the assembler reads ([Assembly sources](targets.md#assembly-sources)).
+- edit a file that only the assembler reads ([Assembly sources](targets.md#assembly-sources));
+- change the flags, sources or dependencies of a target, have a build of it stopped, for example by
+  `kill` or a power failure, and undo the change.
 
 After such a change, build with a new `--build-dir`, or run `cabin clean`, with the `--build-dir` of
 your build if it has one.

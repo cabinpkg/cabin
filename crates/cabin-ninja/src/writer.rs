@@ -5,8 +5,8 @@ use std::path::Path;
 use cabin_build::BuildGraph;
 use cabin_build::layout::EMPTY_HEADER;
 use cabin_driver::{
-    BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse,
-    garbled_by_clang_cl,
+    BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps,
+    PchUse, garbled_by_clang_cl,
 };
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
@@ -46,8 +46,6 @@ use crate::statement::{
     values_spellable, variable_text, writes_apart, written,
 };
 #[cfg(verus_only)]
-use cabin_driver::LoweredActionKind;
-#[cfg(verus_only)]
 use cabin_driver::lower::{edge_kind, lowerable, lowers_with_description, refuses, texts};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
@@ -84,7 +82,8 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// `check_stamp_runner` is the path to the `cabin` executable; the
 /// syntax-check rule invokes it as `cabin stamp` to run the
 /// compiler and stamp the check output without a shell, the
-/// GNU-dialect archive rule as `cabin recreate`, and depfile-bearing
+/// archive rule and compiles that can write an interface as `cabin recreate`,
+/// links and assembly without a depfile as `cabin discard`, and depfile-bearing
 /// commands as `cabin depfile` or `cabin gcc-depfile` (see
 /// [`render_build_ninja`]).
 ///
@@ -401,31 +400,23 @@ fn deps_lines(deps: NinjaDeps) -> (text: String)
 verus! {
 
 /// `stamp` writes the syntax check's output only on success. `recreate`
-/// removes the old archive before an in-place update can keep stale members.
+/// removes the old archive, since `ar crs` adds and replaces members but never
+/// drops one, and what a failed archiver wrote (see [`guard`]).
 /// Both run the edge command directly, without shell-specific chaining.
-fn wrapped_commands(quoted: &str, dialect: Dialect) -> (r: Result<(String, String), NinjaError>)
+fn wrapped_commands(quoted: &str) -> (r: Result<(String, String), NinjaError>)
     ensures
         match r {
             Ok((check, archive)) => {
                 &&& !crate::escape::has_bad(quoted@)
                 &&& check@ == crate::escape::esc(quoted@, false) + " stamp $out -- $checkcmd"@
-                &&& archive@ == if dialect == Dialect::GnuLike {
-                    crate::escape::esc(quoted@, false) + " recreate $out -- $archivecmd"@
-                } else {
-                    "$archivecmd"@
-                }
+                &&& archive@ == crate::escape::esc(quoted@, false) + " recreate $out -- $archivecmd"@
             },
             Err(_) => crate::escape::has_bad(quoted@),
         },
 {
     let mut check = escape_value(quoted)?;
-    let archive = if dialect.archive_updates_in_place() {
-        let mut command = check.clone();
-        command.push_str(" recreate $out -- $archivecmd");
-        command
-    } else {
-        "$archivecmd".to_owned()
-    };
+    let mut archive = check.clone();
+    archive.push_str(" recreate $out -- $archivecmd");
     check.push_str(" stamp $out -- $checkcmd");
     Ok((check, archive))
 }
@@ -482,7 +473,7 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     hide(table::rule);
     hide(table::section);
     hide(rules::preamble);
-    let (check, archive) = wrapped_commands(runner, dialect)?;
+    let (check, archive) = wrapped_commands(runner)?;
     let mode = dialect.ninja_deps();
     let (mut out, modules, deps) = write_preamble(actions, mode);
     let assembly = assembles(actions);
@@ -547,8 +538,8 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     }
 
     proof {
-        table::lemma_pushed(start, done, "cxx_archive"@, table::archiving(dialect, runner@), lines);
-        done = done.push(table::rule("cxx_archive"@, table::archiving(dialect, runner@), lines));
+        table::lemma_pushed(start, done, "cxx_archive"@, table::archiving(runner@), lines);
+        done = done.push(table::rule("cxx_archive"@, table::archiving(runner@), lines));
     }
     push_rule(&mut out, "cxx_archive", &archive, inputs);
     proof {
@@ -869,9 +860,55 @@ fn through(runner: &str, verb: &str, file: &Utf8PathBuf, argv: Vec<String>) -> (
     out
 }
 
-/// Capture only the scanner's stdout. The outer runner must report
-/// dependencies to Ninja, outside the captured stream.
+/// The helper for a step that can fail after it wrote its output.  Without its
+/// first output Ninja runs the step again whatever its command is.  Otherwise
+/// it would keep that output once the flags of the last success are back.
+///
+/// A compile that also writes a compiled interface removes its object first,
+/// because GCC writes the interface before its last errors.  A link does not
+/// remove the program first, since MSVC links into the old one.  Other compiles
+/// and assemblies need no helper if they have a depfile: Ninja then records the
+/// time of their object, and the compiler removes that of a failed run.
+spec fn guard(edge: LoweredAction) -> Option<Seq<char>> {
+    if edge.outputs.len() == 0 {
+        None
+    } else if edge.kind is LinkExecutable || edge.kind is Assemble && edge.depfile is None {
+        Some("discard"@)
+    } else if (edge.kind is CompileC || edge.kind is CompileCpp)
+        && (edge.dyndep is Some || edge.outputs.len() > 1) {
+        Some("recreate"@)
+    } else {
+        None
+    }
+}
+
+fn guard_verb(edge: &LoweredAction) -> (verb: Option<&'static str>)
+    ensures
+        match verb {
+            Some(verb) => guard(*edge) == Some(verb@),
+            None => guard(*edge) is None,
+        },
+{
+    if edge.outputs.is_empty() {
+        None
+    } else if matches!(edge.kind, LoweredActionKind::LinkExecutable)
+        || matches!(edge.kind, LoweredActionKind::Assemble) && edge.depfile.is_none() {
+        Some("discard")
+    } else if matches!(edge.kind, LoweredActionKind::CompileC | LoweredActionKind::CompileCpp)
+        && (edge.dyndep.is_some() || edge.outputs.len() > 1) {
+        Some("recreate")
+    } else {
+        None
+    }
+}
+
+/// The guard, then what reports dependencies to Ninja, outside the stream
+/// that the last one captures: only the scanner's stdout.
 spec fn runner_prefix(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
+    let guard = match guard(edge) {
+        Some(verb) => seq![runner, verb, path_text(edge.outputs[0]), "--"@],
+        None => seq![],
+    };
     let deps = match edge.depfile {
         Some(path) => seq![runner, if translate { "depfile"@ } else { "gcc-depfile"@ },
             path_text(path), "--"@],
@@ -881,7 +918,7 @@ spec fn runner_prefix(edge: LoweredAction, runner: Seq<char>, translate: bool) -
         Some(path) => seq![runner, "capture"@, path_text(path), "--"@],
         None => seq![],
     };
-    deps + capture
+    guard + deps + capture
 }
 
 spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
@@ -891,7 +928,7 @@ spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) ->
 fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool, command: Vec<String>) -> (out: Vec<String>)
     ensures
         words(out@) == runner_prefix(*edge, runner@, translate) + words(command@),
-        edge.stdout is None && edge.depfile is None ==> out@ == command@,
+        edge.stdout is None && edge.depfile is None && guard(*edge) is None ==> out@ == command@,
 {
     let mut argv = command;
     if let Some(file) = &edge.stdout {
@@ -900,6 +937,9 @@ fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool, command: Vec
     if let Some(depfile) = &edge.depfile {
         let verb = if translate { "depfile" } else { "gcc-depfile" };
         argv = through(runner, verb, depfile, argv);
+    }
+    if let Some(verb) = guard_verb(edge) {
+        argv = through(runner, verb, &edge.outputs[0], argv);
     }
     argv
 }
@@ -934,7 +974,8 @@ spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
                 &&& #[trigger] uses_response(action, edge, dialect, windows, rsp)
                 &&& #[trigger] quote.ensures((actual,), printed)
                 &&& words(actual@) == argv.take(argv.len() - edge.command@.len()) + words(rsp.argv@)
-                &&& edge.stdout is None && edge.depfile is None ==> actual@ == rsp.argv@
+                &&& edge.stdout is None && edge.depfile is None && guard(edge) is None ==> actual@
+                    == rsp.argv@
                 &&& bound_command(edge, dialect, translate, printed, rsp.bindings@, result)
             }
         } else {
@@ -1360,7 +1401,7 @@ spec fn whole<Q, R>(
             &&& eval_paths(pieces(defaults), env) == defaults
         }
         &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>, output: Seq<char>| 0 <= i < edges.len()
-            ==> #[trigger] table::edge_runs(edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output)
+            ==> #[trigger] table::edge_runs(edges[i], bindings[i], table::table(rules), quoted, env, output)
         &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>| 0 <= i < edges.len() && env(pipe_name()) == seq!['|']
             ==> #[trigger] dyndep_is_input(statement_of(edges[i], bindings[i]), env)
         &&& placements_written(graph.actions@, edges)
@@ -1467,7 +1508,7 @@ proof fn lemma_whole<Q, R>(
     }
     assert forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>, output: Seq<char>| 0 <= i < edges.len() implies
         #[trigger] table::edge_runs(
-            edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output,
+            edges[i], bindings[i], table::table(rules), quoted, env, output,
         ) by {
         assert(graph_edge(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]));
         lemma_settled(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]);
@@ -2231,6 +2272,11 @@ mod tests {
         let graph = msvc_graph_with(vec![assemble]);
         let msvc = render(&graph).unwrap();
         assert_eq!(planned_files(&graph), ["/abs/build/jump.o"]);
+        assert!(!gnu.contains("cabin discard"), "{gnu}");
+        assert!(
+            msvc.contains("  command = /opt/cabin/bin/cabin discard /abs/build/jump.o -- "),
+            "{msvc}"
+        );
         assert!(msvc.contains(
             r"rule assemble
   command = $command
@@ -2493,10 +2539,7 @@ build lib: cxx_archive
                 [
                     format!("{token} stamp c.ok -- cc -fsyntax-only a.c"),
                     format!("{token} stamp cpp.ok -- c++ -fsyntax-only b.cc"),
-                    match dialect {
-                        Dialect::GnuLike => format!("{token} recreate lib -- pack lib a.o"),
-                        Dialect::Msvc => "pack lib a.o".to_owned(),
-                    },
+                    format!("{token} recreate lib -- pack lib a.o"),
                 ]
             );
         }
@@ -2532,7 +2575,7 @@ build lib: cxx_archive
         );
         let msvc = render(&msvc_graph_with(vec![archive_action()])).unwrap();
         assert!(
-            msvc.contains("rule cxx_archive\n  command = $archivecmd\n"),
+            msvc.contains("command = /opt/cabin/bin/cabin recreate $out -- $archivecmd\n"),
             "{msvc}"
         );
     }
@@ -3261,7 +3304,9 @@ build lib: cxx_archive
             link.inputs.push("many bytes/é.o".into());
         }
         let edge = cabin_driver::lower(Dialect::GnuLike, &action).unwrap();
-        let line = command_line(&edge.command).unwrap();
+        let runner = ["/opt/cabin/bin/cabin", "discard", "/abs/build/hello", "--"];
+        let argv = [runner.map(str::to_owned).as_slice(), &edge.command].concat();
+        let line = command_line(&argv).unwrap();
         let graph = graph_with(vec![action], vec![]);
         let at_limit = |limit| {
             render_with_inline_limit(&graph, Path::new("/opt/cabin/bin/cabin"), limit).unwrap()
@@ -3318,7 +3363,7 @@ build lib: cxx_archive
         );
         assert!(
             body.contains(
-                r"  command = /usr/bin/g++ @/abs/build/hello+.rsp
+                r"  command = /opt/cabin/bin/cabin discard /abs/build/hello -- /usr/bin/g++ @/abs/build/hello+.rsp
   rspfile = /abs/build/hello+.rsp
   rspfile_content = /abs/build/main.o -o /abs/build/hello
 "

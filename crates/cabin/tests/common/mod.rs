@@ -79,7 +79,8 @@ pub fn host_path(unix_relpath: &str) -> String {
     unix_relpath.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
-/// Extract argv[0] (the program) from a serialized command line.
+/// Extract the linker driver from the serialized command line of a link,
+/// which runs it through `cabin discard <program> -- `.
 ///
 /// Ninja command lines quote a program path that contains spaces,
 /// which the Windows MSVC compiler path always does
@@ -88,7 +89,7 @@ pub fn host_path(unix_relpath: &str) -> String {
 /// and taking `[0]` breaks on the quoted Windows form, so link
 /// tests use this instead.
 pub fn program_from_command(cmd: &str) -> String {
-    let cmd = cmd.trim_start();
+    let cmd = cmd.split_once(" -- ").unwrap().1;
     if let Some(rest) = cmd.strip_prefix('"')
         && let Some(end) = rest.find('"')
     {

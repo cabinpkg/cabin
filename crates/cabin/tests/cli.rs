@@ -542,7 +542,7 @@ fn stamp_writes_witness_only_on_command_success() {
 
 #[test]
 fn recreate_propagates_a_failed_archiver_without_the_old_archive() {
-    // `cabin recreate` (used by the GNU archive Ninja rule) removes the
+    // `cabin recreate` (used by the archive Ninja rule) removes the
     // previous archive, then runs the archiver; a failing archiver must
     // fail the edge.  The `cabin` binary stands in for the archiver.
     let dir = TempDir::new().expect("tempdir should be created");
@@ -557,6 +557,41 @@ fn recreate_propagates_a_failed_archiver_without_the_old_archive() {
         .assert()
         .failure();
     assert!(!output.exists(), "the previous archive must be removed");
+}
+
+#[test]
+fn discard_removes_the_file_of_a_failed_command_only() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("app");
+    fs::write(&output, "").unwrap();
+    let discard = |argument: &str| {
+        let mut discard = cabin();
+        discard.arg("discard").arg(&output).arg("--");
+        let cabin = assert_cmd::cargo::cargo_bin("cabin");
+        discard.arg(cabin).arg(argument).assert()
+    };
+    discard("--version").success();
+    assert!(output.exists());
+    discard("--definitely-not-a-real-flag").failure();
+    assert!(!output.exists());
+}
+
+/// The command is killed, and what it started goes on, as a linker can
+/// without its driver.
+#[cfg(unix)]
+#[test]
+fn a_killed_command_leaves_no_output() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("app");
+    let written = dir.path().join("written");
+    for verb in ["recreate", "discard"] {
+        let mut helper = cabin();
+        helper.arg(verb).arg(&output).args(["--", "sh", "-c"]);
+        helper.arg(r#"(sleep 0.2; echo late > "$0"; echo done > "$1") & kill -9 $$"#);
+        helper.args([&output, &written]).assert().failure();
+        assert!(!output.exists(), "{verb}");
+        fs::remove_file(&written).unwrap();
+    }
 }
 
 #[test]
