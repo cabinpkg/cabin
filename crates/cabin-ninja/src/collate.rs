@@ -33,7 +33,7 @@ use crate::dyndep::{self, Row};
 use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 #[cfg(verus_only)]
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
-use crate::writer::write_if_changed;
+use crate::writer::Changed;
 #[cfg(verus_only)]
 use vstd::{
     laws_cmp::obeys_cmp,
@@ -1308,6 +1308,7 @@ fn write(
         standard: request.standard.clone(),
         modules: BTreeMap::new(),
     };
+    let mut changed = Changed::default();
     for (source, reads) in scanned.iter().zip(reads) {
         let declares = source.declares.as_ref();
         let declares = declares.map(|(name, interface)| (name.as_str(), *interface));
@@ -1327,7 +1328,7 @@ fn write(
         let map = request
             .format
             .map(declares, source.internal_partition, &imports);
-        write_if_changed(Path::new(&source.unit.map), map.as_bytes())?;
+        changed.add(Path::new(&source.unit.map), map);
 
         if let Some((name, interface)) = declares {
             let module = Module {
@@ -1338,9 +1339,11 @@ fn write(
         }
     }
     let table = serde_json::to_vec(&table).expect("strings serialize");
-    write_if_changed(Path::new(&request.table), &table)?;
-    write_if_changed(last, dyndep.as_bytes())?;
-    Ok(())
+    changed.add(Path::new(&request.table), table);
+    changed.write()?;
+    let mut changed = Changed::default();
+    changed.add(last, dyndep);
+    changed.write()
 }
 
 #[verus_verify]

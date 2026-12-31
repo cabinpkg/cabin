@@ -375,6 +375,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     };
     let compile_db_path = profile_build_root.join("compile_commands.json");
     cabin_ninja::write_compile_commands(&compile_db_path, &plan_graph)?;
+    cabin_ninja::write_empty_header(&compile_db_path, plan_graph.dialect)?;
 
     // Keep the discovered sources that have an entry in the compile
     // database, spelled as that entry's `file`: `clang-tidy` cannot
