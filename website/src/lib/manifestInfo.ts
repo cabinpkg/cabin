@@ -79,25 +79,10 @@ export function groupDependencies(
         entries.push(dependency);
         groups.set(dependency.condition, entries);
     }
-    const conditions = [...groups.keys()].filter(
-        (condition): condition is string => condition !== null,
+    const conditions = [...groups.keys()].filter((key) => key !== null).sort();
+    return [...(groups.has(null) ? [null] : []), ...conditions].map(
+        (condition) => ({ condition, entries: groups.get(condition) ?? [] }),
     );
-    conditions.sort();
-    const ordered: Array<{
-        condition: string | null;
-        entries: DependencyInfo[];
-    }> = [];
-    const unconditional = groups.get(null);
-    if (unconditional) {
-        ordered.push({ condition: null, entries: unconditional });
-    }
-    for (const condition of conditions) {
-        const entries = groups.get(condition);
-        if (entries) {
-            ordered.push({ condition, entries });
-        }
-    }
-    return ordered;
 }
 
 // `{ name: "req" | { version, optional?, features?, default-features?,

@@ -6,8 +6,7 @@
 import AccountShell from "../../components/account/AccountShell.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import Icon from "../../components/Icon.astro";
-import ExternalLink from "../../components/ui/ExternalLink.astro";
-
+import Button from "../../components/ui/Button.astro";
 ---
 
 <BaseLayout
@@ -63,11 +62,14 @@ import ExternalLink from "../../components/ui/ExternalLink.astro";
                 verified primary email on GitHub and sign in again.
             </p>
             <div class="mt-4">
-                <ExternalLink
+                <Button
                     href="https://github.com/settings/profile"
+                    external
                     variant="secondary"
-                    label="GitHub account settings"
-                />
+                >
+                    <Icon name="external" class="h-4 w-4" />
+                    GitHub account settings
+                </Button>
             </div>
         </section>
     </AccountShell>

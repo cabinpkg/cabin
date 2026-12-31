@@ -20,11 +20,6 @@ if (band instanceof HTMLElement) {
         fill("[data-stat-packages]", stats.packages);
         fill("[data-stat-versions]", stats.versions);
         fill("[data-stat-downloads]", stats.downloads);
-        for (const tile of band.querySelectorAll("[data-stat-tile]")) {
-            if (tile instanceof HTMLElement) {
-                tile.hidden = false;
-            }
-        }
         band.hidden = false;
     });
 }
