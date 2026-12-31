@@ -47,6 +47,25 @@ use anyhow::anyhow;
 use cabin_core::ColorChoice;
 use cabin_ninja::depfile::ccache_setting;
 use clap::Parser;
+use vstd::prelude::*;
+
+verus! {
+
+/// What Ninja reads as the end of a command that ended with `code`, or, with
+/// `None`, that a signal ended or that did not start.  It keeps the output,
+/// and so do these helpers, only if the command succeeded.
+fn reported(code: Option<i32>) -> (reported: u8)
+    ensures
+        reported == 0 <==> code == Some(0i32),
+        code matches Some(number) ==> 0 <= number <= u8::MAX ==> reported == number,
+{
+    match code {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None => 1,
+    }
+}
+
+} // verus!
 
 /// The `argv[1]` tokens that select the internal commands.
 const STAMP: &str = "stamp";
@@ -174,7 +193,8 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     } else {
         command.status()
     };
-    if !status.as_ref().is_ok_and(ExitStatus::success)
+    let code = reported(status.as_ref().ok().and_then(ExitStatus::code));
+    if code != 0
         && let Err(error) = std::fs::remove_file(&args.file)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -184,25 +204,20 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         );
         crate::error_rendering::render_error(&error, ColorChoice::Never);
     }
-    match status {
-        Ok(status) if status.success() => {
-            match verb {
-                STAMP => std::fs::write(&args.file, []).map_err(|err| {
-                    anyhow!(
-                        "cabin stamp: failed to write {}: {err}",
-                        args.file.display()
-                    )
-                })?,
-                DEPFILE | GCC_DEPFILE => finish_depfile(verb, &args.file)?,
-                _ => {}
-            }
-            Ok(ExitCode::SUCCESS)
+    status.map_err(|err| anyhow!("cabin {verb}: failed to run {program}: {err}"))?;
+    if code == 0 {
+        match verb {
+            STAMP => std::fs::write(&args.file, []).map_err(|err| {
+                anyhow!(
+                    "cabin stamp: failed to write {}: {err}",
+                    args.file.display()
+                )
+            })?,
+            DEPFILE | GCC_DEPFILE => finish_depfile(verb, &args.file)?,
+            _ => {}
         }
-        Ok(status) => Ok(ExitCode::from(
-            u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
-        )),
-        Err(err) => Err(anyhow!("cabin {verb}: failed to run {program}: {err}")),
     }
+    Ok(ExitCode::from(code))
 }
 
 /// Ninja merges both streams. Keep their order and terminate any
