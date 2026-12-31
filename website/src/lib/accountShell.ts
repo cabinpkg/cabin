@@ -62,7 +62,7 @@ function accountShell(): Shell | null {
 }
 
 export function setText(
-    root: HTMLElement,
+    root: ParentNode,
     selector: string,
     text: string,
 ): void {
@@ -86,9 +86,6 @@ export function bootAccountShell(
         }
         if (auth.state === "error") {
             shell.show("error", auth.message);
-            return;
-        }
-        if (auth.state !== "signed-in") {
             return;
         }
         return render(shell, auth.user);

@@ -12,15 +12,11 @@ import {
     type ReverseDependent,
 } from "../lib/account.ts";
 import { bootAccountShell, setText } from "../lib/accountShell";
-import { ACCOUNT_URLS } from "../lib/constants";
+import { accountPackageHref, accountSourceHref } from "../lib/constants";
 import { formatCount, formatPublished } from "../lib/format";
 
 const params = new URLSearchParams(window.location.search);
 const packageName = params.get("name") ?? "";
-
-function detailHref(full: string): string {
-    return `${ACCOUNT_URLS.package}?name=${encodeURIComponent(full)}`;
-}
 
 function renderVersions(root: HTMLElement, detail: PackageDetail): void {
     const list = root.querySelector("[data-package-versions]");
@@ -35,33 +31,27 @@ function renderVersions(root: HTMLElement, detail: PackageDetail): void {
     list.replaceChildren();
     for (const version of detail.versions) {
         const row = template.content.cloneNode(true) as DocumentFragment;
-        const number = row.querySelector('[data-slot="version"]');
-        if (number instanceof HTMLElement) {
-            number.textContent = version.version;
-        }
+        setText(row, '[data-slot="version"]', version.version);
         // The served (current) packaging revision of this version.
-        const revision = row.querySelector('[data-slot="revision"]');
-        if (revision instanceof HTMLElement) {
-            revision.textContent = version.revision;
-        }
+        setText(row, '[data-slot="revision"]', version.revision);
         const yanked = row.querySelector('[data-slot="yanked"]');
         if (yanked instanceof HTMLElement) {
             yanked.hidden = !version.yanked;
         }
         const source = row.querySelector('[data-slot="source"]');
         if (source instanceof HTMLAnchorElement) {
-            source.href =
-                `${ACCOUNT_URLS.source}?name=${encodeURIComponent(full)}` +
-                `&version=${encodeURIComponent(version.version)}`;
+            source.href = accountSourceHref(full, version.version);
         }
-        const downloads = row.querySelector('[data-slot="downloads"]');
-        if (downloads instanceof HTMLElement) {
-            downloads.textContent = `${formatCount(version.downloads)} downloads`;
-        }
-        const published = row.querySelector('[data-slot="published"]');
-        if (published instanceof HTMLElement) {
-            published.textContent = formatPublished(version.published_at);
-        }
+        setText(
+            row,
+            '[data-slot="downloads"]',
+            `${formatCount(version.downloads)} downloads`,
+        );
+        setText(
+            row,
+            '[data-slot="published"]',
+            formatPublished(version.published_at),
+        );
         list.append(row);
     }
 }
@@ -96,13 +86,10 @@ function renderDependencies(root: HTMLElement, detail: PackageDetail): void {
             target.textContent = name;
             target.hidden = false;
             if (target instanceof HTMLAnchorElement) {
-                target.href = detailHref(name);
+                target.href = accountPackageHref(name);
             }
         }
-        const version = row.querySelector('[data-slot="requirement"]');
-        if (version instanceof HTMLElement) {
-            version.textContent = requirement;
-        }
+        setText(row, '[data-slot="requirement"]', requirement);
         list.append(row);
     }
 }
@@ -130,15 +117,15 @@ function renderDependents(
         const link = row.querySelector('[data-slot="link"]');
         if (link instanceof HTMLAnchorElement) {
             link.textContent = full;
-            link.href = detailHref(full);
+            link.href = accountPackageHref(full);
         }
-        const versions = row.querySelector('[data-slot="versions"]');
-        if (versions instanceof HTMLElement) {
-            const count = dependent.matching_versions;
-            versions.textContent =
-                `${count} ${count === 1 ? "version" : "versions"}, ` +
-                `newest ${dependent.newest_matching_version}`;
-        }
+        const count = dependent.matching_versions;
+        setText(
+            row,
+            '[data-slot="versions"]',
+            `${count} ${count === 1 ? "version" : "versions"}, ` +
+                `newest ${dependent.newest_matching_version}`,
+        );
         list.append(row);
     }
 }

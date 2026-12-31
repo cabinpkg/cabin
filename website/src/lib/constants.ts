@@ -59,6 +59,14 @@ export const ACCOUNT_URLS = {
     profile: "/settings/profile",
 } as const;
 
+export function accountPackageHref(name: string): string {
+    return `${ACCOUNT_URLS.package}?name=${encodeURIComponent(name)}`;
+}
+
+export function accountSourceHref(name: string, version: string): string {
+    return `${ACCOUNT_URLS.source}?name=${encodeURIComponent(name)}&version=${encodeURIComponent(version)}`;
+}
+
 // Shown on every sign-in affordance while the registry is in private
 // alpha - the visitor must see this before being sent to GitHub.
 export const SIGNIN_RESTRICTION =

@@ -229,6 +229,27 @@ test.describe("signed in", () => {
         await expect(button).toBeHidden();
     });
 
+    test("each usage meter shows its figure against its quota", async ({
+        page,
+    }) => {
+        await page.goto("/dashboard/");
+        for (const [key, shown, quota, percent] of [
+            ["packages", "2", "of 10 on the standard quota class", "20"],
+            ["storage", "117.7 MiB", "of 1.0 GiB", "11"],
+            ["claims", "1", "of 3 lifetime claims", "33"],
+            ["uploads", "3", "of 20", "15"],
+            ["upload-bytes", "4.4 MiB", "of 256.0 MiB", "2"],
+        ] as const) {
+            await expect(page.locator(`[data-usage-${key}]`)).toHaveText(shown);
+            await expect(page.locator(`[data-usage-${key}-quota]`)).toHaveText(
+                quota,
+            );
+            await expect(
+                page.locator(`[data-usage-${key}-bar]`),
+            ).toHaveAttribute("aria-valuenow", percent);
+        }
+    });
+
     test("a package that serves nothing yet has no page to open", async ({
         page,
     }) => {
