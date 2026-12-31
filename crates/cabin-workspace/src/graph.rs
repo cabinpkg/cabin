@@ -173,9 +173,9 @@ impl PackageGraph {
 
     /// The consumer standards for standard-aware version preference:
     /// per language, the minimum effective implementation standard
-    /// (D6 `impl_L`) across the targets of `members` that implement
-    /// it.  `None` for a language none of them compiles - it
-    /// then imposes nothing on candidate ordering.
+    /// across the targets of `members` that implement it.  `None` for a
+    /// language none of them compiles - it then imposes nothing on
+    /// candidate ordering.
     ///
     /// `members` must be the package set the resolve is actually for -
     /// the selected closure
@@ -193,31 +193,34 @@ impl PackageGraph {
     ///   (`test` / `example`) targets when `dev_for` names the package
     ///   (the set whose `[dev-dependencies]` this invocation activates,
     ///   e.g. `cabin test`);
-    /// - a path dependency's archive-producing (library) targets only:
-    ///   it is built for the libraries its consumers link, never for its
-    ///   own executables or tests.
+    /// - a path dependency's libraries and plugins.  Its executables,
+    ///   tests and examples do not count, even where a build makes one.
+    ///
+    /// A header-only target never counts, since it compiles nothing.
     ///
     /// The set is every such target of the selected packages, not the
     /// single target a `--bin` / `--example` / test-name narrows a later
     /// build to: `cabin.lock` is shared per project, so its versions must
     /// suit every target `cabin build` compiles.
     ///
-    /// The set over-approximates in three places, none of which a
+    /// The set can hold targets that the build does not compile, and no
     /// per-target reachability walk (the planner's post-resolution job)
-    /// refines here: dev-only targets count whenever `dev_for` activates
-    /// them; a path dependency's libraries count whether or not a
-    /// consumer target links them; and a path dependency reached only
-    /// through a feature-disabled optional edge counts, because the
-    /// loader records optional path edges unconditionally (only disabled
-    /// optional registry deps are pruned) and this walk does no
-    /// feature-reachability pruning of `members`.  Each is safe: an extra
-    /// target can only lower a per-language minimum, so it can only
-    /// prefer an older, more broadly compatible version and never changes
-    /// solvability.  Undercounting is not: a selected target may name an
-    /// `example` in its `deps`, which the planner then compiles, so
-    /// excluding examples could lock a version that example cannot
-    /// consume.  Exactness is not required because post-resolution
-    /// validation remains the correctness authority.
+    /// removes them here: dev-only targets count whenever `dev_for`
+    /// activates them; a path dependency's libraries and plugins count
+    /// whether or not a consumer target uses them; and a path dependency
+    /// reached only through a feature-disabled optional edge, or one for
+    /// another platform, counts, because the loader records those path
+    /// edges unconditionally (only disabled optional registry deps are
+    /// pruned) and this walk does no feature-reachability pruning of
+    /// `members`.
+    /// An extra target can only lower a per-language minimum or add a
+    /// language, which can change the version that is preferred but never
+    /// whether a solution exists.  Examples count with the tests: a
+    /// selected target may name an `example` in its `deps`, which the
+    /// planner then compiles, and without it the preferred version could
+    /// be one that the example cannot consume.  Exactness is not required
+    /// because post-resolution validation remains the correctness
+    /// authority.
     #[must_use]
     pub fn consumer_standards(
         &self,
@@ -237,10 +240,9 @@ impl PackageGraph {
             let resolved = resolve_language_standards(&member.package.language);
             for target in &member.package.targets {
                 // A header-only target has no translation units, so as a
-                // consumer it compiles nothing (D7 `langs = empty`)
-                // and imposes no consumer level - even though
-                // `dependency_attributes` reports its header-only
-                // inference on the dependency side.
+                // consumer it compiles nothing and imposes no consumer
+                // level - even though `dependency_attributes` reports
+                // its header-only inference on the dependency side.
                 if target.kind.is_header_only() {
                     continue;
                 }
@@ -700,10 +702,8 @@ mod consumer_standards_tests {
         );
     }
 
-    /// A transitive path-dependency package is built only for the
-    /// library targets its consumers link; its own executable is never
-    /// built, so a non-primary member's executable does not lower the
-    /// consumer standard.
+    /// Only the libraries and plugins of a transitive path dependency
+    /// count, so its executable does not lower the consumer standard.
     #[test]
     fn path_dependency_executable_does_not_lower_consumer() {
         let workspace = graph(vec![

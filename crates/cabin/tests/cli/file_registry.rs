@@ -298,9 +298,8 @@ fn published_index_carries_per_target_standards_table() {
     let value: serde_json::Value = serde_json::from_str(&body).unwrap();
     let targets = &value["versions"]["1.0.0"]["standards"]["targets"];
 
-    // Declared C++ interface on a compiled library (D9 row 2); C is
-    // forbidden by the strict C++-to-C default (row 6), written as
-    // `"none"`.
+    // Declared C++ interface on a compiled library; C is forbidden by
+    // the strict C++-to-C default, written as `"none"`.
     assert_eq!(targets["cxxlib"]["interface"]["c++"]["min"], "c++17");
     assert!(targets["cxxlib"]["interface"]["c++"].get("max").is_none());
     assert_eq!(targets["cxxlib"]["interface"]["c"], "none");
@@ -321,7 +320,7 @@ fn published_index_carries_per_target_standards_table() {
     assert_eq!(targets["hdr"]["header-only"], true);
     assert_eq!(targets["hdr"]["interface"]["c++"]["min"], "c++20");
 
-    // The executable never constrains consumers and is omitted.
+    // The executable has no requirement of its own and is omitted.
     assert!(targets.get("app").is_none());
 }
 

@@ -1,14 +1,11 @@
 //! End-to-end coverage for the post-resolution standard-compatibility
 //! check.
 //!
-//! Each violation class of D9 (identifiers:
-//! `cabin_core::standard_compatibility`) gets a fixture:
-//! a plain interface-minimum violation (row 2), forbidden via
-//! `interface-cxx-standard = "none"` (row 1), transitive provenance
-//! through a public edge (D10), header-only inference (row 3), and
-//! a mixed-language consumer violating both languages on one edge
-//! (D13).  The registry fixture covers both the fresh-resolution and
-//! the lockfile-load paths.
+//! The fixtures cover a plain interface-minimum violation, one forbidden
+//! via `interface-cxx-standard = "none"`, transitive provenance through a
+//! public edge, header-only inference, and a mixed-language consumer
+//! violating both languages on one edge.  The registry fixture covers
+//! both the fresh-resolution and the lockfile-load paths.
 //!
 //! The check always runs; there is no opt-in flag.  Violations are
 //! errors: they render with the provenance chain (manifest
@@ -191,8 +188,8 @@ fn refused_build(dir: &TempDir) -> String {
 
 /// A violated dependency edge fails the build with exit code 1:
 /// the error carries the provenance arrow with `path:line`
-/// references into both manifests, and the remedies read raise ->
-/// override (a path dependency offers no pin).
+/// references into both manifests, and the one remedy is to raise the
+/// consumer's standard (a path dependency offers no pin).
 #[test]
 fn direct_minimum_violation_fails_with_provenance_error() {
     require_cxx_build_tools();
@@ -370,7 +367,7 @@ fn header_only_inference_is_marked_as_inferred() {
     let dir = TempDir::new().unwrap();
     // The C interface declaration satisfies the header-only
     // at-least-one-interface rule while leaving the C++ side to
-    // inference (D9 row 3).
+    // inference.
     assert_fs::fixture::ChildPath::new(dir.path().join("hdr/cabin.toml"))
         .write_str(
             r#"[package]

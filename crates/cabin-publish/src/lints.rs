@@ -2,12 +2,10 @@
 //! contract is "Publish checks" in `docs/language-standards.md`).
 //!
 //! Every lint is a pure function over its inputs - the resolved
-//! manifest being published (D6 attributes) and, for PL3, the
-//! already-published versions read from the registry index.  No I/O,
-//! no registry access: the caller loads the inputs and feeds them in,
-//! so the file-registry and remote publish paths run the identical
-//! checks.  D/L identifiers are those of
-//! `cabin_core::standard_compatibility`.
+//! manifest being published and, for PL3, the earlier versions that the
+//! caller passes.  No I/O, no registry access: the caller loads the
+//! inputs and feeds them in, so the file-registry and remote publish
+//! paths run the identical checks.
 //!
 //! Three lints:
 //! - **PL1** (error): a target's declared implementation standard
@@ -17,9 +15,9 @@
 //!   design - defense in depth at the publish boundary - and also
 //!   covers the header-only direct pair the load-time check never sees.
 //! - **PL2** (warning): a header-only target leaves an implemented
-//!   language's interface requirement to inference (D9 row 3).
+//!   language's interface requirement to inference.
 //! - **PL3** (warning): a patch release narrows a declared
-//!   requirement's accepted set (D12) versus the immediately
+//!   requirement's accepted set versus the immediately
 //!   previous version (see [`patch_release_findings`]).
 
 use cabin_core::standard_compatibility::{DependencyKind, dependency_attributes};
@@ -111,12 +109,11 @@ const CXX: Language = Language {
 
 /// PL1 and PL2: pure over the resolved manifest being published.
 ///
-/// Walks every library-like target (library / header-only
-/// kinds - the only ones that constrain consumers) in deterministic
-/// order (by target name, then `c` before `c++`) and applies the two
-/// manifest-only lints to each `(target, language)` cell via the
-/// shared D6 attribute mapping, so the values linted are exactly
-/// what the published `standards` table would carry.
+/// Walks every library-like target (no other has an interface
+/// requirement of its own) in deterministic order (by target name, then
+/// `c` before `c++`) and applies the two manifest-only lints to each
+/// `(target, language)` cell via the shared [`dependency_attributes`],
+/// from which the published `standards` table is computed as well.
 #[must_use]
 pub fn manifest_findings(package: &Package) -> Vec<LintFinding> {
     let resolved = resolve_language_standards(&package.language);
@@ -198,8 +195,8 @@ fn cell_findings<S: Copy + Ord + std::fmt::Display>(
 
     // PL2 (warning): a header-only target that implements the language
     // but declares no interface for it - the published requirement is
-    // inferred from the implementation standard (D9 row 3), which
-    // is only an upper bound on what the headers actually need.
+    // inferred from the implementation standard, which is only an upper
+    // bound on what the headers actually need.
     if kind == DependencyKind::HeaderOnly
         && declaration.is_none()
         && let Some(implementation) = implementation
@@ -215,22 +212,22 @@ fn cell_findings<S: Copy + Ord + std::fmt::Display>(
     }
 }
 
-/// PL3: pure over the new declared table and the already-published
-/// versions read from the index.
+/// PL3: pure over the new declared table and `published`, the versions
+/// that the caller wants it compared with.
 ///
 /// Warns when this is a patch release whose declared requirement for
-/// some `(target, language)` present in both versions accepts fewer
-/// consumer standards than the baseline's - its satisfaction set
-/// (D12) drops a level the baseline accepted: a raised minimum,
-/// an added or lowered maximum, a sideways shift, or a flip to
-/// `"none"` (forbidden).  The check is semantic rather than a `⊑`
-/// comparison because `⊑` is only partial (L1): incomparable
-/// shifts still lose consumers.  A target present only in the new
-/// version is an addition, not a narrowing.
+/// some `(target, language)` present in both versions refuses a consumer
+/// standard that the baseline's accepts: a raised minimum, an added or
+/// lowered maximum, a sideways shift, or a flip to `"none"` (forbidden).  The
+/// check compares the accepted levels, because the order of
+/// [`Requirement`] by strictness is only partial: a change between two
+/// requirements that it does not order can still lose consumers.  A
+/// target present only in the new version is an addition, not a
+/// narrowing.
 ///
-/// The baseline is the greatest already-published, non-pre-release
-/// version strictly below `new_version` that shares its `major.minor`
-/// (the release this one patches).  When
+/// The baseline is the greatest version in `published` that is no
+/// pre-release, lies strictly below `new_version` and shares its
+/// `major.minor` (the release this one patches).  When
 /// none exists (an `x.y.0`, the first publish of a line, or a
 /// pre-release new version), this is not a patch release and PL3 does
 /// not fire.  This is the precise reading of "the immediately previous

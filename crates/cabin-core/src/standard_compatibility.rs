@@ -1,39 +1,36 @@
 //! Resolver-level standard-compatibility core.
 //!
-//! D/L/T/C identifiers in comments here and in the crates built on
-//! this module name the definitions and laws of the compatibility
-//! rules.  Each is stated where it lives: public items cite the
-//! definition (D2, D3, ...) they implement, and proofs and tests the
-//! law (L1, T1, ...) they establish.  Pure data and logic only: no
-//! I/O, no logging, no globals.
+//! Pure data and logic only: no I/O, no logging, no globals.
 //!
-//! The requirement domain is the interval domain of D3/D4:
-//! joins intersect accepted ranges, an empty intersection is
-//! `forbidden`, and the strictness order is not total - no
-//! code here or downstream may assume two requirements are
-//! comparable, or that one source alone determines a composed
-//! value (a range's bounds may come from different targets).
+//! A requirement is an interval of levels: joins intersect accepted
+//! ranges, an empty intersection is `forbidden`, and the strictness
+//! order is not total - no code here or downstream may assume two
+//! requirements are comparable, or that one source alone determines a
+//! composed value (a range's bounds may come from different targets).
 //! Verus proves that [`Requirement::join`] intersects and that
 //! [`Requirement::satisfied_by`] is membership for any level type whose
 //! order is lawful (`cargo verify`).
 //!
-//! The effective-requirement recursion `R_L` (D10/T1 -
-//! transitive composition over the dependency graph) is deliberately
-//! not implemented here: it is a graph algorithm, and graph
-//! algorithms live in `cabin-workspace` (`cabin_workspace::standards`
-//! is the implementation).  This module operates on already-composed
-//! requirements: callers fold [`req_of_c`] / [`req_of_cxx`] values
-//! with [`Requirement::join`] along public edges and hand the result
-//! to [`edge_compatible`] as [`EffectiveRequirements`].
+//! The effective-requirement recursion `R_L` (transitive composition
+//! over the dependency graph) is deliberately not implemented here: it
+//! is a graph algorithm, and graph algorithms live in `cabin-workspace`
+//! (`cabin_workspace::standards` is the implementation).  This module
+//! operates on already-composed requirements.  The planner joins a
+//! target's own requirement `ReqOf` ([`req_of_c`], [`req_of_cxx`]),
+//! which counts only for a target with an interface, with those behind
+//! its public edges, and checks each edge with
+//! [`Requirement::satisfied_by`].  The resolver, which only orders
+//! versions by the answer, hands the join over all library-like targets
+//! of a version to [`edge_compatible`] as [`EffectiveRequirements`].
 //!
 //! `gnu-extensions` never participates in compatibility.  Nothing in
 //! this module takes it as an input, and future changes must keep it
 //! that way.
 //!
-//! The languages themselves and their level chains (D2) are the
-//! existing [`crate::SourceLanguage`], [`CStandard`],
-//! and [`CxxStandard`] types; the two languages appear here as the
-//! paired `c` / `cxx` fields of the structs below.
+//! The languages themselves and their level chains are the existing
+//! [`crate::SourceLanguage`], [`CStandard`], and [`CxxStandard`] types;
+//! the two languages appear here as the paired `c` / `cxx` fields of
+//! the structs below.
 
 use crate::language_standard::{
     CStandard, CxxStandard, InterfaceRequirement, LanguageStandardSettings,
@@ -104,7 +101,8 @@ pub open spec fn exact_levels<S: Ord>() -> bool {
     forall|a: S, b: S| #[trigger] a.cmp_spec(&b) == core::cmp::Ordering::Equal ==> a == b
 }
 
-/// The C and C++ chains discharge both order hypotheses of L2.
+/// The C and C++ levels meet both conditions on the order that the laws
+/// of [`Requirement::join`] below require.
 pub proof fn lemma_exact_levels()
     ensures
         obeys_cmp::<CStandard>() && exact_levels::<CStandard>(),
@@ -146,7 +144,7 @@ proof fn lemma_same_requirement<S: Ord>(a: Requirement<S>, b: Requirement<S>)
     }
 }
 
-/// L2: exchanging the operands preserves even the shape of the result.
+/// Exchanging the operands preserves even the shape of the result.
 pub proof fn lemma_join_commutes<S: Copy + Ord>(
     a: Requirement<S>, b: Requirement<S>,
     forward: Requirement<S>, reverse: Requirement<S>,
@@ -162,8 +160,8 @@ pub proof fn lemma_join_commutes<S: Copy + Ord>(
     lemma_same_requirement(forward, reverse);
 }
 
-/// L2: both parenthesizations over the same three requirements keep
-/// exactly the same endpoints.
+/// Both parenthesizations over the same three requirements keep exactly
+/// the same endpoints.
 pub proof fn lemma_join_associative<S: Copy + Ord>(
     a: Requirement<S>, b: Requirement<S>, c: Requirement<S>,
     ab: Requirement<S>, bc: Requirement<S>, left: Requirement<S>, right: Requirement<S>,
@@ -181,8 +179,8 @@ pub proof fn lemma_join_associative<S: Copy + Ord>(
     lemma_same_requirement(left, right);
 }
 
-/// L2: a valid requirement joined with itself is unchanged. An
-/// inverted interval in a specification would collapse to `Forbidden`.
+/// A valid requirement joined with itself is unchanged. An inverted
+/// interval in a specification would collapse to `Forbidden`.
 pub proof fn lemma_join_idempotent<S: Copy + Ord>(a: Requirement<S>, joined: Requirement<S>)
     requires
         obeys_cmp::<S>(),
@@ -195,8 +193,8 @@ pub proof fn lemma_join_idempotent<S: Copy + Ord>(a: Requirement<S>, joined: Req
     lemma_same_requirement(a, joined);
 }
 
-/// L2: no constraint is the identity and a forbidden requirement
-/// absorbs every other. This includes an empty type of levels.
+/// No constraint is the identity and a forbidden requirement absorbs
+/// every other. This includes an empty type of levels.
 pub proof fn lemma_join_extremes<S: Copy + Ord>(
     a: Requirement<S>, b: Requirement<S>, joined: Requirement<S>,
 )
@@ -219,14 +217,14 @@ pub proof fn lemma_join_extremes<S: Copy + Ord>(
     }
 }
 
-/// D13: whether every language the consumer compiles accepts the
+/// Whether every language the consumer compiles accepts the
 /// dependency's effective requirement for it.
 pub open spec fn edge_accepts(consumer: ConsumerStandards, dependency: EffectiveRequirements) -> bool {
     &&& consumer.c matches Some(level) ==> dependency.c.accepts(level)
     &&& consumer.cxx matches Some(level) ==> dependency.cxx.accepts(level)
 }
 
-/// C3: a consumer compatible with a stricter dependency requirement is
+/// A consumer compatible with a stricter dependency requirement is
 /// compatible with every weaker one.
 pub proof fn lemma_edge_accepts_is_antitone(
     consumer: ConsumerStandards,
@@ -286,9 +284,9 @@ pub proof fn lemma_chain<S: Ord>()
     }
 }
 
-/// L6: the accepted levels are convex, so a level between two accepted
-/// ones is accepted.  They are not upward closed: a bounded range
-/// refuses the levels above its maximum.
+/// The accepted levels are convex, so a level between two accepted ones
+/// is accepted.  They are not upward closed: a bounded range refuses
+/// the levels above its maximum.
 pub proof fn lemma_accepts_is_convex<S: Ord>(requirement: Requirement<S>, low: S, level: S, high: S)
     requires
         obeys_cmp::<S>(),
@@ -316,31 +314,30 @@ proof fn lemma_a_lawful_chain_exists()
 
 } // verus!
 
-/// D3: the per-language requirement domain `Req_L` - the
-/// interval domain over the level chain.  Each value denotes the
-/// set of consumer levels it accepts: everything, an up-set
-/// `[min, ∞)`, an inclusive interval `[min, max]`, or nothing.
-/// The strictness order `⊑` is reverse inclusion of the denoted
-/// sets; it is not total (two disjoint or partially overlapping
-/// intervals are incomparable), so there is no `Ord` here and no
-/// code may assume one requirement of a pair is the stricter.
-/// `Min(m)` and a `Bounded` range `[m, top]` denote the same
-/// set but stay distinct shapes: a minimum-only requirement keeps
-/// accepting levels a future Cabin adds above today's chain, and
-/// diagnostics report exactly the declared bounds.
+/// One language's requirement: an interval of the level chain.  Each
+/// value denotes the set of consumer levels it accepts: everything, an
+/// up-set `[min, ∞)`, an inclusive interval `[min, max]`, or nothing.
+/// The strictness order `⊑` is reverse inclusion of the denoted sets;
+/// it is not total (two disjoint or partially overlapping intervals are
+/// incomparable), so there is no `Ord` here and no code may assume one
+/// requirement of a pair is the stricter.  `Min(m)` and a `Bounded`
+/// range `[m, top]` denote the same set but stay distinct shapes: a
+/// minimum-only requirement keeps accepting levels a future Cabin adds
+/// above today's chain, and diagnostics report exactly the declared
+/// bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[verus_verify]
 pub enum Requirement<S> {
-    /// D3: imposes nothing on consumers.
+    /// Imposes nothing on consumers.
     Unconstrained,
-    /// D3: `[m, ∞)` - requires a consumer level of at least
-    /// the carried minimum, unbounded above.
+    /// `[m, ∞)` - requires a consumer level of at least the carried
+    /// minimum, unbounded above.
     Min(S),
-    /// D3: `[min, max]` - requires a consumer level inside the
-    /// inclusive range. Use [`BoundedRange::new`] to construct one.
-    /// Joining disjoint ranges gives [`Self::Forbidden`].
+    /// `[min, max]` - requires a consumer level inside the inclusive
+    /// range. Use [`BoundedRange::new`] to construct one.  Joining
+    /// disjoint ranges gives [`Self::Forbidden`].
     Bounded(BoundedRange<S>),
-    /// D3: unsatisfiable.
+    /// Unsatisfiable.
     Forbidden,
 }
 
@@ -392,10 +389,10 @@ impl<S: Copy + Ord> BoundedRange<S> {
 
 #[verus_verify]
 impl<S: Copy + Ord> Requirement<S> {
-    /// The declared-requirement embedding (D9 row 2): a
-    /// minimum-only declaration is `[m, ∞)`, a bounded one the
-    /// inclusive interval. An inverted interval admits no consumer,
-    /// even if a declaration bypassed validation.
+    /// The requirement a declaration states: a minimum-only declaration
+    /// is `[m, ∞)`, a bounded one the inclusive interval. An inverted
+    /// interval admits no consumer, even if a declaration bypassed
+    /// validation.
     #[must_use]
     #[verus_spec(r =>
         ensures
@@ -463,11 +460,11 @@ impl<S: Copy + Ord> Requirement<S> {
         }
     }
 
-    /// D4: the join `r1 ⊔ r2` is the **intersection** of the
-    /// denoted sets - the least upper bound in the strictness order
-    /// (L2).  An empty intersection is [`Self::Forbidden`]:
-    /// composing two requirements no consumer level satisfies
-    /// simultaneously forbids the edge outright.
+    /// The join `r1 ⊔ r2` is the **intersection** of the denoted sets -
+    /// the least upper bound in the strictness order.  An empty
+    /// intersection is [`Self::Forbidden`]: composing two requirements
+    /// no consumer level satisfies simultaneously forbids the edge
+    /// outright.
     ///
     /// The shape is fixed too: the join is `Unconstrained` exactly
     /// when both inputs are, and unbounded above exactly when both are.
@@ -526,9 +523,8 @@ impl<S: Copy + Ord> Requirement<S> {
         joined
     }
 
-    /// D11: `satisfies(c, L, r)` for a consumer whose effective
-    /// compile level in `L` is `level` - membership in the denoted
-    /// set.
+    /// Whether a consumer whose effective compile level is `level`
+    /// satisfies this requirement: membership in the denoted set.
     #[must_use]
     #[verus_spec(satisfied =>
         ensures vstd::laws_cmp::obeys_cmp::<S>() ==> satisfied == self.accepts(level),
@@ -562,9 +558,9 @@ impl<S: Copy + Ord> Requirement<S> {
         Some(Self::Bounded(BoundedRange::new(min, max)?))
     }
 
-    /// D4: the join of every requirement in `requirements`, which
-    /// accepts the levels all of them accept; `Unconstrained` for none.
-    /// A result other than `Unconstrained` that accepts no level is
+    /// The join of every requirement in `requirements`, which accepts
+    /// the levels all of them accept; `Unconstrained` for none.  A
+    /// result other than `Unconstrained` that accepts no level is
     /// `Forbidden`, as with [`Self::join`]; it is `Unconstrained`
     /// exactly when every member is, and unbounded above exactly when
     /// every member is.
@@ -614,9 +610,9 @@ impl<S: Copy + Ord> Requirement<S> {
         joined
     }
 
-    /// D12: the levels of `levels` a consumer may compile at, in
-    /// their order.  `levels` must be the full chain `Level_L` of D2
-    /// ([`CStandard::ALL`] / [`CxxStandard::ALL`]).
+    /// The levels of `levels` a consumer may compile at, in their
+    /// order.  `levels` must be the full chain ([`CStandard::ALL`] /
+    /// [`CxxStandard::ALL`]).
     #[must_use]
     pub fn sat(self, levels: &[S]) -> (accepted: Vec<S>)
         ensures
@@ -663,8 +659,7 @@ impl<S: crate::language_standard::StandardLevel> std::fmt::Display for Requireme
     }
 }
 
-/// D6: `kind(t)` - whether a dependency target has translation
-/// units of its own.
+/// Whether a dependency target has translation units of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum DependencyKind {
@@ -675,36 +670,34 @@ pub enum DependencyKind {
     HeaderOnly,
 }
 
-/// D6: the resolved attributes of a dependency target, as
-/// produced by the manifest layer (precedence and inheritance
-/// already applied).  Per D6's population contract, `impl_*` is
-/// `Some` exactly when the target itself implements the language - a
-/// package-level implementation default alone never populates it.
+/// The resolved attributes of a dependency target, as produced by the
+/// manifest layer (precedence and inheritance already applied).
+/// `impl_*` is `Some` exactly when the target itself implements the
+/// language - a package-level implementation default alone never
+/// populates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub struct DependencyAttributes {
-    /// D6: `kind(t)`.
     pub kind: DependencyKind,
-    /// D6: `impl_C(t)`; `None` is `⊥` (the target does not
-    /// implement C).
+    /// `None`: the target does not implement C.
     pub impl_c: Option<CStandard>,
-    /// D6: `impl_C++(t)`; `None` is `⊥`.
+    /// `None`: the target does not implement C++.
     pub impl_cxx: Option<CxxStandard>,
-    /// D6: `decl_C(t)`; `None` is `⊥` (no explicit interface
-    /// declaration), `Some(InterfaceRequirement::None)` the declared
-    /// `"none"`, and `Some(InterfaceRequirement::Requirement(..))` a
-    /// declared minimum.
+    /// `None` is no explicit interface declaration,
+    /// `Some(InterfaceRequirement::None)` the declared `"none"`, and
+    /// `Some(InterfaceRequirement::Requirement(..))` a declared minimum
+    /// or range.
     pub decl_c: Option<InterfaceRequirement<CStandard>>,
-    /// D6: `decl_C++(t)`.
+    /// As `decl_c`, for C++.
     pub decl_cxx: Option<InterfaceRequirement<CxxStandard>>,
 }
 
-/// D9: which row of the declaration-to-requirement table
-/// produced a `ReqOf` value.  Provenance-tracking callers (the
-/// effective-requirement composition of D10) record this alongside
-/// the requirement so a diagnostic can say *why* a target imposes
-/// what it imposes; the rows are the routing of D9, so this enum is
-/// derived here and nowhere else.
+/// Which rule turned a target's declaration, or its absence, into the
+/// requirement the target imposes.  The rules are the rows below.
+/// Callers that compose effective requirements record this alongside
+/// the requirement so a diagnostic can say *why* a target imposes what
+/// it imposes.  Only [`req_of_c_with_source`] and
+/// [`req_of_cxx_with_source`] derive it.
 ///
 /// Rows 3 and 6 impose a requirement that no declaration states, so
 /// declaring an interface standard there replaces it and can admit
@@ -714,13 +707,13 @@ pub struct DependencyAttributes {
 pub enum ReqOfSource {
     /// Row 1: the explicit interface declaration `"none"`.
     DeclaredNone,
-    /// Row 2: an explicit declared interface minimum.
+    /// Row 2: an explicit declared interface minimum or range.
     Declared,
     /// Row 3: header-only inference from the implementation
     /// standard.
     HeaderOnlyInference,
-    /// Row 4: a compiled target without an interface declaration
-    /// imposes no constraint.
+    /// Row 4: a compiled target that implements the language without an
+    /// interface declaration for it imposes no constraint.
     CompiledNoDeclaration,
     /// Rows 5-6: the cross-language default - permissive
     /// (`unconstrained`) toward C++, strict (`forbidden`) toward C.
@@ -729,8 +722,9 @@ pub enum ReqOfSource {
 
 verus! {
 
-/// D9. Keep the endpoints and shape, even when a bounded interval
-/// happens to accept exactly the same levels as a minimum.
+/// The rows of [`ReqOfSource`].  Keep the endpoints and shape, even
+/// when a bounded interval happens to accept exactly the same levels as
+/// a minimum.
 pub open spec fn interface_rule<S: Ord>(
     kind: DependencyKind,
     decl: Option<InterfaceRequirement<S>>,
@@ -778,9 +772,10 @@ pub open spec fn rule_source<S>(
 
 } // verus!
 
-/// D9: `ReqOf(d, C)`.  Shares rows 1-4 with the C++ side and
-/// lands on row 6 - the strict C++-to-C default `forbidden` - when
-/// the target neither declares a C interface nor implements C.
+/// The requirement `dependency` itself imposes on C consumers, by the
+/// rows of [`ReqOfSource`].  Shares rows 1-4 with the C++ side and
+/// lands on row 6 - the strict C++-to-C default `forbidden` - when the
+/// target neither declares a C interface nor implements C.
 #[must_use]
 #[verus_spec(r =>
     ensures
@@ -791,7 +786,7 @@ pub fn req_of_c(dependency: &DependencyAttributes) -> Requirement<CStandard> {
     req_of_c_with_source(dependency).0
 }
 
-/// D9: `ReqOf(d, C)` together with the row that produced it.
+/// [`req_of_c`] together with the row that produced it.
 #[must_use]
 #[verus_spec(result =>
     ensures
@@ -812,10 +807,10 @@ pub fn req_of_c_with_source(
     )
 }
 
-/// D9: `ReqOf(d, C++)`.  Shares rows 1-4 with the C side and
-/// lands on row 5 - the permissive C-to-C++ default `unconstrained` -
-/// when the target neither declares a C++ interface nor implements
-/// C++.
+/// The requirement `dependency` itself imposes on C++ consumers, by the
+/// rows of [`ReqOfSource`].  Shares rows 1-4 with the C side and lands
+/// on row 5 - the permissive C-to-C++ default `unconstrained` - when
+/// the target neither declares a C++ interface nor implements C++.
 #[must_use]
 #[verus_spec(r =>
     ensures
@@ -826,7 +821,7 @@ pub fn req_of_cxx(dependency: &DependencyAttributes) -> Requirement<CxxStandard>
     req_of_cxx_with_source(dependency).0
 }
 
-/// D9: `ReqOf(d, C++)` together with the row that produced it.
+/// [`req_of_cxx`] together with the row that produced it.
 #[must_use]
 #[verus_spec(result =>
     ensures
@@ -847,8 +842,9 @@ pub fn req_of_cxx_with_source(
     )
 }
 
-/// D9 rows 1-4, shared by both languages; `absent_default` is
-/// the language-specific row 5/6 outcome for `decl = ⊥`, `impl = ⊥`.
+/// Rows 1-4 of [`ReqOfSource`], shared by both languages.
+/// `absent_default` is the language's row 5 or 6: the requirement of a
+/// target that neither declares nor implements the language.
 #[verus_spec(result =>
     ensures
         obeys_cmp::<S>() ==> interface_rule(kind, decl, implementation, absent_default, result.0),
@@ -889,22 +885,22 @@ fn req_of<S: Copy + Ord>(
     }
 }
 
-/// D6 attribute mapping for one target, from resolved manifest
-/// attributes (target-over-package precedence and workspace
-/// inheritance already applied).
+/// The [`DependencyAttributes`] of one target, from resolved manifest
+/// attributes (target-over-package precedence and workspace inheritance
+/// already applied).
 ///
-/// Population contract (D6): `impl_L` is `Some` exactly when the
-/// target itself implements `L` - a compiled target implements `L`
-/// when it has sources of `L` (level via target-over-package
-/// precedence), a header-only target only via a target-level
-/// implementation declaration.  `decl_L` is the explicit interface
-/// declaration only (target over package tier, workspace-inherited
-/// counting as declared) - never the build-time implementation-
-/// standard fallback.  This is the single source of truth for the
-/// mapping, shared by the post-resolution check (`cabin-build`), the
-/// published-index derivation (`crate::index_standards`), the
-/// resolver's consumer standards (`cabin-workspace`), and the publish
-/// lints (`cabin-publish`), so they cannot drift.
+/// Population contract: `impl_L` is `Some` exactly when the target
+/// itself implements `L` - a compiled target implements `L` when it has
+/// sources of `L` (level via target-over-package precedence), a
+/// header-only target only via a target-level implementation
+/// declaration.  `decl_L` is the explicit interface declaration only
+/// (target over package tier, workspace-inherited counting as
+/// declared), never the build-time implementation-standard fallback.
+/// This is the single source of truth for the mapping, shared by the
+/// post-resolution check (`cabin-build`), the published-index
+/// derivation (`crate::index_standards`), the resolver's consumer
+/// standards (`cabin-workspace`), and the publish lints
+/// (`cabin-publish`), so they cannot drift.
 #[must_use]
 pub fn dependency_attributes(
     target: &Target,
@@ -959,24 +955,21 @@ pub fn dependency_attributes(
     }
 }
 
-/// D7: a consumer's compiled languages and effective compile
-/// levels.  `langs(c)` is the set of `Some` fields and `lvl(c, L)`
-/// the carried level, so `lvl` is total on `langs(c)` by
-/// construction.  A header-only consumer compiles no language: both
-/// fields `None`.
+/// The languages a consumer compiles, each with its effective compile
+/// level.  `None`: the consumer does not compile the language.  A
+/// header-only consumer compiles none: both fields are `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub struct ConsumerStandards {
-    /// D7: `lvl(c, C)` when `C ∈ langs(c)`.
     pub c: Option<CStandard>,
-    /// D7: `lvl(c, C++)` when `C++ ∈ langs(c)`.
     pub cxx: Option<CxxStandard>,
 }
 
 /// Which languages a dependency offers its headers to: those its own
-/// requirement (D9) is not `forbidden` for.  What it re-exports does not
+/// requirement is not `forbidden` for.  What it re-exports does not
 /// count: a library offered to C whose headers include one that is not
-/// contradicts itself, and D13 reports that.
+/// contradicts itself, and the planner reports that for a consumer that
+/// it checks for C.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub struct Offered {
@@ -1003,10 +996,11 @@ pub fn offered(dependency: &DependencyAttributes) -> Offered {
 
 /// The language of a consumer that an edge leaves out.  A consumer that
 /// compiles both languages can use a dependency offered to one of them:
-/// D13 checks the edge for that one, and the compiles of the other must
-/// not see the dependency.  An edge never loses the only language it
-/// could be checked for, nor any if it has nothing to check: `dependency`
-/// is no library, or the edge is `ignored` by the check.
+/// the planner checks the edge for that one, and the compiles of the
+/// other must not see the dependency.  An edge never loses the only
+/// language it could be checked for, and it loses none if `dependency`
+/// is no library or the edge opts out of the errors of the check
+/// (`ignored`).
 #[must_use]
 #[verus_spec(language =>
     ensures
@@ -1034,9 +1028,9 @@ pub fn left_out(
 }
 
 /// Whether an edge that leaves out `left_out` shows its dependency to a
-/// source in `language`, `None` for assembly.  D13 checks the edge for
-/// just the languages that see it, so none of those the consumer's
-/// manifest lists sources in sees headers unchecked.
+/// source in `language`, `None` for assembly.  The planner's check of
+/// the edge covers each language that sees it and that the consumer's
+/// manifest lists sources in.
 #[must_use]
 #[verus_spec(seen => ensures seen == (left_out is None || language != left_out))]
 pub fn sees(language: Option<SourceLanguage>, left_out: Option<SourceLanguage>) -> bool {
@@ -1124,25 +1118,23 @@ impl std::fmt::Display for UnknownIncompatibleStandards {
 
 impl std::error::Error for UnknownIncompatibleStandards {}
 
-/// D10: a dependency target's effective requirement `R_L(d)`
-/// for each language, already composed by the caller (the `R_L`
-/// recursion itself is outside this module; see the module docs).
+/// What a dependency requires of its consumers in each language, already
+/// composed by the caller (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub struct EffectiveRequirements {
-    /// D10: `R_C(d)`.
     pub c: Requirement<CStandard>,
-    /// D10: `R_C++(d)`.
     pub cxx: Requirement<CxxStandard>,
 }
 
-/// D13: edge compatibility - the conjunction, over every
-/// language the consumer compiles, of `satisfies(c, L, R_L(d))`.
-/// Languages the consumer does not compile impose nothing, so a
-/// header-only consumer (empty `langs(c)`) is compatible vacuously.
-/// The caller leaves out of `consumer` a language that [`left_out`]
-/// takes off the edge.  The edge's own public/private classification
-/// does not appear in the condition.
+/// Whether a dependency edge is compatible: in every language that the
+/// consumer compiles, its level satisfies the dependency's effective
+/// requirement.  Languages the consumer does not compile impose
+/// nothing, so a header-only consumer is always compatible.  This checks
+/// both languages of a consumer that compiles C and C++, also one that
+/// [`left_out`] names; the planner checks only the languages that see the
+/// dependency.  The edge's own public/private classification does not
+/// appear in the condition.
 #[must_use]
 #[verus_spec(compatible =>
     ensures
@@ -1157,7 +1149,8 @@ pub fn edge_compatible(consumer: ConsumerStandards, dependency: EffectiveRequire
         && language_compatible(consumer.cxx, dependency.cxx)
 }
 
-/// One language of D13: a consumer that does not compile it imposes nothing.
+/// One language of [`edge_compatible`]: a consumer that does not compile
+/// it imposes nothing.
 #[verus_spec(ok =>
     ensures
         obeys_cmp::<S>() ==> ok == (consumer matches Some(level) ==> dependency.accepts(level)),
@@ -1174,10 +1167,10 @@ mod tests {
     use super::*;
     use crate::language_standard::{StandardLevel, StandardRequirement};
 
-    /// D14: a package version is viable when every dependency edge
-    /// resolving to it is compatible (D13).  Production has no such
-    /// function: the resolver only ranks candidates, and the build
-    /// reports each incompatible edge of the resolved graph.
+    /// A package version is viable when every dependency edge resolving
+    /// to it is compatible.  Production has no such function: the
+    /// resolver only ranks candidates, and the build reports each
+    /// incompatible edge of the resolved graph.
     fn version_viable(
         edges: impl IntoIterator<Item = (ConsumerStandards, EffectiveRequirements)>,
     ) -> bool {
@@ -1188,9 +1181,8 @@ mod tests {
 
     const KINDS: [DependencyKind; 2] = [DependencyKind::Compiled, DependencyKind::HeaderOnly];
 
-    /// Every element of `Req_L` (D3) for the given `Level_L`:
-    /// unconstrained, every minimum, every valid inclusive range,
-    /// and forbidden.
+    /// Every requirement over the given levels: unconstrained, every
+    /// minimum, every valid inclusive range, and forbidden.
     fn all_requirements<S: Copy + Ord>(levels: &[S]) -> Vec<Requirement<S>> {
         let mut requirements = vec![Requirement::Unconstrained];
         requirements.extend(levels.iter().copied().map(Requirement::Min));
@@ -1208,9 +1200,9 @@ mod tests {
         requirement.sat(levels)
     }
 
-    /// D3's strictness order: reverse inclusion of the denoted
-    /// sets.  `spec_le(r, s)` means `r ⊑ s` - `s` is at least as
-    /// strict, i.e. `Sat(s) ⊆ Sat(r)`.
+    /// The strictness order: reverse inclusion of the denoted sets.
+    /// `spec_le(r, s)` means `r ⊑ s` - `s` is at least as strict, i.e.
+    /// `Sat(s) ⊆ Sat(r)`.
     fn spec_le<S: Copy + Ord>(r: Requirement<S>, s: Requirement<S>, levels: &[S]) -> bool {
         let sat_r = sat_set(r, levels);
         sat_set(s, levels).iter().all(|level| sat_r.contains(level))
@@ -1224,7 +1216,7 @@ mod tests {
         InterfaceRequirement::Requirement(StandardRequirement::bounded(min, Some(max)).unwrap())
     }
 
-    /// `⊥` plus every level: the domain of `impl_L(t)` (D6).
+    /// `None` plus every level: the values an implementation standard takes.
     fn optional_levels<S: Copy>(levels: &[S]) -> Vec<Option<S>> {
         let mut options = vec![None];
         options.extend(levels.iter().copied().map(Some));
@@ -1238,9 +1230,9 @@ mod tests {
             .collect()
     }
 
-    /// L4: `Sat(r1 ⊔ r2) = Sat(r1) ∩ Sat(r2)` - exhaustively over
-    /// every requirement pair of both languages, with the empty join
-    /// denoting all of `Level_L`.
+    /// `Sat(r1 ⊔ r2) = Sat(r1) ∩ Sat(r2)` - exhaustively over every
+    /// requirement pair of both languages, with the empty join denoting
+    /// every level.
     #[test]
     fn join_is_intersection_of_satisfaction_sets() {
         fn check<S: Copy + Ord + std::fmt::Debug>(levels: &[S]) {
@@ -1251,7 +1243,7 @@ mod tests {
                     assert_eq!(
                         sat_set(r1.join(r2), levels),
                         expected,
-                        "D4 at {r1:?}, {r2:?}"
+                        "join of {r1:?} and {r2:?}"
                     );
                     // An empty intersection is forbidden, and only
                     // an empty intersection is.
@@ -1291,8 +1283,8 @@ mod tests {
         }
     }
 
-    /// L2: `(Req_L, ⊑, ⊔)` is a bounded join-semilattice on the
-    /// quotient by `Sat`-equality: `⊔` is associative, commutative,
+    /// The requirements with `⊑` and `⊔` are a bounded join-semilattice
+    /// on the quotient by `Sat`-equality: `⊔` is associative, commutative,
     /// idempotent, `unconstrained` is the identity and `forbidden`
     /// absorbing - all literal shape equalities here, because the
     /// structural join is deterministic.
@@ -1322,7 +1314,7 @@ mod tests {
         check(&CxxStandard::ALL);
     }
 
-    /// L1: the strictness order is not total - disjoint and partially
+    /// The strictness order is not total - disjoint and partially
     /// overlapping ranges are incomparable, so no code may pick "the
     /// stricter" of two requirements.
     #[test]
@@ -1345,10 +1337,9 @@ mod tests {
         );
     }
 
-    /// Satisfaction sets are convex, and upward closure fails
-    /// exactly for bounded shapes capped below the top of the chain
-    /// (L6), so remedies must not unconditionally say "raise
-    /// your standard".
+    /// Satisfaction sets are convex, and upward closure fails exactly
+    /// for bounded shapes capped below the top of the chain, so
+    /// remedies must not unconditionally say "raise your standard".
     #[test]
     fn satisfaction_is_convex_and_upward_closure_fails_only_below_the_top() {
         fn convex<S: Copy + Ord>(requirement: Requirement<S>, levels: &[S]) -> bool {
@@ -1414,9 +1405,9 @@ mod tests {
         }
     }
 
-    /// The declared-requirement embedding (D9 row 2): minimum-only
-    /// declarations become `Min`, bounded ones `Bounded`, and the
-    /// bounds surface through the accessors.
+    /// Row 2 of [`ReqOfSource`]: minimum-only declarations become
+    /// `Min`, bounded ones `Bounded`, and the bounds surface through
+    /// the accessors.
     #[test]
     fn from_declared_embeds_both_shapes() {
         let min_only = Requirement::from_declared(StandardRequirement::at_least(CStandard::C11));
@@ -1485,10 +1476,10 @@ mod tests {
         }
     }
 
-    /// D9 row 1: the declared `"none"` is forbidden, whatever the
-    /// kind and implementation say.
+    /// Row 1: the declared `"none"` is forbidden, whatever the kind and
+    /// implementation say.
     #[test]
-    fn d9_row_1_declared_none_is_forbidden() {
+    fn row_1_declared_none_is_forbidden() {
         for kind in KINDS {
             for implementation in optional_levels(&CStandard::ALL) {
                 assert_eq!(
@@ -1513,10 +1504,10 @@ mod tests {
         }
     }
 
-    /// D9 row 2: a bounded declaration carries its inclusive range
-    /// into the requirement, for both kinds and languages.
+    /// Row 2: a bounded declaration carries its inclusive range into
+    /// the requirement, for both kinds and languages.
     #[test]
-    fn d9_row_2_bounded_declaration_becomes_a_bounded_requirement() {
+    fn row_2_bounded_declaration_becomes_a_bounded_requirement() {
         for kind in KINDS {
             assert_eq!(
                 req_of_c_with_source(&c_attrs(
@@ -1543,10 +1534,10 @@ mod tests {
         }
     }
 
-    /// D9 row 2: an explicit declared minimum always wins - over
+    /// Row 2: an explicit declared minimum always wins - over
     /// header-only inference and over both cross-language defaults.
     #[test]
-    fn d9_row_2_explicit_declaration_wins() {
+    fn row_2_explicit_declaration_wins() {
         for kind in KINDS {
             for min in CStandard::ALL {
                 for implementation in optional_levels(&CStandard::ALL) {
@@ -1575,10 +1566,10 @@ mod tests {
         }
     }
 
-    /// D9 row 3: a header-only target without a declaration infers
-    /// its interface minimum from its implementation standard.
+    /// Row 3: a header-only target without a declaration infers its
+    /// interface minimum from its implementation standard.
     #[test]
-    fn d9_row_3_header_only_inference() {
+    fn row_3_header_only_inference() {
         for min in CStandard::ALL {
             assert_eq!(
                 req_of_c_with_source(&c_attrs(DependencyKind::HeaderOnly, None, Some(min))),
@@ -1593,10 +1584,10 @@ mod tests {
         }
     }
 
-    /// D9 row 4: a compiled target without a declaration imposes no
-    /// constraint.
+    /// Row 4: a compiled target that implements the language without
+    /// declaring an interface imposes no constraint.
     #[test]
-    fn d9_row_4_compiled_absence_is_unconstrained() {
+    fn row_4_compiled_absence_is_unconstrained() {
         for implementation in CStandard::ALL {
             assert_eq!(
                 req_of_c_with_source(&c_attrs(
@@ -1625,11 +1616,10 @@ mod tests {
         }
     }
 
-    /// D9 row 5: the permissive C-to-C++ default - no C++
-    /// implementation and no declaration is consumable from any C++
-    /// level.
+    /// Row 5: the permissive C-to-C++ default - no C++ implementation
+    /// and no declaration is consumable from any C++ level.
     #[test]
-    fn d9_row_5_permissive_c_to_cxx_default() {
+    fn row_5_permissive_c_to_cxx_default() {
         for kind in KINDS {
             assert_eq!(
                 req_of_cxx_with_source(&cxx_attrs(kind, None, None)),
@@ -1641,10 +1631,10 @@ mod tests {
         }
     }
 
-    /// D9 row 6: the strict C++-to-C default - no C implementation
-    /// and no declaration is not consumable from C.
+    /// Row 6: the strict C++-to-C default - no C implementation and no
+    /// declaration is not consumable from C.
     #[test]
-    fn d9_row_6_strict_cxx_to_c_default() {
+    fn row_6_strict_cxx_to_c_default() {
         for kind in KINDS {
             assert_eq!(
                 req_of_c_with_source(&c_attrs(kind, None, None)),
@@ -1653,11 +1643,11 @@ mod tests {
         }
     }
 
-    /// D13: a header-only consumer compiles no language, so every
-    /// edge out of it is compatible vacuously - even against
-    /// `forbidden` on both sides.
+    /// A header-only consumer compiles no language, so every edge out
+    /// of it is compatible vacuously - even against `forbidden` on both
+    /// sides.
     #[test]
-    fn d13_header_only_consumer_is_vacuously_compatible() {
+    fn header_only_consumer_is_vacuously_compatible() {
         let header_only = ConsumerStandards { c: None, cxx: None };
         for &c in &all_requirements(&CStandard::ALL) {
             for &cxx in &all_requirements(&CxxStandard::ALL) {
@@ -1685,8 +1675,8 @@ mod tests {
         assert!(err.to_string().contains("allow, fallback"));
     }
 
-    /// Reference table: `satisfies` over all of `CxxLevel`
-    /// for the four requirements the worked examples use.
+    /// Reference table: `satisfies` over all of `CxxLevel` for no
+    /// constraint, two minimums and `forbidden`.
     #[test]
     fn reference_table_satisfies_over_cxx_levels() {
         let table: [(Requirement<CxxStandard>, [bool; 7]); 4] = [
@@ -1712,10 +1702,10 @@ mod tests {
         }
     }
 
-    /// Worked example 1: a compiled C++23 implementation with a
-    /// declared `c++17` interface, consumed from `c++17`.
+    /// A compiled C++23 implementation with a declared `c++17`
+    /// interface, consumed from `c++17`.
     #[test]
-    fn worked_example_1_declared_interface_on_compiled_target() {
+    fn declared_interface_on_compiled_target() {
         let z = DependencyAttributes {
             kind: DependencyKind::Compiled,
             impl_c: None,
@@ -1723,8 +1713,8 @@ mod tests {
             decl_c: None,
             decl_cxx: Some(interface_min(CxxStandard::Cxx17)),
         };
-        // D9 row 2: the explicit declaration wins; the
-        // implementation standard never enters.
+        // Row 2: the explicit declaration wins; the implementation
+        // standard never enters.
         assert_eq!(req_of_cxx(&z), Requirement::Min(CxxStandard::Cxx17));
         // Contrast: absent declaration on this compiled target
         // would give unconstrained by row 4.
@@ -1733,8 +1723,8 @@ mod tests {
             ..z
         };
         assert_eq!(req_of_cxx(&z_undeclared), Requirement::Unconstrained);
-        // R(Z) = ReqOf(Z) ⊔ ⨆∅ = [c++17] (D10's arithmetic on a
-        // dependency with no public deps, composed here by hand).
+        // R(Z) = ReqOf(Z) ⊔ ⨆∅ = [c++17]: the effective requirement of a
+        // dependency with no public deps, composed here by hand.
         let r_z = req_of_cxx(&z).join(Requirement::join_all(&[]));
         assert_eq!(r_z, Requirement::Min(CxxStandard::Cxx17));
         // Edge (X, Z) at c++17 is compatible; Z's C-side forbidden
@@ -1749,15 +1739,15 @@ mod tests {
         };
         assert_eq!(z_requirements.c, Requirement::Forbidden);
         assert!(edge_compatible(x, z_requirements));
-        // The only edge resolving to Z's version: viable (D14).
+        // The only edge resolving to Z's version: viable.
         assert!(version_viable([(x, z_requirements)]));
     }
 
-    /// Worked example 2: the diamond - consumers at c++17 and
-    /// c++23 sharing one dependency version; the incompatible edge
-    /// poisons the version for the whole graph.
+    /// A diamond: consumers at c++17 and c++23 sharing one dependency
+    /// version; the incompatible edge poisons the version for the whole
+    /// graph.
     #[test]
-    fn worked_example_2_diamond_shared_version() {
+    fn diamond_shared_version() {
         let z = cxx_attrs(
             DependencyKind::Compiled,
             Some(interface_min(CxxStandard::Cxx20)),
@@ -1782,11 +1772,10 @@ mod tests {
         assert!(!version_viable([(y, z_requirements), (x, z_requirements)]));
     }
 
-    /// Worked example 3: `"none"` on a transitive public
-    /// dependency poisons the root; a private edge would not
-    /// propagate.
+    /// `"none"` on a transitive public dependency poisons the root; a
+    /// private edge would not propagate.
     #[test]
-    fn worked_example_3_none_poisons_the_public_chain() {
+    fn none_poisons_the_public_chain() {
         let b = cxx_attrs(
             DependencyKind::Compiled,
             Some(InterfaceRequirement::None),
@@ -1795,8 +1784,8 @@ mod tests {
         assert_eq!(req_of_cxx(&b), Requirement::Forbidden);
         let a = cxx_attrs(DependencyKind::Compiled, None, Some(CxxStandard::Cxx17));
         assert_eq!(req_of_cxx(&a), Requirement::Unconstrained);
-        // Public edge A → B: R(A) = ReqOf(A) ⊔ R(B) = forbidden -
-        // L2's absorbing element; nothing recovers.
+        // Public edge A → B: R(A) = ReqOf(A) ⊔ R(B) = forbidden, which
+        // absorbs every other requirement; nothing recovers.
         let r_a = req_of_cxx(&a).join(req_of_cxx(&b));
         assert_eq!(r_a, Requirement::Forbidden);
         // Incompatible at every consumer level, even c++26.
@@ -1810,7 +1799,7 @@ mod tests {
         };
         assert!(!edge_compatible(root, a_requirements));
         assert!(!version_viable([(root, a_requirements)]));
-        // Had A → B been private, D10 would not fold R(B) in and
+        // Had A → B been private, R(B) would not be part of R(A) and
         // the root would be unaffected.
         let a_private = EffectiveRequirements {
             c: req_of_c(&a),
@@ -1819,10 +1808,10 @@ mod tests {
         assert!(edge_compatible(root, a_private));
     }
 
-    /// Worked example 4: a mixed-language consumer must satisfy
-    /// every language it compiles; one failed conjunct suffices.
+    /// A mixed-language consumer must satisfy every language it
+    /// compiles; one failed conjunct suffices.
     #[test]
-    fn worked_example_4_mixed_language_consumer() {
+    fn mixed_language_consumer() {
         let w = DependencyAttributes {
             kind: DependencyKind::Compiled,
             impl_c: Some(CStandard::C17),
@@ -1834,8 +1823,8 @@ mod tests {
             c: req_of_c(&w),
             cxx: req_of_cxx(&w),
         };
-        // D9 row 2 on the C side, row 5 (permissive default) on the
-        // C++ side.
+        // Row 2 on the C side, row 5 (permissive default) on the C++
+        // side.
         assert_eq!(w_requirements.c, Requirement::Min(CStandard::C17));
         assert_eq!(w_requirements.cxx, Requirement::Unconstrained);
         // c11 < c17 (no equivalence special case): the C conjunct
@@ -1845,14 +1834,14 @@ mod tests {
             cxx: Some(CxxStandard::Cxx20),
         };
         assert!(!edge_compatible(m, w_requirements));
-        // Raising the C level to c17 or c23 fixes it (L6).
+        // Raising the C level to c17 or c23 fixes it.
         for c in [CStandard::C17, CStandard::C23] {
             assert!(edge_compatible(
                 ConsumerStandards { c: Some(c), ..m },
                 w_requirements
             ));
         }
-        // A C++-only consumer takes only the first conjunct.
+        // The C requirement does not concern a C++-only consumer.
         let cxx_only = ConsumerStandards {
             c: None,
             cxx: Some(CxxStandard::Cxx20),
@@ -1878,12 +1867,12 @@ mod tests {
         }
     }
 
-    /// Worked example 5: header-only inference, then the explicit
-    /// declaration relaxing the requirement down the chain.
+    /// Header-only inference, then the explicit declaration relaxing
+    /// the requirement down the chain.
     #[test]
-    fn worked_example_5_header_only_inference_then_relaxation() {
+    fn header_only_inference_then_relaxation() {
         let h = cxx_attrs(DependencyKind::HeaderOnly, None, Some(CxxStandard::Cxx20));
-        // D9 row 3: the headers are the implementation.
+        // Row 3: the headers are the implementation.
         assert_eq!(req_of_cxx(&h), Requirement::Min(CxxStandard::Cxx20));
         let x = ConsumerStandards {
             c: None,

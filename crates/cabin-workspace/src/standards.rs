@@ -1,27 +1,26 @@
 //! Effective-requirement composition over the target dependency
 //! graph.
 //!
-//! Implements the recursion `R_L` of D10 (identifiers:
-//! `cabin_core::standard_compatibility`) on top of the per-target `ReqOf`
-//! values of `cabin_core::standard_compatibility`: for each language,
-//! `R_L(t) = own(t, L) ⊔ ⨆ { R_L(d) : (t, d) ∈ E_pub }`, computed
-//! for every target in one topological pass - `O(|V| + |E|)` per
-//! language.  `own(t, L)` is `ReqOf(t, L)` for a target with an
-//! interface and the join's identity (unconstrained) for one without
+//! A target's own requirement `ReqOf` (`req_of_c` and `req_of_cxx` in
+//! `cabin_core::standard_compatibility`) becomes its effective
+//! requirement `R_L` by a recursion: for each language,
+//! `R_L(t) = own(t, L) ⊔ ⨆ { R_L(d) : (t, d) ∈ E_pub }`, computed for
+//! every target in one topological pass - `O(|V| + |E|)` per language.
+//! `own(t, L)` is `ReqOf(t, L)` for a target with an interface and the
+//! join's identity (unconstrained) for one without
 //! ([`TargetNode::has_interface`]).  Verus proves the closed form of
-//! the recursion (T1) for the pass itself: a level satisfies a
-//! target's composed requirement exactly when it satisfies `own` of
-//! every target reachable over public edges, whichever topological
-//! order the pass takes, for any level type whose order is lawful
-//! (`cargo verify`).
+//! the recursion for the pass itself: a level satisfies a target's
+//! composed requirement exactly when it satisfies `own` of every target
+//! reachable over public edges, whichever topological order the pass
+//! takes, for any level type whose order is lawful (`cargo verify`).
 //!
 //! Alongside each value the pass records *provenance* per bound:
 //! which target attains the composed lower bound, which the upper
 //! bound, and whether its declaration, header-only inference, or the
 //! cross-language default does so.  The two may be different targets,
-//! because the join intersects ranges (D4) and no single source has to
-//! determine a composed requirement.  Each bound stores only a
-//! parent pointer, keeping the pass linear;
+//! because the join intersects ranges and no single source has to
+//! determine a composed requirement.  Each bound stores only a parent
+//! pointer, keeping the pass linear;
 //! [`provenance_c`] / [`provenance_cxx`] materialize full chains on
 //! demand.  The caller knows where the last target of a chain made
 //! its declaration.
@@ -53,7 +52,7 @@ use crate::topo::{in_bounds, is_cycle, is_edge, lemma_ordered_is_acyclic, topolo
 pub struct TargetNode {
     /// Display name for diagnostics, conventionally `package:target`.
     pub name: String,
-    /// D6 resolved attributes, the inputs to `ReqOf`.
+    /// Resolved attributes, the inputs to `ReqOf`.
     pub attributes: DependencyAttributes,
     /// Whether the target has an interface of its own.  Without one
     /// (an executable-like target) its own `ReqOf`, at most the strict
@@ -61,8 +60,8 @@ pub struct TargetNode {
     /// requirements still pass through it.
     pub has_interface: bool,
     /// Dependency edges in declaration order.  Only public edges
-    /// propagate requirements (D10); private edges may be
-    /// passed along unfiltered and are ignored here.
+    /// propagate requirements; private edges may be passed along
+    /// unfiltered and are ignored here.
     pub deps: Vec<TargetEdge>,
 }
 
@@ -72,7 +71,7 @@ pub struct TargetNode {
 pub struct TargetEdge {
     /// Index of the depended-on target in the node slice.
     pub to: usize,
-    /// D5: whether the edge is in `E_pub`.
+    /// Whether the edge is public, in `E_pub`.
     pub public: bool,
 }
 
@@ -80,9 +79,7 @@ pub struct TargetEdge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct EffectiveTarget {
-    /// D10: `R_C(t)`.
     pub c: Effective<CStandard>,
-    /// D10: `R_C++(t)`.
     pub cxx: Effective<CxxStandard>,
 }
 
@@ -103,7 +100,7 @@ pub struct EffectiveTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct Effective<S> {
-    /// D10: the effective requirement `R_L(t)`.
+    /// The effective requirement `R_L(t)`.
     pub requirement: Requirement<S>,
     /// How the composed lower bound (or the forbidden verdict) is
     /// attained at this target.
@@ -112,16 +109,16 @@ pub struct Effective<S> {
     pub max_attained: Option<Attained>,
 }
 
-/// Parent pointer of one bound's provenance chain.  T1 makes
-/// the *value* of `R_L` unique, but several sources may attain the
-/// same bound; keeping any one chain is acceptable.  For
-/// deterministic diagnostics the pass keeps the target's own
-/// `ReqOf` when it attains the bound, and otherwise the first
-/// attaining public dependency in declaration order.
+/// Parent pointer of one bound's provenance chain.  The *value* of
+/// `R_L` is unique, but several sources may attain the same bound;
+/// keeping any one chain is acceptable.  For deterministic diagnostics
+/// the pass keeps the target's own `ReqOf` when it attains the bound,
+/// and otherwise the first attaining public dependency in declaration
+/// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum Attained {
-    /// The target's own `ReqOf` attains the bound, by this D9 row;
+    /// The target's own `ReqOf` attains the bound, by this row;
     /// the chain ends here.
     Own(ReqOfSource),
     /// The bound of the public dependency at this node index
@@ -130,10 +127,9 @@ pub enum Attained {
     Via(usize),
 }
 
-/// Compute `R_L` for every target and both languages (D10) in
-/// one topological pass over the public-edge subgraph - `O(|V| +
-/// |E|)` per language.  The returned vector is parallel to
-/// `targets`.
+/// Compute `R_L` for every target and both languages in one topological
+/// pass over the public-edge subgraph - `O(|V| + |E|)` per language.
+/// The returned vector is parallel to `targets`.
 ///
 /// # Panics
 /// Panics on a public dependency cycle or an out-of-bounds edge
@@ -159,8 +155,8 @@ spec fn public_ids(edges: Seq<TargetEdge>) -> Seq<usize> {
     edges.filter(|e: TargetEdge| e.public).map_values(|e: TargetEdge| e.to)
 }
 
-/// D10 follows exactly the public subsequence, including duplicates
-/// in declaration order for the provenance tie-break.
+/// The targets of the public edges, in declaration order and with
+/// duplicates: the provenance tie-break takes the first.
 fn public_edges(edges: &[TargetEdge]) -> (ids: Vec<usize>)
     ensures
         ids@ == public_ids(edges@),
@@ -288,7 +284,7 @@ fn effective<S: Copy + Ord>(
     let composed = compose(graph, &own).expect("every public edge names a target");
     let composed = composed.unwrap_or_else(|cycle| {
         panic!(
-            "public dependency cycle through `{}`: the target graph must be a DAG (D5)",
+            "public dependency cycle through `{}`: the target graph must be a DAG",
             targets[cycle[0]].name
         )
     });
@@ -445,13 +441,13 @@ pub open spec fn is_path(graph: Seq<Vec<usize>>, path: Seq<usize>) -> bool {
     &&& forall|k: int| 0 <= k < path.len() - 1 ==> is_edge(graph, #[trigger] path[k], path[k + 1])
 }
 
-/// `to` is `from` or a node its edges lead to (D5).
+/// `to` is `from` or a node its edges lead to.
 pub open spec fn reaches(graph: Seq<Vec<usize>>, from: usize, to: usize) -> bool {
     exists|path: Seq<usize>| #[trigger] is_path(graph, path) && path[0] == from && path.last() == to
 }
 
 /// Every node `node` reaches accepts `level` by its own requirement:
-/// the closed form of D10 (T1).
+/// the closed form of `R_L`.
 pub open spec fn reached_accept<S: Ord>(
     graph: Seq<Vec<usize>>,
     own: Seq<Requirement<S>>,
@@ -587,9 +583,9 @@ proof fn lemma_reached_accept_unfolds<S: Ord>(
     lemma_reached_all_unfolds(graph, own, node, |requirement: Requirement<S>| requirement.accepts(level));
 }
 
-/// T2, C1, C2: requirements only grow.  With every edge kept and no
-/// requirement loosened, a level the reached nodes accept afterwards
-/// was accepted before.
+/// Requirements only grow.  With every edge kept and no requirement
+/// loosened, a level the reached nodes accept afterwards was accepted
+/// before.
 pub proof fn lemma_reached_accept_shrinks<S: Ord>(
     graph: Seq<Vec<usize>>,
     own: Seq<Requirement<S>>,
@@ -968,7 +964,7 @@ impl<S: Copy + Ord> Joining<S> {
     }
 
     /// The requirement the folded bounds denote.  A forbidden
-    /// contribution absorbs (L2): its one contributor explains the
+    /// contribution absorbs the others: its one contributor explains the
     /// result whatever bounds accumulated.  An empty intersection
     /// collapses to forbidden and keeps both contributors, so that
     /// diagnostics can name the two that clash.
@@ -1295,7 +1291,7 @@ proof fn lemma_node_shaped<S: Ord>(
     }
 }
 
-/// D10 for one language: every node's own requirement joined with the
+/// `R_L` for one language: every node's own requirement joined with the
 /// composed requirements of its successors, or a cycle of `graph`.
 /// `graph[node]` lists the successors of `node`, its public
 /// dependencies.
@@ -1459,8 +1455,8 @@ mod tests {
         }
     }
 
-    /// A compiled target with no declarations - D9 row 4 for
-    /// languages it implements, rows 5-6 otherwise.
+    /// A compiled target with no declarations: row 4 of [`ReqOfSource`]
+    /// for languages it implements, rows 5-6 otherwise.
     fn compiled(impl_c: Option<CStandard>, impl_cxx: Option<CxxStandard>) -> DependencyAttributes {
         DependencyAttributes {
             kind: DependencyKind::Compiled,
@@ -1484,9 +1480,8 @@ mod tests {
     }
 
     /// Linear chain root → a → b over public edges: b's explicit
-    /// interface declarations (D9 row 2) propagate to the root by
-    /// D10's join, in both languages, and the provenance chain leads
-    /// to b.
+    /// interface declarations propagate to the root by the join, in
+    /// both languages, and the provenance chain leads to b.
     #[test]
     fn linear_chain_propagates_declarations_with_provenance() {
         let mut b = node(
@@ -1557,18 +1552,17 @@ mod tests {
         );
         assert_eq!(results[0].cxx.min_attained, Some(Attained::Via(1)));
         // The tool compiles no C, which alone would forbid C consumers
-        // (D9 row 6).
+        // (row 6).
         assert_eq!(results[0].c.requirement, Requirement::Min(CStandard::C11));
         assert_eq!(results[0].c.min_attained, Some(Attained::Via(1)));
     }
 
-    /// Diamond root → {a, b} → z: z's requirement is joined into
-    /// the root once even though z is publicly reachable along two
-    /// paths, because idempotence of D4's join means path
-    /// multiplicity cannot double-count (T1's closed form is over
-    /// the *set* `PubReach`).  The kept chain is the first attaining
-    /// one in declaration order (any one chain is acceptable; see
-    /// [`Attained`]).
+    /// Diamond root → {a, b} → z: z's requirement is joined into the root
+    /// once even though z is publicly reachable along two paths: a
+    /// requirement joined with itself is unchanged, so the number of paths
+    /// does not matter (the closed form is over the *set* of reachable
+    /// targets).  The kept chain is the first attaining one in declaration
+    /// order (any one chain is acceptable; see [`Attained`]).
     #[test]
     fn diamond_joins_once_and_keeps_one_chain() {
         let mut a = node(
@@ -1647,10 +1641,9 @@ mod tests {
         assert_eq!(cxx.source, ReqOfSource::Declared);
     }
 
-    /// Private edges do not propagate (D10 folds public dependencies
-    /// only): even a forbidden requirement behind a private edge
-    /// leaves the consumer and its ancestors untouched - Example 3's
-    /// private variant.
+    /// Private edges do not propagate: even a forbidden requirement
+    /// behind a private edge leaves the consumer and its ancestors
+    /// untouched.
     #[test]
     fn private_edges_do_not_propagate() {
         let mut b = node(
@@ -1675,7 +1668,7 @@ mod tests {
         ];
         let results = effective_requirements(&targets);
 
-        // b itself is forbidden for C++ (D9 row 1) ...
+        // b itself is forbidden for C++ (row 1) ...
         assert_eq!(results[2].cxx.requirement, Requirement::Forbidden);
         // ... but a's private edge keeps it out of the join: a and
         // the root stay at their own row-4 / row-6 requirements.
@@ -1691,14 +1684,14 @@ mod tests {
             provenance_cxx(&results, 0),
             RequirementProvenance::Unconstrained
         );
-        // The forbidden C side of `a` (D9 row 6) keeps its single
-        // origin chain.
+        // The forbidden C side of `a` (row 6) keeps its single origin
+        // chain.
         assert_eq!(single(provenance_c(&results, 1)).path, [1]);
     }
 
-    /// Example 3: a declared `"none"` on a transitive public
-    /// dependency poisons every ancestor for that language, and the
-    /// provenance chain points at the origin of the `none`.
+    /// A declared `"none"` on a transitive public dependency poisons
+    /// every ancestor for that language, and the provenance chain
+    /// points at the origin of the `none`.
     #[test]
     fn declared_none_poisons_public_ancestors_with_provenance() {
         let mut b = node("b:b", compiled(None, Some(CxxStandard::Cxx17)), &[]);
@@ -1718,8 +1711,8 @@ mod tests {
         ];
         let results = effective_requirements(&targets);
 
-        // The absorbing element of L2: once forbidden enters the
-        // join, nothing recovers, at any consumer level.
+        // Once forbidden enters the join, nothing recovers, at any
+        // consumer level.
         assert_eq!(results[0].cxx.requirement, Requirement::Forbidden);
         assert_eq!(results[1].cxx.requirement, Requirement::Forbidden);
 
@@ -1728,9 +1721,9 @@ mod tests {
         assert_eq!(cxx.source, ReqOfSource::DeclaredNone);
     }
 
-    /// The strict C++-to-C default (D9 row 6) poisons C consumers
-    /// through public chains the same way an explicit `"none"` does,
-    /// with provenance pointing at the C++-only dependency.
+    /// The strict C++-to-C default (row 6) poisons C consumers through
+    /// public chains the same way an explicit `"none"` does, with
+    /// provenance pointing at the C++-only dependency.
     #[test]
     fn strict_cxx_to_c_default_poisons_c_ancestors() {
         let targets = vec![
@@ -1762,8 +1755,8 @@ mod tests {
         assert_eq!(results[1].cxx.requirement, Requirement::Unconstrained);
     }
 
-    /// Header-only inference (D9 row 3) feeds composition: the
-    /// inferred minimum joins into every public ancestor.
+    /// Header-only inference (row 3) feeds composition: the inferred
+    /// minimum joins into every public ancestor.
     #[test]
     fn header_only_inference_feeds_composition() {
         let h = TargetNode {
@@ -1947,14 +1940,13 @@ mod tests {
         assert_eq!(chain.source, ReqOfSource::DeclaredNone);
     }
 
-    /// T1 (confluence): computing `R_L` along two different
-    /// topological orders of the same DAG yields identical results.
-    /// The pass derives its processing order from the node slice's
-    /// layout, so materializing the same logical graph under two
-    /// index assignments makes it run in two genuinely different
-    /// topological orders; T1's uniqueness proof says the values
-    /// must agree, and the deterministic tie policy makes even the
-    /// kept chains agree.
+    /// Confluence: computing `R_L` along two different topological orders
+    /// of the same DAG yields identical results.  The pass derives its
+    /// processing order from the node slice's layout, so materializing
+    /// the same logical graph under two index assignments makes it run in
+    /// two different topological orders.  The closed form depends on no
+    /// order, so the values must agree, and the deterministic tie policy
+    /// makes even the kept chains agree.
     #[test]
     fn confluence_across_two_topological_orders() {
         // Logical graph: root → {a, b} public, a → z, b → z public,
@@ -2015,7 +2007,7 @@ mod tests {
             assert_eq!(
                 (fwd.c.requirement, fwd.cxx.requirement),
                 (bwd.c.requirement, bwd.cxx.requirement),
-                "T1 confluence at logical node {logical}"
+                "confluence at logical node {logical}"
             );
         }
 

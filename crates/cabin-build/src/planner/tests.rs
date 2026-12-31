@@ -5689,10 +5689,10 @@ fn interface_maximum_blocks_newer_consumer() {
 fn package_level_interface_range_binds_compiled_targets_without_that_language() {
     // The library compiles only C and declares nothing itself; the
     // package-level interface default is what caps C++ consumers
-    // (the D6 mapping applies it to every library-like
+    // (`dependency_attributes` applies it to every library-like
     // target), so the always-on layer must enforce it here too -
-    // otherwise the per-edge override could silence a range
-    // violation, which it must never be able to do.
+    // otherwise the per-edge override could silence a range violation,
+    // which it must never be able to do.
     let mut package = Package::new(
         pkg_name("demo"),
         version(),
@@ -6077,7 +6077,7 @@ fn flag_conflicts_scope_to_planned_compiles() {
 }
 
 // ---------------------------------------------------------------------------
-// standard-compat pass (D13 over resolved edges)
+// standard-compat pass over resolved edges
 // ---------------------------------------------------------------------------
 
 /// `app` at c++17 over `lib`, which compiles as c++20 and declares
@@ -6152,9 +6152,9 @@ fn standard_compat_off_records_nothing() {
     assert!(bg.standard_compat_violations.is_empty());
 }
 
-/// D9 row 2 / D13: an explicit interface minimum above the
-/// consumer's effective level violates the edge, with the origin at
-/// the dependency's own declaration.
+/// An explicit interface minimum above the consumer's effective level
+/// violates the edge, with the origin at the dependency's own
+/// declaration.
 #[test]
 fn standard_compat_reports_direct_interface_minimum_violation() {
     let graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
@@ -6368,10 +6368,10 @@ fn target_deps_resolve_through_edges_active_on_the_planned_platform() {
     plan(&req).unwrap();
 }
 
-/// D9 row 4: a compiled dependency with *no* interface
-/// declaration imposes nothing at this layer - deliberately unlike
-/// the build-time enforcement, whose implementation-standard
-/// fallback still records its own violation for the same graph.
+/// A compiled dependency that declares no interface standard for the
+/// language it implements imposes nothing on it at this layer, unlike
+/// in the build-time enforcement, whose implementation-standard fallback
+/// still records its own violation for the same graph.
 #[test]
 fn standard_compat_imposes_nothing_for_compiled_without_declaration() {
     let graph = app_over_lib(None);
@@ -6389,8 +6389,8 @@ fn standard_compat_imposes_nothing_for_compiled_without_declaration() {
     );
 }
 
-/// D9 row 1: `interface-cxx-standard = "none"` is forbidden -
-/// unsatisfiable at every consumer level.
+/// `interface-cxx-standard = "none"` is forbidden - unsatisfiable at
+/// every consumer level.
 #[test]
 fn standard_compat_reports_declared_none_as_forbidden() {
     let graph = app_over_lib(Some(InterfaceRequirement::None));
@@ -6404,9 +6404,9 @@ fn standard_compat_reports_declared_none_as_forbidden() {
     assert_eq!(site.field, "interface-cxx-standard");
 }
 
-/// D10: a requirement declared two levels down reaches the consumer
-/// through a public edge, and the provenance chain names every hop
-/// down to the origin declaration.
+/// A requirement declared two levels down reaches the consumer through
+/// a public edge, and the provenance chain names every hop down to the
+/// origin declaration.
 #[test]
 fn standard_compat_propagates_through_public_edges_with_provenance() {
     let bottom = cxx_lib_package(
@@ -6433,8 +6433,8 @@ fn standard_compat_propagates_through_public_edges_with_provenance() {
     assert_matches!(w.origin, RequirementOrigin::Declared { .. });
 }
 
-/// D10: private edges do not propagate - the same graph with a
-/// private `liba -> libb` edge is clean at every consumer.
+/// Private edges do not propagate - the same graph with a private
+/// `liba -> libb` edge is clean at every consumer.
 #[test]
 fn standard_compat_does_not_propagate_through_private_edges() {
     let bottom = cxx_lib_package(
@@ -6471,9 +6471,9 @@ fn standard_compat_does_not_propagate_through_private_edges() {
     assert_eq!(seen_by_app, ["liba:liba"]);
 }
 
-/// D9 row 3: a header-only dependency without an interface
-/// declaration infers its minimum from its (target-level)
-/// implementation standard, and the origin says so.
+/// A header-only dependency without an interface declaration infers its
+/// minimum from its (target-level) implementation standard, and the
+/// origin says so.
 #[test]
 fn standard_compat_reports_header_only_inference() {
     let mut hdr = target("hdr", TargetKind::HeaderOnly, &[], &[]);
@@ -6495,9 +6495,9 @@ fn standard_compat_reports_header_only_inference() {
     assert_eq!(site.scope, DeclScope::Target("hdr".to_owned()));
 }
 
-/// D13: a mixed-language consumer checks every language it
-/// compiles on the same edge, and each violated language reports
-/// separately (sorted C before C++).
+/// Where both languages of a consumer see a dependency, the one edge is
+/// checked for each, and each violated language reports separately
+/// (sorted C before C++).
 #[test]
 fn standard_compat_reports_each_violated_language_separately() {
     let graph = c_and_cxx_app_over_w();
@@ -6512,8 +6512,8 @@ fn standard_compat_reports_each_violated_language_separately() {
     assert_eq!(violations[0].dependency, violations[1].dependency);
 }
 
-/// D9 row 6: a C consumer of a C++-only dependency with no
-/// declared C interface hits the strict cross-language default.
+/// A C consumer of a C++-only dependency with no declared C interface
+/// hits the strict cross-language default.
 #[test]
 fn standard_compat_reports_strict_cxx_to_c_default() {
     let cxxlib = cxx_lib_package("cxxlib", CxxStandard::Cxx17, None, &[]);
@@ -6827,9 +6827,8 @@ fn a_library_is_offered_as_its_package_declares() {
     assert_eq!(compile_for(&bg, "main.cc").arguments.defines, none);
 }
 
-/// D13's vacuous case plus D10 propagation: a header-only
-/// consumer's own edges never violate, but requirements flow
-/// through it to the compiling consumer above, chain included.
+/// A header-only consumer's own edges never violate, but requirements
+/// flow through it to the compiling consumer above, chain included.
 #[test]
 fn standard_compat_chains_through_header_only_dependencies() {
     let libb = cxx_lib_package(
@@ -6904,10 +6903,9 @@ fn standard_compat_sites_follow_declaration_tiers() {
     assert_eq!(site.manifest_path, PathBuf::from("/abs/lib/cabin.toml"));
 }
 
-/// D9 row 5: the permissive C-to-C++ default - a pure-C
-/// library with no C++ implementation and no C++ interface
-/// declaration imposes nothing on C++ consumers, so the pass stays
-/// silent.
+/// The permissive C-to-C++ default - a pure-C library with no C++
+/// implementation and no C++ interface declaration imposes nothing on
+/// C++ consumers, so the pass stays silent.
 #[test]
 fn standard_compat_permissive_c_to_cxx_default_imposes_nothing() {
     let mut c_lib = target("clib", TargetKind::Library, &["src/c.c"], &[]);
@@ -6922,7 +6920,7 @@ fn standard_compat_permissive_c_to_cxx_default_imposes_nothing() {
 
 /// Two consumers at different levels share one dependency; only the
 /// too-old consumer's edge is violated - a compatible sibling edge
-/// neither rescues nor taints it (D13 is per edge).
+/// neither rescues nor taints it.
 #[test]
 fn standard_compat_diamond_reports_only_the_violating_edge() {
     let z = cxx_lib_package(
@@ -6958,7 +6956,7 @@ fn standard_compat_diamond_reports_only_the_violating_edge() {
 }
 
 /// One C library shared by a C++ consumer and a C consumer: the
-/// C++ side rides the permissive row-5 default (no violation), while
+/// C++ side rides the permissive C-to-C++ default (no violation), while
 /// the C side violates the library's declared C interface minimum -
 /// the two languages are judged independently per edge.
 #[test]
@@ -7065,8 +7063,8 @@ fn standard_compat_skips_cross_language_default_of_executable_deps() {
         Some(0),
     );
     let violations = standard_compat_violations(&graph);
-    // The library edge keeps its row-6 violation; the executable
-    // edge is interface-less and stays silent.
+    // The library edge violates the strict C++-to-C default; the
+    // executable edge is interface-less and stays silent.
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].dependency, "cxxlib:cxxlib");
     assert_eq!(
