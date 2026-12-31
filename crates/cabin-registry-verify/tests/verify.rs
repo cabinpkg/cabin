@@ -284,10 +284,13 @@ fn hostile_pending(dir: &TempDir, bytes: &[u8]) -> (PathBuf, PendingVersion) {
 /// Used for shapes the real packager cannot emit but that must still
 /// verify (a huge flat tree, a UTF-8-flagged non-ASCII name).
 fn hand_pending(dir: &TempDir, entries: &[Entry], manifest: &str) -> (PathBuf, PendingVersion) {
-    let bytes = assemble(entries);
+    pending_of(dir, &assemble(entries), manifest)
+}
+
+fn pending_of(dir: &TempDir, bytes: &[u8], manifest: &str) -> (PathBuf, PendingVersion) {
     let archive = dir.child("hand.zip");
-    archive.write_binary(&bytes).unwrap();
-    let checksum = cabin_core::Checksum::of_bytes(&bytes);
+    archive.write_binary(bytes).unwrap();
+    let checksum = cabin_core::Checksum::of_bytes(bytes);
     let hex = checksum.hex().to_owned();
     let parsed = cabin_manifest::parse_manifest_str(manifest).unwrap();
     let package = parsed.package.unwrap();
@@ -675,6 +678,142 @@ fn stored_entry_verifies() {
     let (archive, pending) = hand_pending(&dir, &entries, MINIMAL_MANIFEST);
     let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
     assert_eq!(verdict, Verdict::Verified);
+}
+
+// ---------------------------------------------------------------------------
+// The client extracts what verifies: `docs/remote-registry.md`, "Server checks
+// versus client extraction".  `scan/client.rs` proves it, given how the zip
+// parser and the decoder read an archive; these tests check that on the largest
+// and the oddest archives that verify.
+// ---------------------------------------------------------------------------
+
+/// `bytes`, an archive of `files`, verifies, and the client extracts exactly
+/// these files from it.
+fn assert_client_extracts(bytes: &[u8], files: &[(String, Vec<u8>)]) {
+    let dir = TempDir::new().unwrap();
+    let (archive, pending) = pending_of(&dir, bytes, MINIMAL_MANIFEST);
+    let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
+    assert_eq!(verdict, Verdict::Verified);
+
+    let out = dir.child("out");
+    let options = cabin_artifact::SafeExtractOptions::default();
+    cabin_artifact::safe_extract_zip(&archive, out.path(), options).unwrap();
+    for (name, contents) in files {
+        assert!(
+            fs::read(out.child(name).path()).unwrap() == *contents,
+            "{name}"
+        );
+    }
+    assert_eq!(count_files(out.path()), files.len());
+}
+
+fn count_files(dir: &std::path::Path) -> usize {
+    let entries = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap());
+    entries
+        .map(|entry| {
+            if entry.file_type().unwrap().is_dir() {
+                count_files(&entry.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+#[test]
+fn the_client_extracts_entries_of_every_kind_that_verifies() {
+    let mut files = vec![(
+        "cabin.toml".to_owned(),
+        MINIMAL_MANIFEST.as_bytes().to_vec(),
+    )];
+    let mut entries = vec![Entry::deflated("cabin.toml", MINIMAL_MANIFEST.as_bytes())];
+    // No type or a regular file, with other permission and DOS bits.
+    let attributes = [
+        0,
+        0x21,
+        0o644 << 16,
+        0o100_644 << 16,
+        0o104_755 << 16 | 0x20,
+        0o107_777 << 16 | 0xffef,
+    ];
+    for (i, attributes) in attributes.into_iter().enumerate() {
+        for (name, contents) in [("empty", &b""[..]), ("sub/ü", b"text\n")] {
+            let name = format!("{i}/{name}");
+            for mut entry in [
+                Entry::stored(&format!("{name}.s"), contents),
+                Entry::deflated(&format!("{name}.d"), contents),
+            ] {
+                entry.ext_attrs = attributes;
+                files.push((entry.name.clone(), contents.to_vec()));
+                entries.push(entry);
+            }
+        }
+    }
+    // Directories whose names differ only in case.
+    for name in ["Case/x", "case/y"] {
+        files.push((name.to_owned(), b"text\n".to_vec()));
+        entries.push(Entry::stored(name, b"text\n"));
+    }
+    // The system that made an entry decides how a reader takes its attributes:
+    // DOS, Unix, NTFS, VFAT, macOS, and one that nobody has assigned.
+    let made_by_unix = [&CENTRAL_SIG.to_le_bytes()[..], &[0x1e, 3]].concat();
+    for system in [0, 3, 10, 14, 19, 255] {
+        let mut bytes = assemble(&entries);
+        let records: Vec<usize> = (0..bytes.len())
+            .filter(|&at| bytes[at..].starts_with(&made_by_unix))
+            .collect();
+        assert_eq!(records.len(), entries.len());
+        for at in records {
+            bytes[at + 5] = system;
+        }
+        assert_client_extracts(&bytes, &files);
+    }
+}
+
+#[test]
+fn the_client_extracts_a_manifest_alone() {
+    let entries = [Entry::stored("cabin.toml", MINIMAL_MANIFEST.as_bytes())];
+    let files = [(
+        "cabin.toml".to_owned(),
+        MINIMAL_MANIFEST.as_bytes().to_vec(),
+    )];
+    assert_client_extracts(&assemble(&entries), &files);
+}
+
+#[test]
+fn the_client_extracts_a_small_archive_that_fills_the_ratio_floor() {
+    // The floor of the ratio cap, from an archive of a few KiB.
+    let most = 4 * 1024 * 1024 + 10_000 * 2048;
+    let table = vec![b' '; most - MINIMAL_MANIFEST.len()];
+    let files = [
+        (
+            "cabin.toml".to_owned(),
+            MINIMAL_MANIFEST.as_bytes().to_vec(),
+        ),
+        ("table.h".to_owned(), table),
+    ];
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|(name, contents)| Entry::deflated(name, contents))
+        .collect();
+    assert_client_extracts(&assemble(&entries), &files);
+}
+
+#[test]
+// Windows limits a whole path to about as many characters.
+#[cfg(not(windows))]
+fn the_client_extracts_the_most_and_longest_names_that_verify() {
+    // Each of 9,999 files has a directory of its own.
+    let mut files = vec![(
+        "cabin.toml".to_owned(),
+        MINIMAL_MANIFEST.as_bytes().to_vec(),
+    )];
+    files.extend((1..10_000).map(|i| (format!("{i:0>127}/{}", "f".repeat(128)), Vec::new())));
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|(name, contents)| Entry::stored(name, contents))
+        .collect();
+    assert_client_extracts(&assemble(&entries), &files);
 }
 
 // ---------------------------------------------------------------------------

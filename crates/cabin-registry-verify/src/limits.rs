@@ -6,6 +6,7 @@
 //! default".
 
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// `VERIFY_RATIO_CAP`: decompressed bytes allowed per compressed
 /// byte.
@@ -19,13 +20,19 @@ const VERIFY_MAX_ENTRIES: &str = "VERIFY_MAX_ENTRIES";
 /// `VERIFY_MAX_PATH_LEN`: per-entry path length cap in bytes.
 const VERIFY_MAX_PATH_LEN: &str = "VERIFY_MAX_PATH_LEN";
 
+/// The defaults that only the verifier has.
+#[verus_verify]
+pub(crate) const RATIO_CAP: u64 = 10;
+#[verus_verify]
+pub(crate) const ABS_CAP_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Inspection caps.  The decompressed-total cap for one archive is
 /// `min(max(ratio_cap x compressed_size, floor), abs_cap_bytes)`,
 /// where the floor (`crate::scan`) admits a small archive whose
 /// sources legitimately compress past `ratio_cap`, such as a
 /// repetitive generated table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[vstd::prelude::verus_verify]
+#[verus_verify]
 pub struct Limits {
     pub ratio_cap: u64,
     pub abs_cap_bytes: u64,
@@ -33,11 +40,40 @@ pub struct Limits {
     pub max_path_len: usize,
 }
 
+verus! {
+
+impl Limits {
+    /// The defaults.
+    pub closed spec fn shipped() -> Self {
+        Limits {
+            ratio_cap: RATIO_CAP,
+            abs_cap_bytes: ABS_CAP_BYTES,
+            max_entries: cabin_package::archive::MAX_ENTRIES,
+            max_path_len: cabin_package::archive::MAX_PATH_BYTES,
+        }
+    }
+
+    pub(crate) proof fn lemma_shipped()
+        ensures
+            Self::shipped() == (Limits {
+                ratio_cap: RATIO_CAP,
+                abs_cap_bytes: ABS_CAP_BYTES,
+                max_entries: cabin_package::archive::MAX_ENTRIES,
+                max_path_len: cabin_package::archive::MAX_PATH_BYTES,
+            }),
+    {
+    }
+}
+
+} // verus!
+
+#[verus_verify]
 impl Default for Limits {
+    #[verus_spec(limits => ensures limits == Limits::shipped())]
     fn default() -> Self {
         Limits {
-            ratio_cap: 10,
-            abs_cap_bytes: 256 * 1024 * 1024,
+            ratio_cap: RATIO_CAP,
+            abs_cap_bytes: ABS_CAP_BYTES,
             max_entries: cabin_package::archive::MAX_ENTRIES,
             max_path_len: cabin_package::archive::MAX_PATH_BYTES,
         }

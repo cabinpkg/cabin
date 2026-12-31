@@ -5,6 +5,7 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use vstd::prelude::*;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipWriter};
 
@@ -25,11 +26,13 @@ const CREDENTIALS_FILE_NAME: &str = "credentials.toml";
 /// so an archive Cabin writes is never one they refuse for its count.
 /// Headers alone are cheap to ship and expensive to materialize as
 /// filesystem inodes, so the count is capped apart from any byte cap.
+#[verus_verify]
 pub const MAX_ENTRIES: usize = 10_000;
 
 /// The most bytes one entry's path holds, shared as [`MAX_ENTRIES`]
 /// is.  It also bounds directory nesting: every level costs at least
 /// two bytes of path.
+#[verus_verify]
 pub const MAX_PATH_BYTES: usize = 256;
 
 /// Directory names excluded at any depth. A submodule's sources remain
