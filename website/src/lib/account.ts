@@ -136,10 +136,8 @@ export type ApiResult<T> =
     // status 0 means the fetch itself failed (registry unreachable).
     | { ok: false; status: number; message: string };
 
-// The auth module's state machine: pages start in "loading" (the static
-// HTML state), and resolveAuth() settles into exactly one of the others.
+// What the auth probe settles to; until then a page keeps its static HTML.
 export type AuthState =
-    | { state: "loading" }
     | { state: "signed-in"; user: User }
     | { state: "signed-out" }
     | { state: "error"; message: string };
@@ -188,17 +186,6 @@ async function request<T>(
         };
     }
     return { ok: true, data: body as T };
-}
-
-function mutation(body?: unknown): RequestInit {
-    return {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Protection": "1",
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-    };
 }
 
 export function getUser(fetchFn: FetchLike): Promise<ApiResult<User>> {
@@ -257,12 +244,18 @@ export function getReverseDependencies(
 export function signOut(
     fetchFn: FetchLike,
 ): Promise<ApiResult<{ ok: boolean }>> {
-    return request(fetchFn, "/api/v1/user/logout", mutation({}));
+    return request(fetchFn, "/api/v1/user/logout", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Protection": "1",
+        },
+        body: "{}",
+    });
 }
 
-// Settles the auth state machine: 200 -> signed-in, 401 -> signed-out,
-// anything else (the registry down or broken) -> error. Callers render
-// "loading" until this resolves.
+// Settles the auth state: 200 -> signed-in, 401 -> signed-out, anything
+// else (the registry down or broken) -> error.
 export async function resolveAuth(fetchFn: FetchLike): Promise<AuthState> {
     const result = await getUser(fetchFn);
     if (result.ok) {

@@ -13,7 +13,7 @@ import {
     type Usage,
 } from "../lib/account.ts";
 import { bootAccountShell, setText } from "../lib/accountShell";
-import { ACCOUNT_URLS } from "../lib/constants";
+import { accountPackageHref, accountSourceHref } from "../lib/constants";
 import { debounce } from "../lib/debounce";
 import { formatBytes, formatCount, formatPublished } from "../lib/format";
 import { searchTerms } from "../lib/matches";
@@ -23,13 +23,18 @@ const SEARCH_DEBOUNCE_MS = 200;
 // The registry sends no more matches, and does not say that there are more.
 const SEARCH_LIMIT = 20;
 
-function setBar(
+// One figure of the usage section, its quota, and the bar below them.
+function meter(
     root: HTMLElement,
-    selector: string,
+    key: string,
     used: number,
     max: number,
+    shown: string,
+    quota: string,
 ): void {
-    const bar = root.querySelector(selector);
+    setText(root, `[data-usage-${key}]`, shown);
+    setText(root, `[data-usage-${key}-quota]`, quota);
+    const bar = root.querySelector(`[data-usage-${key}-bar]`);
     if (!(bar instanceof HTMLElement) || max <= 0) {
         return;
     }
@@ -42,75 +47,52 @@ function setBar(
 }
 
 function renderUsage(root: HTMLElement, usage: Usage): void {
-    setText(root, "[data-usage-packages]", String(usage.package_count));
-    setText(
+    const { quotas, uploads_today: uploads } = usage;
+    meter(
         root,
-        "[data-usage-packages-quota]",
-        `of ${usage.quotas.max_packages_total} on the ${usage.quota_class} quota class`,
-    );
-    setBar(
-        root,
-        "[data-usage-packages-bar]",
+        "packages",
         usage.package_count,
-        usage.quotas.max_packages_total,
+        quotas.max_packages_total,
+        String(usage.package_count),
+        `of ${quotas.max_packages_total} on the ${usage.quota_class} quota class`,
     );
-    setText(root, "[data-usage-storage]", formatBytes(usage.stored_bytes));
-    setText(
+    meter(
         root,
-        "[data-usage-storage-quota]",
-        `of ${formatBytes(usage.quotas.max_total_bytes_per_user)}`,
-    );
-    setBar(
-        root,
-        "[data-usage-storage-bar]",
+        "storage",
         usage.stored_bytes,
-        usage.quotas.max_total_bytes_per_user,
+        quotas.max_total_bytes_per_user,
+        formatBytes(usage.stored_bytes),
+        `of ${formatBytes(quotas.max_total_bytes_per_user)}`,
     );
-    setText(root, "[data-usage-claims]", String(usage.scope_claims));
-    setText(
+    meter(
         root,
-        "[data-usage-claims-quota]",
-        `of ${usage.quotas.max_scope_claims_total} lifetime claims`,
-    );
-    setBar(
-        root,
-        "[data-usage-claims-bar]",
+        "claims",
         usage.scope_claims,
-        usage.quotas.max_scope_claims_total,
+        quotas.max_scope_claims_total,
+        String(usage.scope_claims),
+        `of ${quotas.max_scope_claims_total} lifetime claims`,
     );
-    setText(root, "[data-usage-uploads]", String(usage.uploads_today.count));
-    setText(
+    meter(
         root,
-        "[data-usage-uploads-quota]",
-        `of ${usage.quotas.max_uploads_per_day}`,
+        "uploads",
+        uploads.count,
+        quotas.max_uploads_per_day,
+        String(uploads.count),
+        `of ${quotas.max_uploads_per_day}`,
     );
-    setBar(
+    meter(
         root,
-        "[data-usage-uploads-bar]",
-        usage.uploads_today.count,
-        usage.quotas.max_uploads_per_day,
-    );
-    setText(
-        root,
-        "[data-usage-upload-bytes]",
-        formatBytes(usage.uploads_today.bytes),
-    );
-    setText(
-        root,
-        "[data-usage-upload-bytes-quota]",
-        `of ${formatBytes(usage.quotas.max_upload_bytes_per_day)}`,
-    );
-    setBar(
-        root,
-        "[data-usage-upload-bytes-bar]",
-        usage.uploads_today.bytes,
-        usage.quotas.max_upload_bytes_per_day,
+        "upload-bytes",
+        uploads.bytes,
+        quotas.max_upload_bytes_per_day,
+        formatBytes(uploads.bytes),
+        `of ${formatBytes(quotas.max_upload_bytes_per_day)}`,
     );
     setText(root, "[data-usage-verified]", String(usage.versions.verified));
     setText(
         root,
         "[data-usage-pending]",
-        `${usage.versions.pending} of ${usage.quotas.max_pending_uploads}`,
+        `${usage.versions.pending} of ${quotas.max_pending_uploads}`,
     );
     setText(root, "[data-usage-rejected]", String(usage.versions.rejected));
 }
@@ -154,29 +136,24 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
             // The package page shows served versions, so without one there is
             // no page to link to.
             if (pkg.versions.some((version) => version.current)) {
-                name.href = `${ACCOUNT_URLS.package}?name=${encodeURIComponent(pkg.name)}`;
+                name.href = accountPackageHref(pkg.name);
                 name.className =
                     "text-link underline underline-offset-4 hover:text-ink";
             }
         }
-        const total = item.querySelector('[data-slot="package-downloads"]');
-        if (total instanceof HTMLElement) {
-            total.textContent = `${formatCount(packageDownloads(pkg))} downloads`;
-        }
+        setText(
+            item,
+            '[data-slot="package-downloads"]',
+            `${formatCount(packageDownloads(pkg))} downloads`,
+        );
         const versions = item.querySelector('[data-slot="versions"]');
         if (versions instanceof HTMLElement) {
             for (const version of pkg.versions) {
                 const row = versionTemplate.content.cloneNode(
                     true,
                 ) as DocumentFragment;
-                const number = row.querySelector('[data-slot="version"]');
-                if (number instanceof HTMLElement) {
-                    number.textContent = version.version;
-                }
-                const revision = row.querySelector('[data-slot="revision"]');
-                if (revision instanceof HTMLElement) {
-                    revision.textContent = version.revision;
-                }
+                setText(row, '[data-slot="version"]', version.version);
+                setText(row, '[data-slot="revision"]', version.revision);
                 const badge = row.querySelector(
                     `[data-slot="${version.verification}"]`,
                 );
@@ -194,18 +171,17 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
                 if (yanked instanceof HTMLElement) {
                     yanked.hidden = !version.yanked;
                 }
-                const downloads = row.querySelector('[data-slot="downloads"]');
                 // Pending and rejected versions were never downloadable;
                 // a "0 downloads" there would read as a lifetime figure.
                 // The count is version-level, so a superseded revision
                 // row repeating it would claim downloads it never
                 // served - only the current row shows it.
-                if (
-                    downloads instanceof HTMLElement &&
-                    version.verification === "verified" &&
-                    version.current
-                ) {
-                    downloads.textContent = `${formatCount(version.downloads)} downloads`;
+                if (version.verification === "verified" && version.current) {
+                    setText(
+                        row,
+                        '[data-slot="downloads"]',
+                        `${formatCount(version.downloads)} downloads`,
+                    );
                 }
                 const source = row.querySelector('[data-slot="source"]');
                 // Only verified versions are browsable (the source route
@@ -219,17 +195,14 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
                     version.verification === "verified" &&
                     version.current
                 ) {
-                    source.href =
-                        `${ACCOUNT_URLS.source}?name=${encodeURIComponent(pkg.name)}` +
-                        `&version=${encodeURIComponent(version.version)}`;
+                    source.href = accountSourceHref(pkg.name, version.version);
                     source.hidden = false;
                 }
-                const published = row.querySelector('[data-slot="published"]');
-                if (published instanceof HTMLElement) {
-                    published.textContent = formatPublished(
-                        version.published_at,
-                    );
-                }
+                setText(
+                    row,
+                    '[data-slot="published"]',
+                    formatPublished(version.published_at),
+                );
                 versions.append(row);
             }
         }
@@ -252,24 +225,22 @@ function renderSearchHits(
         const full = `${hit.scope}/${hit.name}`;
         const link = item.querySelector('[data-slot="link"]');
         if (link instanceof HTMLAnchorElement) {
-            link.href = `${ACCOUNT_URLS.package}?name=${encodeURIComponent(full)}`;
+            link.href = accountPackageHref(full);
         }
         const name = item.querySelector('[data-slot="name"]');
         if (name instanceof HTMLElement) {
             markTerms(name, full, searchTerms(query));
         }
-        const version = item.querySelector('[data-slot="version"]');
-        if (version instanceof HTMLElement) {
-            version.textContent = hit.version;
-        }
+        setText(item, '[data-slot="version"]', hit.version);
         const yanked = item.querySelector('[data-slot="yanked"]');
         if (yanked instanceof HTMLElement) {
             yanked.hidden = !hit.yanked;
         }
-        const downloads = item.querySelector('[data-slot="downloads"]');
-        if (downloads instanceof HTMLElement) {
-            downloads.textContent = `${formatCount(hit.downloads)} downloads`;
-        }
+        setText(
+            item,
+            '[data-slot="downloads"]',
+            `${formatCount(hit.downloads)} downloads`,
+        );
         list.append(item);
     }
 }

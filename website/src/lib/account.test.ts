@@ -121,9 +121,11 @@ test("signOut posts the logout mutation with the CSRF pair", async () => {
     assert.equal(calls[0]?.input, "/api/v1/user/logout");
     assert.equal(calls[0]?.init?.method, "POST");
     assert.equal(calls[0]?.init?.credentials, "same-origin");
-    const headers = calls[0]?.init?.headers as Record<string, string>;
-    assert.equal(headers["Content-Type"], "application/json");
-    assert.equal(headers["X-CSRF-Protection"], "1");
+    assert.equal(calls[0]?.init?.body, "{}");
+    assert.deepEqual(calls[0]?.init?.headers, {
+        "Content-Type": "application/json",
+        "X-CSRF-Protection": "1",
+    });
 });
 
 test("a mutation's outcome settles done, signed-out, or failed", async () => {
