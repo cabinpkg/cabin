@@ -1,5 +1,8 @@
 //! C++ named modules against real compilers.
 
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
 use super::*;
 
 /// The C and C++ compilers on this machine that build C++ modules,
@@ -962,4 +965,132 @@ export int answer() { return GENERATED; }
                 .code(value);
         }
     }
+}
+
+/// Cabin asks Ninja first for the module tables that the build reaches, then,
+/// if the build names only some targets, for the interfaces of those tables,
+/// and last for the build itself (`cabin_build::module_tables` says why).  Not
+/// every wrong order fails with every Ninja, so this checks the order itself.
+#[test]
+fn module_tables_and_then_interfaces_come_before_a_build() {
+    require_cxx_build_tools();
+    let Some([cc, cxx]) = module_compilers().pop() else {
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    // `write_and_run` names at most 50 in one command, so the last library
+    // imports from the command before its own.  Sorted by name, `m9` would
+    // come after it.
+    let mut generator = String::from(
+        r#"[package]
+name = "gen"
+version = "0.1.0"
+cxx-standard = "c++20"
+"#,
+    );
+    let mut deps = Vec::new();
+    for n in 0..=50 {
+        let (import, declared) = match n {
+            50 => ("import m0;\nimport m9;\n", &deps[..]),
+            _ => ("", &[][..]),
+        };
+        write!(
+            generator,
+            r#"
+[target.m{n}]
+type = "library"
+sources = ["src/m{n}.cppm"]
+deps = {declared:?}
+"#
+        )
+        .unwrap();
+        write(
+            dir,
+            &format!("gen/src/m{n}.cppm"),
+            &format!("export module m{n};\n{import}export int f{n}() {{ return {n}; }}\n"),
+        );
+        deps.push(format!("m{n}"));
+    }
+    write(dir, "gen/cabin.toml", &generator);
+    write(
+        dir,
+        "app/cabin.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[build-dependencies]
+gen = { path = "../gen", targets = ["m50"] }
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+"#,
+    );
+    write(
+        dir,
+        "app/build.cpp",
+        r#"#include <cstdlib>
+#include <fstream>
+import m50;
+
+int main() {
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "define app ANSWER=" << f50() << "\n";
+}
+"#,
+    );
+    write(dir, "app/src/main.cc", "int main() { return ANSWER; }\n");
+    let output = module_cabin(cxx)
+        .args(["-v", "run"])
+        .current_dir(dir.join("app"))
+        .env("CC", cc)
+        .env("CXX", cxx)
+        .assert()
+        .code(50);
+
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    // Adjacent runs that name the same kinds of targets are one step.
+    let mut steps = Vec::<(String, Vec<usize>, BTreeSet<&str>)>::new();
+    for run in stderr
+        .lines()
+        .filter(|line| line.starts_with("cabin: invoking "))
+    {
+        // Each target that a run names lies there; the build itself names none.
+        let targets = run.split("build-machine").skip(1);
+        let targets = targets.map(|target| target.split(' ').next().unwrap());
+        let targets = targets.collect::<Vec<_>>();
+        let kind = |target: &&str| match Path::new(target).extension() {
+            Some(extension) if extension == "dd" => "tables",
+            Some(extension) if extension == "o" || extension == "obj" => "interfaces",
+            _ => "script",
+        };
+        let kinds = targets.iter().map(kind).collect::<BTreeSet<_>>();
+        let kinds = Vec::from_iter(kinds).join(" and ");
+        match steps.last_mut() {
+            Some((last, runs, all)) if *last == kinds => {
+                runs.push(targets.len());
+                all.extend(targets);
+            }
+            _ => steps.push((kinds, vec![targets.len()], BTreeSet::from_iter(targets))),
+        }
+    }
+    let steps = steps
+        .iter()
+        .map(|(kinds, runs, targets)| (kinds.as_str(), &runs[..], targets.len()))
+        .collect::<Vec<_>>();
+    // The script's program has a table of its own.
+    let tables = ("tables", &[50, 2][..], 52);
+    assert_eq!(
+        steps,
+        [
+            tables,
+            ("interfaces", &[50, 1], 51),
+            ("script", &[1], 1),
+            tables,
+            ("", &[0], 0)
+        ],
+        "{stderr}"
+    );
 }

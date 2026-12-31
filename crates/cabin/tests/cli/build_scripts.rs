@@ -527,6 +527,16 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
         .success()
         .stdout(predicate::str::contains("made"));
     assert!(stamp.is_file());
+    // Until the script has run, the plan lacks the include directory that it
+    // reports.  A build that ends there keeps the database of the last one.
+    let database = dir.path().join("build/dev/compile_commands.json");
+    let read = || {
+        std::fs::read_to_string(&database)
+            .unwrap()
+            .replace(r"\\", "/")
+    };
+    let commands = read();
+    assert!(commands.contains(".build-script/out"), "{commands}");
 
     mode.write_str("fail").unwrap();
     for _ in 0..2 {
@@ -535,6 +545,7 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
             assert!(stderr.contains(expected), "{stderr}");
         }
         assert!(!stamp.exists());
+        assert_eq!(read(), commands);
     }
 
     // Only Unix has a death by signal; elsewhere `abort` is one more
