@@ -26,6 +26,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::checksum::Checksum;
+use crate::model::is_c_identifier;
 use crate::userinfo::{redact_userinfo, url_contains_credentials};
 
 /// Why an upstream declaration was rejected.  The messages are
@@ -299,13 +300,7 @@ impl UpstreamCopy {
             return Err(UpstreamError::TooManyFillKeys { count: fill.len() });
         }
         for (key, value) in &fill {
-            let identifier = key.len() <= MAX_FILL_KEY_BYTES
-                && key.bytes().enumerate().all(|(index, byte)| {
-                    byte == b'_'
-                        || byte.is_ascii_alphabetic()
-                        || (index > 0 && byte.is_ascii_digit())
-                });
-            if !identifier || key.is_empty() {
+            if key.len() > MAX_FILL_KEY_BYTES || !is_c_identifier(key) {
                 return Err(UpstreamError::InvalidFillKey { key: key.clone() });
             }
             if let FillValue::String(value) = value

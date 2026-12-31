@@ -466,7 +466,7 @@ pub enum ProfileResolutionError {
     UnknownInheritedProfile { profile: String, parent: String },
 
     /// The inheritance graph contains a cycle.
-    #[error("profile inheritance cycle detected: {}", display_chain(.chain))]
+    #[error("profile inheritance cycle detected: {}", .chain.join(" -> "))]
     InheritanceCycle { chain: Vec<String> },
 
     /// `[profile.dev]` or `[profile.release]` declared
@@ -491,10 +491,6 @@ pub enum ProfileResolutionError {
         "profiles `{first}` and `{second}` differ only in letter case, so they would share one build directory on case-insensitive filesystems; rename `{second}`"
     )]
     CaseInsensitiveNameCollision { first: String, second: String },
-}
-
-fn display_chain(chain: &[String]) -> String {
-    chain.join(" -> ")
 }
 
 /// Resolve a [`ProfileSelection`] against a set of manifest
@@ -948,6 +944,10 @@ mod tests {
             def("b", Some("a"), None, None, None),
         ]);
         let err = resolve_profile(&ProfileSelection::from_name(name("a")), &d).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "profile inheritance cycle detected: a -> b -> a"
+        );
         match err {
             ProfileResolutionError::InheritanceCycle { chain } => {
                 assert!(chain.contains(&"a".to_owned()));

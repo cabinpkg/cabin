@@ -471,11 +471,6 @@ pub struct ToolchainSummary {
 }
 
 impl ToolchainSummary {
-    /// Build a summary from a `ResolvedToolchain`.
-    pub fn from_resolved(toolchain: &ResolvedToolchain) -> Self {
-        Self::from_resolved_parts(toolchain, None)
-    }
-
     /// Build a summary from a `ResolvedToolchain` plus an optional
     /// compiler wrapper. The wrapper is normalized into a
     /// [`CompilerWrapperSummary`] so the fingerprint captures the
@@ -922,11 +917,9 @@ pub(crate) fn validate_feature_identifier(name: &str) -> Result<(), ValidationEr
     if name.is_empty() {
         return Err(ValidationError::EmptyConfigName("feature"));
     }
-    let bad = name.chars().any(|c| {
-        !(c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            || c.is_whitespace()
-            || matches!(c, '/' | '.' | ':')
-    });
+    let bad = name
+        .chars()
+        .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
     if bad {
         return Err(ValidationError::InvalidConfigName {
             kind: "feature",

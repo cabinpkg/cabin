@@ -28,35 +28,9 @@ use thiserror::Error;
 
 use crate::ConfigValueSource;
 
-/// Kind of source a patch points at.  Only local paths are
-/// supported; a new kind needs matching parser, validator, and
+/// What a patch redirects the patched package to.  Only local paths
+/// are supported; a new kind needs matching parser, validator, and
 /// resolver work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PatchSourceKind {
-    /// A local filesystem path that contains a Cabin package
-    /// (a directory with a `cabin.toml` file).
-    Path,
-}
-
-impl PatchSourceKind {
-    /// Stable lower-case label used in JSON output and error
-    /// messages.
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            PatchSourceKind::Path => "path",
-        }
-    }
-}
-
-impl fmt::Display for PatchSourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_key())
-    }
-}
-
-/// What a patch redirects the patched package to.  Each variant
-/// pairs the [`PatchSourceKind`] with its concrete data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PatchSource {
@@ -68,10 +42,10 @@ pub enum PatchSource {
 }
 
 impl PatchSource {
-    /// Stable kind label, used in `cabin metadata` output.
-    pub fn kind(&self) -> PatchSourceKind {
+    /// Stable lower-case kind label, used in `cabin metadata` output.
+    pub const fn kind_key(&self) -> &'static str {
         match self {
-            PatchSource::Path { .. } => PatchSourceKind::Path,
+            PatchSource::Path { .. } => "path",
         }
     }
 

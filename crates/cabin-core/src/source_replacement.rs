@@ -336,14 +336,8 @@ pub enum SourceReplacementError {
 }
 
 fn format_chain(hops: &[SourceLocator]) -> String {
-    let mut chain = String::new();
-    for (idx, hop) in hops.iter().enumerate() {
-        if idx > 0 {
-            chain.push_str(" -> ");
-        }
-        chain.push_str(&hop.display());
-    }
-    chain
+    let hops: Vec<String> = hops.iter().map(SourceLocator::display).collect();
+    hops.join(" -> ")
 }
 
 #[cfg(test)]
@@ -424,6 +418,11 @@ mod tests {
             .insert(a.clone(), entry(a.clone(), b.clone()));
         settings.entries.insert(b.clone(), entry(b, a.clone()));
         let err = settings.resolve(&a).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "source replacement cycle detected: https://example.com/a -> \
+             https://example.com/b -> https://example.com/a"
+        );
         match err {
             SourceReplacementError::Cycle { hops } => {
                 let display: Vec<String> = hops.iter().map(SourceLocator::display).collect();

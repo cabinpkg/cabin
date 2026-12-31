@@ -1319,21 +1319,16 @@ fn triple_arch(part: &str) -> String {
 
 fn normalize_os(raw: &str) -> String {
     match raw {
-        "linux" | "macos" | "windows" | "freebsd" | "openbsd" | "netbsd" | "dragonfly"
-        | "android" | "ios" => raw.to_owned(),
         // Map common aliases.
-        "darwin" => "macos".to_owned(),
-        "" => "unknown".to_owned(),
-        other => other.to_owned(),
+        "darwin" => "macos",
+        "" => "unknown",
+        other => other,
     }
+    .to_owned()
 }
 
 fn normalize_arch(raw: &str) -> String {
-    match raw {
-        "x86_64" | "aarch64" | "arm" | "riscv64" | "wasm32" => raw.to_owned(),
-        "" => "unknown".to_owned(),
-        other => other.to_owned(),
-    }
+    if raw.is_empty() { "unknown" } else { raw }.to_owned()
 }
 
 fn normalize_family(raw: &str, os: &str) -> String {

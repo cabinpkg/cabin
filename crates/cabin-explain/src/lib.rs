@@ -119,17 +119,10 @@ pub struct TreeNode {
     /// `true` when this node was already expanded earlier in
     /// the traversal, at least as far as it would be here, and its
     /// children were pruned.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repeated: bool,
     /// Children, sorted by `(dependency_kind, name, version)`.
     pub children: Vec<TreeNode>,
-}
-
-fn is_false<T>(value: &T) -> bool
-where
-    T: PartialEq + Default,
-{
-    *value == T::default()
 }
 
 /// Per-call options for [`build_tree`].  Mirrors the same

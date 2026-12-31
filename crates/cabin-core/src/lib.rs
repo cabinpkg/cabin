@@ -98,9 +98,7 @@ pub use model::{
     WorkspaceDependency, WorkspacePackage, is_path_safe_name, is_valid_interface_define,
     is_valid_package_base_name, is_valid_package_scope, merge_names, validate_links_identity,
 };
-pub use patch::{
-    PatchManifestSettings, PatchProvenance, PatchSource, PatchSourceKind, PatchValidationError,
-};
+pub use patch::{PatchManifestSettings, PatchProvenance, PatchSource, PatchValidationError};
 pub use process::{ExitStatusKind, exit_status_kind};
 pub use profile::{
     BuiltinProfile, InvalidProfileName, OptLevel, ProfileDefaults, ProfileDefinition, ProfileName,
