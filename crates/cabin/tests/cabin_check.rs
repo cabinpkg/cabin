@@ -11,26 +11,6 @@ use assert_fs::prelude::*;
 mod common;
 use common::*;
 
-/// Root of the user-facing `examples/` directory, two levels above the
-/// `cabin` crate's manifest dir.
-fn examples_root() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("workspace root should be two levels above crates/cabin")
-        .join("examples")
-}
-
-/// Copy `examples/<name>/` into a fresh temp dir so checks run against
-/// the copy and never accumulate `build/` directories in the source.
-fn copy_example(name: &str) -> TempDir {
-    let dir = TempDir::new().expect("temp dir");
-    dir.copy_from(examples_root().join(name), &["**"])
-        .unwrap_or_else(|err| panic!("failed to copy example `{name}`: {err}"));
-    dir
-}
-
 /// Recursively collect every file under `root` (empty if `root` is
 /// absent).
 fn collect_files(root: &Path) -> Vec<PathBuf> {
@@ -70,24 +50,26 @@ fn check_produces_no_objects_archives_or_binaries() {
         .success();
 
     let files = collect_files(&dir.path().join("build"));
-    assert!(
-        !any_with_ext(&files, "o"),
-        "check must not produce object files: {files:?}"
-    );
-    assert!(
-        !any_with_ext(&files, "a"),
-        "check must not produce static archives: {files:?}"
-    );
+    // In both dialects' spellings: Windows can build with either.
+    for ext in ["o", "obj", "a", "lib"] {
+        assert!(
+            !any_with_ext(&files, ext),
+            "check must not produce a .{ext} file: {files:?}"
+        );
+    }
     assert!(
         any_with_ext(&files, "check"),
         "check must produce syntax-check stamps: {files:?}"
     );
-    assert!(
-        !dir.path()
-            .join("build/dev/packages/library-and-app/app")
-            .exists(),
-        "check must not produce the `app` executable"
-    );
+    for app in ["app", "app.exe"] {
+        assert!(
+            !dir.path()
+                .join("build/dev/packages/library-and-app")
+                .join(app)
+                .exists(),
+            "check must not produce the `{app}` executable"
+        );
+    }
 
     // The actual command Ninja executes carries the compiler's
     // syntax-only flag and uses the check rule - proving the flag
@@ -228,7 +210,7 @@ sources = ["src/main.cc"]
 
     let files = collect_files(&dir.path().join("build"));
     assert!(
-        !any_with_ext(&files, "o"),
+        !any_with_ext(&files, "o") && !any_with_ext(&files, "obj"),
         "failed check must not leave object files: {files:?}"
     );
 }

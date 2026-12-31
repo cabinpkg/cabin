@@ -1,5 +1,6 @@
 //! Shared test-support harness for Cabin's integration test
-//! binaries (`cli.rs`, `cabin_check.rs`, `cabin_examples.rs`).
+//! binaries (`cli.rs`, `cabin_check.rs`, `cabin_examples.rs`,
+//! `foreign_targets.rs`, `import_std.rs`).
 //!
 //! This module exists so the `cabin()` command builder - and in
 //! particular its environment-scrub list, which is the harness's
@@ -12,23 +13,23 @@
 //! the per-binary `dead_code` lint is silenced here.
 #![allow(dead_code)]
 
+use std::path::Path;
+
 use assert_cmd::Command;
 use assert_fs::TempDir;
+use assert_fs::prelude::*;
 use cabin_build::Dialect;
 
 mod fake_ports;
-mod foundation_port_smoke;
 mod ports_registry;
 
 #[allow(unused_imports)]
 pub use fake_ports::{FakePortRepo, write_archive as write_upstream_archive};
 #[allow(unused_imports)]
-pub use foundation_port_smoke::{PortBuildRun, run_port_build_then_run};
-#[allow(unused_imports)]
 pub use ports_registry::{RegistryConsumer, pinned_ports_registry, stage_ports_registry};
 
 /// Run Git in a disposable checkout, even when a hook supplied a different index.
-pub fn git_fixture(root: &std::path::Path, args: &[&str]) {
+pub fn git_fixture(root: &Path, args: &[&str]) {
     Command::new("git")
         .current_dir(root)
         .args(args)
@@ -154,6 +155,16 @@ pub fn manifest_dir_read_error() -> &'static str {
     } else {
         "Is a directory"
     }
+}
+
+/// Copy `examples/<name>/` into a fresh temp dir, so that no build
+/// writes into the source tree.
+pub fn copy_example(name: &str) -> TempDir {
+    let dir = TempDir::new().expect("temp dir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    dir.copy_from(examples.join(name), &["**"])
+        .unwrap_or_else(|err| panic!("failed to copy example `{name}`: {err}"));
+    dir
 }
 
 /// `Command` builder pointed at the test-built `cabin` binary, with
@@ -366,61 +377,39 @@ fn msvc_cl_available() -> bool {
     cfg!(windows) && (command_exists("cl") || cabin_toolchain::msvc::msvc_tool_path("cl").is_some())
 }
 
-/// Whether the integration tests that build C++ targets via
-/// real Ninja can run.  Use this for tests that link only C++
-/// translation units.  Tests that touch C must use
-/// [`c_and_cxx_build_tools_available`] instead.
-pub fn cxx_build_tools_available() -> bool {
-    ninja_available() && cxx_compiler_available()
-}
-
-/// Whether the integration tests that build *both* C/C++
-/// targets via real Ninja can run.  Required by every test that
-/// compiles `.c` sources alongside C++ sources.
-pub fn c_and_cxx_build_tools_available() -> bool {
-    ninja_available() && c_compiler_available() && cxx_compiler_available()
-}
-
 /// Assert that the full C/C++ build toolchain (Ninja + a C
 /// compiler + a C++ compiler) is on `PATH`, failing the test if
 /// any of it is missing.  Tests that build `.c` sources call this
 /// instead of skipping on missing tools, so a host with a broken
-/// toolchain reds the suite rather than silently going green.  See
-/// [`c_and_cxx_build_tools_available`].
+/// toolchain reds the suite rather than silently going green.
 pub fn require_c_and_cxx_build_tools() {
-    let mut missing = Vec::new();
-    if !ninja_available() {
-        missing.push("ninja");
-    }
-    if !c_compiler_available() {
-        missing.push("a C compiler (cc/clang/gcc)");
-    }
-    if !cxx_compiler_available() {
-        missing.push("a C++ compiler (c++/clang++/g++)");
-    }
-    assert!(
-        c_and_cxx_build_tools_available(),
-        "C/C++ build tools required for this test are missing on PATH: {}; install them",
-        missing.join(", "),
-    );
+    require_tools(&[
+        (ninja_available(), "ninja"),
+        (c_compiler_available(), "a C compiler (cc/clang/gcc)"),
+        (cxx_compiler_available(), "a C++ compiler (c++/clang++/g++)"),
+    ]);
 }
 
 /// Assert that the C++ build toolchain (Ninja + a C++ compiler) is
-/// available, failing the test if either is missing.  Tests that
-/// build C++ targets call this instead of skipping on missing
-/// tools, so a host with a broken toolchain reds the suite rather
-/// than silently going green.  See [`cxx_build_tools_available`].
+/// available, failing the test if either is missing, as
+/// [`require_c_and_cxx_build_tools`] does.  For tests that build
+/// only C++ targets.
 pub fn require_cxx_build_tools() {
-    let mut missing = Vec::new();
-    if !ninja_available() {
-        missing.push("ninja");
-    }
-    if !cxx_compiler_available() {
-        missing.push("a C++ compiler (c++/clang++/g++)");
-    }
+    require_tools(&[
+        (ninja_available(), "ninja"),
+        (cxx_compiler_available(), "a C++ compiler (c++/clang++/g++)"),
+    ]);
+}
+
+/// Name every missing one of `tools`, each given with whether it is there.
+fn require_tools(tools: &[(bool, &str)]) {
+    let missing: Vec<&str> = tools
+        .iter()
+        .filter_map(|&(found, tool)| (!found).then_some(tool))
+        .collect();
     assert!(
-        cxx_build_tools_available(),
-        "C++ build tools required for this test are missing on PATH: {}; install them",
+        missing.is_empty(),
+        "build tools required for this test are missing on PATH: {}; install them",
         missing.join(", "),
     );
 }
