@@ -1,6 +1,6 @@
 //! Reading the Worker's source tree the way the guards need it: a
-//! deterministic file list, byte-oriented line matching, and the two
-//! character classes the lexical scans share.
+//! deterministic file list, byte-oriented line matching, and the
+//! character classes and name matching the lexical scans share.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,6 +115,37 @@ pub fn line_of(source: &[u8], offset: usize) -> usize {
 #[must_use]
 pub fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// The first offset at or after `at` that is not whitespace.
+pub(crate) fn skip_space(source: &[u8], mut at: usize) -> usize {
+    while source.get(at).is_some_and(|&byte| is_space(byte)) {
+        at += 1;
+    }
+    at
+}
+
+/// The member of `names` written at `at`, optionally through `r#`, with
+/// no word byte after it, and the offset one past it.
+pub(crate) fn name_at(
+    source: &[u8],
+    mut at: usize,
+    names: &[&'static str],
+) -> Option<(&'static str, usize)> {
+    if source[at..].starts_with(b"r#") {
+        at += 2;
+    }
+    names.iter().find_map(|&name| {
+        let after = at + name.len();
+        (source[at..].starts_with(name.as_bytes())
+            && !source.get(after).is_some_and(|&byte| is_word(byte)))
+        .then_some((name, after))
+    })
+}
+
+/// Whether a call paren follows `at`, across any whitespace.
+pub(crate) fn opens_call(source: &[u8], at: usize) -> bool {
+    source.get(skip_space(source, at)) == Some(&b'(')
 }
 
 /// The identifier class the scans use for word boundaries.

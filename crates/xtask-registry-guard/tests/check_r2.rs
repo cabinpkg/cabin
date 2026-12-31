@@ -45,6 +45,7 @@ fn the_canonical_call_sites_pass() {
             // method, and a comment describing one is not code.
             "fn bucket_from_columns(auth: &AuthContext) -> Option<quota::Bucket> {\n",
             "    if auth.bucket.is_some() { return None; }\n",
+            "    let f = Env::bucket_name; env.r#bucketed(); env.get_bindings();\n",
             "    // The call sites go through env.bucket(\"UPLOADS\") after a decide.\n",
             "    let doc = r#\"{\"call\":\"env.bucket(x)\"}\"#;\n",
             "    read_bucket(db, &auth.token_id)\n",
@@ -111,6 +112,23 @@ bucket
             // call through the alias would evade the call scan.
             "method_item_alias",
             "fn f(env: &Env) { let acquire = worker::Env::bucket; acquire(env, \"UPLOADS\"); }",
+        ),
+        (
+            "raw_item_alias_across_lines",
+            "fn f() { let acquire = worker::Env::\n    r#bucket\n; }",
+        ),
+        (
+            "spaced_raw_call",
+            "fn f(env: &Env) { env .\n\tr#bucket\r\n (\"UPLOADS\"); }",
+        ),
+        (
+            "raw_spaced_get_binding",
+            "fn f(env: &Env) { env.\n r#get_binding(\"UPLOADS\"); }",
+        ),
+        ("accessor_without_a_receiver", "use worker::{get_binding};"),
+        (
+            "accessor_item_alias",
+            "fn f() { let cast = JsCast:: unchecked_into; }",
         ),
         (
             // The generic binding accessor yields a Bucket without the

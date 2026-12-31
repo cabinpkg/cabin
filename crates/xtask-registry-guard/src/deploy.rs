@@ -226,9 +226,8 @@ fn require_array_valued(migrations: &[Value], failures: &mut Vec<String>) {
     }
 }
 
-/// The D1, R2, and Durable Object bindings. Returns the bound `DB`
-/// entry.
-fn validate_bindings<'a>(config: &'a Value, failures: &mut Vec<String>) -> Option<&'a Value> {
+/// The D1, R2, and Durable Object bindings.
+fn validate_bindings(config: &Value, failures: &mut Vec<String>) {
     let bound = array(config, "d1_databases")
         .iter()
         .find(|db| db.get("binding") == Some(&Value::from("DB")));
@@ -264,7 +263,6 @@ fn validate_bindings<'a>(config: &'a Value, failures: &mut Vec<String>) -> Optio
         "durable_objects must bind GOVERNOR to class Governor",
         failures,
     );
-    bound
 }
 
 /// The OIDC admission budgets ([`RATE_LIMITERS`]): each binding must be
@@ -571,30 +569,25 @@ fn strip_jsonc(text: &str) -> String {
 /// (`Tb as Governor`), in which case the exported name is the last word.
 fn exported_names(bundle: &str) -> Vec<String> {
     let mut names = Vec::new();
-    for at in occurrences(bundle, "export") {
-        let list = skip_space(bundle, at + "export".len());
-        if bundle[list..].starts_with('{')
-            && let Some(end) = bundle[list..].find('}')
-        {
-            for entry in bundle[list + 1..list + end].split(',') {
-                names.push(renamed_export(entry.trim()));
+    for (at, keyword) in bundle.match_indices("export") {
+        let rest = &bundle[at + keyword.len()..];
+        let item = rest.trim_start();
+        if let Some(list) = item.strip_prefix('{') {
+            if let Some(end) = list.find('}') {
+                for entry in list[..end].split(',') {
+                    names.push(renamed_export(entry.trim()));
+                }
             }
-        }
-    }
-    for at in occurrences(bundle, "export") {
-        let class = skip_space(bundle, at + "export".len());
-        if class == at + "export".len() || !bundle[class..].starts_with("class") {
-            continue;
-        }
-        let start = skip_space(bundle, class + "class".len());
-        if start == class + "class".len() {
-            continue;
-        }
-        let end = bundle[start..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-            .map_or(bundle.len(), |offset| start + offset);
-        if end > start {
-            names.push(bundle[start..end].to_owned());
+        } else if item.len() < rest.len()
+            && let Some(class) = item.strip_prefix("class")
+        {
+            let name = class.trim_start();
+            let end = name
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(name.len());
+            if name.len() < class.len() && end > 0 {
+                names.push(name[..end].to_owned());
+            }
         }
     }
     names
@@ -629,19 +622,4 @@ fn renamed_export(entry: &str) -> String {
 /// The byte length of the leading whitespace run in `text`.
 fn whitespace_run(text: &str) -> usize {
     text.len() - text.trim_start().len()
-}
-
-/// Every byte offset at which `needle` occurs in `haystack`.
-fn occurrences(haystack: &str, needle: &str) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(offset) = haystack[at..].find(needle) {
-        found.push(at + offset);
-        at += offset + 1;
-    }
-    found
-}
-
-fn skip_space(text: &str, at: usize) -> usize {
-    at + text[at..].len() - text[at..].trim_start().len()
 }
