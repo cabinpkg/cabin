@@ -30,6 +30,10 @@ impl Fixture {
         self.tmp.child("build").child(rel)
     }
 
+    fn product(&self, rel: &str) -> Utf8PathBuf {
+        Utf8PathBuf::from_path_buf(self.file(rel).to_path_buf()).unwrap()
+    }
+
     /// Write each product and record its use on `day`; returns whether
     /// a collection is due.
     fn build(&self, day: u64, products: &[&str]) -> bool {
@@ -37,7 +41,7 @@ impl Fixture {
             .iter()
             .map(|rel| {
                 self.file(rel).write_str(rel).unwrap();
-                Utf8PathBuf::from_path_buf(self.file(rel).to_path_buf()).unwrap()
+                self.product(rel)
             })
             .collect();
         record_use(
@@ -386,7 +390,7 @@ fn a_missing_spelling_does_not_hide_an_existing_one_from_the_size_budget() {
     let new = "dev/packages/app/obj/app/src/util.cc.o";
     // The old spelling's object is gone (a `cabin clean` of the profile,
     // say) but the catalog still lists it.
-    let missing = Utf8PathBuf::from_path_buf(fx.file(old).to_path_buf()).unwrap();
+    let missing = fx.product(old);
     record_use(&fx.build_dir(), [missing.as_path()], DAY).unwrap();
     fx.build(DAY, &[new]);
     work_days(&fx, DAY, 2, &[APP]);
@@ -448,8 +452,7 @@ fn a_recording_that_failed_is_retried_by_the_next_command() {
         .join(CATALOG_FILE)
         .with_extension(format!("{}.tmp", std::process::id()));
     std::fs::create_dir(&staging).unwrap();
-    let products =
-        [OLD_OBJ, APP].map(|rel| Utf8PathBuf::from_path_buf(fx.file(rel).to_path_buf()).unwrap());
+    let products = [OLD_OBJ, APP].map(|rel| fx.product(rel));
     record_use(
         &fx.build_dir(),
         products.iter().map(Utf8PathBuf::as_path),
@@ -471,8 +474,7 @@ fn a_plan_recorded_today_does_not_wait_for_another_recording() {
     let fx = Fixture::new();
     fx.build(DAY, &[OLD_OBJ, APP]);
     let _other = BuildDirLock::exclusive(&fx.build_dir().join(CATALOG_DIR), || {}).unwrap();
-    let products =
-        [OLD_OBJ, APP].map(|rel| Utf8PathBuf::from_path_buf(fx.file(rel).to_path_buf()).unwrap());
+    let products = [OLD_OBJ, APP].map(|rel| fx.product(rel));
     let build_dir = fx.build_dir();
     let (sender, recorded) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -510,7 +512,7 @@ fn a_recording_waits_for_another_and_keeps_its_update() {
     let other = BuildDirLock::exclusive(&catalog, || {}).unwrap();
 
     fx.file(APP).write_str("app").unwrap();
-    let app = Utf8PathBuf::from_path_buf(fx.file(APP).to_path_buf()).unwrap();
+    let app = fx.product(APP);
     let build_dir = fx.build_dir();
     let (sender, recorded) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -567,7 +569,7 @@ fn concurrent_recordings_keep_every_product() {
         .map(|n| {
             let rel = format!("dev/packages/app/obj/app/src/{n}.cc.o");
             fx.file(&rel).write_str("o").unwrap();
-            Utf8PathBuf::from_path_buf(fx.file(&rel).to_path_buf()).unwrap()
+            fx.product(&rel)
         })
         .collect();
     let build_dir = fx.build_dir();
@@ -947,10 +949,10 @@ fn a_newer_catalog_is_neither_recorded_into_nor_collected() {
         std::fs::write(dir.join(file), &newer).unwrap();
         let files = || [STATE_FILE, CATALOG_FILE].map(|f| std::fs::read(dir.join(f)).ok());
         let before = files();
-        let product = Utf8PathBuf::from_path_buf(fx.file(APP).to_path_buf()).unwrap();
+        let product = fx.product(APP);
         assert!(!record_use(&fx.build_dir(), [product.as_path()], DAY + 9).unwrap());
         // The older state remembers today's plan and the collection it lacks.
-        let product = Utf8PathBuf::from_path_buf(fx.file(OLD_OBJ).to_path_buf()).unwrap();
+        let product = fx.product(OLD_OBJ);
         let due = record_use(&fx.build_dir(), [product.as_path()], DAY + 1).unwrap();
         assert_eq!(due, file == CATALOG_FILE && beside == "an older one");
         let err = fx.try_collect(max_age(1), false, None).unwrap_err();
@@ -1066,7 +1068,7 @@ fn a_name_too_long_for_the_volume_does_not_block_collection() {
     // Including a name that crosses 255 UTF-16 code units on Windows.
     for stem in ["x".repeat(252), "\u{1f431}".repeat(126)] {
         let name = format!("dev/packages/app/obj/app/src/{stem}.c.o");
-        let missing = Utf8PathBuf::from_path_buf(fx.file(&name).to_path_buf()).unwrap();
+        let missing = fx.product(&name);
         record_use(&fx.build_dir(), [missing.as_path()], DAY).unwrap();
     }
     work_days(&fx, DAY, 2, &[APP]);
@@ -1148,65 +1150,28 @@ fn a_product_that_cannot_be_removed_is_reported_and_stays_tracked() {
 
 #[test]
 fn plan_products_lists_every_product_and_depfile() {
+    use crate::test_graph::{archive, compile, graph, link};
+    use cabin_core::SourceLanguage;
     use cabin_driver::{
-        ArchiveAction, CollateAction, CollateUnit, CompileAction, CompileArguments, CompileMode,
-        Dialect, LinkAction, ModuleCompile, ModuleFormat, PchFormat, PrecompiledHeader,
+        CollateAction, CollateUnit, CompileMode, ModuleCompile, ModuleFormat, PchFormat,
+        PrecompiledHeader,
     };
     let compile = |object: &str, mode: CompileMode| {
+        let BuildAction::Compile(mut action) = compile(SourceLanguage::C, object) else {
+            unreachable!()
+        };
         // A scan stands for a module source.
-        let modules = matches!(mode, CompileMode::Scan { .. }).then(|| {
-            Box::new(ModuleCompile {
+        if let CompileMode::Scan { report, .. } = &mode {
+            action.depfile = Some(format!("{report}.d").into());
+            action.modules = Some(Box::new(ModuleCompile {
                 format: ModuleFormat::Clang,
                 interface: Some(format!("{object}.pcm").into()),
                 map: format!("{object}.modmap").into(),
                 dyndep: "/b/m.dd".into(),
-            })
-        });
-        let depfile = match &mode {
-            CompileMode::Scan { report, .. } => format!("{report}.d"),
-            _ => format!("{object}.d"),
-        };
-        BuildAction::Compile(CompileAction {
-            standard: cabin_core::LanguageStandard::C(cabin_core::CStandard::C11),
-            gnu_extensions: false,
-            source: "/src/a.c".into(),
-            object: object.into(),
-            mode,
-            depfile: Some(depfile.into()),
-            clang_depfile: false,
-            module_response: None,
-            clang_cl: false,
-            compiler: "cc".into(),
-            target: None,
-            sysroot: None,
-            compiler_wrapper: None,
-            arguments: CompileArguments {
-                opt_level: cabin_core::OptLevel::O0,
-                debug_info: false,
-                define_ndebug: false,
-                include_dirs: vec![],
-                system_include_dirs: vec![],
-                defines: vec![],
-                instruction_sets: vec![],
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                pic: false,
-                dynamic_runtime: false,
-                zc_cplusplus: false,
-                enable_cxx_modules: false,
-                provider_flags: vec![],
-                extra_flags: vec![],
-            },
-            modules,
-            header_units: Vec::new(),
-            header_map: None,
-            pch: None,
-            flag_files: Vec::new(),
-            description: String::new(),
-        })
+            }));
+        }
+        action.mode = mode;
+        BuildAction::Compile(action)
     };
     let scan = CompileMode::Scan {
         report: "/b/m.o.ddi".into(),
@@ -1233,88 +1198,50 @@ fn plan_products_lists_every_product_and_depfile() {
         action.source = source.into();
         BuildAction::Compile(action)
     };
-    let graph = BuildGraph {
-        actions: vec![
-            compile("/b/a.o", CompileMode::Object),
-            precompile(
-                PchFormat::Gcc,
-                "/b/g/pch.h.gch",
-                "/b/g/pch.h.gch",
-                "/b/g/pch.h",
-                "/b/g/pch-source.h",
-            ),
-            precompile(
-                PchFormat::Msvc,
-                "/b/v/pch.obj",
-                "/b/v/pch.pch",
-                "/b/v/pch.cpp",
-                "/b/v/pch.cpp",
-            ),
-            BuildAction::Compile(interface),
-            compile("/b/m.o", scan),
-            BuildAction::Collate(CollateAction {
-                target: String::new(),
-                format: ModuleFormat::Clang,
-                standard: String::new(),
-                units: vec![CollateUnit {
-                    source: "/src/m.cppm".into(),
-                    scan: "/b/m.o.ddi".into(),
-                    output: "/b/m.o".into(),
-                    map: "/b/m.o.modmap".into(),
-                    interface: Some("/b/m.o.pcm".into()),
-                    headers: Vec::new(),
-                }],
-                dependencies: vec![],
-                dyndep: "/b/m.dd".into(),
-                table: "/b/m.json".into(),
-                description: String::new(),
-            }),
-            compile(
-                "/b/c.o",
-                CompileMode::SyntaxOnly {
-                    stamp: "/b/c.o.check".into(),
-                },
-            ),
-            BuildAction::Archive(ArchiveAction {
-                archiver: "ar".into(),
-                windows_rsp_quoting: false,
-                output: "/b/liba.a".into(),
-                inputs: vec!["/b/a.o".into()],
-                description: String::new(),
-            }),
-            BuildAction::Link(LinkAction {
-                linker: "cc".into(),
-                clang_cl: false,
-                target: None,
-                sysroot: None,
-                output: "/b/app".into(),
-                produces: cabin_driver::LinkOutput::Executable,
-                rpath: Vec::new(),
-                rpath_link: Vec::new(),
-                inputs: vec!["/b/liba.a".into()],
-                arguments: vec![],
-                link_libs: vec![],
-                frameworks: vec![],
-                weak_frameworks: vec![],
-                rerun_stamp: None,
-                flag_files: Vec::new(),
-                description: String::new(),
-            }),
-        ],
-        dialect: Dialect::GnuLike,
-        default_outputs: vec![],
-        target_outputs: std::collections::BTreeMap::new(),
-        shared_libraries: std::collections::BTreeMap::new(),
-        exports: std::collections::BTreeMap::new(),
-        plugins: std::collections::BTreeMap::new(),
-        planned_packages: BTreeSet::new(),
-        build_context_packages: BTreeSet::new(),
-        compile_commands: vec![],
-        standard_violations: vec![],
-        standard_compat_violations: vec![],
-        pch_notes: Vec::new(),
-        flag_stamps: std::collections::BTreeMap::new(),
-    };
+    let graph = graph(vec![
+        compile("/b/a.o", CompileMode::Object),
+        precompile(
+            PchFormat::Gcc,
+            "/b/g/pch.h.gch",
+            "/b/g/pch.h.gch",
+            "/b/g/pch.h",
+            "/b/g/pch-source.h",
+        ),
+        precompile(
+            PchFormat::Msvc,
+            "/b/v/pch.obj",
+            "/b/v/pch.pch",
+            "/b/v/pch.cpp",
+            "/b/v/pch.cpp",
+        ),
+        BuildAction::Compile(interface),
+        compile("/b/m.o", scan),
+        BuildAction::Collate(CollateAction {
+            target: String::new(),
+            format: ModuleFormat::Clang,
+            standard: String::new(),
+            units: vec![CollateUnit {
+                source: "/src/m.cppm".into(),
+                scan: "/b/m.o.ddi".into(),
+                output: "/b/m.o".into(),
+                map: "/b/m.o.modmap".into(),
+                interface: Some("/b/m.o.pcm".into()),
+                headers: Vec::new(),
+            }],
+            dependencies: vec![],
+            dyndep: "/b/m.dd".into(),
+            table: "/b/m.json".into(),
+            description: String::new(),
+        }),
+        compile(
+            "/b/c.o",
+            CompileMode::SyntaxOnly {
+                stamp: "/b/c.o.check".into(),
+            },
+        ),
+        archive("/b/a.o", "/b/liba.a"),
+        link("/b/liba.a", "/b/app"),
+    ]);
     let products: Vec<&str> = plan_products(&graph, |dialect, action| {
         action.products_for(dialect, false)
     })

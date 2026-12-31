@@ -552,63 +552,20 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
         .zip(tracked.entries.values().copied())
         .collect();
     let max_age = u64::from(req.policy.max_age.get());
-    let mut sizes = Vec::new();
-    let mut group = Vec::new();
-    let mut aliases = BTreeSet::new();
-    let mut links = Vec::new();
-    #[cfg(unix)]
-    let mut repeated = BTreeSet::new();
-    if select::needs_metadata(&entries, state.index, max_age, req.policy.max_size) {
-        // The last entry of each name but for case, and of each file
-        // identity (including short names on mounted volumes).
-        let mut matches = Vec::with_capacity(names.len());
-        let mut folded = BTreeMap::new();
-        let mut files = BTreeMap::new();
+    let Identities {
+        sizes,
+        group,
+        aliases,
+        links,
         #[cfg(unix)]
-        let mut hard_links = BTreeMap::new();
-        for (i, name) in names.iter().enumerate() {
-            let file = product_or_link(req.build_dir, name)
-                .map_err(|err| io_err(&req.build_dir.join(name))(err))?;
-            if file.as_ref().is_some_and(|(_, meta)| meta.is_symlink()) {
-                links.push(i);
-            }
-            let file = file.filter(|(_, meta)| meta.is_file());
-            sizes.push(file.as_ref().map(|(_, meta)| meta.len()));
-            let same_file = if let Some((path, meta)) = file {
-                let previous = files.insert(file_id(&path, &meta, false)?, i);
-                if req.dry_run {
-                    #[cfg(unix)]
-                    let previous =
-                        if let Some(id) = hard_link_dir(&path, &meta).map_err(io_err(&path))? {
-                            let peer = *hard_links.entry(id).or_insert(i);
-                            if peer == i {
-                                None
-                            } else if Path::new(&names[peer]).file_name() == path.file_name() {
-                                // Same parent and basename, even if an ancestor changed case.
-                                repeated.insert(name.as_str());
-                                None
-                            } else {
-                                Some(peer)
-                            }
-                        } else {
-                            previous
-                        };
-                    if let Some(peer) = previous {
-                        aliases.insert(names[peer].as_str());
-                        aliases.insert(name.as_str());
-                    }
-                }
-                previous
-            } else {
-                None
-            };
-            let same_case = folded.insert(crate::trusted::fold(name), i);
-            matches.push((same_file, same_case));
-        }
-        group = group::groups(&matches);
-        for (entry, &last) in entries.iter_mut().zip(&group) {
-            entry.0 = &names[last];
-        }
+        repeated,
+    } = if select::needs_metadata(&entries, state.index, max_age, req.policy.max_size) {
+        identify(req.build_dir, &names, req.dry_run)?
+    } else {
+        Identities::default()
+    };
+    for (entry, &last) in entries.iter_mut().zip(&group) {
+        entry.0 = &names[last];
     }
     let (ages, unused) = select::unused(&entries, state.index, max_age);
     let mut evict: Vec<(&str, Reason)> = unused
@@ -671,49 +628,7 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
             }
         }
     } else {
-        let mut dropped: BTreeSet<&str> = BTreeSet::new();
-        // Every directory a removal may have emptied, below the build
-        // directory, each tried once after all removals, however many
-        // files were removed beneath it.  A profile directory keeps its
-        // lock file and `build.ninja`, so it and the directories above it
-        // are never emptied.
-        let mut emptied: BTreeSet<PathBuf> = BTreeSet::new();
-        let deadline = req.time_limit.map(|limit| Instant::now() + limit);
-        for (n, (rel, reason)) in evict.into_iter().enumerate() {
-            if n > 0 && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                report.incomplete = true;
-                break;
-            }
-            match remove_product(req.build_dir, rel) {
-                Ok(Some((path, bytes))) => {
-                    // Each directory is inserted with all its ancestors.
-                    for dir in path.ancestors().skip(1) {
-                        if dir == req.build_dir || emptied.contains(dir) {
-                            break;
-                        }
-                        emptied.insert(dir.to_path_buf());
-                    }
-                    report.collected.push(Collected {
-                        path,
-                        bytes,
-                        reason,
-                    });
-                    dropped.insert(rel);
-                }
-                Ok(None) => {
-                    dropped.insert(rel);
-                }
-                Err(err) => report.failed.push((req.build_dir.join(rel), err)),
-            }
-        }
-        // Deepest first, so each directory is tried after the ones it held,
-        // whichever spelling a case-insensitive file system saw them under.
-        // `remove_dir` never removes a directory that still holds anything.
-        let mut emptied = Vec::from_iter(emptied);
-        emptied.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
-        for dir in &emptied {
-            let _ = fs::remove_dir(dir);
-        }
+        let dropped = remove_products(req, evict, &mut report);
         if !dropped.is_empty() {
             tracked
                 .entries
@@ -741,6 +656,136 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     span.record("bytes", report.collected_bytes());
     span.record("failed", report.failed.len());
     Ok(report)
+}
+
+/// What tells the files of the tracked products apart.
+#[derive(Default)]
+struct Identities<'a> {
+    /// The size of each product's file, where there is one.
+    sizes: Vec<Option<u64>>,
+    /// The [group](group::groups) of each product: those that share a
+    /// file, or a name but for case.
+    group: Vec<usize>,
+    /// The products with a link on their path.
+    links: Vec<usize>,
+    /// For a dry run, the products whose name and that of another one may
+    /// be two spellings of one directory entry, which counts once, except
+    /// where `repeated` holds one of the two.  Two hard links both count.
+    aliases: BTreeSet<&'a str>,
+    /// For a dry run, further spellings of a hard link already seen.
+    #[cfg(unix)]
+    repeated: BTreeSet<&'a str>,
+}
+
+/// Look up the file of every product in `names`.
+fn identify<'a>(
+    build_dir: &Path,
+    names: &'a [String],
+    dry_run: bool,
+) -> Result<Identities<'a>, GcError> {
+    let mut found = Identities::default();
+    // The last entry of each name but for case, and of each file
+    // identity (including short names on mounted volumes).
+    let mut matches = Vec::with_capacity(names.len());
+    let mut folded = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    #[cfg(unix)]
+    let mut hard_links = BTreeMap::new();
+    for (i, name) in names.iter().enumerate() {
+        let file =
+            product_or_link(build_dir, name).map_err(|err| io_err(&build_dir.join(name))(err))?;
+        if file.as_ref().is_some_and(|(_, meta)| meta.is_symlink()) {
+            found.links.push(i);
+        }
+        let file = file.filter(|(_, meta)| meta.is_file());
+        found.sizes.push(file.as_ref().map(|(_, meta)| meta.len()));
+        let same_file = if let Some((path, meta)) = file {
+            let previous = files.insert(file_id(&path, &meta, false)?, i);
+            if dry_run {
+                #[cfg(unix)]
+                let previous =
+                    if let Some(id) = hard_link_dir(&path, &meta).map_err(io_err(&path))? {
+                        let peer = *hard_links.entry(id).or_insert(i);
+                        if peer == i {
+                            None
+                        } else if Path::new(&names[peer]).file_name() == path.file_name() {
+                            // Same parent and basename, even if an ancestor changed case.
+                            found.repeated.insert(name.as_str());
+                            None
+                        } else {
+                            Some(peer)
+                        }
+                    } else {
+                        previous
+                    };
+                if let Some(peer) = previous {
+                    found.aliases.insert(names[peer].as_str());
+                    found.aliases.insert(name.as_str());
+                }
+            }
+            previous
+        } else {
+            None
+        };
+        let same_case = folded.insert(crate::trusted::fold(name), i);
+        matches.push((same_file, same_case));
+    }
+    found.group = group::groups(&matches);
+    Ok(found)
+}
+
+/// Remove the products in `evict`, in that order, and the directories
+/// left empty. Returns the products that are gone, which the catalog
+/// need not track any more.
+fn remove_products<'a>(
+    req: &CollectRequest<'_>,
+    evict: Vec<(&'a str, Reason)>,
+    report: &mut CollectReport,
+) -> BTreeSet<&'a str> {
+    let mut dropped = BTreeSet::new();
+    // Every directory a removal may have emptied, below the build
+    // directory, each tried once after all removals, however many
+    // files were removed beneath it.  A profile directory keeps its
+    // lock file and `build.ninja`, so it and the directories above it
+    // are never emptied.
+    let mut emptied: BTreeSet<PathBuf> = BTreeSet::new();
+    let deadline = req.time_limit.map(|limit| Instant::now() + limit);
+    for (n, (rel, reason)) in evict.into_iter().enumerate() {
+        if n > 0 && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            report.incomplete = true;
+            break;
+        }
+        match remove_product(req.build_dir, rel) {
+            Ok(Some((path, bytes))) => {
+                // Each directory is inserted with all its ancestors.
+                for dir in path.ancestors().skip(1) {
+                    if dir == req.build_dir || emptied.contains(dir) {
+                        break;
+                    }
+                    emptied.insert(dir.to_path_buf());
+                }
+                report.collected.push(Collected {
+                    path,
+                    bytes,
+                    reason,
+                });
+                dropped.insert(rel);
+            }
+            Ok(None) => {
+                dropped.insert(rel);
+            }
+            Err(err) => report.failed.push((req.build_dir.join(rel), err)),
+        }
+    }
+    // Deepest first, so each directory is tried after the ones it held,
+    // whichever spelling a case-insensitive file system saw them under.
+    // `remove_dir` never removes a directory that still holds anything.
+    let mut emptied = Vec::from_iter(emptied);
+    emptied.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in &emptied {
+        let _ = fs::remove_dir(dir);
+    }
+    dropped
 }
 
 // A shared inode protects every spelling. The preview counts hard
