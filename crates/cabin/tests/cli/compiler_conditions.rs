@@ -81,18 +81,10 @@ fn detected_cxx(dir: &TempDir) -> (String, u64) {
     (kind, major)
 }
 
-fn read_compile_commands(dir: &TempDir) -> String {
-    fs::read_to_string(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("compile_commands.json"),
-    )
-    .unwrap()
-}
-
+/// One build has all three layers.  The matching one reaches the compile
+/// command, so the other two are absent because of their conditions.
 #[test]
-fn matching_compiler_condition_contributes_flags() {
+fn only_a_matching_compiler_condition_contributes_flags() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_condition_package(&dir, "");
@@ -100,7 +92,16 @@ fn matching_compiler_condition_contributes_flags() {
     write_condition_package(
         &dir,
         &format!(
-            "\n[target.'cfg(all(cxx = \"{kind}\", cxx_version = \"={major}\"))'.profile]\ndefines = [\"CABIN_MATCHED_COMPILER\"]\n"
+            r#"
+[target.'cfg(all(cxx = "{kind}", cxx_version = "={major}"))'.profile]
+defines = ["CABIN_MATCHED_COMPILER"]
+
+[target.'cfg(all(cxx = "{kind}", cxx_version = ">=9999"))'.profile]
+defines = ["CABIN_IMPOSSIBLE_VERSION"]
+
+[target.'cfg(not(cxx = "{kind}"))'.profile]
+defines = ["CABIN_NEGATED_FAMILY"]
+"#
         ),
     );
     cabin_with_host_toolchain()
@@ -108,56 +109,19 @@ fn matching_compiler_condition_contributes_flags() {
         .arg("build")
         .assert()
         .success();
-    let cc = read_compile_commands(&dir);
+    let cc = fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap();
     assert!(
         cc.contains("CABIN_MATCHED_COMPILER"),
         "matching compiler condition must contribute its defines: {cc}"
     );
-}
-
-#[test]
-fn impossible_version_condition_stays_inert() {
-    require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_condition_package(&dir, "");
-    let (kind, _major) = detected_cxx(&dir);
-    write_condition_package(
-        &dir,
-        &format!(
-            "\n[target.'cfg(all(cxx = \"{kind}\", cxx_version = \">=9999\"))'.profile]\ndefines = [\"CABIN_IMPOSSIBLE_VERSION\"]\n"
-        ),
-    );
-    cabin_with_host_toolchain()
-        .current_dir(dir.path())
-        .arg("build")
-        .assert()
-        .success();
-    let cc = read_compile_commands(&dir);
     assert!(
         !cc.contains("CABIN_IMPOSSIBLE_VERSION"),
         "an unsatisfied version requirement must not contribute flags: {cc}"
     );
-}
-
-#[test]
-fn negated_family_condition_stays_inert() {
-    require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_condition_package(&dir, "");
-    let (kind, _major) = detected_cxx(&dir);
-    write_condition_package(
-        &dir,
-        &format!(
-            "\n[target.'cfg(not(cxx = \"{kind}\"))'.profile]\ndefines = [\"CABIN_NEGATED_FAMILY\"]\n"
-        ),
+    assert!(
+        !cc.contains("CABIN_NEGATED_FAMILY"),
+        "a negated condition on the selected compiler must not contribute flags: {cc}"
     );
-    cabin_with_host_toolchain()
-        .current_dir(dir.path())
-        .arg("build")
-        .assert()
-        .success();
-    let cc = read_compile_commands(&dir);
-    assert!(!cc.contains("CABIN_NEGATED_FAMILY"));
 }
 
 #[test]
@@ -169,7 +133,10 @@ fn metadata_reports_compiler_gated_flags_per_package() {
     write_condition_package(
         &dir,
         &format!(
-            "\n[target.'cfg(cxx = \"{kind}\")'.profile]\ndefines = [\"CABIN_METADATA_GATED\"]\n"
+            r#"
+[target.'cfg(cxx = "{kind}")'.profile]
+defines = ["CABIN_METADATA_GATED"]
+"#
         ),
     );
     let assertion = cabin_with_host_toolchain()
@@ -198,7 +165,12 @@ fn compiler_condition_flips_build_config_fingerprint() {
     let fingerprint_with = |condition: &str| -> String {
         write_condition_package(
             &dir,
-            &format!("\n[target.'{condition}'.profile]\ndefines = [\"CABIN_FP_PROBE\"]\n"),
+            &format!(
+                r#"
+[target.'{condition}'.profile]
+defines = ["CABIN_FP_PROBE"]
+"#
+            ),
         );
         let assertion = cabin_with_host_toolchain()
             .current_dir(dir.path())
@@ -213,9 +185,9 @@ fn compiler_condition_flips_build_config_fingerprint() {
             .to_owned()
     };
 
-    let matching = fingerprint_with(&format!("cfg(cxx = \"{kind}\")"));
+    let matching = fingerprint_with(&format!(r#"cfg(cxx = "{kind}")"#));
     let inert = fingerprint_with(&format!(
-        "cfg(all(cxx = \"{kind}\", cxx_version = \">=9999\"))"
+        r#"cfg(all(cxx = "{kind}", cxx_version = ">=9999"))"#
     ));
     assert_ne!(
         matching, inert,
@@ -229,7 +201,10 @@ fn compiler_condition_on_dependency_table_is_rejected() {
     let dir = TempDir::new().unwrap();
     write_condition_package(
         &dir,
-        "\n[target.'cfg(cxx = \"clang\")'.dependencies]\nfmt = \"^10\"\n",
+        r#"
+[target.'cfg(cxx = "clang")'.dependencies]
+fmt = "^10"
+"#,
     );
     cabin()
         .args(["metadata", "--manifest-path"])
@@ -246,7 +221,10 @@ fn unknown_compiler_family_value_is_rejected_at_parse_time() {
     let dir = TempDir::new().unwrap();
     write_condition_package(
         &dir,
-        "\n[target.'cfg(cxx = \"clang++\")'.profile]\ncxxflags = [\"-stdlib=libc++\"]\n",
+        r#"
+[target.'cfg(cxx = "clang++")'.profile]
+cxxflags = ["-stdlib=libc++"]
+"#,
     );
     cabin()
         .args(["metadata", "--manifest-path"])
