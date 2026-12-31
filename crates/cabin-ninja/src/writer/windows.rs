@@ -118,14 +118,23 @@ proof fn lemma_argv(c: CompileAction)
     ensures invocation(c),
 {
     // Only the driver, the first word, and the closing words matter.
+    hide(msvc_compile_head_words);
     hide(msvc_compile_dep_words);
     hide(msvc_compile_include_words);
     hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
     hide(pch_option_words);
     let argv = compile_argv_words(Dialect::Msvc, c);
+    let head = msvc_compile_head_words(c);
     let mode = msvc_compile_mode_words(c);
     let start = argv.len() - mode.len();
-    assert(msvc_compile_head_words(c)[0] == path_text(c.compiler));
+    assert(head.len() > 0 && head[0] == path_text(c.compiler)) by {
+        reveal(msvc_compile_head_words);
+    }
+    assert(mode.len() == 3 && mode[0] == "-c"@ && mode[2] == "/Fo"@ + path_text(c.object)
+        && mode[1] == (if c.standard is C { "/Tc"@ } else { "/Tp"@ }) + path_text(c.source)) by {
+        reveal(msvc_compile_mode_words);
+    }
     assert(argv.skip(start) =~= mode);
     assert(argv[start] == mode[0] && argv[start + 1] == mode[1] && argv[start + 2] == mode[2]);
 }
