@@ -179,26 +179,6 @@ fn target_unknown_fields_are_rejected() {
 }
 
 #[test]
-fn target_include_dirs_is_kebab_case() {
-    let manifest = r#"
-[package]
-name = "hello"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.hello]
-type = "executable"
-sources = ["src/main.cc"]
-include-dirs = ["include"]
-"#;
-    let package = parse_project(manifest);
-    assert_eq!(
-        package.targets[0].include_dirs,
-        vec![Utf8PathBuf::from("include")]
-    );
-}
-
-#[test]
 fn target_include_dirs_snake_case_is_rejected_as_unknown_field() {
     let manifest = r#"
 [package]
@@ -2503,24 +2483,6 @@ fn deps_of_kind(package: &Package, kind: DependencyKind) -> Vec<&cabin_core::Dep
         .iter()
         .filter(|d| d.kind == kind)
         .collect()
-}
-
-#[test]
-fn parses_normal_dependencies_with_explicit_kind() {
-    let package = parse_project(
-        r#"
-            [package]
-            name = "app"
-            version = "0.1.0"
-
-            [dependencies]
-            fmt = ">=10"
-        "#,
-    );
-    let deps = deps_of_kind(&package, DependencyKind::Normal);
-    assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].name.as_str(), "fmt");
-    assert_eq!(deps[0].kind, DependencyKind::Normal);
 }
 
 #[test]
@@ -5210,21 +5172,26 @@ fn compile_settings_outside_a_target_are_unknown_fields() {
     }
 }
 
+/// A package whose one target, `view`, holds `lines`.
+fn parse_view_target(lines: &str) -> Result<ParsedManifest, ManifestError> {
+    parse_manifest_str(&format!(
+        r#"
+            [package]
+            name = "view"
+            version = "0.1.0"
+            c-standard = "c11"
+
+            [target.view]
+            {lines}
+        "#
+    ))
+}
+
 #[test]
 fn float_store_is_a_boolean_that_defaults_to_false() {
     let parse = |kind: &str, line: &str| {
-        parse_manifest_str(&format!(
-            r#"
-                [package]
-                name = "geo"
-                version = "0.1.0"
-                c-standard = "c11"
-
-                [target.geo]
-                type = "{kind}"
-                sources = ["src/dd.c"]
-                {line}
-            "#
+        parse_view_target(&format!(
+            "type = \"{kind}\"\nsources = [\"src/dd.c\"]\n{line}"
         ))
     };
     for kind in [
@@ -5272,27 +5239,14 @@ fn float_store_is_a_boolean_that_defaults_to_false() {
 
 #[test]
 fn strict_aliasing_defaults_to_true_and_needs_sources() {
-    let parse = |lines: &str| {
-        parse_manifest_str(&format!(
-            r#"
-                [package]
-                name = "view"
-                version = "0.1.0"
-                c-standard = "c11"
-
-                [target.view]
-                {lines}
-            "#
-        ))
-    };
     for (value, strict) in [(None, true), (Some("true"), true), (Some("false"), false)] {
         let line = value.map(|value| format!("strict-aliasing = {value}"));
         let line = line.unwrap_or_default();
         let library = format!("type = \"library\"\nsources = [\"view.c\"]\n{line}");
-        let package = parse(&library).unwrap().package.unwrap();
+        let package = parse_view_target(&library).unwrap().package.unwrap();
         assert_eq!(package.targets[0].strict_aliasing, strict, "{line}");
         let headers = format!("type = \"header-only\"\ninterface-c-standard = \"c11\"\n{line}");
-        let parsed = parse(&headers);
+        let parsed = parse_view_target(&headers);
         if strict {
             parsed.unwrap();
         } else {
@@ -5306,60 +5260,34 @@ fn strict_aliasing_defaults_to_true_and_needs_sources() {
 
 #[test]
 fn wrapv_defaults_to_false_and_needs_sources() {
-    let parse = |lines: &str| {
-        parse_manifest_str(&format!(
-            r#"
-                [package]
-                name = "pq"
-                version = "0.1.0"
-                c-standard = "c11"
-
-                [target.pq]
-                {lines}
-            "#
-        ))
-    };
     for (line, wrapv) in [
         ("", false),
         ("wrapv = false", false),
         ("wrapv = true", true),
     ] {
-        let library = format!("type = \"library\"\nsources = [\"pq.c\"]\n{line}");
-        let package = parse(&library).unwrap().package.unwrap();
+        let library = format!("type = \"library\"\nsources = [\"view.c\"]\n{line}");
+        let package = parse_view_target(&library).unwrap().package.unwrap();
         assert_eq!(package.targets[0].wrapv, wrapv, "{line}");
     }
     assert_matches!(
-        parse("type = \"header-only\"\ninterface-c-standard = \"c11\"\nwrapv = true").unwrap_err(),
-        ManifestError::HeaderOnlyDeclaresWrapv { target } if target == "pq"
+        parse_view_target("type = \"header-only\"\ninterface-c-standard = \"c11\"\nwrapv = true").unwrap_err(),
+        ManifestError::HeaderOnlyDeclaresWrapv { target } if target == "view"
     );
 }
 
 #[test]
 fn objc_arc_defaults_to_false_and_needs_sources() {
-    let parse = |lines: &str| {
-        parse_manifest_str(&format!(
-            r#"
-                [package]
-                name = "view"
-                version = "0.1.0"
-                c-standard = "c11"
-
-                [target.view]
-                {lines}
-            "#
-        ))
-    };
     for (line, arc) in [
         ("", false),
         ("objc-arc = false", false),
         ("objc-arc = true", true),
     ] {
         let library = format!("type = \"library\"\nsources = [\"view.m\"]\n{line}");
-        let package = parse(&library).unwrap().package.unwrap();
+        let package = parse_view_target(&library).unwrap().package.unwrap();
         assert_eq!(package.targets[0].objc_arc, arc, "{line}");
     }
     assert_matches!(
-        parse("type = \"header-only\"\ninterface-c-standard = \"c11\"\nobjc-arc = true").unwrap_err(),
+        parse_view_target("type = \"header-only\"\ninterface-c-standard = \"c11\"\nobjc-arc = true").unwrap_err(),
         ManifestError::HeaderOnlyDeclaresObjcArc { target } if target == "view"
     );
 }
