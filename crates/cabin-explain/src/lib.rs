@@ -364,14 +364,19 @@ fn build_node(
         name: pkg.package.name.as_str().to_owned(),
         version: pkg.package.version.to_string(),
         edge_kind: edge_kind.map(DependencyKind::as_str),
-        source: source_provenance_for(pkg, inputs),
+        source: source_provenance_for(pkg, inputs.graph, inputs.active_patches, inputs.lockfile),
         repeated,
         children,
     }
 }
 
-fn source_provenance_for(pkg: &WorkspacePackage, inputs: &TreeInputs<'_>) -> SourceProvenance {
-    if let Some(set) = inputs.active_patches
+fn source_provenance_for(
+    pkg: &WorkspacePackage,
+    graph: &PackageGraph,
+    active_patches: Option<&cabin_workspace::ActivePatchSet>,
+    lockfile: Option<&Lockfile>,
+) -> SourceProvenance {
+    if let Some(set) = active_patches
         && let Some(active) = set.get(&pkg.package.name)
     {
         return SourceProvenance::Patched {
@@ -384,10 +389,9 @@ fn source_provenance_for(pkg: &WorkspacePackage, inputs: &TreeInputs<'_>) -> Sou
             // The graph's primary set carries every workspace
             // member; anything else marked `Local` is a bare
             // `path = "..."` dependency.
-            if inputs
-                .graph
+            if graph
                 .index_of(pkg.package.name.as_str())
-                .is_some_and(|idx| inputs.graph.primary_packages.contains(&idx))
+                .is_some_and(|idx| graph.primary_packages.contains(&idx))
             {
                 SourceProvenance::WorkspaceMember
             } else {
@@ -395,8 +399,7 @@ fn source_provenance_for(pkg: &WorkspacePackage, inputs: &TreeInputs<'_>) -> Sou
             }
         }
         PackageKind::Registry => {
-            let checksum = inputs
-                .lockfile
+            let checksum = lockfile
                 .and_then(|lock| lock.find(&pkg.package.name))
                 .and_then(|locked| {
                     if locked.version == pkg.package.version {
@@ -652,17 +655,7 @@ pub fn explain_package(
 ) -> Result<PackageExplanation, ExplainError> {
     let target_idx = locate_package(graph, name)?;
     let pkg = &graph.packages[target_idx];
-    let inputs = TreeInputs {
-        graph,
-        roots,
-        lockfile,
-        active_patches,
-        kind_filter: None,
-        scope: None,
-        invert: None,
-        depth: None,
-    };
-    let source = source_provenance_for(pkg, &inputs);
+    let source = source_provenance_for(pkg, graph, active_patches, lockfile);
 
     let effective_roots: Vec<usize> = if roots.is_empty() {
         graph.primary_packages.clone()
@@ -964,17 +957,7 @@ pub fn explain_source(
 ) -> Result<SourceExplanation, ExplainError> {
     let idx = locate_package(graph, name)?;
     let pkg = &graph.packages[idx];
-    let inputs = TreeInputs {
-        graph,
-        roots: &[],
-        lockfile,
-        active_patches,
-        kind_filter: None,
-        scope: None,
-        invert: None,
-        depth: None,
-    };
-    let source = source_provenance_for(pkg, &inputs);
+    let source = source_provenance_for(pkg, graph, active_patches, lockfile);
     let mut replacements: Vec<String> = source_replacements
         .entries
         .values()
@@ -1002,6 +985,11 @@ pub fn explain_source(
 /// `fmtlib/fmt/json` queries feature `json` of package
 /// `fmtlib/fmt`.
 ///
+/// `enabled_features` is what feature resolution enabled on the
+/// queried package, `None` when the graph has no such package.  The
+/// caller passes the plain set, so this crate does not depend on
+/// `cabin-feature`.
+///
 /// # Errors
 /// Returns [`ExplainError::InvalidFeatureQuery`] when `query` lacks a `/`
 /// separator; propagates [`ExplainError::PackageNotFound`] or
@@ -1010,7 +998,7 @@ pub fn explain_source(
 /// declare the named feature (and it is not the `default` group).
 pub fn explain_feature(
     graph: &PackageGraph,
-    feature_resolution: Option<&cabin_feature_per_package_view::FeatureView>,
+    enabled_features: Option<&BTreeSet<String>>,
     query: &str,
 ) -> Result<FeatureExplanation, ExplainError> {
     let (pkg_name, feature_name) =
@@ -1043,7 +1031,7 @@ pub fn explain_feature(
             .cloned()
             .unwrap_or_default()
     };
-    let enabled = feature_resolution.is_some_and(|fv| fv.enabled.contains(feature_name));
+    let enabled = enabled_features.is_some_and(|features| features.contains(feature_name));
     let is_default = package.features.default.iter().any(|n| n == feature_name);
     Ok(FeatureExplanation {
         package: pkg_name.to_owned(),
@@ -1224,22 +1212,6 @@ pub enum ExplainError {
     NoBuildConfiguration { name: String },
 }
 
-/// Per-package feature view for `explain_feature`.  The
-/// orchestration layer (`cabin`) adapts its
-/// `cabin_feature::FeatureResolution` into this shape, so this
-/// crate does not depend on `cabin-feature`.
-pub mod cabin_feature_per_package_view {
-    use std::collections::BTreeSet;
-
-    /// Per-package feature view consumed by [`super::explain_feature`].
-    pub struct FeatureView {
-        /// Names of features enabled on this package by the
-        /// resolver.  Empty when the resolver did not visit the
-        /// package.
-        pub enabled: BTreeSet<String>,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,20 +1260,8 @@ mod tests {
         let mut app = make_pkg("app", "0.1.0", &[("lib", DependencyKind::Normal)]);
         let mut lib = make_pkg("lib", "0.2.0", &[("util", DependencyKind::Normal)]);
         let util = make_pkg("util", "0.3.0", &[]);
-        app.deps = vec![DependencyEdge {
-            index: 1,
-            kind: DependencyKind::Normal,
-            condition: None,
-            ignore_interface_standard: false,
-            targets: BTreeSet::new(),
-        }];
-        lib.deps = vec![DependencyEdge {
-            index: 2,
-            kind: DependencyKind::Normal,
-            condition: None,
-            ignore_interface_standard: false,
-            targets: BTreeSet::new(),
-        }];
+        app.deps = vec![edge(1, DependencyKind::Normal, None)];
+        lib.deps = vec![edge(2, DependencyKind::Normal, None)];
         let packages = vec![app, lib, util];
         PackageGraph {
             root_manifest_path: PathBuf::from("/abs/app/cabin.toml"),
@@ -1583,13 +1543,11 @@ app v0.1.0 (workspace)
     fn walks_skip_edges_inactive_on_the_platform() {
         // app -> lib -> util, plus app -> util gated to another OS.
         let mut graph = three_pkg_graph();
-        graph.packages[0].deps.push(DependencyEdge {
-            index: 2,
-            kind: DependencyKind::Normal,
-            condition: Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap()),
-            ignore_interface_standard: false,
-            targets: BTreeSet::new(),
-        });
+        graph.packages[0].deps.push(edge(
+            2,
+            DependencyKind::Normal,
+            Some(r#"cfg(os = "plan9")"#),
+        ));
         let host = TargetPlatform::current();
         let none = HashMap::new();
         let forest = build_tree(&TreeInputs {
@@ -1616,13 +1574,7 @@ app v0.1.0 (workspace)
         let mut graph = three_pkg_graph();
         graph.packages[0].deps.insert(
             0,
-            DependencyEdge {
-                index: 1,
-                kind: DependencyKind::Build,
-                condition: Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap()),
-                ignore_interface_standard: false,
-                targets: BTreeSet::new(),
-            },
+            edge(1, DependencyKind::Build, Some(r#"cfg(os = "plan9")"#)),
         );
         let host = TargetPlatform::current();
         let none = HashMap::new();
@@ -1760,13 +1712,7 @@ app v0.1.0 (workspace)
                 if next.is_some() {
                     let base = (layer + 1) * 2;
                     pkg.deps = [base, base + 1]
-                        .map(|index| DependencyEdge {
-                            index,
-                            kind: DependencyKind::Normal,
-                            condition: None,
-                            ignore_interface_standard: false,
-                            targets: BTreeSet::new(),
-                        })
+                        .map(|index| edge(index, DependencyKind::Normal, None))
                         .to_vec();
                 }
                 packages.push(pkg);
@@ -1847,23 +1793,11 @@ app v0.1.0 (workspace)
         }
     }
 
-    #[test]
-    fn explain_target_returns_owning_package_and_kind_flags() {
-        let mut graph = three_pkg_graph();
-        // app and lib are members. Their transitive dependency util is
-        // loaded first but outside the workspace.
-        graph.packages.reverse();
-        graph.packages[1].deps[0].index = 0;
-        graph.is_workspace_root = true;
-        graph.root_package = Some(2);
-        graph.primary_packages = vec![2, 1];
-        let target = cabin_core::Target {
-            name: cabin_core::TargetName::new("util").unwrap(),
+    fn library(name: &str, sources: &[&str]) -> cabin_core::Target {
+        cabin_core::Target {
+            name: cabin_core::TargetName::new(name).unwrap(),
             kind: cabin_core::TargetKind::Library,
-            sources: vec![
-                Utf8PathBuf::from("src/util.c"),
-                Utf8PathBuf::from("src/util.cc"),
-            ],
+            sources: sources.iter().map(Utf8PathBuf::from).collect(),
             include_dirs: Vec::new(),
             defines: Vec::new(),
             deps: Vec::new(),
@@ -1881,7 +1815,20 @@ app v0.1.0 (workspace)
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn explain_target_returns_owning_package_and_kind_flags() {
+        let mut graph = three_pkg_graph();
+        // app and lib are members. Their transitive dependency util is
+        // loaded first but outside the workspace.
+        graph.packages.reverse();
+        graph.packages[1].deps[0].index = 0;
+        graph.is_workspace_root = true;
+        graph.root_package = Some(2);
+        graph.primary_packages = vec![2, 1];
+        let target = library("util", &["src/util.c", "src/util.cc"]);
         let mut test = target.clone();
         test.kind = cabin_core::TargetKind::Test;
         test.sources = vec![Utf8PathBuf::from("tests/check.c")];
@@ -1931,29 +1878,10 @@ app v0.1.0 (workspace)
     #[test]
     fn explain_target_unknown_lists_available_candidates() {
         let mut graph = three_pkg_graph();
-        let lib_target = cabin_core::Target {
-            name: cabin_core::TargetName::new("lib_lib").unwrap(),
-            kind: cabin_core::TargetKind::Library,
-            sources: vec![Utf8PathBuf::from("src/lib.cc")],
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            deps: Vec::new(),
-            required_features: Vec::new(),
-            language: cabin_core::LanguageStandardSettings::default(),
-            links: None,
-            interface_defines: Vec::new(),
-            conditional_sources: Vec::new(),
-            conditional_interface_defines: Vec::new(),
-            instruction_sets: BTreeMap::new(),
-            fp_contract: None,
-            float_store: false,
-            strict_aliasing: true,
-            wrapv: false,
-            objc_arc: false,
-            header_units: BTreeMap::new(),
-            pch: cabin_core::PrecompiledHeaders::default(),
-        };
-        graph.packages[1].package.targets.push(lib_target);
+        graph.packages[1]
+            .package
+            .targets
+            .push(library("lib_lib", &["src/lib.cc"]));
         let err = explain_target(&graph, &[1], "missing").unwrap_err();
         match err {
             ExplainError::TargetNotFound { name, candidates } => {
