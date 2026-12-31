@@ -152,8 +152,8 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         lock,
         paths: Vec::new(),
     };
-    let read = crate::without_hidden(canonical(&read), &hidden);
-    for (paths, access) in [(read, READ), (canonical(&write), WRITE)] {
+    let read = crate::without_hidden(crate::canonical(&read), &hidden);
+    for (paths, access) in [(read, READ), (crate::canonical(&write), WRITE)] {
         for path in paths {
             grants.add(path, access).map_err(failed)?;
         }
@@ -168,14 +168,6 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         stderr: &stderr,
     };
     launched.run().map_err(failed)
-}
-
-/// Missing paths grant nothing, as on Linux.
-fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter_map(|path| path.canonicalize().ok())
-        .collect()
 }
 
 fn wide(text: &OsStr) -> Vec<u16> {

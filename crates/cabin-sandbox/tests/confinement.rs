@@ -959,6 +959,12 @@ mod enforced {
         command
     }
 
+    /// What the probe reports for `action` without confinement.
+    fn unconfined_stdout(action: &str) -> String {
+        let output = probe_command(action).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
     #[derive(Debug)]
     struct Probed {
         status: ExitStatus,
@@ -1170,8 +1176,7 @@ mod enforced {
         // volume to it.
         let exe = std::env::current_exe().unwrap();
         let action = format!("search:{}", arg(exe.parent().unwrap()));
-        let unconfined = probe_command(&action).output().unwrap();
-        let control = String::from_utf8_lossy(&unconfined.stdout);
+        let control = unconfined_stdout(&action);
         assert!(control.contains("search: ok"), "{control}");
         let probed = confine(&action, &[], &[]).unwrap();
         assert_eq!(probed.outcome("search"), "PermissionDenied");
@@ -1476,8 +1481,7 @@ mod enforced {
         let attempts = ["mount", "remount", "unmount"].map(|verb| {
             let action = format!("{verb}:{}", arg(dir.path()));
             let confined = confine(&action, &[], &[dir.path()]).unwrap();
-            let unconfined = probe_command(&action).output().unwrap();
-            let control = String::from_utf8_lossy_owned(unconfined.stdout);
+            let control = unconfined_stdout(&action);
             (verb, confined.outcome(verb).to_owned(), control)
         });
         for (verb, outcome, control) in attempts {
@@ -1548,8 +1552,7 @@ mod enforced {
             (format!("link:{},{}", arg(&link), arg(&file)), file)
         };
         let (action, _) = link("control");
-        let unconfined = probe_command(&action).output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("link: ok"));
+        assert!(unconfined_stdout(&action).contains("link: ok"));
 
         let (action, file) = link("confined");
         let probed = confine(&action, &[readable.path()], &[writable.path()]).unwrap();
@@ -1590,9 +1593,8 @@ mod enforced {
         ];
         for (action, arrived) in arrivals {
             let verb = action.split_once(':').unwrap().0;
-            let unconfined = probe_command(&action).output().unwrap();
             assert!(
-                String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{verb}: ok")),
+                unconfined_stdout(&action).contains(&format!("{verb}: ok")),
                 "{action} unconfined"
             );
             assert!(arrived(), "{action} unconfined");
@@ -1614,8 +1616,7 @@ mod enforced {
     #[test]
     #[cfg(windows)]
     fn the_container_holds_no_capability() {
-        let unconfined = probe_command("capabilities").output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("capabilities: 0 0"));
+        assert!(unconfined_stdout("capabilities").contains("capabilities: 0 0"));
         let probed = confine("capabilities", &[], &[]).unwrap();
         assert_eq!(probed.outcome("capabilities"), "1 0");
     }
@@ -1660,8 +1661,7 @@ mod enforced {
             0
         );
         let action = format!("fd:{}", file.as_raw_fd());
-        let unconfined = probe_command(&action).output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("fd: open"));
+        assert!(unconfined_stdout(&action).contains("fd: open"));
         assert_eq!(confine(&action, &[], &[]).unwrap().outcome("fd"), "closed");
 
         // A descriptor above the current soft limit, as when a parent
@@ -1718,8 +1718,7 @@ mod enforced {
         };
         assert_ne!(inheritable, 0);
         let action = format!("handle:{}", file.as_raw_handle() as usize);
-        let unconfined = probe_command(&action).output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("handle: open"));
+        assert!(unconfined_stdout(&action).contains("handle: open"));
         // Windows ends a container's program on its use of a handle it
         // does not have.
         let probed = confine(&action, &[], &[]).unwrap();
@@ -1849,9 +1848,7 @@ mod enforced {
             .iter()
             .map(|action| {
                 let verb = action.split_once(':').unwrap().0;
-                let unconfined = probe_command(action).output().unwrap();
-                let control =
-                    String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{verb}: ok"));
+                let control = unconfined_stdout(action).contains(&format!("{verb}: ok"));
                 let probed = confine(action, &[], &[]).unwrap();
                 (control, probed.outcome(verb).to_owned())
             })
@@ -2038,9 +2035,8 @@ mod enforced {
             let verb = action
                 .split_once(':')
                 .map_or(action.as_str(), |(verb, _)| verb);
-            let unconfined = probe_command(&action).output().unwrap();
             assert!(
-                String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{verb}: ok")),
+                unconfined_stdout(&action).contains(&format!("{verb}: ok")),
                 "{action} unconfined"
             );
             assert_eq!(
@@ -2065,9 +2061,7 @@ mod enforced {
     #[test]
     fn other_processes_state_is_out_of_reach() {
         for action in ["keyctl", "kill-all"] {
-            let unconfined = probe_command(action).output().unwrap();
-            let control =
-                String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{action}: ok"));
+            let control = unconfined_stdout(action).contains(&format!("{action}: ok"));
             // Docker's default filter already denies the keyrings.
             if action == "keyctl" && !control {
                 continue;
@@ -2086,9 +2080,8 @@ mod enforced {
     #[test]
     fn other_processes_resource_limits_are_out_of_reach() {
         let other = format!("prlimit:{}", std::process::id());
-        let unconfined = probe_command(&other).output().unwrap();
         assert!(
-            String::from_utf8_lossy(&unconfined.stdout).contains("prlimit: ok"),
+            unconfined_stdout(&other).contains("prlimit: ok"),
             "{other} unconfined"
         );
         assert_eq!(
@@ -2109,9 +2102,7 @@ mod enforced {
         let dir = TempDir::new().unwrap();
         for verb in ["inotify", "fanotify"] {
             let action = format!("{verb}:{}", arg(dir.path()));
-            let unconfined = probe_command(&action).output().unwrap();
-            let control =
-                String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{verb}: ok"));
+            let control = unconfined_stdout(&action).contains(&format!("{verb}: ok"));
             // fanotify needs privilege before Linux 5.13 and under Docker's
             // default filter, and some file systems refuse the mark.
             if verb == "fanotify" && !control {
@@ -2139,8 +2130,7 @@ mod enforced {
             ("IOPlatformExpertDevice", "Other"),
         ] {
             let action = format!("driver:{class}");
-            let control = probe_command(&action).output().unwrap();
-            let control = String::from_utf8_lossy(&control.stdout).into_owned();
+            let control = unconfined_stdout(&action);
             assert!(
                 control.contains(&format!("driver: {unconfined}")),
                 "{action} unconfined: {control}"
@@ -2186,9 +2176,8 @@ mod enforced {
                     "{action} {read:?}"
                 );
             }
-            let control = probe_command(&action).output().unwrap();
             assert!(
-                String::from_utf8_lossy(&control.stdout).contains(&format!("{verb}: ok")),
+                unconfined_stdout(&action).contains(&format!("{verb}: ok")),
                 "{action} unconfined"
             );
         }
@@ -2231,8 +2220,7 @@ mod enforced {
             "PermissionDenied"
         );
         // The control unlinks the queue.
-        let unconfined = probe_command(&action).output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("mq-unlink: ok"));
+        assert!(unconfined_stdout(&action).contains("mq-unlink: ok"));
         // SAFETY: the descriptor from above.
         unsafe { libc::mq_close(queue) };
     }
@@ -2351,7 +2339,7 @@ mod enforced {
     fn what_processes_outside_the_sandbox_were_started_with_is_out_of_reach() {
         let mut outside = Command::new("sleep").arg("60").spawn().unwrap();
         let other = format!("started:{}", outside.id());
-        let unconfined = probe_command(&other).output().unwrap();
+        let control = unconfined_stdout(&other);
         let asked = |action: &str| {
             let probed = confine(action, &[], &[]).unwrap();
             probed.outcome("started").to_owned()
@@ -2359,7 +2347,7 @@ mod enforced {
         let confined = asked(&other);
         outside.kill().unwrap();
         outside.wait().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("started: ok"));
+        assert!(control.contains("started: ok"));
         assert_eq!(confined, "PermissionDenied");
         assert_eq!(asked("started:self"), "ok");
     }
@@ -2377,8 +2365,7 @@ mod enforced {
     #[cfg(target_os = "macos")]
     #[test]
     fn processes_outside_the_sandbox_are_not_listed() {
-        let unconfined = probe_command("processes").output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("processes: ok"));
+        assert!(unconfined_stdout("processes").contains("processes: ok"));
         let probed = confine("processes", &[], &[]).unwrap();
         assert_eq!(probed.outcome("processes"), "PermissionDenied");
     }

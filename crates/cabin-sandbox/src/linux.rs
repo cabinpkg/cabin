@@ -79,21 +79,15 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         stdout,
         stderr,
     } = confinement;
-    // Compare resolved paths: a rule follows symlinks, and on a
-    // merged-`/usr` system `/lib` is `/usr/lib`.
-    let resolved = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
-        paths
-            .into_iter()
-            .filter_map(|path| path.canonicalize().ok())
-            .collect()
-    };
     let hidden = crate::resolve_hidden(&hidden).map_err(|source| SandboxError::Run {
         program: program.clone(),
         source,
     })?;
+    // Compare resolved paths: a rule follows symlinks, and on a
+    // merged-`/usr` system `/lib` is `/usr/lib`.
     let read = read_grants(
-        resolved(SYSTEM_READ.iter().map(PathBuf::from).collect()),
-        resolved(read),
+        crate::canonical(&SYSTEM_READ.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        crate::canonical(&read),
         &hidden,
         std::env::home_dir()
             .and_then(|home| home.canonicalize().ok())

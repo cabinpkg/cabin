@@ -174,6 +174,23 @@ pub enum SandboxError {
     },
 }
 
+/// The paths a grant names, resolved: a rule or profile matches the
+/// resolved path, not a symlink to it.  Missing paths grant nothing.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos",
+    windows
+))]
+fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect()
+}
+
 /// `hidden` as the grants see it: each path with its ancestors resolved,
 /// plus where it leads (a symlinked `.git`'s target).  Neither need exist
 /// yet: each stays unreadable should it appear during the run.  One whose
