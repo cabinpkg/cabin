@@ -501,8 +501,12 @@ need [`-j1`](environment-variables.md#the-compiler-flag--save-temps).
 
 Do not run `ninja` and a `cabin` command in the same build directory at the same time.  [Cabin's
 locks](profiles.md#concurrent-commands) do not cover `ninja`, and later builds can keep an old
-result.  If the two overlapped, repeat your `cabin build` command with a new `--build-dir`, or first
-run `cabin clean` with the same manifest and build directory as your build.
+result.  If the two overlapped, wait until both have ended.  Then:
+
+1. If your compiles go through a compiler cache, [empty it](#changes-that-a-build-misses).  A wrong
+   object from the overlap can be in the cache, and a build without the cache leaves it there.
+2. Repeat your `cabin build` command with a new `--build-dir`, or first run `cabin clean` with the
+   same manifest and build directory as your build.
 
 `cabin build` rebuilds everything when a compiler or the archiver reports another version, even at
 the same path, or when one of these variables changes: `INCLUDE`, `EXTERNAL_INCLUDE`, `LIB`, `CL`,
