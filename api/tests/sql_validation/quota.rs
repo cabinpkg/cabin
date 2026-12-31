@@ -6,7 +6,7 @@ use rusqlite::{Connection, StatementStatus, params};
 
 use crate::common::{
     Limits, Op, admit_new, admit_revival, confirm, footprint, fresh_upload_id, migrated_connection,
-    resolve, sign_in,
+    resolve, sign_in, verify,
 };
 
 /// One `glue::bearer::package::cas_bucket` write: D1 binds every JS
@@ -287,13 +287,8 @@ fn quota_tallies_track_every_publish_lifecycle_write() {
         publish(&conn, 2.0, "foo-bar", "1.0.0", "a2", 60.0, 1, midnight),
         1
     );
-    let verified = conn
-        .execute(
-            sql::MARK_REVISION_VERIFIED,
-            params![midnight, "alpha", "foo-bar", "1.0.0", "a1", late, "a1"],
-        )
-        .expect("MARK_REVISION_VERIFIED");
-    assert_eq!(verified, 1);
+    let a1 = ["alpha", "foo-bar", "1.0.0", "a1"];
+    assert_eq!(verify(&conn, a1, late, midnight), 1);
     check((2, 1, 107), (0, 0, 50));
 
     // A rejection refunds the row's publisher once; a repeated verdict

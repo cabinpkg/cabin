@@ -3,10 +3,11 @@
 //! names and a version's revisions.
 
 use cabin_api_worker::sql;
+use rusqlite::OptionalExtension as _;
 
 use crate::common::{
     Limits, Op, admit_new, admit_revival, archive_verified, authorize, migrated_connection, reject,
-    rows, seed_scope_collision,
+    rows, seed_scope_collision, verify,
 };
 
 /// One 10-byte default-class upload by the seeded user 2, under an
@@ -103,21 +104,12 @@ fn scoped_statements_never_cross_scopes() {
     assert_eq!(versions_today, 1);
 
     // Mutations only touch the addressed scope.
-    let token = authorize(&conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z");
+    let now = "2026-07-16T00:00:00.000Z";
+    let token = authorize(&conn, 2.0, "alpha", now);
     let changed = conn
         .execute(
             sql::SET_VERSION_YANKED,
-            rusqlite::params![
-                1,
-                "alpha",
-                "pkg",
-                "1.0.0",
-                "2026-07-16T00:00:00.000Z",
-                30,
-                2,
-                90,
-                token
-            ],
+            rusqlite::params![1, "alpha", "pkg", "1.0.0", now, 30, 2, 90, token],
         )
         .expect("yank alpha");
     assert_eq!(changed, 1);
@@ -129,21 +121,9 @@ fn scoped_statements_never_cross_scopes() {
         )
         .expect("beta yank state");
     assert_eq!(beta_yanked, 0, "yanking alpha/pkg must not touch beta/pkg");
-    let changed = conn
-        .execute(
-            sql::MARK_REVISION_VERIFIED,
-            rusqlite::params![
-                "2026-07-15T01:00:00.000Z",
-                "beta",
-                "pkg",
-                "1.0.0",
-                "bb",
-                "2026-07-15T00:00:00.000Z",
-                "bb"
-            ],
-        )
-        .expect("verify beta");
-    assert_eq!(changed, 1);
+    let beta = ["beta", "pkg", "1.0.0", "bb"];
+    let (listed, now) = ("2026-07-15T00:00:00.000Z", "2026-07-15T01:00:00.000Z");
+    assert_eq!(verify(&conn, beta, listed, now), 1);
 
     // The rejection batch addresses one scope's row: bound to the wrong
     // scope it flips and refunds nothing, though the other scope holds
@@ -660,11 +640,7 @@ fn current_revisions_view_serves_the_newest_verified_revision() {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map(Some)
-        .or_else(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
+        .optional()
         .expect("current revision")
     };
     assert_eq!(current(), Some(("aa".to_owned(), "aa".to_owned())));

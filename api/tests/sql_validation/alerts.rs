@@ -12,17 +12,7 @@ use cabin_api_worker::breaker::Usage;
 use cabin_api_worker::sql;
 use rusqlite::Connection;
 
-use crate::common::{migrated_connection, rows};
-
-/// The pass `minutes` after the first one, as the cron's clock writes it.
-fn at(minutes: u32) -> String {
-    format!(
-        "2026-07-{:02}T{:02}:{:02}:00.000Z",
-        16 + minutes / 1440,
-        minutes % 1440 / 60,
-        minutes % 60
-    )
-}
+use crate::common::{at, migrated_connection, rows};
 
 /// One cron pass as `glue::cron::report_alerts` runs it, whose mail
 /// fails: record each kind at its level (0 is healthy), then claim.

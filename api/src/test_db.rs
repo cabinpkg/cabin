@@ -8,11 +8,23 @@
 //! it, so `rusqlite` stays a host dev-dependency.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// A fresh in-memory database with every migration applied, oldest
-/// first. Foreign keys are enforced, as they are on D1.
+/// A fresh in-memory database with every migration applied.
 pub fn migrated_connection() -> rusqlite::Connection {
+    let conn = connection();
+    for path in migration_files() {
+        let statements = fs::read_to_string(&path).expect("read migration");
+        if let Err(err) = conn.execute_batch(&statements) {
+            panic!("{} failed to apply: {err}", path.display());
+        }
+    }
+    conn
+}
+
+/// A fresh in-memory database without a schema. Foreign keys are
+/// enforced, as they are on D1.
+pub fn connection() -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().expect("open in-memory sqlite");
     conn.pragma_update(None, "foreign_keys", true)
         .expect("enable foreign_keys");
@@ -26,6 +38,11 @@ pub fn migrated_connection() -> rusqlite::Connection {
         50,
     )
     .expect("pin the D1 LIKE/GLOB pattern limit");
+    conn
+}
+
+/// The migrations, oldest first.
+pub fn migration_files() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let mut migrations: Vec<_> = fs::read_dir(&dir)
         .expect("read migrations/")
@@ -38,11 +55,5 @@ pub fn migrated_connection() -> rusqlite::Connection {
         "no migrations found in {}",
         dir.display()
     );
-    for path in migrations {
-        let statements = fs::read_to_string(&path).expect("read migration");
-        if let Err(err) = conn.execute_batch(&statements) {
-            panic!("{} failed to apply: {err}", path.display());
-        }
-    }
-    conn
+    migrations
 }

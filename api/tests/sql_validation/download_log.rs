@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde_json::json;
 
-use crate::common::{batch, migrated_connection, rows, seed_scope_collision};
+use crate::common::{changed, migrated_connection, rows, seed_scope_collision, text};
 
 /// 2027-01-05, in days since the epoch, and a time on it.
 const TODAY: u64 = 20_823;
@@ -20,10 +20,6 @@ const UPLOADED: &str = "2027-01-05T11:58:00.000Z";
 
 /// Small enough that a tally of a few downloads takes several payloads.
 const PAYLOAD: usize = 120;
-
-fn text(value: &str) -> Value {
-    Value::Text(value.to_owned())
-}
 
 fn tally(records: u64, downloads: &[(&str, &str, &str, u64, u64)]) -> Tally {
     Tally {
@@ -72,10 +68,7 @@ fn add(conn: &Connection, key: &str, start: &str, tally: &Tally) -> usize {
         statements.push((sql::COUNT_UNKNOWN_LOG_DOWNLOADS, bound));
     }
     statements.push((sql::FINISH_LOG_FILE, vec![text(key)]));
-    batch(conn, statements)
-        .into_iter()
-        .map(|(changed, _)| changed)
-        .sum()
+    changed(conn, statements).into_iter().sum()
 }
 
 fn totals(conn: &Connection) -> Vec<String> {

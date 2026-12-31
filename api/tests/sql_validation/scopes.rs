@@ -2,10 +2,12 @@
 //! and membership management.
 
 use cabin_api_worker::{names, sql};
+use rusqlite::OptionalExtension as _;
 
 use crate::common::{
-    Limits, Op, accept, admit_new, authorize, count, decline, fresh_upload_id, invite,
-    migrated_connection, remove, revoke, rows, seed_scope_collision, sign_in_session,
+    Limits, Op, accept, admit_new, authorize, connection, count, decline, fresh_upload_id, invite,
+    migrated_connection, migration_files, remove, revoke, rows, seed_scope_collision,
+    sign_in_session,
 };
 
 /// One claim's write, modeled on how the claim callback runs it: the
@@ -66,28 +68,30 @@ fn claim_with_skeleton(
     Ok(applied > 0)
 }
 
-fn member_role(conn: &rusqlite::Connection, scope: &str, user_id: i64) -> Option<String> {
-    conn.query_row(
-        sql::SCOPE_MEMBER_ROLE,
-        rusqlite::params![scope, user_id],
-        |row| row.get(0),
-    )
-    .map(Some)
-    .or_else(|err| match err {
-        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-        other => Err(other),
-    })
-    .expect("member role")
-}
-
-#[test]
-fn a_claim_seeds_its_owner_and_a_lost_race_fails_seedless() {
+/// A database with the users 2 and 3.
+fn two_users() -> rusqlite::Connection {
     let conn = migrated_connection();
     conn.execute_batch(
         "INSERT INTO users (id, created_at) VALUES (2, '2026-07-15T00:00:00.000Z'),
                                                    (3, '2026-07-15T00:00:00.000Z');",
     )
     .expect("seed users");
+    conn
+}
+
+fn member_role(conn: &rusqlite::Connection, scope: &str, user_id: i64) -> Option<String> {
+    conn.query_row(
+        sql::SCOPE_MEMBER_ROLE,
+        rusqlite::params![scope, user_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .expect("member role")
+}
+
+#[test]
+fn a_claim_seeds_its_owner_and_a_lost_race_fails_seedless() {
+    let conn = two_users();
 
     let applied =
         claim(&conn, "fmtlib", "7280970", 2, "2026-07-15T00:00:00.000Z", 3).expect("winning claim");
@@ -138,12 +142,7 @@ fn a_claim_seeds_its_owner_and_a_lost_race_fails_seedless() {
 
 #[test]
 fn the_lifetime_claim_limit_counts_history_not_ownership() {
-    let conn = migrated_connection();
-    conn.execute_batch(
-        "INSERT INTO users (id, created_at) VALUES (2, '2026-07-15T00:00:00.000Z'),
-                                                   (3, '2026-07-15T00:00:00.000Z');",
-    )
-    .expect("seed users");
+    let conn = two_users();
     let now = "2026-07-15T00:00:00.000Z";
 
     // The default class's lifetime capacity: three grants land...
@@ -191,12 +190,7 @@ fn the_lifetime_claim_limit_counts_history_not_ownership() {
 /// one through the same examples `names::skeleton` is tested with.
 #[test]
 fn a_confusable_claim_refuses_inside_the_batch() {
-    let conn = migrated_connection();
-    conn.execute_batch(
-        "INSERT INTO users (id, created_at) VALUES (2, '2026-07-15T00:00:00.000Z'),
-                                                   (3, '2026-07-15T00:00:00.000Z');",
-    )
-    .expect("seed users");
+    let conn = two_users();
     let now = "2026-07-15T00:00:00.000Z";
     assert!(claim(&conn, "fmtlib", "10", 2, now, 10).expect("first claim"));
     assert!(claim(&conn, "zolog", "20", 2, now, 10).expect("second claim"));
@@ -231,12 +225,7 @@ fn the_sql_fold_matches_stored_digits_hyphens_and_underscores() {
         ("fmt_lib", "fmtlib"),
         ("z0log", "zolog"),
     ] {
-        let conn = migrated_connection();
-        conn.execute_batch(
-            "INSERT INTO users (id, created_at) VALUES (2, '2026-07-15T00:00:00.000Z'),
-                                                       (3, '2026-07-15T00:00:00.000Z');",
-        )
-        .expect("seed users");
+        let conn = two_users();
         let now = "2026-07-15T00:00:00.000Z";
         assert!(
             claim(&conn, stored, "10", 2, now, 10).expect("stored claim"),
@@ -745,16 +734,8 @@ fn membership_management_enforces_the_last_owner_rule() {
 /// The history table starts from the claims already granted.
 #[test]
 fn the_invitation_migration_backfills_the_claims() {
-    let conn = rusqlite::Connection::open_in_memory().expect("open in-memory sqlite");
-    conn.pragma_update(None, "foreign_keys", true)
-        .expect("enable foreign_keys");
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    let mut migrations: Vec<_> = std::fs::read_dir(dir)
-        .expect("read migrations/")
-        .map(|entry| entry.expect("entry").path())
-        .collect();
-    migrations.sort();
-    let (before, after): (Vec<_>, Vec<_>) = migrations.into_iter().partition(|path| {
+    let conn = connection();
+    let (before, after): (Vec<_>, Vec<_>) = migration_files().into_iter().partition(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name < "0010")

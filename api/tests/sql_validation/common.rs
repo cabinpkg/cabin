@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cabin_api_worker::{publication, quota, sql, upload};
 use rusqlite::types::Value;
-use rusqlite::{Connection, StatementStatus};
+use rusqlite::{Connection, OptionalExtension as _, StatementStatus};
 
 #[path = "../../src/test_db.rs"]
 mod test_db;
 
-pub use test_db::migrated_connection;
+pub use test_db::{connection, migrated_connection, migration_files};
 
 /// One class's limits as the publish glue binds them into the admission
 /// gates: D1 binds every number as a REAL.
@@ -75,8 +75,23 @@ pub fn fresh_upload_id() -> String {
     format!("{:032x}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-fn text(value: &str) -> Value {
+pub fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
+}
+
+/// A user id as D1 binds it: every number as a REAL.
+pub fn id(user: i64) -> Value {
+    Value::Real(f64::from(i32::try_from(user).expect("a small id")))
+}
+
+/// The time `minutes` after the first pass, as the cron's clock writes it.
+pub fn at(minutes: u32) -> String {
+    format!(
+        "2026-07-{:02}T{:02}:{:02}:00.000Z",
+        16 + minutes / 1440,
+        minutes % 1440 / 60,
+        minutes % 60
+    )
 }
 
 /// Runs one batch's statements, in order, as one transaction; each
@@ -95,6 +110,14 @@ pub fn batch(conn: &Connection, statements: Vec<(&str, Vec<Value>)>) -> Vec<(usi
         .collect();
     tx.commit().expect("commit");
     results
+}
+
+/// [`batch`], with each statement's changed rows alone.
+pub fn changed(conn: &Connection, statements: Vec<(&str, Vec<Value>)>) -> Vec<usize> {
+    batch(conn, statements)
+        .into_iter()
+        .map(|(changed, _)| changed)
+        .collect()
 }
 
 /// The token `user` publishes and yanks `scope` with at `stamp`, live
@@ -317,6 +340,17 @@ pub fn reject(conn: &Connection, op: &Op, published_at: &str, now: &str) -> usiz
     .0
 }
 
+/// The verifier's verified verdict on the generation of `[scope, name,
+/// version, revision]` stamped `published_at`; its changed rows.
+pub fn verify(conn: &Connection, revision: [&str; 4], published_at: &str, now: &str) -> usize {
+    let [scope, name, version, revision] = revision;
+    conn.execute(
+        sql::MARK_REVISION_VERIFIED,
+        [now, scope, name, version, revision, published_at, revision],
+    )
+    .expect("MARK_REVISION_VERIFIED")
+}
+
 /// The cron's release batch for one expired reservation of the
 /// generation stamped `published_at`; the flip's changed rows.
 pub fn release(conn: &Connection, op: &Op, published_at: &str, now: &str) -> usize {
@@ -422,11 +456,7 @@ pub fn resolve(
         rusqlite::params![provider, account_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
-    .map(Some)
-    .or_else(|err| match err {
-        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-        other => Err(other),
-    })
+    .optional()
     .expect("resolve identity")
 }
 
@@ -481,21 +511,9 @@ pub fn seed_scope_collision(conn: &Connection) {
 /// Turns [`seed_scope_collision`]'s pending `beta/pkg@1.0.0#bb` (20
 /// bytes, upload `seed-bb`) verified, as the verdict does.
 pub fn verify_beta(conn: &Connection) {
-    let changed = conn
-        .execute(
-            sql::MARK_REVISION_VERIFIED,
-            rusqlite::params![
-                "2026-07-16T00:00:00.000Z",
-                "beta",
-                "pkg",
-                "1.0.0",
-                "bb",
-                "2026-07-15T00:00:00.000Z",
-                "bb"
-            ],
-        )
-        .expect("MARK_REVISION_VERIFIED");
-    assert_eq!(changed, 1);
+    let (published_at, now) = ("2026-07-15T00:00:00.000Z", "2026-07-16T00:00:00.000Z");
+    let beta = ["beta", "pkg", "1.0.0", "bb"];
+    assert_eq!(verify(conn, beta, published_at, now), 1);
 }
 
 /// A live browser session of `user`, who must have a GitHub identity.
@@ -510,16 +528,32 @@ pub fn sign_in_session(conn: &Connection, user: i64) -> String {
     id
 }
 
-fn run(conn: &Connection, statements: Vec<(&str, Vec<Value>)>) -> Vec<usize> {
-    batch(conn, statements)
-        .into_iter()
-        .map(|(changed, _)| changed)
-        .collect()
+/// The binds of `user`'s yank or un-yank of `scope/pkg@1.0.0`.
+pub fn yank_binds(yanked: bool, scope: &str, user: i64, now: &str, token: &str) -> Vec<Value> {
+    vec![
+        f64::from(u8::from(yanked)).into(),
+        text(scope),
+        text("pkg"),
+        text("1.0.0"),
+        text(now),
+        f64::from(quota::SCOPE_GRANT_MAILS_PER_DAY).into(),
+        id(user),
+        f64::from(quota::SCOPE_UNYANK_MAILS_PER_DAY).into(),
+        text(token),
+    ]
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn id(user: i64) -> Value {
-    Value::Real(user as f64)
+/// The statements `glue::publication::document_changed` puts after a
+/// change to what `scope/name`'s document says.
+pub fn document_changed(scope: &str, name: &str, now: &str) -> [(&'static str, Vec<Value>); 3] {
+    [
+        (sql::ADVANCE_CATALOG_GENERATION, vec![]),
+        (sql::STAMP_PACKAGE_GENERATION, vec![text(scope), text(name)]),
+        (
+            sql::RECORD_PUBLICATION_JOB,
+            vec![text(scope), text(name), text(now)],
+        ),
+    ]
 }
 
 /// The invitation batch of `target` to `scope` with `role`, sent by
@@ -534,7 +568,7 @@ pub fn invite(
     now: &str,
 ) -> Vec<usize> {
     let session = sign_in_session(conn, by);
-    run(
+    changed(
         conn,
         vec![
             (
@@ -571,7 +605,7 @@ pub fn accept(
     session: &str,
     now: &str,
 ) -> Vec<usize> {
-    run(
+    changed(
         conn,
         vec![
             (
@@ -607,7 +641,7 @@ pub fn accept(
 
 /// The decline batch; the changed rows of the event and the removal.
 pub fn decline(conn: &Connection, scope: &str, user: i64, session: &str, now: &str) -> Vec<usize> {
-    run(
+    changed(
         conn,
         vec![
             (
@@ -629,7 +663,7 @@ pub fn revoke(
     session: &str,
     now: &str,
 ) -> Vec<usize> {
-    run(
+    changed(
         conn,
         vec![
             (
@@ -653,7 +687,7 @@ pub fn remove(
     now: &str,
 ) -> Vec<usize> {
     let removal = || vec![text(scope), id(user), id(by), text(session), text(now)];
-    run(
+    changed(
         conn,
         vec![
             (sql::RECORD_REMOVE_EVENT, removal()),

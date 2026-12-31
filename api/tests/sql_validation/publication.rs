@@ -8,17 +8,13 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    authorize, batch, migrated_connection, rows, seed_scope_collision, sweep, upload_records,
-    verify_beta,
+    authorize, changed, document_changed, migrated_connection, rows, seed_scope_collision, sweep,
+    text, upload_records, verify_beta, yank_binds,
 };
 
 const NOW: &str = "2026-07-16T00:00:00.000Z";
 /// The seed rows' `published_at`.
 const PUBLISHED: &str = "2026-07-15T00:00:00.000Z";
-
-fn text(value: &str) -> Value {
-    Value::Text(value.to_owned())
-}
 
 fn unarchived(conn: &Connection) -> Vec<String> {
     rows(
@@ -45,16 +41,13 @@ fn reject_unarchived(conn: &Connection, published_at: &str) -> Vec<usize> {
     let mut flip = vec![text(publication::SOURCE_LOST), text(NOW)];
     flip.extend(revision());
     flip.push(text(published_at));
-    batch(
+    changed(
         conn,
         vec![
             (sql::REJECT_UNARCHIVED_REVISION, flip),
             (sql::REFUND_USER_STORED_BYTES, revision()),
         ],
     )
-    .into_iter()
-    .map(|(changed, _)| changed)
-    .collect()
 }
 
 /// A verified revision reaches no read projection until its archive is
@@ -179,43 +172,18 @@ fn only_the_unplaced_generation_the_pass_listed_is_rejected() {
 }
 
 /// One batch that changes what `scope/pkg`'s document says: the change
-/// itself, then the statements `glue::publication::document_changed`
-/// puts after it; each statement's changed rows.
+/// itself, then the [`document_changed`] statements; each statement's
+/// changed rows.
 fn change(conn: &Connection, statement: &str, values: Vec<Value>, scope: &str) -> Vec<usize> {
-    batch(
-        conn,
-        vec![
-            (statement, values),
-            (sql::ADVANCE_CATALOG_GENERATION, vec![]),
-            (
-                sql::STAMP_PACKAGE_GENERATION,
-                vec![text(scope), text("pkg")],
-            ),
-            (
-                sql::RECORD_PUBLICATION_JOB,
-                vec![text(scope), text("pkg"), text(NOW)],
-            ),
-        ],
-    )
-    .into_iter()
-    .map(|(changed, _)| changed)
-    .collect()
+    let mut statements = vec![(statement, values)];
+    statements.extend(document_changed(scope, "pkg", NOW));
+    changed(conn, statements)
 }
 
-/// A yank or un-yank of `alpha/pkg@1.0.0`, the flag bound as the
-/// number D1 binds.
-fn yank(conn: &Connection, yanked: f64) -> Vec<usize> {
-    let values = vec![
-        yanked.into(),
-        text("alpha"),
-        text("pkg"),
-        text("1.0.0"),
-        text("2026-07-16T00:00:00.000Z"),
-        30.0.into(),
-        2.0.into(),
-        90.0.into(),
-        text(&authorize(conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z")),
-    ];
+/// A yank or un-yank of `alpha/pkg@1.0.0`.
+fn yank(conn: &Connection, yanked: bool) -> Vec<usize> {
+    let token = authorize(conn, 2.0, "alpha", NOW);
+    let values = yank_binds(yanked, "alpha", 2, NOW, &token);
     change(conn, sql::SET_VERSION_YANKED, values, "alpha")
 }
 
@@ -268,12 +236,12 @@ fn only_a_change_to_a_document_takes_a_generation_and_records_a_job() {
     let served = [r#"Text("1") | Text("text") | Text("alpha=0,beta=1") | Text("1:beta")"#];
     assert_eq!(state(&conn), served);
     assert_eq!(mark(), [0; 4], "already served");
-    assert_eq!(yank(&conn, 0.0), [0; 4], "not yanked");
+    assert_eq!(yank(&conn, false), [0; 4], "not yanked");
     assert_eq!(state(&conn), served);
 
-    assert_eq!(yank(&conn, 1.0), [1; 4]);
-    assert_eq!(yank(&conn, 1.0), [0; 4], "already yanked");
-    assert_eq!(yank(&conn, 0.0), [1; 4]);
+    assert_eq!(yank(&conn, true), [1; 4]);
+    assert_eq!(yank(&conn, true), [0; 4], "already yanked");
+    assert_eq!(yank(&conn, false), [1; 4]);
     assert_eq!(
         state(&conn),
         [r#"Text("3") | Text("text") | Text("alpha=3,beta=1") | Text("1:beta,2:alpha,3:alpha")"#]
@@ -298,7 +266,7 @@ fn a_job_is_listed_until_its_generation_is_published() {
     seed_scope_collision(&conn);
     let unpublished = |conn: &Connection| rows(conn, sql::UNPUBLISHED_PACKAGES);
     assert!(unpublished(&conn).is_empty());
-    assert_eq!(yank(&conn, 1.0), [1; 4]);
+    assert_eq!(yank(&conn, true), [1; 4]);
     verify_beta(&conn);
     let mark = vec![
         text(NOW),
@@ -311,7 +279,7 @@ fn a_job_is_listed_until_its_generation_is_published() {
         change(&conn, sql::MARK_REVISION_ARCHIVED, mark, "beta"),
         [1; 4]
     );
-    assert_eq!(yank(&conn, 0.0), [1; 4]);
+    assert_eq!(yank(&conn, false), [1; 4]);
     let alpha = r#"Text("alpha") | Text("pkg")"#;
     let beta = r#"Text("beta") | Text("pkg")"#;
     assert_eq!(unpublished(&conn), [alpha, beta], "generations 1 and 3, 2");
@@ -345,8 +313,8 @@ fn a_job_is_listed_until_its_generation_is_published() {
 fn a_completed_job_is_deleted_after_thirty_days_and_an_open_one_never() {
     let conn = migrated_connection();
     seed_scope_collision(&conn);
-    assert_eq!(yank(&conn, 1.0), [1; 4]);
-    assert_eq!(yank(&conn, 0.0), [1; 4]);
+    assert_eq!(yank(&conn, true), [1; 4]);
+    assert_eq!(yank(&conn, false), [1; 4]);
     assert_eq!(complete(&conn, "alpha", 1.0, NOW), 1, "completed at NOW");
     let jobs = |conn: &Connection| {
         rows(
