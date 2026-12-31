@@ -616,14 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_omits_absent_upstream() {
-        let proj = package("fmt", "10.2.1", Vec::new());
-        let body =
-            render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
-        assert!(!body.contains("\"upstream\""));
-    }
-
-    #[test]
     fn metadata_carries_the_declared_license_and_omits_an_absent_one() {
         let license = "Apache-2.0 AND (GPL-3.0-or-later WITH GCC-exception-3.1)";
         let proj = package("fmt", "10.2.1", Vec::new())
@@ -646,6 +638,7 @@ mod tests {
             render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
         assert!(!body.contains("\"features\""));
         assert!(!body.contains("\"build-dependencies\""));
+        assert!(!body.contains("\"upstream\""));
     }
 
     #[test]

@@ -2477,28 +2477,14 @@ sources = ["src/core.cc"]
             )),
             ..Default::default()
         };
-        let out = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let out = normalize_standards(text, resolved).unwrap().unwrap();
         assert!(out.contains("cxx-standard = \"c++20\""), "got: {out}");
         assert!(!out.contains("workspace = true"), "got: {out}");
         assert!(out.contains("# top comment"), "got: {out}");
         assert!(out.contains("# trailing comment"), "got: {out}");
         assert!(out.contains("c-standard = \"c11\""), "got: {out}");
         // Idempotent: the rewritten text has no markers left.
-        assert_eq!(
-            normalize_workspace_markers(
-                &out,
-                &package_with(resolved),
-                &cabin_core::WorkspaceDependencies::new()
-            )
-            .unwrap(),
-            None
-        );
+        assert_eq!(normalize_standards(&out, resolved).unwrap(), None);
     }
 
     #[test]
@@ -2528,13 +2514,7 @@ sources = ["src/core.cc"]
             )),
             ..Default::default()
         };
-        let out = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let out = normalize_standards(text, resolved).unwrap().unwrap();
         assert!(!out.contains("workspace = true"), "got: {out}");
         let parsed = crate::parse_manifest_str(&out).unwrap();
         assert_eq!(
@@ -2566,13 +2546,7 @@ workspace = true
             )),
             ..Default::default()
         };
-        let out = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let out = normalize_standards(text, resolved).unwrap().unwrap();
         assert!(out.contains("cxx-standard = \"c++20\""), "got: {out}");
         assert!(!out.contains("workspace = true"), "got: {out}");
         let parsed = crate::parse_manifest_str(&out).unwrap();
@@ -2599,13 +2573,7 @@ version = "0.1.0"
 cxx-standard = { workspace = true }
 "#;
         assert_eq!(
-            normalize_workspace_markers(
-                inline,
-                &package_with(resolved),
-                &cabin_core::WorkspaceDependencies::new()
-            )
-            .unwrap()
-            .unwrap(),
+            normalize_standards(inline, resolved).unwrap().unwrap(),
             r#"[package]
 name = "core"
 version = "0.1.0"
@@ -2622,13 +2590,7 @@ version = "0.1.0"
 workspace = true
 "#;
         assert_eq!(
-            normalize_workspace_markers(
-                header,
-                &package_with(resolved),
-                &cabin_core::WorkspaceDependencies::new()
-            )
-            .unwrap()
-            .unwrap(),
+            normalize_standards(header, resolved).unwrap().unwrap(),
             r#"[package]
 name = "core"
 version = "0.1.0"
@@ -2646,13 +2608,7 @@ cxx-standard = "c++20"
             )),
             ..Default::default()
         };
-        let out = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let out = normalize_standards(text, resolved).unwrap().unwrap();
         assert!(!out.contains("workspace = true"), "got: {out}");
         let parsed = crate::parse_manifest_str(&out).unwrap();
         assert_eq!(
@@ -2676,13 +2632,7 @@ cxx-standard.workspace = true
             )),
             ..Default::default()
         };
-        let out = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let out = normalize_standards(text, resolved).unwrap().unwrap();
         assert!(!out.contains("workspace = true"), "got: {out}");
         let parsed = crate::parse_manifest_str(&out).unwrap();
         assert_eq!(
@@ -2701,15 +2651,7 @@ version = "0.1.0"
 cxx-standard = "c++20"
 "#;
         let resolved = cabin_core::LanguageStandardSettings::default();
-        assert_eq!(
-            normalize_workspace_markers(
-                text,
-                &package_with(resolved),
-                &cabin_core::WorkspaceDependencies::new()
-            )
-            .unwrap(),
-            None
-        );
+        assert_eq!(normalize_standards(text, resolved).unwrap(), None);
     }
 
     #[test]
@@ -2720,12 +2662,7 @@ version = "0.1.0"
 cxx-standard = { workspace = true }
 "#;
         let resolved = cabin_core::LanguageStandardSettings::default();
-        let err = normalize_workspace_markers(
-            text,
-            &package_with(resolved),
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap_err();
+        let err = normalize_standards(text, resolved).unwrap_err();
         assert_matches!(
             err,
             EditError::MissingResolvedField {
@@ -2741,15 +2678,20 @@ members = ["packages/*"]
 cxx-standard = "c++20"
 "#;
         let resolved = cabin_core::LanguageStandardSettings::default();
-        assert_eq!(
-            normalize_workspace_markers(
-                text,
-                &package_with(resolved),
-                &cabin_core::WorkspaceDependencies::new()
-            )
-            .unwrap(),
-            None
-        );
+        assert_eq!(normalize_standards(text, resolved).unwrap(), None);
+    }
+
+    /// [`normalize_workspace_markers`] of a package with these resolved
+    /// standards, in a workspace that shares no dependencies.
+    fn normalize_standards(
+        text: &str,
+        resolved: cabin_core::LanguageStandardSettings,
+    ) -> Result<Option<String>, EditError> {
+        normalize_workspace_markers(
+            text,
+            &package_with(resolved),
+            &cabin_core::WorkspaceDependencies::new(),
+        )
     }
 
     fn package_with(language: cabin_core::LanguageStandardSettings) -> cabin_core::Package {

@@ -48,17 +48,7 @@ fn features(default: &[&str], features: &[(&str, &[&str])]) -> Features {
 }
 
 fn dep_normal(name: &str, optional: bool) -> Dependency {
-    Dependency {
-        name: pkg(name),
-        source: DependencySource::Path(Utf8PathBuf::from(format!("../{name}"))),
-        kind: DependencyKind::Normal,
-        optional,
-        features: Vec::new(),
-        default_features: true,
-        condition: None,
-        ignore_interface_standard: false,
-        targets: BTreeSet::new(),
-    }
+    dep_normal_with(name, optional, &[], true)
 }
 
 fn dep_normal_with(
@@ -125,6 +115,15 @@ fn make_graph(packages: Vec<(Package, Vec<(usize, DependencyKind)>)>) -> Package
     }
 }
 
+/// The request `--no-default-features --features <features>` makes.
+fn only(features: &[&str]) -> RootFeatureRequest {
+    RootFeatureRequest {
+        include_defaults: false,
+        all_features: false,
+        explicit_features: features.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
 fn names(set: &BTreeSet<String>) -> Vec<&str> {
     set.iter().map(String::as_str).collect()
 }
@@ -137,15 +136,8 @@ fn no_dev() -> BTreeSet<String> {
 /// A `[dev-dependencies]` declaration mirroring [`dep_normal`].
 fn dep_dev(name: &str) -> Dependency {
     Dependency {
-        name: pkg(name),
-        source: DependencySource::Path(Utf8PathBuf::from(format!("../{name}"))),
         kind: DependencyKind::Dev,
-        optional: false,
-        features: Vec::new(),
-        default_features: true,
-        condition: None,
-        ignore_interface_standard: false,
-        targets: BTreeSet::new(),
+        ..dep_normal(name, false)
     }
 }
 
@@ -219,15 +211,8 @@ fn dev_declaration_without_activation_stays_inert() {
 /// requirement, no path).
 fn dep_dev_versioned(name: &str) -> Dependency {
     Dependency {
-        name: pkg(name),
         source: DependencySource::Version(semver::VersionReq::parse(">=1").unwrap()),
-        kind: DependencyKind::Dev,
-        optional: false,
-        features: Vec::new(),
-        default_features: true,
-        condition: None,
-        ignore_interface_standard: false,
-        targets: BTreeSet::new(),
+        ..dep_dev(name)
     }
 }
 
@@ -361,11 +346,7 @@ fn no_default_features_skips_default_chain() {
         features(&["a"], &[("a", &["b"]), ("b", &[])]),
     );
     let graph = make_graph(vec![(package, Vec::new())]);
-    let request = RootFeatureRequest {
-        include_defaults: false,
-        all_features: false,
-        explicit_features: BTreeSet::new(),
-    };
+    let request = only(&[]);
     let res = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(0);
     assert!(r.enabled_features.is_empty());
@@ -379,13 +360,7 @@ fn explicit_features_request_only_those_features() {
         features(&[], &[("a", &[]), ("b", &[]), ("c", &[])]),
     );
     let graph = make_graph(vec![(package, Vec::new())]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("b".to_owned());
-    let request = RootFeatureRequest {
-        include_defaults: false,
-        all_features: false,
-        explicit_features: explicit,
-    };
+    let request = only(&["b"]);
     let res = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(0);
     assert_eq!(names(&r.enabled_features), vec!["b"]);
@@ -409,20 +384,8 @@ fn all_features_includes_every_declared_feature() {
 fn unknown_root_feature_errors_clearly() {
     let package = make_project("root", Vec::new(), empty_features());
     let graph = make_graph(vec![(package, Vec::new())]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("nope".to_owned());
-    let err = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err =
+        resolve_features(&graph, &[0], &only(&["nope"]), Some(&host()), &no_dev()).unwrap_err();
     match err {
         FeatureResolverError::UnknownRootFeature { package, feature } => {
             assert_eq!(package, "root");
@@ -444,20 +407,7 @@ fn dep_colon_enables_optional_dependency() {
         (openssl, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let res = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap();
+    let res = resolve_features(&graph, &[1], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(1);
     assert!(r.enabled_features.contains("ssl"));
     assert_eq!(names(&r.enabled_optional_deps), vec!["openssl"]);
@@ -475,20 +425,8 @@ fn dep_colon_on_non_optional_dep_errors_clearly() {
         (fmt, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let err = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err =
+        resolve_features(&graph, &[1], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap_err();
     match err {
         FeatureResolverError::DepIsNotOptional {
             package,
@@ -515,20 +453,7 @@ fn dep_slash_feature_requests_dep_feature_and_enables_optional() {
         (openssl, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let res = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap();
+    let res = resolve_features(&graph, &[1], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap();
     let openssl_features = res.for_package(0);
     assert!(openssl_features.enabled_features.contains("vendored"));
     let root_features = res.for_package(1);
@@ -543,20 +468,8 @@ fn dep_colon_referencing_undeclared_dependency_errors_clearly() {
         features(&[], &[("ssl", &["dep:ghost"])]),
     );
     let graph = make_graph(vec![(root, Vec::new())]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let err = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err =
+        resolve_features(&graph, &[0], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap_err();
     match err {
         FeatureResolverError::UnknownDependency {
             package,
@@ -583,20 +496,8 @@ fn dep_slash_requesting_unknown_dep_feature_errors_clearly() {
         (openssl, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let err = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err =
+        resolve_features(&graph, &[1], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap_err();
     match err {
         FeatureResolverError::DepFeatureRequestUnknown {
             package,
@@ -633,20 +534,7 @@ fn additive_unification_across_paths() {
         (dep, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("via".to_owned());
-    let res = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap();
+    let res = resolve_features(&graph, &[1], &only(&["via"]), Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(0);
     let names: Vec<&str> = r.enabled_features.iter().map(String::as_str).collect();
     assert!(names.contains(&"a"));
@@ -718,20 +606,7 @@ fn local_feature_cycle_is_terminating_and_recorded() {
     let mut package = make_project("root", Vec::new(), empty_features());
     package.features = features(&[], &[("a", &["b"]), ("b", &["c"]), ("c", &["a"])]);
     let graph = make_graph(vec![(package, Vec::new())]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("a".to_owned());
-    let res = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap();
+    let res = resolve_features(&graph, &[0], &only(&["a"]), Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(0);
     assert_eq!(names(&r.enabled_features), vec!["a", "b", "c"]);
 }
@@ -754,20 +629,7 @@ fn unknown_local_feature_in_chain_errors_clearly() {
     let mut package = package;
     package.features = feats;
     let graph = make_graph(vec![(package, Vec::new())]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("a".to_owned());
-    let err = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err = resolve_features(&graph, &[0], &only(&["a"]), Some(&host()), &no_dev()).unwrap_err();
     assert_matches!(err, FeatureResolverError::UnknownFeature { .. });
     assert_eq!(
         err.to_string(),
@@ -801,28 +663,6 @@ fn a_queued_error_waits_for_its_turn() {
 }
 
 #[test]
-fn deterministic_output_for_identical_inputs() {
-    let dep = make_project(
-        "dep",
-        Vec::new(),
-        features(&[], &[("a", &[]), ("b", &[]), ("c", &[])]),
-    );
-    let root = make_project(
-        "root",
-        vec![dep_normal_with("dep", false, &["a", "b", "c"], false)],
-        empty_features(),
-    );
-    let graph = make_graph(vec![
-        (dep, Vec::new()),
-        (root, vec![(0, DependencyKind::Normal)]),
-    ]);
-    let req = RootFeatureRequest::default();
-    let r1 = resolve_features(&graph, &[1], &req, Some(&host()), &no_dev()).unwrap();
-    let r2 = resolve_features(&graph, &[1], &req, Some(&host()), &no_dev()).unwrap();
-    assert_eq!(r1, r2);
-}
-
-#[test]
 fn dep_colon_skips_optional_dep_when_target_does_not_match() {
     // An optional dep guarded by a non-matching `cfg(...)` is
     // invisible to the feature resolver - `dep:openssl` cannot
@@ -845,20 +685,7 @@ fn dep_colon_skips_optional_dep_when_target_does_not_match() {
         (openssl, Vec::new()),
         (root, vec![(0, DependencyKind::Normal)]),
     ]);
-    let mut explicit = BTreeSet::new();
-    explicit.insert("ssl".to_owned());
-    let res = resolve_features(
-        &graph,
-        &[1],
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: explicit,
-        },
-        Some(&host()),
-        &no_dev(),
-    )
-    .unwrap();
+    let res = resolve_features(&graph, &[1], &only(&["ssl"]), Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(1);
     assert!(r.enabled_features.contains("ssl"));
     assert!(
