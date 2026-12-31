@@ -44,8 +44,8 @@ pub(crate) struct RunArgs {
 
     /// Build with optimizations.
     ///
-    /// Compatibility alias for `--profile release`; cannot be
-    /// used together with `--profile`.
+    /// Short for `--profile release`; cannot be used together with
+    /// `--profile`.
     #[arg(short = 'r', long, conflicts_with = "profile")]
     pub release: bool,
 

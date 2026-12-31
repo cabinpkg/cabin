@@ -86,10 +86,9 @@ pub(crate) struct VendorArgs {
     #[arg(long, conflicts_with = "frozen", help = super::LOCKED_HELP)]
     pub locked: bool,
 
-    /// Like `--locked`, but also rejects state-writing side
-    /// effects on the lockfile and the artifact cache.  The
-    /// vendor directory is the explicit user-requested output
-    /// of the command and is still written under `--frozen`.
+    /// Like `--locked`, but use only a local index or a saved copy
+    /// of a URL index, and cached artifacts.  The vendor directory
+    /// is still written.
     #[arg(long)]
     pub frozen: bool,
 

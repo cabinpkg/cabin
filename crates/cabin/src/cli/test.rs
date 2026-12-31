@@ -50,21 +50,19 @@ pub(crate) struct TestArgs {
 
     /// Build with optimizations.
     ///
-    /// Compatibility alias for `--profile release`; cannot be
-    /// used together with `--profile`.
+    /// Short for `--profile release`; cannot be used together with
+    /// `--profile`.
     #[arg(short = 'r', long, conflicts_with = "profile")]
     pub release: bool,
 
     /// Build profile (`dev`, `release`, or any custom profile
     /// declared in `[profile.<name>]`).  Defaults to the config
-    /// `build.profile`, else `dev` - the same default as `cabin
-    /// build` so test runs match the developer's working profile.
+    /// `build.profile`, else `dev`, as for `cabin build`.
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
 
     /// Path to a directory containing the local JSON package
-    /// index.  Required when the test build closure has any
-    /// versioned dependency and `--index-url` is not given.
+    /// index.
     #[arg(long, value_name = "PATH")]
     pub index_path: Option<PathBuf>,
 

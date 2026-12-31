@@ -63,7 +63,7 @@ pub(crate) struct InstallArgs {
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
 
-    /// List the installed packages and their files, headers aside.
+    /// List the installed packages and their files except headers.
     #[arg(long)]
     pub list: bool,
 

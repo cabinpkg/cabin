@@ -87,8 +87,8 @@ pub(crate) enum ExplainCommand {
         query: String,
     },
     /// Explain the resolved build configuration for a package
-    /// (profile, toolchain, flags, options, variants, condition
-    /// trace, fingerprint).
+    /// (profile, language standards, fingerprint; with `--format
+    /// json` also features, toolchain, and flags).
     BuildConfig {
         /// Package name to explain.
         #[arg(value_parser = crate::cli::parse_package_name)]
