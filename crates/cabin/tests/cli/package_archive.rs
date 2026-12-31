@@ -611,24 +611,10 @@ fn package_excludes_generated_and_vcs_files() {
         .success();
 
     let entries = read_archive_entries(&dist.join("fmt-10.2.1.zip"));
-    assert!(entries.contains("cabin.toml"));
-    assert!(entries.contains("src/fmt.cc"));
-    assert!(entries.contains("include/example.h"));
-    for forbidden in &[
-        ".git/config",
-        "build/build.ninja",
-        "dist/old.zip",
-        ".cabin/cache/x",
-        "node_modules/foo/x",
-        "compile_commands.json",
-        "cabin.lock",
-        "build.ninja",
-    ] {
-        assert!(
-            !entries.iter().any(|e| e == forbidden),
-            "archive leaked {forbidden}: {entries:?}"
-        );
-    }
+    assert_eq!(
+        entries.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["cabin.toml", "include/example.h", "src/fmt.cc"]
+    );
 }
 
 #[test]
@@ -839,7 +825,9 @@ fn publish_without_dry_run_fails_clearly() {
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("--dry-run"));
+        .stderr(predicate::str::contains(
+            "requires either `--registry-dir <DIR>` to publish to a local file registry, or `--dry-run`",
+        ));
 }
 
 #[test]
@@ -1114,7 +1102,7 @@ format = "tar.gz"
         .arg(&dist)
         .assert()
         .failure()
-        .stderr(predicates::str::contains("https"));
+        .stderr(predicates::str::contains("must use the `https` scheme"));
     assert!(!dist.exists(), "nothing staged on a rejected manifest");
 }
 

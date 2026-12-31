@@ -227,9 +227,9 @@ sources = ["src/main.cc"]
         .arg(dir.path().join("build"))
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("cxx-standard") && stderr.contains("workspace"),
+        stderr.contains("takes`cxx-standard`fromitsworkspace"),
         "expected the standalone-marker diagnostic, got: {stderr}"
     );
 }
@@ -307,9 +307,10 @@ deps = ["core"]
         .write_str("#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n")
         .unwrap();
     let assertion = build_at_root(dir.path()).failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("c++20") && stderr.contains("demo:core"),
+        stderr.contains("cabin::language::standard_compat_violation")
+            && stderr.contains("`demo:core`requiresC++consumersat`c++20`ornewer"),
         "expected the interface-compatibility diagnostic, got: {stderr}"
     );
     assert!(
@@ -510,7 +511,9 @@ fn standalone_package_command_with_marker_fails() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("cxx-standard") && stderr.contains("workspace"),
+        stderr.contains(
+            "`cxx-standard` uses workspace = true, but package metadata was generated without"
+        ),
         "expected the standalone-marker diagnostic, got: {stderr}"
     );
 }

@@ -4,6 +4,10 @@ use super::*;
 
 const BETA: &str = "1.2.0-beta.3";
 
+/// The refusal when no version that Cabin may choose satisfies every
+/// requirement.
+const NO_VERSION: &str = "no version of \"acme/fmt\" satisfies the following constraints";
+
 /// Publish `acme/<short>` to the file registry `index` under `root`.
 fn publish(root: &Path, short: &str, version: &str, dependencies: &str) {
     let src = TempDir::new().unwrap();
@@ -99,11 +103,12 @@ fn members_and_published_packages_need_the_same_opt_ins() {
             publish(root, "aaa", "1.0.0", &format!("\"acme/fmt\" = \"{one}\""));
             publish(root, "bbb", "1.0.0", &format!("\"acme/fmt\" = \"{other}\""));
 
-            for (first, second) in [
-                (requires_fmt(one), requires_fmt(other)),
+            for (first, second, refusal) in [
+                (requires_fmt(one), requires_fmt(other), NO_VERSION),
                 (
                     "[dependencies]\n\"acme/aaa\" = \"1\"".to_owned(),
                     "[dependencies]\n\"acme/bbb\" = \"1\"".to_owned(),
+                    "dependency resolution failed for",
                 ),
             ] {
                 write_members(root, &first, &second);
@@ -114,6 +119,7 @@ fn members_and_published_packages_need_the_same_opt_ins() {
                     fs::remove_file(root.join("cabin.lock")).unwrap();
                 } else {
                     let stderr = stderr(&result.failure());
+                    assert!(stderr.contains(refusal), "{stderr}");
                     assert!(stderr.contains("acme/fmt"), "{stderr}");
                     assert!(!root.join("cabin.lock").exists(), "{first} and {second}");
                 }
@@ -145,7 +151,12 @@ fn a_locked_prerelease_that_one_requirement_rejects_is_replaced_or_refused() {
     write_members(root, &with_other, &requires_fmt("^1.0"));
     let refuses = |args: &[&str]| {
         let stderr = stderr(&run(root, args).failure());
-        assert!(stderr.contains("acme/fmt"), "{args:?}: {stderr}");
+        let refusal = if args.contains(&"--locked") {
+            "locked version of \"acme/fmt\" (1.2.0-beta.3) does not satisfy"
+        } else {
+            NO_VERSION
+        };
+        assert!(stderr.contains(refusal), "{args:?}: {stderr}");
         assert_eq!(fs::read(&lockfile).unwrap(), seed, "{args:?}");
         stderr
     };
@@ -222,7 +233,7 @@ fmt = ["dep:acme/fmt"]"#;
         let refusal = run(root, refused);
         let stderr = stderr(&refusal);
         assert!(!refusal.get_output().status.success(), "{declaration}");
-        assert!(stderr.contains("acme/fmt"), "{declaration}: {stderr}");
+        assert!(stderr.contains(NO_VERSION), "{declaration}: {stderr}");
         assert!(!root.join("cabin.lock").exists(), "{declaration}");
 
         // The same run accepts a declaration that asks for it.
@@ -248,7 +259,14 @@ fn a_local_prerelease_does_not_opt_in_for_a_version_requirement() {
         .unwrap();
     let by_path = "[dependencies]\n\"acme/fmt\" = { path = \"../fmt\" }";
     let patch = "\n[patch]\n\"acme/fmt\" = { path = \"fmt\" }\n";
-    for (one, patch) in [(by_path, ""), (&requires_fmt("^1.2.0-beta.1"), patch)] {
+    for (one, patch, refusal) in [
+        (by_path, "", NO_VERSION),
+        (
+            &requires_fmt("^1.2.0-beta.1"),
+            patch,
+            "does not satisfy dependency requirement",
+        ),
+    ] {
         for (two, admitted) in [
             ("^1.2.0-beta.2", true),
             (">=1.2.0-0, <1.2.0", true),
@@ -263,7 +281,10 @@ fn a_local_prerelease_does_not_opt_in_for_a_version_requirement() {
                 result.success();
             } else {
                 let stderr = stderr(&result.failure());
-                assert!(stderr.contains("acme/fmt"), "{one} and {two}: {stderr}");
+                assert!(
+                    stderr.contains(refusal) && stderr.contains("acme/fmt"),
+                    "{one} and {two}: {stderr}"
+                );
             }
         }
     }

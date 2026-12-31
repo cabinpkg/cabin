@@ -387,6 +387,7 @@ fn a_member_packages_from_its_directory_like_the_selected_member() {
         "app",
         "[dependencies]\nfmt = { workspace = true }",
     );
+    write_member(ws.path(), "alpha", "");
     write_member(ws.path(), "other", "");
     let package = |cwd: &str, args: &[&str], dist: &str| {
         cabin()
@@ -399,6 +400,7 @@ fn a_member_packages_from_its_directory_like_the_selected_member() {
     };
     let archive = |dist: &str| fs::read(ws.path().join(dist).join("app-0.1.0.zip")).unwrap();
     package(".", &["--package", "app"], "selected").success();
+    package(".", &["-p", "app"], "short").success();
     package("packages/app/src", &[], "inside").success();
     package(
         ".",
@@ -406,11 +408,14 @@ fn a_member_packages_from_its_directory_like_the_selected_member() {
         "named",
     )
     .success();
+    assert_eq!(archive("short"), archive("selected"));
     assert_eq!(archive("inside"), archive("selected"));
     assert_eq!(archive("named"), archive("selected"));
-    package(".", &[], "none")
-        .failure()
-        .stderr(predicate::str::contains("--package <name>"));
+    for args in [&[][..], &["--manifest-path", "cabin.toml"]] {
+        package(".", args, "none")
+            .failure()
+            .stderr(predicate::str::contains("--package <name>"));
+    }
 }
 
 /// The fields of `[workspace.package]` reach the archive and its

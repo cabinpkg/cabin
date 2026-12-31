@@ -57,7 +57,7 @@ spdlog = "^1"
     let deps = value["packages"][0]["dependencies"].as_array().unwrap();
     let fmt = deps.iter().find(|d| d["name"] == "fmt").unwrap();
     assert_eq!(fmt["active"].as_bool(), Some(true));
-    assert!(fmt["target"].as_str().unwrap().contains("os ="));
+    assert_eq!(fmt["target"], format!(r#"os = "{}""#, host_os_value()));
     let spdlog = deps.iter().find(|d| d["name"] == "spdlog").unwrap();
     assert_eq!(spdlog["active"].as_bool(), Some(false));
 }
@@ -585,11 +585,11 @@ fmt = ">=10"
     // to put the predicate.
     assert!(fmt.is_object(), "expected rich table: {fmt}");
     assert_eq!(fmt["version"].as_str().unwrap(), ">=10");
-    assert!(fmt["target"].as_str().unwrap().contains("os ="));
+    assert_eq!(fmt["target"], format!(r#"os = "{}""#, host_os_value()));
 }
 
 #[test]
-fn workspace_inheritance_inside_target_cfg_is_rejected() {
+fn a_package_alone_cannot_inherit_a_conditional_dependency() {
     let dir = TempDir::new().unwrap();
     let manifest = format!(
         r#"[package]
@@ -607,10 +607,14 @@ fmt = {{ workspace = true }}
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    let expected = format!(
+        r#"takes`fmt`under[target.'cfg(os="{}")'.dependencies]fromitsworkspace"#,
+        host_os_value()
+    );
     assert!(
-        stderr.contains("workspace") && stderr.contains("cfg"),
-        "expected workspace-inside-cfg rejection, got: {stderr}",
+        stderr.contains(&expected),
+        "expected {expected:?}, got: {stderr}"
     );
 }
 
@@ -635,7 +639,8 @@ fmt = ">=10"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("host_endian") || stderr.contains("cfg"),
+        stderr.contains("invalid target cfg expression in")
+            && stderr.contains(r#"unsupported target cfg key "host_endian""#),
         "expected cfg parse error, got: {stderr}",
     );
 }

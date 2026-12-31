@@ -82,19 +82,6 @@ fn tidy_waits_for_a_build_of_its_profile() {
     assert!(line.contains("Checked 1 file"), "{line}");
 }
 
-#[test]
-fn clean_project_tidies_successfully() {
-    let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
-
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .arg("tidy")
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("Checked 1 file"));
-}
-
 /// A test may use a dev dependency, so tidy activates those of the
 /// selected package, but not those of the packages they name.
 #[test]
@@ -495,16 +482,14 @@ fn invalid_jobs_value_is_rejected_at_parse_time() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
 
-    let assertion = cabin_with_fake_tidy()
+    cabin_with_fake_tidy()
         .current_dir(dir.path())
         .args(["tidy", "--jobs", "0"])
         .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains("got 0") || stderr.contains("expected a positive integer"),
-        "diagnostic should call out the rejected value: {stderr}"
-    );
+        .code(2)
+        .stderr(predicate::str::contains(
+            "expected a positive integer, got 0",
+        ));
 }
 
 #[test]
@@ -560,45 +545,6 @@ fn fail_marker_causes_non_zero_exit_and_preserves_diagnostic() {
                 stderr.contains("Failed clang-tidy") == status
             }));
     }
-}
-
-#[test]
-fn exclude_path_skips_named_file() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "hello"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.hello]
-type = "executable"
-sources = ["src/main.cc", "src/extra.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.cc")
-        .write_str("int main() {}\n")
-        .unwrap();
-    dir.child("src/extra.cc")
-        .write_str("int extra() { return 0; }\n")
-        .unwrap();
-
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--exclude", "src/extra.cc"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
-    assert!(
-        !body.contains("src/extra.cc"),
-        "excluded file leaked into argv: {body}"
-    );
 }
 
 #[test]
@@ -723,6 +669,7 @@ sources = ["./src/main.cc"]
     )
     .unwrap();
     let entry = normalize(cdb[0]["file"].as_str().unwrap());
+    assert!(entry.ends_with("/src/main.cc"), "{entry}");
     let lines = read_record(&record);
     let files = lines[0].split('\t').nth(5).unwrap();
     // The record joins filters with spaces, which a path may contain,
@@ -833,7 +780,8 @@ fn tidy_claims_a_new_build_directory() {
         .env("CABIN_FAKE_TIDY_RECORD", dir.path().join("argv.log"))
         .arg("tidy")
         .assert()
-        .success();
+        .success()
+        .stderr(predicate::str::contains("Checked 1 file"));
     // An unclaimed compile database would make a later build refuse
     // the directory as one an older Cabin wrote.
     assert_eq!(
@@ -843,55 +791,11 @@ fn tidy_claims_a_new_build_directory() {
 }
 
 #[test]
-fn build_and_cache_directories_are_not_checked() {
+fn custom_build_and_cache_directories_are_not_checked() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
-    claim_build_dir(dir.path(), "build");
-    // Sources under directories that source discovery always
-    // skips.  None is a target source, so the compile-database
-    // filter would also drop them; the test pins only that none
-    // reaches the tidy driver.
-    dir.child("build/dev/scratch.cc")
-        .write_str("int s() {}\n")
-        .unwrap();
-    dir.child("target/leftover.cc")
-        .write_str("int t() {}\n")
-        .unwrap();
-    dir.child("dist/staging.cc")
-        .write_str("int d() {}\n")
-        .unwrap();
-    dir.child("node_modules/dep/main.cc")
-        .write_str("int dep() {}\n")
-        .unwrap();
-
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .arg("tidy")
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    for skipped in [
-        "build/dev/scratch.cc",
-        "target/leftover.cc",
-        "dist/staging.cc",
-        "node_modules/dep/main.cc",
-    ] {
-        assert!(
-            !body.contains(skipped),
-            "{skipped} should not have been checked: {body}"
-        );
-    }
-}
-
-#[test]
-fn custom_build_directory_is_not_checked() {
-    let dir = TempDir::new().unwrap();
-    // `artifacts` is no built-in excluded name, and the target lists the
-    // build-directory source so the compile-database filter keeps it:
-    // only the build-directory exclusion keeps it from the tidy driver.
+    // The target lists every file, so the compile-database filter keeps
+    // them all.  `artifacts` is excluded only as the build directory, and
+    // the others only by their built-in names.
     dir.child("cabin.toml")
         .write_str(
             r#"[package]
@@ -901,7 +805,14 @@ cxx-standard = "c++17"
 
 [target.hello]
 type = "executable"
-sources = ["src/main.cc", "artifacts/dev/scratch.cc"]
+sources = [
+    "src/main.cc",
+    "artifacts/dev/scratch.cc",
+    "build/stale.cc",
+    "target/leftover.cc",
+    "dist/staging.cc",
+    "node_modules/dep/main.cc",
+]
 "#,
         )
         .unwrap();
@@ -909,9 +820,16 @@ sources = ["src/main.cc", "artifacts/dev/scratch.cc"]
         .write_str("int main() {}\n")
         .unwrap();
     claim_build_dir(dir.path(), "artifacts");
-    dir.child("artifacts/dev/scratch.cc")
-        .write_str("int s() {}\n")
-        .unwrap();
+    let skipped = [
+        "artifacts/dev/scratch.cc",
+        "build/stale.cc",
+        "target/leftover.cc",
+        "dist/staging.cc",
+        "node_modules/dep/main.cc",
+    ];
+    for source in skipped {
+        dir.child(source).write_str("int s() {}\n").unwrap();
+    }
 
     let record = dir.path().join("argv.log");
     cabin_with_fake_tidy()
@@ -923,10 +841,12 @@ sources = ["src/main.cc", "artifacts/dev/scratch.cc"]
 
     let body = normalize(&std::fs::read_to_string(&record).unwrap());
     assert!(body.contains("src/main.cc"));
-    assert!(
-        !body.contains("artifacts/dev/scratch.cc"),
-        "custom build dir should not have been checked: {body}"
-    );
+    for source in skipped {
+        assert!(
+            !body.contains(source),
+            "{source} should not have been checked: {body}"
+        );
+    }
 }
 
 #[test]
@@ -957,27 +877,6 @@ fn missing_tidy_produces_actionable_error() {
         stderr.contains("CABIN_TIDY"),
         "diagnostic should reference the override env var: {stderr}"
     );
-}
-
-#[test]
-fn cabin_tidy_env_override_routes_through_named_binary() {
-    let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
-
-    let record = dir.path().join("argv.log");
-    let dummy = tidy_dummy_compiler();
-    cabin()
-        .current_dir(dir.path())
-        .env("CABIN_TIDY", fake_tidy_path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .env("CXX", &dummy)
-        .env("CC", &dummy)
-        .env("AR", &dummy)
-        .arg("tidy")
-        .assert()
-        .success();
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
 }
 
 #[test]

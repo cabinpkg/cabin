@@ -41,16 +41,9 @@ fn remove_deletes_entry_and_reports_status() {
             "Removing cabin-ports/zlib from dependencies",
         ));
 
-    let body = std::fs::read_to_string(&manifest).unwrap();
-    assert!(!body.contains("zlib"), "zlib should be gone:\n{body}");
-    assert!(
-        body.contains("xxhash"),
-        "sibling dep should remain:\n{body}"
-    );
-    assert!(body.contains("[target.demo]"), "target lost:\n{body}");
-    assert!(
-        body.contains("# xxhash stays pinned"),
-        "comment on surviving dep lost:\n{body}"
+    assert_eq!(
+        std::fs::read_to_string(&manifest).unwrap(),
+        MANIFEST_WITH_DEPS.replace("\"cabin-ports/zlib\" = \"=1.3.1\"\n", "")
     );
 }
 
@@ -162,10 +155,9 @@ fn remove_missing_dependency_fails_with_cargo_wording() {
             "the dependency `nonexistent` could not be found in `dependencies`",
         ));
 
-    let after = std::fs::read_to_string(&manifest).unwrap();
-    assert!(
-        after.contains("zlib"),
-        "manifest should be unchanged:\n{after}"
+    assert_eq!(
+        std::fs::read_to_string(&manifest).unwrap(),
+        MANIFEST_WITH_DEPS
     );
 }
 
@@ -357,7 +349,11 @@ fn remove_takes_several_dependencies_or_none() {
             .arg(&manifest)
             .assert()
     };
-    remove(["cabin-ports/zlib", "cabin-ports/nope"]).failure();
+    remove(["cabin-ports/zlib", "cabin-ports/nope"])
+        .failure()
+        .stderr(predicate::str::contains(
+            "the dependency `cabin-ports/nope` could not be found in `dependencies`",
+        ));
     assert_eq!(
         std::fs::read_to_string(&manifest).unwrap(),
         MANIFEST_WITH_DEPS
@@ -382,10 +378,9 @@ fn remove_normal_dependency_does_not_match_dev_table() {
             "could not be found in `dev-dependencies`",
         ));
 
-    let after = std::fs::read_to_string(&manifest).unwrap();
-    assert!(
-        after.contains("zlib"),
-        "normal dep must be untouched:\n{after}"
+    assert_eq!(
+        std::fs::read_to_string(&manifest).unwrap(),
+        MANIFEST_WITH_DEPS
     );
 }
 
