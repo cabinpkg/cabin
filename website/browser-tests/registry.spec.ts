@@ -504,6 +504,62 @@ test.describe("signed in", () => {
         });
     }
 
+    test("a file is read by its own span, and a refusal says why", async ({
+        page,
+    }) => {
+        // big.txt is over the 1 MiB display cap, and so are the
+        // compressed bytes of loose.txt, but not its text.
+        const bytes = Buffer.from(
+            buildArchive([
+                fixtureFile("big.txt", "a".repeat(1_048_676), 0),
+                fixtureFile("small.txt", "small\n", 8),
+                fixtureFile("loose.txt", "b".repeat(1_048_576), 8, 0),
+                fixtureFile("cabin.toml", "[package]\n", 8),
+            ]),
+        );
+        const ranges: string[] = [];
+        let refusal: number | null = null;
+        await page.route("**/api/v1/user/source/acme/widget/2.1.0", (route) => {
+            ranges.push(route.request().headers().range);
+            return refusal === null
+                ? archive(route, bytes)
+                : route.fulfill({ status: refusal });
+        });
+        await page.goto("/dashboard/source/?name=acme%2Fwidget&version=2.1.0");
+        const content = page.locator("[data-source-content]");
+        const notice = page.locator("[data-source-notice]");
+        const open = (name: string) =>
+            page
+                .locator("[data-source-tree] button", { hasText: name })
+                .click();
+        await expect(content).toContainText("[package]");
+
+        ranges.length = 0;
+        await open("big.txt");
+        await expect(notice).toContainText("Truncated");
+        await open("small.txt");
+        await expect(content).toHaveText("small\n");
+        await open("loose.txt");
+        await expect(content).toContainText("bbbb");
+        // A stored file only as far as it is shown, a deflated one whole.
+        expect(ranges).toEqual([
+            "bytes=37-1048613",
+            "bytes=1048752-1048759",
+            "bytes=1048799-2097529",
+        ]);
+
+        refusal = 401;
+        await open("big.txt");
+        await expect(notice).toHaveText(
+            "Your session expired; sign in again to keep browsing.",
+        );
+        refusal = 404;
+        await open("small.txt");
+        await expect(notice).toHaveText(
+            "This file could not be read from the registry.",
+        );
+    });
+
     test("a malformed package name is refused", async ({ page }) => {
         await page.goto("/dashboard/source/?name=../x&version=2.1.0");
         await expect(page.locator("[data-shell-error]")).toBeVisible();

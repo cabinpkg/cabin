@@ -110,22 +110,24 @@ async function fetchRange(
 // A span larger than one request's cap arrives in chunks. A deflated
 // span can exceed the cap even when its output is under the display
 // cap: compression level is producer-only, so a valid stream can be
-// arbitrarily inefficient.
-async function fetchSpan(start: number, length: number): Promise<SliceResult> {
+// arbitrarily inefficient. Resolves to the bytes, or to the status of
+// the request that failed.
+async function fetchSpan(
+    start: number,
+    length: number,
+): Promise<Uint8Array<ArrayBuffer> | number> {
     const bytes = new Uint8Array(length);
-    let size = 0;
     for (let at = 0; at < length; at += MAX_REQUEST_BYTES) {
         const result = await fetchRange(
             start + at,
             Math.min(MAX_REQUEST_BYTES, length - at),
         );
         if (!result.ok) {
-            return result;
+            return result.status;
         }
         bytes.set(result.slice.bytes, at);
-        size = result.slice.size;
     }
-    return { ok: true, slice: { bytes, size } };
+    return bytes;
 }
 
 interface FileView {
@@ -182,23 +184,20 @@ async function viewFile(root: HTMLElement, entry: ArchiveEntry): Promise<void> {
     // prefix is fetched; deflate must decompress from the start, so its
     // whole compressed span is fetched (bounded by the archive-size
     // cap) and decompression stops at the display cap.
-    let bytes: Uint8Array;
-    if (entry.method === 0) {
-        const wanted = Math.min(entry.csize, MAX_DISPLAY_BYTES + 1);
-        const result = await fetchSpan(entry.dataStart, wanted);
-        if (!result.ok) {
-            fail(fileLoadNotice(result.status));
-            return;
-        }
-        bytes = result.slice.bytes;
-    } else {
-        const result = await fetchSpan(entry.dataStart, entry.csize);
-        if (!result.ok) {
-            fail(fileLoadNotice(result.status));
-            return;
-        }
+    const span = await fetchSpan(
+        entry.dataStart,
+        entry.method === 0
+            ? Math.min(entry.csize, MAX_DISPLAY_BYTES + 1)
+            : entry.csize,
+    );
+    if (typeof span === "number") {
+        fail(fileLoadNotice(span));
+        return;
+    }
+    let bytes: Uint8Array = span;
+    if (entry.method === 8) {
         try {
-            bytes = await inflatePrefix(result.slice.bytes, MAX_DISPLAY_BYTES);
+            bytes = await inflatePrefix(span, MAX_DISPLAY_BYTES);
         } catch {
             fail("This entry's compressed data does not decompress.");
             return;
@@ -300,8 +299,7 @@ async function centralDirectory(
         const from = layout.cdOffset - tailStart;
         return tail.bytes.subarray(from, from + layout.cdSize);
     }
-    const result = await fetchSpan(layout.cdOffset, layout.cdSize);
-    return result.ok ? result.slice.bytes : result.status;
+    return fetchSpan(layout.cdOffset, layout.cdSize);
 }
 
 // What stopped an archive from opening: an HTTP status (0 for
