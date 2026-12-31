@@ -1,7 +1,7 @@
 //! Cabin feature resolver.
 //!
 //! Given a [`PackageGraph`], a set of
-//! selected root packages, and a [`RootFeatureRequest`], computes
+//! selected root packages, and a [`SelectionRequest`], computes
 //! the *additive* closure of:
 //!
 //! - which features are enabled on each reachable package;
@@ -34,51 +34,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cabin_core::{
-    DEFAULT_FEATURE_KEY, DependencyKind, DependencySource, FeatureEntry, InvalidFeatureEntryKind,
-    PackageName, TargetPlatform,
+    DEFAULT_FEATURE_KEY, DependencyKind, DependencySource, FeatureEntry, PackageName,
+    SelectionRequest, TargetPlatform,
 };
 use cabin_workspace::PackageGraph;
 use thiserror::Error;
-
-/// What the user (typically through CLI flags) is asking for on
-/// each *selected root* package.  Non-root packages always inherit
-/// requests through dependency edges, never directly from this
-/// struct.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RootFeatureRequest {
-    /// Whether the root packages' `default` feature should be
-    /// enabled. `--no-default-features` flips this to `false`.
-    pub include_defaults: bool,
-    /// `--all-features`: enable every feature each root declares,
-    /// in addition to `default` when `include_defaults` holds.
-    pub all_features: bool,
-    /// `--features` names, requested whatever `all_features` is.
-    /// Each must be `default` or declared by every selected root.
-    pub explicit_features: BTreeSet<String>,
-}
-
-impl Default for RootFeatureRequest {
-    fn default() -> Self {
-        Self {
-            include_defaults: true,
-            all_features: false,
-            explicit_features: BTreeSet::new(),
-        }
-    }
-}
-
-impl From<&cabin_core::SelectionRequest> for RootFeatureRequest {
-    /// Map a CLI [`cabin_core::SelectionRequest`] into a root feature
-    /// request, flipping the `no_default_features` polarity into
-    /// `include_defaults`.
-    fn from(request: &cabin_core::SelectionRequest) -> Self {
-        Self {
-            include_defaults: !request.no_default_features,
-            all_features: request.all_features,
-            explicit_features: request.features.clone(),
-        }
-    }
-}
 
 /// Per-package feature resolution outcome.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -227,9 +187,11 @@ pub enum FeatureResolverError {
 /// Resolve feature requests across the package graph.
 ///
 /// `selected_roots` are the package indices that receive the
-/// `request`.  Their reachable closure (over normal edges plus
-/// enabled optional edges) is then walked iteratively until no
-/// new features or optional dependencies become enabled.
+/// `request`: `default` unless `no_default_features`, every feature
+/// they declare with `all_features`, and `features` in any case.
+/// Their reachable closure (over normal edges plus enabled optional
+/// edges) is then walked iteratively until no new features or
+/// optional dependencies become enabled.
 ///
 /// `platform` filters target-conditional dependency declarations:
 /// `[target.'cfg(...)'.<kind>]` entries whose condition does not
@@ -251,7 +213,7 @@ pub enum FeatureResolverError {
 ///
 /// # Errors
 /// Returns [`FeatureResolverError::UnknownRootFeature`] when the
-/// `request`'s `explicit_features` names a feature not declared by a
+/// `request`'s `features` names a feature not declared by a
 /// selected root (other than `default`).  While draining the worklist
 /// it propagates the other [`FeatureResolverError`] variants raised
 /// by feature and dependency-feature resolution:
@@ -264,7 +226,7 @@ pub enum FeatureResolverError {
 pub fn resolve_features(
     graph: &PackageGraph,
     selected_roots: &[usize],
-    request: &RootFeatureRequest,
+    request: &SelectionRequest,
     platform: Option<&TargetPlatform>,
     dev_active_for: &BTreeSet<String>,
 ) -> Result<FeatureResolution, FeatureResolverError> {
@@ -285,7 +247,7 @@ pub fn resolve_features(
             seeds.push(Ok(resolver.number(Fact::Feature { package, feature })));
         };
 
-        if request.include_defaults {
+        if !request.no_default_features {
             // Even when the package has no `default` group declared
             // we record `default` so consumers see a uniform shape.
             enable(DEFAULT_FEATURE_KEY);
@@ -295,7 +257,7 @@ pub fn resolve_features(
                 enable(name);
             }
         }
-        for name in &request.explicit_features {
+        for name in &request.features {
             if !declared.contains_key(name) && name != DEFAULT_FEATURE_KEY {
                 return Err(FeatureResolverError::UnknownRootFeature {
                     package: package.name.as_str().to_owned(),
@@ -339,10 +301,9 @@ pub fn resolve_fork_island_features(
     resolve_features(
         graph,
         fork_roots,
-        &RootFeatureRequest {
-            include_defaults: false,
-            all_features: false,
-            explicit_features: BTreeSet::new(),
+        &SelectionRequest {
+            no_default_features: true,
+            ..SelectionRequest::default()
         },
         platform,
         &BTreeSet::new(),
@@ -535,6 +496,11 @@ impl<'a> Resolver<'a> {
             .is_none_or(|platform| declared.matches_platform(platform))
     }
 
+    /// Whether `declared` takes part in this resolution of `package`.
+    fn active(&self, package: usize, declared: &cabin_core::Dependency) -> bool {
+        self.dep_participates(package, declared) && self.on_platform(declared)
+    }
+
     /// Derive everything `seeds` lead to.  `versioned_requests` holds
     /// what the seeds themselves request of registry dependencies.
     fn resolve(
@@ -558,20 +524,20 @@ impl<'a> Resolver<'a> {
         };
         let facts = self.facts.iter().zip(held);
         for (&fact, _) in facts.filter(|&(_, held)| held) {
-            let (package, feature, dep_name) = match fact {
+            match fact {
                 Fact::Included { package } => {
                     resolution.included.insert(package);
-                    continue;
                 }
-                Fact::Feature { package, feature } => (package, Some(feature), None),
-                Fact::OptionalDep { package, dep_name } => (package, None, Some(dep_name)),
-                Fact::DepFeature { .. } => continue,
-            };
-            let resolved = resolution.per_package.entry(package).or_default();
-            resolved.enabled_features.extend(feature.map(str::to_owned));
-            resolved
-                .enabled_optional_deps
-                .extend(dep_name.map(str::to_owned));
+                Fact::Feature { package, feature } => {
+                    let resolved = resolution.per_package.entry(package).or_default();
+                    resolved.enabled_features.insert(feature.to_owned());
+                }
+                Fact::OptionalDep { package, dep_name } => {
+                    let resolved = resolution.per_package.entry(package).or_default();
+                    resolved.enabled_optional_deps.insert(dep_name.to_owned());
+                }
+                Fact::DepFeature { .. } => {}
+            }
         }
         Ok(resolution)
     }
@@ -590,10 +556,7 @@ impl<'a> Resolver<'a> {
             // `features = [...]` requests and is included itself.
             Fact::Included { package } => {
                 for declared in &self.graph.packages[package].package.dependencies {
-                    if self.dep_participates(package, declared)
-                        && !declared.optional
-                        && self.on_platform(declared)
-                    {
+                    if !declared.optional && self.active(package, declared) {
                         let name = declared.name.as_str();
                         self.expand_name(package, name, false, &mut steps, versioned)?;
                     }
@@ -629,8 +592,14 @@ impl<'a> Resolver<'a> {
         }
 
         for raw in &features.features[feature] {
-            let entry = FeatureEntry::parse(raw)
-                .map_err(|kind| map_invalid_entry(self.name(package), feature, raw, kind))?;
+            let entry = FeatureEntry::parse(raw).map_err(|kind| {
+                FeatureResolverError::InvalidFeatureEntry {
+                    package: self.name(package).to_owned(),
+                    feature: feature.to_owned(),
+                    entry: raw.clone(),
+                    message: kind.message(),
+                }
+            })?;
             match entry {
                 FeatureEntry::Local(local) => steps.push(self.feature(package, &local, feature)),
                 FeatureEntry::OptionalDep(dep_name) => {
@@ -689,11 +658,7 @@ impl<'a> Resolver<'a> {
         };
         let pkg = &self.graph.packages[from_package];
         let declared = (pkg.package.dependencies.iter())
-            .find(|declared| {
-                declared.name.as_str() == dep
-                    && self.dep_participates(from_package, declared)
-                    && self.on_platform(declared)
-            })
+            .find(|declared| declared.name.as_str() == dep && self.active(from_package, declared))
             .expect("the entry names an active declaration");
         let Some(target) = self.target(from_package, declared) else {
             // A registry dependency not materialized yet: registry
@@ -754,8 +719,7 @@ impl<'a> Resolver<'a> {
     ) -> Result<(), FeatureResolverError> {
         for declared in &self.graph.packages[from_package].package.dependencies {
             if declared.name.as_str() == dep_name
-                && self.dep_participates(from_package, declared)
-                && self.on_platform(declared)
+                && self.active(from_package, declared)
                 && (!declared.optional || enabled)
             {
                 self.expand_edge(from_package, declared, steps, versioned)?;
@@ -830,20 +794,6 @@ impl<'a> Resolver<'a> {
             });
         }
         Ok(declared)
-    }
-}
-
-fn map_invalid_entry(
-    package: &str,
-    feature: &str,
-    raw: &str,
-    kind: InvalidFeatureEntryKind,
-) -> FeatureResolverError {
-    FeatureResolverError::InvalidFeatureEntry {
-        package: package.to_owned(),
-        feature: feature.to_owned(),
-        entry: raw.to_owned(),
-        message: kind.message(),
     }
 }
 

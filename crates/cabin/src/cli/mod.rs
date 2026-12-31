@@ -1661,8 +1661,7 @@ pub(crate) fn compute_feature_resolution(
     platform: Option<&cabin_core::TargetPlatform>,
     dev_for: &BTreeSet<String>,
 ) -> Result<cabin_feature::FeatureResolution> {
-    let root_request: cabin_feature::RootFeatureRequest = request.into();
-    cabin_feature::resolve_features(graph, &selection.packages, &root_request, platform, dev_for)
+    cabin_feature::resolve_features(graph, &selection.packages, request, platform, dev_for)
         .map_err(anyhow::Error::from)
 }
 

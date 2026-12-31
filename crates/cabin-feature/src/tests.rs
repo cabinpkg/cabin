@@ -116,11 +116,11 @@ fn make_graph(packages: Vec<(Package, Vec<(usize, DependencyKind)>)>) -> Package
 }
 
 /// The request `--no-default-features --features <features>` makes.
-fn only(features: &[&str]) -> RootFeatureRequest {
-    RootFeatureRequest {
-        include_defaults: false,
+fn only(features: &[&str]) -> SelectionRequest {
+    SelectionRequest {
+        features: features.iter().map(|s| (*s).to_owned()).collect(),
         all_features: false,
-        explicit_features: features.iter().map(|s| (*s).to_owned()).collect(),
+        no_default_features: true,
     }
 }
 
@@ -168,7 +168,7 @@ fn dev_edge_participates_when_activated() {
     let res = resolve_features(
         &graph,
         &[0],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &dev_on_root(),
     )
@@ -197,7 +197,7 @@ fn dev_declaration_without_activation_stays_inert() {
     let res = resolve_features(
         &graph,
         &[0],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &no_dev(),
     )
@@ -233,7 +233,7 @@ fn activated_versioned_dev_dep_participates_before_fetch() {
     let res = resolve_features(
         &graph,
         &[0],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &dev_on_root(),
     )
@@ -251,7 +251,7 @@ fn activated_versioned_dev_dep_participates_before_fetch() {
     let err = resolve_features(
         &graph,
         &[0],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &no_dev(),
     )
@@ -281,9 +281,9 @@ fn versioned_requests_record_active_registry_edges() {
         features(&[], &[("tls", &["ssl/legacy"])]),
     );
     let graph = make_graph(vec![(root, Vec::new())]);
-    let request = RootFeatureRequest {
-        explicit_features: BTreeSet::from(["tls".to_owned()]),
-        ..RootFeatureRequest::default()
+    let request = SelectionRequest {
+        features: BTreeSet::from(["tls".to_owned()]),
+        ..SelectionRequest::default()
     };
     let res = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev()).unwrap();
     let recorded: Vec<(&str, Vec<&str>)> = res
@@ -316,7 +316,7 @@ fn no_platform_admits_declarations_gated_to_any_platform() {
         features(&["tls"], &[("tls", &["ssl/fips"])]),
     );
     let graph = make_graph(vec![(root, Vec::new())]);
-    let request = RootFeatureRequest::default();
+    let request = SelectionRequest::default();
     let on_host = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev()).unwrap();
     assert!(on_host.versioned_requests.is_empty());
     let everywhere = resolve_features(&graph, &[0], &request, None, &no_dev()).unwrap();
@@ -337,7 +337,7 @@ fn enables_default_feature_for_root() {
     let res = resolve_features(
         &graph,
         &[0],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &no_dev(),
     )
@@ -378,10 +378,9 @@ fn explicit_features_request_only_those_features() {
 fn all_features_includes_every_declared_feature() {
     let package = make_project("root", Vec::new(), features(&[], &[("a", &[]), ("b", &[])]));
     let graph = make_graph(vec![(package, Vec::new())]);
-    let request = RootFeatureRequest {
-        include_defaults: false,
+    let request = SelectionRequest {
         all_features: true,
-        explicit_features: BTreeSet::new(),
+        ..only(&[])
     };
     let res = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev()).unwrap();
     let r = res.for_package(0);
@@ -591,7 +590,7 @@ fn default_features_request_is_default_on() {
     let res = resolve_features(
         &graph,
         &[1],
-        &RootFeatureRequest::default(),
+        &SelectionRequest::default(),
         Some(&host()),
         &no_dev(),
     )
@@ -624,7 +623,7 @@ fn default_features_false_does_not_globally_disable() {
         resolve_features(
             &graph,
             roots,
-            &RootFeatureRequest::default(),
+            &SelectionRequest::default(),
             Some(&host()),
             &no_dev(),
         )
@@ -683,10 +682,9 @@ fn an_invalid_feature_entry_is_named_with_its_place() {
     root.features = features(&[], &[("a", &["b"]), ("b", &["dep:"])]);
     let graph = make_graph(vec![(root, Vec::new())]);
     let err = resolve_features(&graph, &[0], &only(&["a"]), None, &no_dev()).unwrap_err();
-    assert_matches!(
-        err,
-        FeatureResolverError::InvalidFeatureEntry { package, feature, entry, .. }
-            if (&*package, &*feature, &*entry) == ("root", "b", "dep:")
+    assert_eq!(
+        err.to_string(),
+        r#"invalid feature entry "dep:" in feature "b" of package "root": `dep:` entries require a non-empty dependency name"#
     );
 }
 
@@ -704,14 +702,8 @@ fn a_queued_error_waits_for_its_turn() {
         ],
     );
     let graph = make_graph(vec![(root, vec![])]);
-    let err = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest::default(),
-        None,
-        &no_dev(),
-    )
-    .unwrap_err();
+    let err =
+        resolve_features(&graph, &[0], &SelectionRequest::default(), None, &no_dev()).unwrap_err();
     assert_matches!(err, FeatureResolverError::UnknownDependency { feature, .. } if feature == "b");
 }
 
@@ -800,7 +792,7 @@ fn build_edges_resolve_a_separate_context() {
         (util, Vec::new()),
         (winonly, Vec::new()),
     ]);
-    let request = RootFeatureRequest::default();
+    let request = SelectionRequest::default();
 
     let target = resolve_features(&graph, &[0], &request, Some(&linux), &no_dev()).unwrap();
     assert_eq!(target.included, BTreeSet::from([0, 2]));
@@ -817,6 +809,10 @@ fn build_edges_resolve_a_separate_context() {
         vec!["default", "fast"]
     );
     assert!(build.for_package(2).enabled_features.is_empty());
+
+    let build =
+        resolve_build_context_features(&graph, &target, Some(&linux), Some(&linux)).unwrap();
+    assert_eq!(build.included, BTreeSet::from([1, 2]));
 
     let target = resolve_features(&graph, &[0], &request, Some(&windows), &no_dev()).unwrap();
     let build =
@@ -861,14 +857,8 @@ fn a_disabled_optional_declaration_does_not_shadow_another_kind() {
         ),
         (util, Vec::new()),
     ]);
-    let target = resolve_features(
-        &graph,
-        &[0],
-        &RootFeatureRequest::default(),
-        None,
-        &no_dev(),
-    )
-    .unwrap();
+    let target =
+        resolve_features(&graph, &[0], &SelectionRequest::default(), None, &no_dev()).unwrap();
     let build = resolve_build_context_features(&graph, &target, None, None).unwrap();
     assert_eq!(build.included, BTreeSet::from([1, 2]));
     assert_eq!(names(&build.for_package(2).enabled_features), vec!["fast"]);
@@ -899,7 +889,7 @@ fn a_build_tool_does_not_bring_its_dev_dependencies() {
     graph.root_package = None;
     graph.primary_packages = vec![1, 2];
     let dev = BTreeSet::from(["root", "tool"].map(str::to_owned));
-    let request = RootFeatureRequest::default();
+    let request = SelectionRequest::default();
     let target = resolve_features(&graph, &[1, 2], &request, None, &dev).unwrap();
     assert_eq!(target.included, BTreeSet::from([0, 1, 2]));
     let build = resolve_build_context_features(&graph, &target, None, None).unwrap();
@@ -955,7 +945,7 @@ fn a_registry_request_stays_in_the_context_of_its_kind() {
             features(&["fast"], &[("fast", &["gen/fast", "util/fast"])]),
         );
         let graph = make_graph(vec![(util(), Vec::new()), (root, vec![(0, local)])]);
-        let request = RootFeatureRequest::default();
+        let request = SelectionRequest::default();
         let target = resolve_features(&graph, &[1], &request, None, &no_dev()).unwrap();
         let build = resolve_build_context_features(&graph, &target, None, None).unwrap();
         assert_eq!(target.versioned_requests, asked);
@@ -1100,9 +1090,9 @@ fn feature_entries_reach_build_dependencies_in_the_build_context() {
         (both, Vec::new()),
     ]);
     let resolve = |feature: Option<&str>| {
-        let request = RootFeatureRequest {
-            explicit_features: feature.into_iter().map(str::to_owned).collect(),
-            ..RootFeatureRequest::default()
+        let request = SelectionRequest {
+            features: feature.into_iter().map(str::to_owned).collect(),
+            ..SelectionRequest::default()
         };
         let target = resolve_features(&graph, &[0], &request, Some(&host()), &no_dev())?;
         let build = resolve_build_context_features(&graph, &target, Some(&host()), Some(&host()))?;
@@ -1180,9 +1170,9 @@ fn dep_colon_accepts_an_optional_declaration_only_another_platform_keeps() {
         ),
         (foo, Vec::new()),
     ]);
-    let request = RootFeatureRequest {
-        explicit_features: BTreeSet::from(["with-foo".to_owned()]),
-        ..RootFeatureRequest::default()
+    let request = SelectionRequest {
+        features: BTreeSet::from(["with-foo".to_owned()]),
+        ..SelectionRequest::default()
     };
     let on =
         |platform| resolve_features(&graph, &[0], &request, Some(platform), &no_dev()).unwrap();
@@ -1299,7 +1289,7 @@ fn graph_of(packages: &[Generated]) -> PackageGraph {
 
 /// What a request on the last package enables, by applying every rule
 /// of feature resolution until none adds anything.
-fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResolution {
+fn closure(packages: &[Generated], request: &SelectionRequest) -> FeatureResolution {
     let root = packages.len() - 1;
     let mut resolution = FeatureResolution {
         per_package: (0..packages.len())
@@ -1311,9 +1301,9 @@ fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResol
     let default = || DEFAULT_FEATURE_KEY.to_owned();
     let root = resolution.per_package.get_mut(&root).unwrap();
     root.enabled_features
-        .extend(request.include_defaults.then(default));
+        .extend((!request.no_default_features).then(default));
     root.enabled_features
-        .extend(request.explicit_features.iter().cloned());
+        .extend(request.features.iter().cloned());
     loop {
         let before = resolution.clone();
         let mut enable = |package: usize, feature: String| {
@@ -1388,7 +1378,7 @@ fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResol
 fn in_the_build(
     also: &BTreeSet<(usize, PackageName)>,
     packages: &[Generated],
-    request: &RootFeatureRequest,
+    request: &SelectionRequest,
 ) -> FeatureResolution {
     let mut packages = packages.to_vec();
     for (index, (deps, ..)) in packages.iter_mut().enumerate() {
@@ -1400,12 +1390,12 @@ fn in_the_build(
     }
     let user = packages.len();
     let tool = format!("p{}", user - 1);
-    let mut tool = dep_normal_with(&tool, false, &[], request.include_defaults);
+    let mut tool = dep_normal_with(&tool, false, &[], !request.no_default_features);
     tool.kind = DependencyKind::Build;
-    tool.features = request.explicit_features.iter().cloned().collect();
+    tool.features = request.features.iter().cloned().collect();
     packages.push((vec![tool], Vec::new(), Vec::new()));
     let graph = graph_of(&packages);
-    let request = RootFeatureRequest::default();
+    let request = SelectionRequest::default();
     let target = resolve_features(&graph, &[user], &request, None, &no_dev()).unwrap();
     let mut build = resolve_build_context_features(&graph, &target, None, None).unwrap();
     assert_eq!(
@@ -1428,10 +1418,10 @@ fn resolution_is_the_closure_of_its_rules_whatever_the_declaration_order() {
         let mut packages = generate(&mut dice);
         let root = packages.len() - 1;
         let asked = packages[root].2.iter().filter(|_| dice.coin());
-        let request = RootFeatureRequest {
-            explicit_features: asked.map(|(name, _)| name.clone()).collect(),
-            include_defaults: dice.coin(),
+        let request = SelectionRequest {
+            features: asked.map(|(name, _)| name.clone()).collect(),
             all_features: false,
+            no_default_features: !dice.coin(),
         };
         let expected = closure(&packages, &request);
         let direct = |index: &usize| packages[root].0.iter().any(|dep| target_of(dep) == *index);
