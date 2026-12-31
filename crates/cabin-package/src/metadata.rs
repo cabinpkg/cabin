@@ -495,11 +495,10 @@ mod tests {
 
     #[test]
     fn metadata_preserves_manifest_compiler_wrapper_settings() {
-        let proj = package("fmt", "10.2.1", Vec::new()).with_compiler_wrapper(Some(
-            CompilerWrapperRequest::Use {
-                wrapper: ToolSpec::Name("ccache".into()),
-            },
-        ));
+        let mut proj = package("fmt", "10.2.1", Vec::new());
+        proj.compiler_wrapper = Some(CompilerWrapperRequest::Use {
+            wrapper: ToolSpec::Name("ccache".into()),
+        });
         let meta = canonical_metadata(&proj, &test_checksum(), None);
         let body = render_canonical_json(&meta).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -556,7 +555,8 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        let proj = package("fmt", "10.2.1", Vec::new()).with_upstream(Some(upstream));
+        let mut proj = package("fmt", "10.2.1", Vec::new());
+        proj.upstream = Some(upstream);
         let body =
             render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -590,7 +590,8 @@ mod tests {
         .unwrap()
         .with_empty_files(vec!["fmt_export.h".into(), "cabin/config.h".into()])
         .unwrap();
-        let proj = package("fmt", "10.2.1", Vec::new()).with_upstream(Some(upstream));
+        let mut proj = package("fmt", "10.2.1", Vec::new());
+        proj.upstream = Some(upstream);
         let body =
             render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
         assert!(
@@ -613,8 +614,8 @@ mod tests {
     #[test]
     fn metadata_carries_the_declared_license_and_omits_an_absent_one() {
         let license = "Apache-2.0 AND (GPL-3.0-or-later WITH GCC-exception-3.1)";
-        let proj = package("fmt", "10.2.1", Vec::new())
-            .with_license(Some(cabin_core::LicenseExpression::new(license).unwrap()));
+        let mut proj = package("fmt", "10.2.1", Vec::new());
+        proj.license = Some(cabin_core::LicenseExpression::new(license).unwrap());
         let body =
             render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
