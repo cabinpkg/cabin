@@ -17,9 +17,6 @@
 //!   directory; the file describes the module's installed
 //!   version and the cflags / libs strings the fake should
 //!   print.  Missing files produce a "package not found" exit.
-//! - When `CABIN_FAKE_PKG_CONFIG_LOG` names a file, each query
-//!   invocation appends its positional arguments to it as one
-//!   line.
 
 #![allow(
     clippy::too_many_lines,
@@ -32,12 +29,10 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const FIXTURE_ENV: &str = "CABIN_FAKE_PKG_CONFIG_FIXTURES";
-const LOG_ENV: &str = "CABIN_FAKE_PKG_CONFIG_LOG";
 
 #[derive(Default, Debug)]
 struct Fixture {
@@ -109,8 +104,6 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
     };
-
-    log_invocation(&positional);
 
     // Load fixtures for every queried module up-front so a
     // missing fixture exits before any output is emitted.
@@ -206,13 +199,6 @@ fn main() -> ExitCode {
                 libs_pieces.push(fixture.libs.clone());
             }
         }
-    }
-    if want_cflags && want_libs {
-        // pkg-config concatenates cflags then libs with a space.
-        let mut combined = cflags_pieces.clone();
-        combined.extend(libs_pieces.iter().cloned());
-        println!("{}", combined.join(" "));
-        return ExitCode::SUCCESS;
     }
     if want_cflags {
         println!("{}", cflags_pieces.join(" "));
@@ -378,22 +364,4 @@ fn parse_version(raw: &str) -> Vec<u64> {
         }
     }
     out
-}
-
-fn log_invocation(args: &[OsString]) {
-    let Some(target) = env::var_os(LOG_ENV) else {
-        return;
-    };
-    let rendered: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let joined = rendered.join(" ");
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(PathBuf::from(target))
-    {
-        let _ = writeln!(file, "{joined}");
-    }
 }
