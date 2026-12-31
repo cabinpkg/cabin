@@ -10628,9 +10628,10 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
 }
 
 /// GCC takes a long option by its first letters, and preprocesses C++
-/// itself under `-traditional-cpp`.  Clang reports such flags.
+/// itself under `-traditional-cpp`.  Clang reports such flags, but not that
+/// it reads no precompiled header under `-ignore-pch`, which GCC refuses.
 #[test]
-fn gcc_does_not_precompile_a_header_that_it_preprocesses_in_a_step_of_its_own() {
+fn a_flag_that_keeps_a_precompiled_header_from_its_sources_is_refused() {
     use SourceLanguage::{C, Cxx};
     use cabin_driver::PchFormat::{Clang, Gcc};
     let graph = pch_graph();
@@ -10647,6 +10648,9 @@ fn gcc_does_not_precompile_a_header_that_it_preprocesses_in_a_step_of_its_own() 
         (Gcc, C, "--traditional", false),
         (Gcc, C, "-nostdinc", false),
         (Clang, C, "-no-integrated-cpp", false),
+        (Clang, C, "-ignore-pch", true),
+        (Clang, Cxx, "-ignore-pch", true),
+        (Gcc, Cxx, "-ignore-pch", false),
     ] {
         let flags = vec![flag.to_owned()];
         let (cflags, cxxflags) = match language {
