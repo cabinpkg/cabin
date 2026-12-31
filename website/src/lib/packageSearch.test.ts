@@ -59,16 +59,14 @@ test("packages after the first page are browsable and searchable", () => {
         widget,
     ]);
     assert.deepEqual(index.search("widgt"), [widget]);
-    assert.deepEqual(index.suggestions("b/widget", 1), [widget]);
+    assert.deepEqual(index.search("b/widget"), [widget]);
     assert.deepEqual(index.search(widget.version), [widget]);
-    assert.deepEqual(index.suggestions(widget.version, 1), [widget]);
 });
 
 test("descriptions and keywords find a package by its purpose", () => {
     const index = createPackageSearch([...first, widget]);
     for (const query of ["desktop", " TOOLKIT ", "window  gui", "widget gui"]) {
         assert.deepEqual(index.search(query), [widget]);
-        assert.deepEqual(index.suggestions(query, 1), [widget]);
     }
     assert.deepEqual(index.search("desktop json"), []);
 });

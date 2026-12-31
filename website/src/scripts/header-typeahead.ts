@@ -1,8 +1,7 @@
 import Combobox from "@github/combobox-nav";
-import { DOCS_HIGHLIGHT_PARAM } from "../lib/constants";
 import { debounce } from "../lib/debounce";
 import { fetchDocsIndex } from "../lib/docsIndex";
-import { createDocsSearch } from "../lib/docsSearch";
+import { createDocsSearch, getDocsResultHref } from "../lib/docsSearch";
 import { fetchPackageIndex } from "../lib/packageIndex";
 import { createPackageSearch } from "../lib/packageSearch";
 
@@ -18,7 +17,7 @@ interface Suggestion {
     meta: string;
 }
 
-type SuggestFn = (query: string, limit: number) => Suggestion[];
+type SuggestFn = (query: string) => Suggestion[];
 
 initHeaderTypeahead();
 
@@ -56,7 +55,6 @@ function initHeaderTypeahead() {
         firstOptionSelectionMode: "none",
     });
     let cache: Promise<SuggestFn> | null = null;
-    let started = false;
     let dismissed = false;
     let shownQuery = "";
 
@@ -74,20 +72,14 @@ function initHeaderTypeahead() {
         if (list.hidden) {
             list.hidden = false;
             input.setAttribute("aria-expanded", "true");
-        }
-        if (!started) {
             combobox.start();
-            started = true;
         }
     }
 
     function hide() {
-        if (started) {
+        if (!list.hidden) {
             combobox.clearSelection();
             combobox.stop();
-            started = false;
-        }
-        if (!list.hidden) {
             list.hidden = true;
             input.setAttribute("aria-expanded", "false");
         }
@@ -155,7 +147,7 @@ function initHeaderTypeahead() {
             return;
         }
 
-        const suggestions = suggestFn(query, SUGGESTION_LIMIT);
+        const suggestions = suggestFn(query);
 
         if (suggestions.length === 0) {
             list.replaceChildren();
@@ -225,31 +217,30 @@ function initHeaderTypeahead() {
 
 async function loadPackageSuggest(): Promise<SuggestFn> {
     const search = createPackageSearch(await fetchPackageIndex());
-    return (query, limit) =>
-        search.suggestions(query, limit).map((pack) => ({
-            href: pack.href,
-            title: pack.name,
-            meta: [`v${pack.version}`, pack.description]
-                .filter(Boolean)
-                .join(" · "),
-        }));
+    return (query) =>
+        search
+            .search(query)
+            .slice(0, SUGGESTION_LIMIT)
+            .map((pack) => ({
+                href: pack.href,
+                title: pack.name,
+                meta: [`v${pack.version}`, pack.description]
+                    .filter(Boolean)
+                    .join(" · "),
+            }));
 }
 
 async function loadDocsSuggest(): Promise<SuggestFn> {
     const search = createDocsSearch(await fetchDocsIndex());
-    return (query, limit) => {
-        // Carry the query so the docs page scrolls to and highlights the match
-        // on arrival (consumed by src/scripts/docs.ts).
-        const suffix = `?${DOCS_HIGHLIGHT_PARAM}=${encodeURIComponent(query)}`;
-        return search
+    return (query) =>
+        search
             .search(query)
-            .slice(0, limit)
+            .slice(0, SUGGESTION_LIMIT)
             .map((doc) => ({
-                href: `${doc.href}${suffix}`,
+                href: getDocsResultHref(doc.href, query),
                 title: doc.title,
                 meta: doc.preview,
             }));
-    };
 }
 
 function isAnchorMouseCommit(event: Event | undefined): boolean {

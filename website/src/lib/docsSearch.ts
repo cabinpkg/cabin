@@ -1,4 +1,5 @@
 import Fuse, { type IFuseOptions } from "fuse.js";
+import { DOCS_HIGHLIGHT_PARAM } from "./constants.ts";
 import { tellingTerms, termPattern } from "./matches.ts";
 
 // One document-level result per docs page. `content` holds the page's full
@@ -113,6 +114,14 @@ function frequency({ title, content }: DocsSearchItem, part: string): number {
 
 function count(text: string, part: string): number {
     return [...text.matchAll(termPattern([part]))].length;
+}
+
+// A result's link carries the query, so that the docs page scrolls to and
+// highlights the match on arrival (consumed by src/scripts/docs.ts).
+export function getDocsResultHref(href: string, query: string): string {
+    return query
+        ? `${href}?${DOCS_HIGHLIGHT_PARAM}=${encodeURIComponent(query)}`
+        : href;
 }
 
 export function getDocsSearchTitle(query: string): string {
