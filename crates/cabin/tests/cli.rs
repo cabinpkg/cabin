@@ -511,33 +511,32 @@ fn stamp_writes_witness_only_on_command_success() {
     let dir = TempDir::new().expect("tempdir should be created");
     let inner = assert_cmd::cargo::cargo_bin("cabin");
 
+    let stamp = |witness: &Path, flag: &str| {
+        let mut helper = cabin();
+        helper.arg("stamp").arg(witness).arg("--");
+        helper.arg(&inner).arg(flag).assert()
+    };
+
     let ok_stamp = dir.path().join("ok.stamp");
-    cabin()
-        .arg("stamp")
-        .arg(&ok_stamp)
-        .arg("--")
-        .arg(&inner)
-        .arg("--version")
-        .assert()
-        .success();
+    stamp(&ok_stamp, "--version").success();
     assert!(
         ok_stamp.is_file(),
         "witness must be created when the command succeeds"
     );
 
     let fail_stamp = dir.path().join("fail.stamp");
-    cabin()
-        .arg("stamp")
-        .arg(&fail_stamp)
-        .arg("--")
-        .arg(&inner)
-        .arg("--definitely-not-a-real-flag")
-        .assert()
-        .failure();
+    let unremovable = predicate::str::contains("cannot remove");
+    stamp(&fail_stamp, "--definitely-not-a-real-flag")
+        .failure()
+        .stderr(unremovable.clone().not());
     assert!(
         !fail_stamp.exists(),
         "witness must not be created when the command fails"
     );
+    // One that stays, here a directory, would pass for that of a success.
+    stamp(dir.path(), "--definitely-not-a-real-flag")
+        .failure()
+        .stderr(unremovable);
 }
 
 #[test]
@@ -574,6 +573,21 @@ fn discard_removes_the_file_of_a_failed_command_only() {
     assert!(output.exists());
     discard("--definitely-not-a-real-flag").failure();
     assert!(!output.exists());
+}
+
+/// Taken for a missing one, it would leave the compile without a record
+/// of the headers it read.
+#[cfg(unix)]
+#[test]
+fn a_depfile_that_cannot_be_read_fails_the_compile() {
+    let dir = TempDir::new().unwrap();
+    for verb in ["depfile", "gcc-depfile"] {
+        let depfile = dir.path().join(verb);
+        let mut helper = cabin();
+        helper.arg(verb).arg(&depfile).args(["--", "mkdir"]);
+        let failed = helper.arg(&depfile).assert().failure();
+        failed.stderr(predicate::str::contains("failed to read"));
+    }
 }
 
 /// The command is killed, and what it started goes on, as a linker can

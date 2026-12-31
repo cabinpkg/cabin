@@ -3637,36 +3637,86 @@ mod tests {
         }
     }
 
-    /// A declared-compatible older version outranks an undeclared newer
-    /// one (tier 1 over tier 2), and the resulting downgrade is reported
-    /// with no requirement to cite, since the newer version is
-    /// compatible, just undeclared.
-    #[test]
-    fn undeclared_newer_version_downgrade_is_reported() {
+    /// A consumer of only C, as C11, and one of only C++, as C++17.
+    const C11: ConsumerStandards = ConsumerStandards {
+        c: Some(CStandard::C11),
+        cxx: None,
+    };
+    const CXX17: ConsumerStandards = ConsumerStandards {
+        c: None,
+        cxx: Some(CxxStandard::Cxx17),
+    };
+
+    /// What `consumer` gets of `fmt`, whose version 1.0.0 declares `older`
+    /// and 2.0.0 `newer`.
+    fn select_fmt(
+        consumer: ConsumerStandards,
+        older: &StandardsMetadata,
+        newer: &StandardsMetadata,
+    ) -> ResolveOutput {
         let mut index = build_index(vec![entry(
             "fmt",
             vec![("2.0.0", vec![], false), ("1.0.0", vec![], false)],
         )]);
-        // 2.0.0 undeclared, 1.0.0 declared-compatible.
-        set_standards(
-            &mut index,
-            "fmt",
-            "1.0.0",
-            cxx_table(Requirement::Min(CxxStandard::Cxx17)),
-        );
-        let out = resolve(
-            &cxx_consumer_input(vec![("fmt", "*")], CxxStandard::Cxx17),
-            &index,
-        )
-        .unwrap();
-        assert_eq!(fmt_version(&out), version("1.0.0"));
-        assert_eq!(out.held_back.len(), 1);
-        assert_eq!(out.held_back[0].newest, Some(version("2.0.0")));
-        assert!(out.held_back[0].blocked_by.is_empty());
-        assert_eq!(
-            out.held_back[0].message(),
-            "fmt v1.0.0 (available: v2.0.0, preferred as declared-compatible over the undeclared newer version)"
-        );
+        set_standards(&mut index, "fmt", "1.0.0", older.clone());
+        set_standards(&mut index, "fmt", "2.0.0", newer.clone());
+        let mut input = make_input(vec![("fmt", "*")]);
+        input.consumer_standards = consumer;
+        resolve(&input, &index)
+            .unwrap_or_else(|error| panic!("{consumer:?} {older:?} {newer:?}: {error}"))
+    }
+
+    /// A declared-compatible older version outranks an undeclared newer
+    /// one (tier 1 over tier 2), and the resulting downgrade is reported
+    /// with no requirement to cite, since the newer version is
+    /// compatible, just undeclared.  A version that declares only a
+    /// language the consumer does not compile is undeclared too.
+    #[test]
+    fn undeclared_newer_version_downgrade_is_reported() {
+        let c = c_table(Requirement::Min(CStandard::C11));
+        let cxx = cxx_table(Requirement::Min(CxxStandard::Cxx17));
+        let nothing = StandardsMetadata::default();
+        for (consumer, older, newer) in [
+            (C11, &c, &nothing),
+            (C11, &c, &cxx),
+            (CXX17, &cxx, &nothing),
+            (CXX17, &cxx, &c),
+        ] {
+            let out = select_fmt(consumer, older, newer);
+            let case = format!("{consumer:?} {newer:?}");
+            assert_eq!(fmt_version(&out), version("1.0.0"), "{case}");
+            assert_eq!(out.held_back.len(), 1, "{case}");
+            let held_back = &out.held_back[0];
+            assert_eq!(held_back.newest, Some(version("2.0.0")), "{case}");
+            assert!(held_back.blocked_by.is_empty(), "{case}");
+            assert_eq!(
+                held_back.message(),
+                "fmt v1.0.0 (available: v2.0.0, preferred as declared-compatible over the undeclared newer version)",
+                "{case}"
+            );
+        }
+    }
+
+    /// A version that declares nothing relevant to the consumer outranks a
+    /// newer one that is incompatible with it (tier 2 over tier 3).
+    #[test]
+    fn undeclared_version_outranks_a_newer_incompatible_one() {
+        let c = c_table(Requirement::Min(CStandard::C17));
+        let cxx = cxx_table(Requirement::Min(CxxStandard::Cxx20));
+        let nothing = StandardsMetadata::default();
+        for (consumer, older, newer) in [
+            (C11, &nothing, &c),
+            (C11, &cxx, &c),
+            (CXX17, &nothing, &cxx),
+            (CXX17, &c, &cxx),
+        ] {
+            let out = select_fmt(consumer, older, newer);
+            assert_eq!(
+                fmt_version(&out),
+                version("1.0.0"),
+                "{consumer:?} {older:?}"
+            );
+        }
     }
 
     /// Solvability is identical under both knob values: preference mode

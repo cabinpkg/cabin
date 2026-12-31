@@ -637,13 +637,28 @@ fn gcc_and_clang_variable_changes_rebuild() {
     let no_work = || predicate::str::contains("ninja: no work to do.");
     cabin_with(&each(two, one), &["-v", "build"]).stderr(no_work());
     let [c, cxx] = each(two, one);
-    let library_path = [c, cxx, ("LIBRARY_PATH", dir.path())];
-    cabin_with(&library_path, &["-v", "build"]).stderr(no_work().not());
+    // One more each time, so that nothing else changes.
+    let mut variables = vec![c, cxx];
+    let mut rebuilds_with = |name| {
+        variables.push((name, dir.path()));
+        let build = cabin_with(&variables, &["-v", "build"]);
+        let (_, log) = super::build_scripts::printed(&build);
+        for source in ["src/main.cc", "src/value.c"] {
+            let compiles = |line: &str| line.contains(" -c ") && line.contains(source);
+            assert!(log.lines().any(compiles), "{name}: {log}");
+        }
+    };
+    rebuilds_with("LIBRARY_PATH");
+    rebuilds_with("OBJC_INCLUDE_PATH");
     if cfg!(target_os = "macos") {
         for (version, oldest) in [("12.0", "oldest=120000"), ("13.0", "oldest=130000")] {
             let version = Path::new(version);
             cabin_run(&[c, cxx, ("MACOSX_DEPLOYMENT_TARGET", version)], oldest);
         }
+    } else {
+        // No tool here reads these two, so any value builds.
+        rebuilds_with("SDKROOT");
+        rebuilds_with("MACOSX_DEPLOYMENT_TARGET");
     }
 }
 
