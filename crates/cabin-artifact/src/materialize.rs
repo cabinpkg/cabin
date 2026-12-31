@@ -32,7 +32,7 @@ use crate::error::ArtifactError;
 use crate::extract::{SafeExtractOptions, safe_extract_tar_gz, safe_extract_zip};
 use crate::patch::{
     MAX_PATCH_TARGET_BYTES, PatchError, PatchInput, apply_unified_patches, create_would_conflict,
-    path_is_case_exact,
+    is_exact_file, may_write,
 };
 
 /// A deterministic materialization defect: given the same archive
@@ -48,8 +48,10 @@ pub enum MaterializeDefect {
     /// undecodable stream (`"stream"`), an entry name the filesystem
     /// cannot materialize (`"file name"`), a root directory that does
     /// not match the declared `strip-prefix` (`"strip prefix"`), or a
-    /// file set the packaging walk refuses (`"file set"`, mapped by
-    /// the verifier's collection - never produced here).
+    /// file set no package can have (`"file set"`).  That last one
+    /// never comes from this module:
+    /// [`Recipe::rebuild`](crate::recipe::Recipe::rebuild) raises it
+    /// when the tree cannot take the recipe's manifest.
     ArchiveInvalid(Option<&'static str>),
     /// A declared copy step cannot apply: `"missing source"` when
     /// `from` names no regular file, `"destination"` when `to` (or an
@@ -173,32 +175,21 @@ pub fn materialize_upstream(
         // that respects case matches them: one that ignores case would
         // read `from` out of, and write `to` over, a file spelled
         // differently, and the tree would depend on the host.
-        let spelled = |path: &Utf8Path| {
-            path_is_case_exact(dest, path.as_str()).map_err(|source| MaterializeError::Io {
-                path: dest.join(path.as_std_path()),
-                source,
-            })
-        };
-        if !(spelled(step.from())? && from.is_file()) {
+        if !is_exact_file(dest, step.from().as_str()).map_err(|source| MaterializeError::Io {
+            path: from.clone(),
+            source,
+        })? {
             return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
                 "missing source",
             )));
         }
         // Pre-flight the destination so a copy plan that cannot apply
         // to this tree fails as the deterministic defect it is instead
-        // of surfacing as an environmental error: `to` replaces a
-        // regular file of that spelling, or is a new path - not a
-        // directory, not below a regular file, and not a respelling of
-        // an entry the tree holds.
-        let replaces = spelled(step.to())? && to.is_file();
-        if !replaces
-            && create_would_conflict(dest, step.to().as_str()).map_err(|source| {
-                MaterializeError::Io {
-                    path: to.clone(),
-                    source,
-                }
-            })?
-        {
+        // of surfacing as an environmental error.
+        if !may_write(dest, step.to().as_str()).map_err(|source| MaterializeError::Io {
+            path: to.clone(),
+            source,
+        })? {
             return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
                 "destination",
             )));

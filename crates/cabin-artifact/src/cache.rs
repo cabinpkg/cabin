@@ -48,10 +48,11 @@ impl ArtifactCache {
     /// `entry` or of the marker and lock files beside it: no entry is
     /// created, read, or written through one.  The root may be one.
     pub(crate) fn check_links(&self, entry: &Path) -> Result<(), ArtifactError> {
-        for suffix in ["", ".ok", ".lock"] {
-            let mut path = entry.as_os_str().to_owned();
-            path.push(suffix);
-            let path = PathBuf::from(path);
+        for path in [
+            entry.to_path_buf(),
+            extraction_marker_path(entry),
+            lock_path(entry),
+        ] {
             match cabin_fs::first_symlink_below(&self.root, &path) {
                 Ok(None) => {}
                 Ok(Some(link)) => return Err(ArtifactError::LinkInCache { path: link }),
@@ -105,9 +106,18 @@ pub fn upstream_archive_path(upstream: &cabin_core::UpstreamProvenance) -> PathB
 /// source tree does not delete it - the caller removes it explicitly
 /// before re-extracting.
 pub fn extraction_marker_path(source_dir: &Path) -> PathBuf {
-    let mut s: OsString = source_dir.as_os_str().to_owned();
-    s.push(".ok");
-    PathBuf::from(s)
+    beside(source_dir, ".ok")
+}
+
+/// The file whose lock one process holds while it fills `entry`.
+pub(crate) fn lock_path(entry: &Path) -> PathBuf {
+    beside(entry, ".lock")
+}
+
+fn beside(entry: &Path, suffix: &str) -> PathBuf {
+    let mut path: OsString = entry.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 #[cfg(test)]
