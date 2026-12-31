@@ -10,19 +10,6 @@ use cabin_build::gc;
 use camino::Utf8PathBuf;
 use xtask_bench::fixture::{self, Lang, ProjectShape};
 
-pub const PROJECT: [ProjectShape; 2] = [
-    ProjectShape {
-        lang: Lang::C,
-        sources: 24,
-        tests: 12,
-    },
-    ProjectShape {
-        lang: Lang::Cxx,
-        sources: 24,
-        tests: 12,
-    },
-];
-pub const WORKSPACE_MEMBERS: usize = 40;
 /// Where [`Mutation::Stale`] plants its outputs.
 const STALE_DIR: &str = "build/stale";
 
@@ -249,6 +236,20 @@ fn unlock() -> Mutation {
     Mutation::Remove("cabin.lock".to_owned())
 }
 
+/// A scenario that resolves `consumer` from no lockfile and must lock
+/// `family` whole.  The command writes the lockfile, and a locked
+/// re-resolve skips the search these scenarios exist to time.
+fn relock(
+    name: &'static str,
+    consumer: &'static str,
+    args: &[&str],
+    family: fixture::RegistryFamily,
+) -> Scenario {
+    Scenario::new(name, Fixture::Consumer(consumer), args)
+        .prepare(unlock())
+        .expect(Expect::Locks(family.packages))
+}
+
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|&arg| arg.to_owned()).collect()
 }
@@ -268,7 +269,9 @@ const FETCH: &[&str] = &[
 
 pub fn catalog() -> Vec<Scenario> {
     let mut all = vec![Scenario::new("startup/version", Fixture::Empty, &["--version"]).smoke()];
-    all.extend(PROJECT.into_iter().flat_map(project_scenarios));
+    for lang in [Lang::C, Lang::Cxx] {
+        all.extend(project_scenarios(fixture::project(lang)));
+    }
     all.extend(shared_scenarios());
     all.extend(ports_scenarios());
     all
@@ -338,56 +341,25 @@ fn shared_scenarios() -> Vec<Scenario> {
         .setup(BUILD)
         .prepare(Mutation::Stale(10_000))
         .expect(collects(&format!("build/{}", gc::CATALOG_DIR))),
-        // `cabin resolve` writes the lockfile, and a locked re-resolve
-        // skips the search these scenarios exist to time.
-        Scenario::new("resolve/wide", Fixture::Consumer("wide"), RESOLVE)
-            .prepare(unlock())
-            .expect(Expect::Locks(fixture::WIDE.packages))
-            .smoke(),
-        Scenario::new("resolve/deep", Fixture::Consumer("deep"), RESOLVE)
-            .prepare(unlock())
-            .expect(Expect::Locks(fixture::DEEP.packages)),
-        Scenario::new(
+        relock("resolve/wide", "wide", RESOLVE, fixture::WIDE).smoke(),
+        relock("resolve/deep", "deep", RESOLVE, fixture::DEEP),
+        relock(
             "resolve/update-wide",
-            Fixture::Consumer("wide"),
+            "wide",
             &["update", "--index-path", "{registry}"],
-        )
-        .prepare(unlock())
-        .expect(Expect::Locks(fixture::WIDE.packages)),
-        Scenario::new("index/http-wide", Fixture::Consumer("wide"), RESOLVE_HTTP)
-            .prepare(unlock())
-            .expect(Expect::Locks(fixture::WIDE.packages)),
-        Scenario::new("index/http-lazy", Fixture::Consumer("lazy"), RESOLVE_HTTP)
-            .prepare(unlock())
-            .expect(Expect::Locks(fixture::LAZY.packages)),
-        Scenario::new(
-            "index/rtt-wide",
-            Fixture::Consumer("wide"),
-            RESOLVE_HTTP_RTT,
-        )
-        .prepare(unlock())
-        .expect(Expect::Locks(fixture::WIDE.packages)),
-        Scenario::new(
-            "index/rtt-deep",
-            Fixture::Consumer("deep"),
-            RESOLVE_HTTP_RTT,
-        )
-        .prepare(unlock())
-        .expect(Expect::Locks(fixture::DEEP.packages)),
-        Scenario::new(
-            "index/rtt-lazy",
-            Fixture::Consumer("lazy"),
-            RESOLVE_HTTP_RTT,
-        )
-        .prepare(unlock())
-        .expect(Expect::Locks(fixture::LAZY.packages)),
-        Scenario::new(
+            fixture::WIDE,
+        ),
+        relock("index/http-wide", "wide", RESOLVE_HTTP, fixture::WIDE),
+        relock("index/http-lazy", "lazy", RESOLVE_HTTP, fixture::LAZY),
+        relock("index/rtt-wide", "wide", RESOLVE_HTTP_RTT, fixture::WIDE),
+        relock("index/rtt-deep", "deep", RESOLVE_HTTP_RTT, fixture::DEEP),
+        relock("index/rtt-lazy", "lazy", RESOLVE_HTTP_RTT, fixture::LAZY),
+        relock(
             "index/rtt-lazy-pair",
-            Fixture::Consumer("lazy-pair"),
+            "lazy-pair",
             RESOLVE_HTTP_RTT,
-        )
-        .prepare(unlock())
-        .expect(Expect::Locks(fixture::LAZY.packages)),
+            fixture::LAZY,
+        ),
         Scenario::new("artifact/fetch-cold", Fixture::Consumer("blobs"), FETCH)
             .prepare(Mutation::Remove("cache".to_owned()))
             .expect(archives(fixture::BLOBS.packages)),
@@ -469,11 +441,8 @@ pub fn write_fixture(kind: Fixture, dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
     match kind {
         Fixture::Empty => Ok(()),
-        Fixture::Project(lang) => {
-            let shape = PROJECT.into_iter().find(|s| s.lang == lang).unwrap();
-            fixture::write_project(dir, "bench", shape)
-        }
-        Fixture::Workspace => fixture::write_workspace(dir, WORKSPACE_MEMBERS),
+        Fixture::Project(lang) => fixture::write_project(dir, "bench", fixture::project(lang)),
+        Fixture::Workspace => fixture::write_workspace(dir, fixture::WORKSPACE_MEMBERS),
         Fixture::Consumer(which) => {
             let deps: Vec<(String, &str, &[&str])> = match which {
                 "wide" => (0..fixture::WIDE.packages)

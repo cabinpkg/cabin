@@ -57,10 +57,7 @@ impl Harness {
                 eprintln!(
                     "perf: generating the synthetic registry (cached until the harness changes)"
                 );
-                fixture::cached(&fixtures.join("registry"), |dir| {
-                    fixture::write_registry(&dir.join("registry"), &dir.join("staging"))
-                })
-                .map(|dir| dir.join("registry"))
+                fixture::registry(&fixtures)
             })
             .transpose()?;
         let ports = scenarios

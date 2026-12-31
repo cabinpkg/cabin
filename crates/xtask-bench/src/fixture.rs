@@ -85,6 +85,18 @@ impl ProjectShape {
     }
 }
 
+/// The package the build and manifest benchmarks measure in `lang`.
+pub fn project(lang: Lang) -> ProjectShape {
+    ProjectShape {
+        lang,
+        sources: 24,
+        tests: 12,
+    }
+}
+
+/// The members of the workspace the benchmarks measure.
+pub const WORKSPACE_MEMBERS: usize = 40;
+
 /// Write the package `shape` describes into `dir`, named `name`.
 ///
 /// # Errors
@@ -535,6 +547,17 @@ pub fn cache_root(base: &Path) -> Result<PathBuf> {
         }
     }
     Ok(root.join(key))
+}
+
+/// The file registry [`write_registry`] publishes, cached below `root`.
+///
+/// # Errors
+/// Returns the generator's failure or a file-system one.
+pub fn registry(root: &Path) -> Result<PathBuf> {
+    let dir = cached(&root.join("registry"), |dir| {
+        write_registry(&dir.join("registry"), &dir.join("staging"))
+    })?;
+    Ok(dir.join("registry"))
 }
 
 /// Generate `dir` once and reuse it afterwards.  Generation happens in
