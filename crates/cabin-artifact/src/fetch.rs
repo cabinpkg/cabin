@@ -1051,6 +1051,24 @@ mod tests {
         semver::Version::parse(s).unwrap()
     }
 
+    /// The entry of `name version` with an archive of the SHA-256 `hex`
+    /// at `source`, which is not a recipe.
+    fn entry(name: &str, version: &str, hex: &str, source: FetchSource) -> FetchEntry {
+        FetchEntry {
+            name: pkg(name),
+            version: ver(version),
+            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+            source,
+            upstream: None,
+        }
+    }
+
+    fn plan(entry: FetchEntry) -> FetchPlan {
+        FetchPlan {
+            entries: vec![entry],
+        }
+    }
+
     /// Assemble a tiny `.zip` at the given destination with the given
     /// file contents.  Returns the archive's `sha256` hex digest.
     fn write_archive(archive: &ChildPath, files: &[(&str, &str)]) -> String {
@@ -1118,18 +1136,11 @@ version = "{version}"
     #[test]
     fn fetch_copies_archive_into_cache_and_extracts_source() {
         let dir = TempDir::new().unwrap();
+        // A zip under any name: a fetch does not read the suffix.
         let archive = dir.child("archives/fmt-10.2.1.tar.gz");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         let result = fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert_eq!(result.packages.len(), 1);
         let pkg_result = &result.packages[0];
@@ -1164,13 +1175,7 @@ version = "{version}"
         let cache = cache_root(dir.path());
         let archive_path = cache.archive_path(&hex);
         fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
-        let entry = |source| FetchEntry {
-            name: pkg("big"),
-            version: ver("1.0.0"),
-            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-            source,
-            upstream: None,
-        };
+        let entry = |source| entry("big", "1.0.0", &hex, source);
         let honest = entry(local(&dir, &archive));
         let hostile = entry(remote(b"not the archive", None, &Arc::default()));
 
@@ -1197,18 +1202,10 @@ version = "{version}"
     #[test]
     fn already_cached_archive_is_reused() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         // Move the source archive away - the cached copy must still
         // satisfy a re-run.
@@ -1228,15 +1225,7 @@ version = "{version}"
         let bytes = fs::read(archive.path()).unwrap();
         let cache = cache_root(dir.path());
         let opened = Arc::default();
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: remote(&bytes, None, &opened),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, remote(&bytes, None, &opened)));
 
         let first = fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert!(first.packages[0].source_dir.join("cabin.toml").is_file());
@@ -1492,15 +1481,12 @@ version = "{version}"
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
         let bytes = fs::read(archive.path()).unwrap();
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: remote(&bytes[..bytes.len() / 2], Some("reset"), &Arc::default()),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "fmt",
+            "10.2.1",
+            &hex,
+            remote(&bytes[..bytes.len() / 2], Some("reset"), &Arc::default()),
+        ));
 
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
 
@@ -1526,18 +1512,10 @@ version = "{version}"
     #[test]
     fn a_tree_that_does_not_validate_leaves_the_cached_one() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = |name: &str| FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg(name),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = |name: &str| plan(entry(name, "10.2.1", &hex, local(&dir, &archive)));
         fetch(&plan("fmt"), &cache, FetchOptions::default()).unwrap();
         let err = fetch(&plan("other"), &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::ManifestMismatch { .. });
@@ -1551,19 +1529,15 @@ version = "{version}"
     #[test]
     fn checksum_mismatch_is_reported() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
-        let _hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let archive = dir.child("archives/fmt.zip");
+        write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let bogus = format!("sha256:{}", "0".repeat(64));
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&bogus).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "fmt",
+            "10.2.1",
+            &"0".repeat(64),
+            local(&dir, &archive),
+        ));
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         match err {
             ArtifactError::ChecksumMismatch { .. } => {}
@@ -1575,16 +1549,12 @@ version = "{version}"
     fn missing_archive_is_reported() {
         let dir = TempDir::new().unwrap();
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64)))
-                    .unwrap(),
-                source: local(&dir, &dir.child("nope.tar.gz")),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "fmt",
+            "10.2.1",
+            &"a".repeat(64),
+            local(&dir, &dir.child("nope.zip")),
+        ));
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::MissingArchive { .. });
     }
@@ -1605,19 +1575,15 @@ version = "{version}"
         let secret_hex = hash_file(secret.path()).unwrap();
         let cache = cache_root(dir.path());
         let fetch_path = |path: std::path::PathBuf| {
-            let plan = FetchPlan {
-                entries: vec![FetchEntry {
-                    name: pkg("evil"),
-                    version: ver("1.0.0"),
-                    checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64)))
-                        .unwrap(),
-                    source: FetchSource::LocalArchive {
-                        root: root.to_path_buf(),
-                        path,
-                    },
-                    upstream: None,
-                }],
-            };
+            let plan = plan(entry(
+                "evil",
+                "1.0.0",
+                &"a".repeat(64),
+                FetchSource::LocalArchive {
+                    root: root.to_path_buf(),
+                    path,
+                },
+            ));
             fetch(&plan, &cache, FetchOptions::default()).unwrap_err()
         };
         // The probe itself is read, so the refusals below are not
@@ -1674,22 +1640,15 @@ version = "{version}"
             Some(Component::Prefix(prefix)) => prefix.as_os_str().to_str().unwrap().to_owned(),
             other => panic!("{other:?}"),
         };
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("evil"),
-                version: ver("1.0.0"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64)))
-                    .unwrap(),
-                source: FetchSource::LocalArchive {
-                    root: root.to_path_buf(),
-                    path: PathBuf::from(format!(
-                        "{}\\pad\\{drive}Cargo.toml",
-                        root.path().display()
-                    )),
-                },
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "evil",
+            "1.0.0",
+            &"a".repeat(64),
+            FetchSource::LocalArchive {
+                root: root.to_path_buf(),
+                path: PathBuf::from(format!("{}\\pad\\{drive}Cargo.toml", root.path().display())),
+            },
+        ));
         let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::MissingArchive { .. });
     }
@@ -1700,39 +1659,28 @@ version = "{version}"
         let archive = dir.child("archives/acme/fmt/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         dir.child("packages/acme").create_dir_all().unwrap();
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                // The scoped file-registry layout's relative path.
-                source: FetchSource::LocalArchive {
-                    root: dir.to_path_buf(),
-                    path: dir
-                        .path()
-                        .join("packages/acme/../../archives/acme/fmt/fmt.zip"),
-                },
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "fmt",
+            "10.2.1",
+            &hex,
+            // The scoped file-registry layout's relative path.
+            FetchSource::LocalArchive {
+                root: dir.to_path_buf(),
+                path: dir
+                    .path()
+                    .join("packages/acme/../../archives/acme/fmt/fmt.zip"),
+            },
+        ));
         fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap();
     }
 
     #[test]
     fn frozen_uses_existing_cache() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         fetch(
             &plan,
@@ -1749,16 +1697,12 @@ version = "{version}"
     fn frozen_fails_on_cache_miss() {
         let dir = TempDir::new().unwrap();
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "b".repeat(64)))
-                    .unwrap(),
-                source: local(&dir, &dir.child("ignored.tar.gz")),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry(
+            "fmt",
+            "10.2.1",
+            &"b".repeat(64),
+            local(&dir, &dir.child("ignored.zip")),
+        ));
         let err = fetch(
             &plan,
             &cache,
@@ -1774,18 +1718,10 @@ version = "{version}"
     #[test]
     fn re_extracts_when_existing_source_dir_is_incomplete() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         // Corrupt the extracted manifest; next run should re-extract.
         let extracted = cache.source_dir(&hex);
@@ -1801,7 +1737,7 @@ version = "{version}"
         // cache hit, even when its `cabin.toml` validates: the next
         // fetch re-extracts it.
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(
             &archive,
             &[
@@ -1816,15 +1752,7 @@ version = "{version}"
         fs::write(extracted.join("cabin.toml"), manifest("fmt", "10.2.1")).unwrap();
         assert!(!marker.is_file());
         assert!(!extracted.join("src/main.cc").is_file());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert!(marker.is_file());
         assert!(extracted.join("src/main.cc").is_file());
@@ -1846,7 +1774,7 @@ version = "{version}"
     fn frozen_fails_when_marker_missing_even_if_manifest_present() {
         // The marker-missing setup above, in frozen mode.
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
         // Also lay down the archive so `ensure_archive` passes
@@ -1857,15 +1785,7 @@ version = "{version}"
         let extracted = cache.source_dir(&hex);
         fs::create_dir_all(&extracted).unwrap();
         fs::write(extracted.join("cabin.toml"), manifest("fmt", "10.2.1")).unwrap();
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         let err = fetch(
             &plan,
             &cache,
@@ -1906,15 +1826,7 @@ version = "{version}"
 
         let hex = hash_file(archive.path()).unwrap();
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
         let source_dir = cache.source_dir(&hex);
@@ -1937,15 +1849,7 @@ version = "{version}"
     fn fmt_plan(dir: &TempDir) -> (FetchPlan, String) {
         let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(dir, &archive)));
         (plan, hex)
     }
 
@@ -2011,13 +1915,7 @@ version = "{version}"
         let dir = TempDir::new().unwrap();
         let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
-        let entry = FetchEntry {
-            name: pkg("fmt"),
-            version: ver("10.2.1"),
-            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-            source: local(&dir, &archive),
-            upstream: None,
-        };
+        let entry = entry("fmt", "10.2.1", &hex, local(&dir, &archive));
         let source_dir = cache_root(dir.path()).source_dir(&hex);
         ensure_source(&entry, &source_dir, false, |dest| {
             fs::create_dir_all(&source_dir).unwrap();
@@ -2043,21 +1941,15 @@ version = "{version}"
             fs::read(archive.path()).unwrap(),
             Arc::new(AtomicUsize::new(0)),
         );
-        let entry = FetchEntry {
-            name: pkg("fmt"),
-            version: ver("10.2.1"),
-            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-            source: {
-                let opened = Arc::clone(&opened);
-                FetchSource::Remote(Arc::new(move || {
-                    opened.fetch_add(1, Ordering::Relaxed);
-                    // Long enough for the other threads to arrive.
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    Ok(Box::new(std::io::Cursor::new(bytes.clone())))
-                }))
-            },
-            upstream: None,
-        };
+        let entry = entry("fmt", "10.2.1", &hex, {
+            let opened = Arc::clone(&opened);
+            FetchSource::Remote(Arc::new(move || {
+                opened.fetch_add(1, Ordering::Relaxed);
+                // Long enough for the other threads to arrive.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Ok(Box::new(std::io::Cursor::new(bytes.clone())))
+            }))
+        });
         let archive_path = cache_root(dir.path()).archive_path(&hex);
         let started = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {
@@ -2104,13 +1996,12 @@ version = "{version}"
                 })
             }),
         };
-        let entry = FetchEntry {
-            name: pkg("cabin-ports/lib"),
-            version: ver("1.0.0"),
-            checksum: cabin_core::Checksum::parse(&format!("sha256:{pin}")).unwrap(),
-            source: local(&dir, &dir.child("unused.zip")),
-            upstream: None,
-        };
+        let entry = entry(
+            "cabin-ports/lib",
+            "1.0.0",
+            &pin,
+            local(&dir, &dir.child("unused.zip")),
+        );
         let cache = cache_root(dir.path());
         let started = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {
@@ -2134,13 +2025,7 @@ version = "{version}"
         let dir = TempDir::new().unwrap();
         let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
-        let entry = FetchEntry {
-            name: pkg("fmt"),
-            version: ver("10.2.1"),
-            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-            source: local(&dir, &archive),
-            upstream: None,
-        };
+        let entry = entry("fmt", "10.2.1", &hex, local(&dir, &archive));
         let source_dir = cache_root(dir.path()).source_dir(&hex);
         let builds = AtomicUsize::new(0);
         let started = std::sync::Barrier::new(8);
@@ -2168,15 +2053,7 @@ version = "{version}"
         let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         let mut lock = cache.source_dir(&hex).into_os_string();
         lock.push(".lock");
         let target = dir.path().join("target");
@@ -2189,18 +2066,10 @@ version = "{version}"
     #[test]
     fn rejects_archive_without_root_cabin_toml() {
         let dir = TempDir::new().unwrap();
-        let archive = dir.child("archives/fmt.tar.gz");
+        let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("src/main.cc", "int main() { return 0; }\n")]);
         let cache = cache_root(dir.path());
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("fmt"),
-                version: ver("10.2.1"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(&dir, &archive),
-                upstream: None,
-            }],
-        };
+        let plan = plan(entry("fmt", "10.2.1", &hex, local(&dir, &archive)));
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::MissingArchiveManifest { .. });
     }
@@ -2217,15 +2086,10 @@ version = "{version}"
         fs::remove_file(&scratch).unwrap();
         let archive = dir.child("archives/lib.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest(&pin, ""))]);
-        let plan = FetchPlan {
-            entries: vec![FetchEntry {
-                name: pkg("cabin-ports/lib"),
-                version: ver("1.0.0"),
-                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
-                source: local(dir, &archive),
-                upstream: Some(upstream),
-            }],
-        };
+        let plan = plan(FetchEntry {
+            upstream: Some(upstream),
+            ..entry("cabin-ports/lib", "1.0.0", &hex, local(dir, &archive))
+        });
         (plan, bytes, pin)
     }
 

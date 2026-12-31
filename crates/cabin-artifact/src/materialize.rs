@@ -651,36 +651,8 @@ mod tests {
     use std::assert_matches;
     use std::io::Write as _;
 
-    /// A one-file tar.gz under `prefix/`, plus its SHA-256.
-    fn tar_gz(dir: &Path, prefix: &str, name: &str, body: &str) -> (PathBuf, String) {
-        let path = dir.join("upstream.tar.gz");
-        let file = fs::File::create(&path).unwrap();
-        let mut builder = tar::Builder::new(GzEncoder::new(file, Compression::default()));
-        let bytes = body.as_bytes();
-        let mut header = tar::Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_cksum();
-        builder
-            .append_data(
-                &mut header,
-                format!("{prefix}/{name}"),
-                &mut std::io::Cursor::new(bytes),
-            )
-            .unwrap();
-        builder
-            .into_inner()
-            .unwrap()
-            .finish()
-            .unwrap()
-            .flush()
-            .unwrap();
-        let digest = cabin_core::hash::hash_reader(fs::File::open(&path).unwrap()).unwrap();
-        (path, digest)
-    }
-
-    fn tar_gz_files(dir: &Path, prefix: &str, files: &[(&str, &[u8])]) -> (PathBuf, String) {
+    /// A tar.gz of `files` under `lib-1.0/`, plus its SHA-256.
+    fn tar_gz(dir: &Path, files: &[(&str, &[u8])]) -> (PathBuf, String) {
         let path = dir.join("upstream.tar.gz");
         let file = fs::File::create(&path).unwrap();
         let mut builder = tar::Builder::new(GzEncoder::new(file, Compression::default()));
@@ -693,7 +665,7 @@ mod tests {
             builder
                 .append_data(
                     &mut header,
-                    format!("{prefix}/{name}"),
+                    format!("lib-1.0/{name}"),
                     &mut std::io::Cursor::new(*bytes),
                 )
                 .unwrap();
@@ -709,16 +681,47 @@ mod tests {
         (path, digest)
     }
 
-    fn provenance(sha256: &str, patches: &[&str]) -> UpstreamProvenance {
+    fn provenance(
+        sha256: &str,
+        copies: Vec<cabin_core::UpstreamCopy>,
+        patches: &[&str],
+    ) -> UpstreamProvenance {
         UpstreamProvenance::new(
             "https://upstream.invalid/lib-1.0.tar.gz",
             &format!("sha256:{sha256}"),
             "tar.gz",
             Some("lib-1.0".to_owned()),
-            Vec::new(),
+            copies,
             patches.iter().map(|p| (*p).to_owned()).collect(),
         )
         .unwrap()
+    }
+
+    fn copy(from: &str, to: &str) -> cabin_core::UpstreamCopy {
+        cabin_core::UpstreamCopy::new(from.to_owned(), to.to_owned()).unwrap()
+    }
+
+    /// An empty directory to build the tree in.
+    fn empty_tree(dir: &assert_fs::TempDir) -> PathBuf {
+        let tree = dir.path().join("tree");
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(&tree).unwrap();
+        tree
+    }
+
+    /// Materialize with a caller that holds `patch` for every declared
+    /// patch, or none.
+    fn materialize(
+        declared: &UpstreamProvenance,
+        archive: &Path,
+        dest: &Path,
+        patch: Option<&[u8]>,
+    ) -> Result<(), MaterializeError> {
+        materialize_upstream(declared, archive, dest, &mut |_| {
+            Ok(patch.map_or(PatchFetch::Missing, |bytes| {
+                PatchFetch::Found(bytes.to_vec())
+            }))
+        })
     }
 
     /// The tree is the same on a filesystem that ignores case as on
@@ -729,9 +732,8 @@ mod tests {
     #[test]
     fn the_tree_does_not_depend_on_the_filesystem_ignoring_case() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz_files(
+        let (archive, digest) = tar_gz(
             dir.path(),
-            "lib-1.0",
             &[
                 ("src/lib.c", b"first\n"),
                 ("src/LIB.c", b"second\n"),
@@ -745,20 +747,9 @@ mod tests {
             ("config.h.in", "SRC/config.h", Some("destination")),
             ("Config.h.in", "config.h", Some("missing source")),
         ] {
-            let dest = dir.path().join("tree");
-            let _ = fs::remove_dir_all(&dest);
-            fs::create_dir_all(&dest).unwrap();
-            let declared = UpstreamProvenance::new(
-                "https://upstream.invalid/lib-1.0.tar.gz",
-                &format!("sha256:{digest}"),
-                "tar.gz",
-                Some("lib-1.0".to_owned()),
-                vec![cabin_core::UpstreamCopy::new(from.to_owned(), to.to_owned()).unwrap()],
-                Vec::new(),
-            )
-            .unwrap();
-            let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-            let result = materialize_upstream(&declared, &archive, &dest, &mut fetch);
+            let dest = empty_tree(&dir);
+            let declared = provenance(&digest, vec![copy(from, to)], &[]);
+            let result = materialize(&declared, &archive, &dest, None);
             if let Some(detail) = defect {
                 assert_matches!(
                     &result,
@@ -780,8 +771,7 @@ mod tests {
         // Without a copy over it, `src/lib.c` is the first entry's.
         let dest = dir.path().join("plain");
         fs::create_dir_all(&dest).unwrap();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-        materialize_upstream(&provenance(&digest, &[]), &archive, &dest, &mut fetch).unwrap();
+        materialize(&provenance(&digest, Vec::new(), &[]), &archive, &dest, None).unwrap();
         assert_eq!(fs::read(dest.join("src/lib.c")).unwrap(), b"first\n");
     }
 
@@ -791,21 +781,13 @@ mod tests {
     #[test]
     fn empty_files_are_created_between_the_copies_and_the_patches() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "config.h.in", "config\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = UpstreamProvenance::new(
-            "https://upstream.invalid/lib-1.0.tar.gz",
-            &format!("sha256:{digest}"),
-            "tar.gz",
-            Some("lib-1.0".to_owned()),
-            vec![
-                cabin_core::UpstreamCopy::new("config.h.in".to_owned(), "gen/config.h".to_owned())
-                    .unwrap(),
-            ],
-            vec!["patches/p.patch".to_owned()],
+        let (archive, digest) = tar_gz(dir.path(), &[("config.h.in", b"config\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(
+            &digest,
+            vec![copy("config.h.in", "gen/config.h")],
+            &["patches/p.patch"],
         )
-        .unwrap()
         .with_empty_files(vec![
             "cabin/deep/config.h".to_owned(),
             "gen/export.h".to_owned(),
@@ -815,10 +797,8 @@ mod tests {
 +++ b/gen/export.h
 @@ -0,0 +1,1 @@
 +#define LIB_EXPORT
-"
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap();
+";
+        materialize(&declared, &archive, &dest, Some(patch)).unwrap();
         assert_eq!(fs::read(dest.join("cabin/deep/config.h")).unwrap(), b"");
         assert_eq!(fs::read(dest.join("gen/config.h")).unwrap(), b"config\n");
         assert_eq!(
@@ -834,9 +814,8 @@ mod tests {
     #[test]
     fn an_empty_file_the_tree_already_holds_is_a_defect() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz_files(
+        let (archive, digest) = tar_gz(
             dir.path(),
-            "lib-1.0",
             &[
                 ("config.h", b"upstream\n"),
                 ("inc/a.h", b"a\n"),
@@ -854,25 +833,11 @@ mod tests {
             ("inc/b.h", false),
             ("Gen/x.h", false),
         ] {
-            let dest = dir.path().join("tree");
-            let _ = fs::remove_dir_all(&dest);
-            fs::create_dir_all(&dest).unwrap();
-            let declared = UpstreamProvenance::new(
-                "https://upstream.invalid/lib-1.0.tar.gz",
-                &format!("sha256:{digest}"),
-                "tar.gz",
-                Some("lib-1.0".to_owned()),
-                vec![
-                    cabin_core::UpstreamCopy::new("src.in".to_owned(), "Gen/out.h".to_owned())
-                        .unwrap(),
-                ],
-                Vec::new(),
-            )
-            .unwrap()
-            .with_empty_files(vec![path.to_owned()])
-            .unwrap();
-            let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-            let result = materialize_upstream(&declared, &archive, &dest, &mut fetch);
+            let dest = empty_tree(&dir);
+            let declared = provenance(&digest, vec![copy("src.in", "Gen/out.h")], &[])
+                .with_empty_files(vec![path.to_owned()])
+                .unwrap();
+            let result = materialize(&declared, &archive, &dest, None);
             if defect {
                 assert_matches!(
                     &result,
@@ -892,13 +857,10 @@ mod tests {
     /// Drive a real patch failure end to end and report its defect.
     fn defect_for_patch(patch: &[u8]) -> MaterializeDefect {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "t.txt", "old\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["patches/p.patch"]);
-        let bytes = patch.to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(bytes.clone()));
-        match materialize_upstream(&declared, &archive, &dest, &mut fetch) {
+        let (archive, digest) = tar_gz(dir.path(), &[("t.txt", b"old\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
+        match materialize(&declared, &archive, &dest, Some(patch)) {
             Err(MaterializeError::Defect(defect)) => defect,
             other => panic!("expected a defect, got {other:?}"),
         }
@@ -956,12 +918,10 @@ mod tests {
     #[test]
     fn an_absent_patch_source_is_a_deterministic_defect() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "t.txt", "old\n");
-        let declared = provenance(&digest, &["patches/p.patch"]);
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+        let (archive, digest) = tar_gz(dir.path(), &[("t.txt", b"old\n")]);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
+        let dest = empty_tree(&dir);
+        let err = materialize(&declared, &archive, &dest, None).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("missing file"))
@@ -973,12 +933,10 @@ mod tests {
     #[test]
     fn a_checksum_mismatch_refuses_before_extraction() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, _) = tar_gz(dir.path(), "lib-1.0", "t.txt", "old\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&"a".repeat(64), &[]);
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+        let (archive, _) = tar_gz(dir.path(), &[("t.txt", b"old\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&"a".repeat(64), Vec::new(), &[]);
+        let err = materialize(&declared, &archive, &dest, None).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::ChecksumMismatch)
@@ -994,22 +952,15 @@ mod tests {
         // Two entries in one patch whose targets collide under the
         // fold: "target conflict".
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz_files(
-            dir.path(),
-            "lib-1.0",
-            &[("t.txt", b"old\n"), ("u.txt", b"old\n")],
-        );
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["patches/p.patch"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("t.txt", b"old\n"), ("u.txt", b"old\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
         let patch = br"--- /dev/null
 +++ b/T.TXT
 @@ -0,0 +1,1 @@
 +new
-"
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+";
+        let err = materialize(&declared, &archive, &dest, Some(patch)).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("target conflict"))
@@ -1020,19 +971,16 @@ mod tests {
         // 64 MiB ratio floor, so the ratio cap never engages.
         let dir = assert_fs::TempDir::new().unwrap();
         let big = vec![b'\n'; usize::try_from(crate::patch::MAX_PATCH_TARGET_BYTES + 1).unwrap()];
-        let (archive, digest) = tar_gz_files(dir.path(), "lib-1.0", &[("big.txt", &big)]);
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["patches/p.patch"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("big.txt", &big)]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
         let patch = br"--- a/big.txt
 +++ b/big.txt
 @@ -1,1 +1,1 @@
 -
 +x
-"
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+";
+        let err = materialize(&declared, &archive, &dest, Some(patch)).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("target too large"))
@@ -1051,10 +999,9 @@ mod tests {
         // One over the declared-entry cap, all in one patch: "too
         // many file entries" (counted before anything applies).
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz_files(dir.path(), "lib-1.0", &[("t.txt", b"old\n")]);
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["patches/p.patch"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("t.txt", b"old\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
         let mut many = String::new();
         for i in 0..=crate::patch::MAX_PATCH_FILE_ENTRIES {
             use std::fmt::Write as _;
@@ -1067,9 +1014,7 @@ mod tests {
             )
             .unwrap();
         }
-        let patch = many.into_bytes();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+        let err = materialize(&declared, &archive, &dest, Some(many.as_bytes())).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("too many file entries"))
@@ -1080,13 +1025,11 @@ mod tests {
     #[test]
     fn oversized_fetched_patch_bytes_are_refused() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "t.txt", "old\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["patches/p.patch"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("t.txt", b"old\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["patches/p.patch"]);
         let huge = vec![b' '; cabin_core::MAX_PATCH_BYTES + 1];
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(huge.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+        let err = materialize(&declared, &archive, &dest, Some(&huge)).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("too large"))
@@ -1100,18 +1043,15 @@ mod tests {
     #[test]
     fn a_fold_shadowing_patch_path_is_refused() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "Readme", "upstream\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["README"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("Readme", b"upstream\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["README"]);
         let patch = br"--- /dev/null
 +++ b/other.txt
 @@ -0,0 +1,1 @@
 +x
-"
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+";
+        let err = materialize(&declared, &archive, &dest, Some(patch)).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
@@ -1125,19 +1065,16 @@ mod tests {
     #[test]
     fn a_patch_path_shadowing_the_assembled_tree_is_refused() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "shadow.txt", "upstream\n");
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
-        let declared = provenance(&digest, &["shadow.txt"]);
+        let (archive, digest) = tar_gz(dir.path(), &[("shadow.txt", b"upstream\n")]);
+        let dest = empty_tree(&dir);
+        let declared = provenance(&digest, Vec::new(), &["shadow.txt"]);
         let patch = br"--- a/shadow.txt
 +++ b/shadow.txt
 @@ -1,1 +1,1 @@
 -upstream
 +patched
-"
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
-        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+";
+        let err = materialize(&declared, &archive, &dest, Some(patch)).unwrap_err();
         assert_matches!(
             err,
             MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
@@ -1370,34 +1307,20 @@ mod tests {
     fn materialize_fills_a_copy_steps_template() {
         let dir = assert_fs::TempDir::new().unwrap();
         let big = vec![b'\n'; usize::try_from(crate::patch::MAX_PATCH_TARGET_BYTES + 1).unwrap()];
-        let (archive, digest) = tar_gz_files(
+        let (archive, digest) = tar_gz(
             dir.path(),
-            "lib-1.0",
             &[
                 ("config.h.in", b"#define V \"@V@\"\n#cmakedefine01 ON\n"),
                 ("big.h.in", &big),
             ],
         );
         let materialize = |from: &str, entries: &[(&str, FillValue)]| {
-            let dest = dir.path().join("tree");
-            let _ = fs::remove_dir_all(&dest);
-            fs::create_dir_all(&dest).unwrap();
-            let copy =
-                cabin_core::UpstreamCopy::new(from.to_owned(), "include/config.h".to_owned())
-                    .unwrap()
-                    .with_fill(fill(entries))
-                    .unwrap();
-            let declared = UpstreamProvenance::new(
-                "https://upstream.invalid/lib-1.0.tar.gz",
-                &format!("sha256:{digest}"),
-                "tar.gz",
-                Some("lib-1.0".to_owned()),
-                vec![copy],
-                Vec::new(),
-            )
-            .unwrap();
-            let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
-            materialize_upstream(&declared, &archive, &dest, &mut fetch).map(|()| dest)
+            let dest = empty_tree(&dir);
+            let copy = copy(from, "include/config.h")
+                .with_fill(fill(entries))
+                .unwrap();
+            let declared = provenance(&digest, vec![copy], &[]);
+            materialize(&declared, &archive, &dest, None).map(|()| dest)
         };
 
         let dest = materialize(
@@ -1439,29 +1362,17 @@ mod tests {
         let dir = assert_fs::TempDir::new().unwrap();
         let (archive, digest) = tar_gz(
             dir.path(),
-            "lib-1.0",
-            "config.h.in",
-            "#cmakedefine HAVE_X\n#define V \"@V@\"\n",
+            &[("config.h.in", b"#cmakedefine HAVE_X\n#define V \"@V@\"\n")],
         );
         let declared = |empty: &str| {
-            let copy =
-                cabin_core::UpstreamCopy::new("config.h.in".to_owned(), "gen/config.h".to_owned())
-                    .unwrap()
-                    .with_fill(fill(&[
-                        ("HAVE_X", FillValue::Bool(false)),
-                        ("V", string("1.0")),
-                    ]))
-                    .unwrap();
-            UpstreamProvenance::new(
-                "https://upstream.invalid/lib-1.0.tar.gz",
-                &format!("sha256:{digest}"),
-                "tar.gz",
-                Some("lib-1.0".to_owned()),
-                vec![copy],
-                vec!["patches/p.patch".to_owned()],
-            )
-            .unwrap()
-            .with_empty_files(vec![empty.to_owned()])
+            let copy = copy("config.h.in", "gen/config.h")
+                .with_fill(fill(&[
+                    ("HAVE_X", FillValue::Bool(false)),
+                    ("V", string("1.0")),
+                ]))
+                .unwrap();
+            provenance(&digest, vec![copy], &["patches/p.patch"])
+                .with_empty_files(vec![empty.to_owned()])
         };
         for empty in ["gen/config.h", "GEN/config.h"] {
             assert_matches!(
@@ -1471,17 +1382,14 @@ mod tests {
             );
         }
 
-        let dest = dir.path().join("tree");
-        fs::create_dir_all(&dest).unwrap();
+        let dest = empty_tree(&dir);
         let patch = br#"--- a/gen/export.h
 +++ b/gen/export.h
 @@ -0,0 +1,1 @@
 +#include "config.h"
-"#
-        .to_vec();
-        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
+"#;
         let declared = declared("gen/export.h").unwrap();
-        materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap();
+        materialize(&declared, &archive, &dest, Some(patch)).unwrap();
         assert_eq!(
             fs::read(dest.join("gen/config.h")).unwrap(),
             b"/* #undef HAVE_X */\n#define V \"1.0\"\n"

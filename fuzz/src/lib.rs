@@ -558,14 +558,26 @@ mod tests {
         assert_extraction_contained(b"", link_the_archive);
     }
 
-    fn assert_seeds_extract(corpus: &str, extract: Extract, wrap: fn(&[u8]) -> Vec<u8>) {
+    /// The seeds of `corpus`, which may not be empty.
+    fn seeds(corpus: &str) -> Vec<(PathBuf, Vec<u8>)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("seeds")
             .join(corpus);
-        let mut seen = 0;
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            let archive = wrap(&fs::read(&path).unwrap());
+        let seeds: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        assert!(!seeds.is_empty(), "no seeds in {}", dir.display());
+        seeds
+    }
+
+    fn assert_seeds_extract(corpus: &str, extract: Extract, wrap: fn(&[u8]) -> Vec<u8>) {
+        for (path, seed) in seeds(corpus) {
+            let archive = wrap(&seed);
             for strip_prefix in [None, Some(SEED_PREFIX)] {
                 let (_scratch, result) = extract_in_scratch(&archive, extract, strip_prefix);
                 assert!(
@@ -574,24 +586,17 @@ mod tests {
                     path.display()
                 );
             }
-            seen += 1;
         }
-        assert!(seen > 0, "no seeds in {}", dir.display());
     }
 
     /// The grammar half of the patch oracle runs only on accepted
     /// patches, so every patch seed must apply.
     #[test]
     fn every_patch_seed_applies() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/apply_patch");
-        let mut seen = 0;
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            let (_scratch, result) = patch_in_scratch(&fs::read(&path).unwrap());
+        for (path, patch) in seeds("apply_patch") {
+            let (_scratch, result) = patch_in_scratch(&patch);
             assert!(result.is_ok(), "{}: {result:?}", path.display());
-            seen += 1;
         }
-        assert!(seen > 0, "no seeds in {}", dir.display());
     }
 
     /// The oracle's own regression tests: each input it must flag hides
@@ -644,18 +649,13 @@ mod tests {
     /// package seed must.
     #[test]
     fn every_package_seed_round_trips() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/package_round_trip");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
+        for (path, package) in seeds("package_round_trip") {
             assert!(
-                assert_package_round_trips(&std::fs::read(&path).unwrap()),
+                assert_package_round_trips(&package),
                 "{} does not stage",
                 path.display()
             );
-            seen += 1;
         }
-        assert!(seen > 0, "no package seeds in {}", dir.display());
     }
 
     /// A path past the extraction cap stages but is out of the round
@@ -671,11 +671,7 @@ mod tests {
     /// so the harness must verify every seed archive the packager built.
     #[test]
     fn every_seed_archive_verifies_as_listed() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/inspect_zip");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            let archive = std::fs::read(&path).unwrap();
+        for (path, archive) in seeds("inspect_zip") {
             let verdict = inspect_as_listed(&archive, Checksum::of_bytes(&archive));
             assert!(
                 matches!(verdict, Ok(Verdict::Verified)),
@@ -683,24 +679,16 @@ mod tests {
                 path.display()
             );
             assert_client_agrees(&archive);
-            seen += 1;
         }
-        assert!(seen > 0, "no seed archives in {}", dir.display());
     }
 
     /// Without a seed of the fallback manifest, an archive the client
     /// cannot read verifies only if the fuzzer invents that manifest.
     #[test]
     fn a_seed_archive_carries_the_fallback_manifest() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/inspect_zip");
-        let found = std::fs::read_dir(&dir).unwrap().any(|entry| {
-            let archive = std::fs::read(entry.unwrap().path()).unwrap();
-            client_manifest(&archive).as_deref() == Some(FALLBACK_MANIFEST)
-        });
-        assert!(
-            found,
-            "no seed in {} has the fallback manifest",
-            dir.display()
-        );
+        let found = seeds("inspect_zip")
+            .iter()
+            .any(|(_, archive)| client_manifest(archive).as_deref() == Some(FALLBACK_MANIFEST));
+        assert!(found, "no seed of inspect_zip has the fallback manifest");
     }
 }
