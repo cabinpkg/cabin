@@ -178,6 +178,107 @@ fn a_flag_file_that_is_older_or_gone_builds_again() {
     assert!(idle.contains("ninja: no work to do."), "{idle}");
 }
 
+/// The driver here links and then fails, as one does whose linker the system
+/// ended.  The program that it wrote is newer than all that it is made of.
+#[cfg(unix)]
+#[test]
+fn a_program_that_a_failed_link_left_is_linked_again() {
+    require_c_and_cxx_build_tools();
+    let cc = ["cc", "clang", "gcc"]
+        .into_iter()
+        .find(|name| command_exists(name));
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (driver, broken) = (dir.join("driver"), dir.join("broken"));
+    write_executable(
+        &driver,
+        &format!(
+            r#"#!/bin/sh
+{} "$@" || exit
+case "$*" in *answer.c*) test ! -e "${{0%driver}}broken" ;; esac
+"#,
+            cc.unwrap()
+        ),
+    );
+    write(
+        dir,
+        "cabin.toml",
+        "[workspace]\nmembers = [\"app\", \"other\"]\n",
+    );
+    write(dir, "other/src/main.cc", "int main() { return 0; }\n");
+    write(
+        dir,
+        "other/cabin.toml",
+        r#"[package]
+name = "other"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.other]
+type = "executable"
+sources = ["src/main.cc"]
+"#,
+    );
+    write(dir, "answer.c", "int answer(void) { return ANSWER; }\n");
+    write(
+        dir,
+        "app/src/main.c",
+        r#"#include <stdio.h>
+int answer(void);
+int main(void) {
+    printf("%d\n", answer());
+    return 0;
+}
+"#,
+    );
+    // Only the link has the answer, so only it runs again for another one.
+    let answer = |value: u32| {
+        write(
+            dir,
+            "app/cabin.toml",
+            &format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+
+[profile]
+ldflags = ["-DANSWER={value}", "../../answer.c"]
+"#
+            ),
+        );
+    };
+    let build = || {
+        let mut build = cabin();
+        build.current_dir(dir).env("CC", &driver);
+        build.args(["-v", "build"]).assert()
+    };
+    let program = dir.join("build/dev/packages/app/app");
+    let prints = |text: &str| assert_eq!(printed(&Command::new(&program).assert()).0, text);
+    answer(1);
+    build().success();
+    prints("1\n");
+
+    answer(2);
+    fs::write(&broken, "").unwrap();
+    for _ in 0..2 {
+        build().failure();
+        assert!(!program.exists());
+    }
+
+    answer(1);
+    fs::remove_file(&broken).unwrap();
+    let (_, ran) = printed(&build().success());
+    prints("1\n");
+    assert!(!ran.contains("other/other"), "{ran}");
+    let (_, idle) = printed(&build().success());
+    assert!(idle.contains("ninja: no work to do."), "{idle}");
+}
+
 /// GNU linkers take such a script from the first directory that has it.  The
 /// last one here has the program, which is called like the script.
 #[cfg(target_os = "linux")]

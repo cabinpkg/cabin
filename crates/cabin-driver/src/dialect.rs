@@ -205,17 +205,6 @@ impl Dialect {
         }
     }
 
-    /// Whether the archiver updates an existing library in place, so the
-    /// previous build's archive must be removed first: `ar crs` adds and
-    /// replaces members but never drops one, which would keep the object
-    /// of a source removed or renamed since; `lib /OUT:` always writes the
-    /// library from scratch.
-    #[must_use]
-    #[verus_spec(updates => ensures updates == (self == Dialect::GnuLike))]
-    pub fn archive_updates_in_place(self) -> bool {
-        matches!(self, Dialect::GnuLike)
-    }
-
     /// The compile rule's default. An edge can override it for a
     /// clang-cl depfile or a depfile translated by Cabin.
     #[must_use]

@@ -773,3 +773,62 @@ fn named_modules_example() {
         eprintln!("checked, built and ran the named module example with {cxx}");
     }
 }
+
+/// GCC writes the compiled interface before it finds this error, for which it
+/// has to generate code.
+#[test]
+fn an_interface_of_a_failed_compile_is_not_kept() {
+    require_cxx_build_tools();
+    for [cc, cxx] in module_compilers() {
+        if cxx == "cl" {
+            continue;
+        }
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "src/answer.cppm",
+            r#"export module answer;
+export inline int answer() { return ANSWER; }
+#if ANSWER == 2
+[[gnu::error("found late")]] void late();
+void fails() { late(); }
+#endif
+"#,
+        );
+        write(
+            dir,
+            "src/main.cc",
+            r#"#include <cstdio>
+import answer;
+int main() { std::printf("%d\n", answer()); }
+"#,
+        );
+        let run = |answer: u32| {
+            write(
+                dir,
+                "cabin.toml",
+                &format!(
+                    r#"[package]
+name = "demo"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.demo]
+type = "executable"
+sources = ["src/answer.cppm", "src/main.cc"]
+defines = ["ANSWER={answer}"]
+"#
+                ),
+            );
+            let mut run = module_cabin(cxx);
+            run.current_dir(dir).env("CC", cc).env("CXX", cxx);
+            run.args(["run"]).assert()
+        };
+        let one = || predicate::str::diff("1\n").normalize();
+        run(1).success().stdout(one());
+        let late = predicate::str::contains("found late");
+        run(2).failure().stderr(late);
+        run(1).success().stdout(one());
+    }
+}

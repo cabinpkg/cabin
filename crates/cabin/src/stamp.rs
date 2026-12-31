@@ -1,6 +1,6 @@
-//! The internal `cabin stamp`, `cabin recreate`, `cabin depfile`, `cabin gcc-depfile`,
-//! `cabin capture`, and `cabin collate-modules` commands - shell-free
-//! Ninja plumbing.
+//! The internal `cabin stamp`, `cabin recreate`, `cabin discard`,
+//! `cabin depfile`, `cabin gcc-depfile`, `cabin capture`, and
+//! `cabin collate-modules` commands - shell-free Ninja plumbing.
 //!
 //! A `cabin check` syntax-only compile (`-fsyntax-only` / `/Zs`) produces
 //! no object, so Ninja needs a witness file to track the edge
@@ -10,9 +10,15 @@
 //! `()` / `$` need no metacharacter escaping - and writes the witness
 //! only on a zero exit.
 //!
-//! The GNU-dialect archive rule runs `ar crs` through `cabin recreate
-//! <archive> -- <argv…>`, which removes the archive before spawning the
-//! archiver so it never updates the previous build's archive in place.
+//! The archive rule runs the archiver through `cabin recreate <archive> --
+//! <argv…>`, which removes the archive before spawning the archiver so `ar`
+//! never updates the previous build's archive in place.  So does a compile
+//! that can write an interface beside its object.  A link or an assembly runs
+//! through `cabin discard <file> -- <argv…>`, which leaves the file for the
+//! command.
+//!
+//! None of these commands leaves its file behind after a failure, so Ninja
+//! runs the step again even if the flags of its last success are back.
 //!
 //! A compile whose depfile Ninja's parser would misread (see
 //! `cabin_ninja::writer`) runs through `cabin depfile <depfile> -- <argv…>`,
@@ -35,7 +41,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 
 use anyhow::anyhow;
 use cabin_core::ColorChoice;
@@ -45,6 +51,7 @@ use clap::Parser;
 /// The `argv[1]` tokens that select the internal commands.
 const STAMP: &str = "stamp";
 const RECREATE: &str = "recreate";
+const DISCARD: &str = "discard";
 const DEPFILE: &str = "depfile";
 const GCC_DEPFILE: &str = "gcc-depfile";
 const CAPTURE: &str = "capture";
@@ -55,7 +62,7 @@ const COLLATE: &str = "collate-modules";
 /// normal CLI parsing proceeds. `argv` is the full process argument
 /// vector, including `argv[0]`.
 pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
-    let Some(verb @ (STAMP | RECREATE | DEPFILE | GCC_DEPFILE | CAPTURE | COLLATE)) =
+    let Some(verb @ (STAMP | RECREATE | DISCARD | DEPFILE | GCC_DEPFILE | CAPTURE | COLLATE)) =
         argv.get(1).and_then(|first| first.to_str())
     else {
         return None;
@@ -96,6 +103,7 @@ pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
 /// `cabin stamp <FILE> -- <COMMAND>…`: run `COMMAND`; on a zero exit,
 /// create the witness `FILE`.  `cabin recreate <FILE> -- <COMMAND>…`:
 /// remove `FILE`, then run `COMMAND`, which writes it from scratch.
+/// `cabin discard <FILE> -- <COMMAND>…`: run `COMMAND`, which writes `FILE`.
 /// `cabin depfile <FILE> -- <COMMAND>…`: run `COMMAND`; on a zero exit,
 /// print the prerequisites of the depfile `FILE` it wrote.
 /// `cabin gcc-depfile` instead leaves `FILE` for Ninja to read, replacing
@@ -104,10 +112,12 @@ pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
 /// confirm that Ninja resolves a parent traversal as the compiler did.
 /// `cabin capture <FILE> -- <COMMAND>…`: run `COMMAND`, writing what it
 /// prints to its standard output to `FILE`.
+///
+/// Each removes `FILE` if `COMMAND` fails.
 #[derive(Parser)]
 struct StampArgs {
-    /// Witness file to create (`stamp`), output to remove (`recreate`),
-    /// depfile to report or guard, or output to write (`capture`).
+    /// Witness file to create (`stamp`), output of the command (`recreate`,
+    /// `discard`), depfile to report or guard, or output to write (`capture`).
     #[arg(value_name = "FILE")]
     file: PathBuf,
 
@@ -123,7 +133,7 @@ struct StampArgs {
 
 /// Run `args.command` and, on a zero exit, create `args.file` for
 /// `stamp` or report it for `depfile`.  `recreate` and both depfile
-/// helpers remove `args.file` first.
+/// helpers remove `args.file` first, and all remove it after a failure.
 ///
 /// Write the witness only on success so Ninja retries a failed check.
 /// The compiler's diagnostics reach Ninja directly or through the
@@ -159,11 +169,21 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         })?;
         command.stdout(file);
     }
-    let status = if verb == DEPFILE {
-        run_translated(command)
+    let status = if matches!(verb, RECREATE | DISCARD | DEPFILE) {
+        run_forwarded(command)
     } else {
         command.status()
     };
+    if !status.as_ref().is_ok_and(ExitStatus::success)
+        && let Err(error) = std::fs::remove_file(&args.file)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        let file = args.file.display();
+        let error = anyhow!(
+            "cannot remove `{file}` after a failed command: {error}; if the command changed it, delete it before the next build"
+        );
+        crate::error_rendering::render_error(&error, ColorChoice::Never);
+    }
     match status {
         Ok(status) if status.success() => {
             match verb {
@@ -187,7 +207,10 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
 
 /// Ninja merges both streams. Keep their order and terminate any
 /// partial line so the first dependency starts at the left margin.
-fn run_translated(mut command: std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+///
+/// Like Ninja, wait until all processes have closed the streams: what a
+/// killed compiler driver started can still write its output.
+fn run_forwarded(mut command: std::process::Command) -> std::io::Result<ExitStatus> {
     let (read, write) = std::io::pipe()?;
     command.stdout(write.try_clone()?).stderr(write);
     let mut child = command.spawn()?;

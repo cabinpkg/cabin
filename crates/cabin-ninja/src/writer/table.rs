@@ -468,11 +468,8 @@ pub(super) open spec fn through(runner: Seq<char>, verb: Seq<char>, command: Seq
     seq![Piece::Word(runner), Piece::Text(verb), Piece::Ref("out"@), Piece::Text(" -- "@), Piece::Ref(command)]
 }
 
-pub(super) open spec fn archiving(dialect: Dialect, runner: Seq<char>) -> Seq<Piece> {
-    match dialect {
-        Dialect::GnuLike => through(runner, " recreate "@, "archivecmd"@),
-        Dialect::Msvc => seq![Piece::Ref("archivecmd"@)],
-    }
+pub(super) open spec fn archiving(runner: Seq<char>) -> Seq<Piece> {
+    through(runner, " recreate "@, "archivecmd"@)
 }
 
 /// Every rule after the two compile rules, in order.
@@ -487,7 +484,7 @@ pub(super) open spec fn rules(dialect: Dialect, assembles: bool, modules: bool, 
                 rule("cxx_collate"@, own(), seq![set("restat"@, seq![Piece::Text("1"@)])]),
             ]
         } else { seq![] })
-        + seq![rule("cxx_archive"@, archiving(dialect, runner), inputs), rule("link_executable"@, own(), inputs)]
+        + seq![rule("cxx_archive"@, archiving(runner), inputs), rule("link_executable"@, own(), inputs)]
 }
 
 pub(super) open spec fn head(name: Seq<char>, command: Seq<char>, lines: Seq<char>) -> Seq<char> {
@@ -716,7 +713,7 @@ pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules
     lemma_names();
     lemma_refs();
     lemma_texts();
-    assert(spelled_apart(own()) && spelled_apart(seq![Piece::Ref("archivecmd"@)])) by { reveal(spelled_apart); }
+    assert(spelled_apart(own())) by { reveal(spelled_apart); }
     lemma_through(runner, " stamp "@, "checkcmd"@);
     lemma_through(runner, " recreate "@, "archivecmd"@);
     let none = Seq::<Line>::empty();
@@ -742,7 +739,7 @@ pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules
     lemma_rule_sound("assemble"@, own(), asm);
     lemma_rule_sound("cxx_scan"@, own(), deps(dialect));
     lemma_rule_sound("cxx_collate"@, own(), restat);
-    lemma_rule_sound("cxx_archive"@, archiving(dialect, runner), inputs);
+    lemma_rule_sound("cxx_archive"@, archiving(runner), inputs);
     lemma_rule_sound("link_executable"@, own(), inputs);
 }
 
@@ -791,16 +788,14 @@ pub(super) proof fn lemma_pushed(start: Seq<char>, done: Seq<Written>, name: Seq
 pub(super) proof fn lemma_command_texts(runner: Seq<char>)
     ensures
         text_of(own()) == "$command"@,
-        text_of(seq![Piece::Ref("archivecmd"@)]) == "$archivecmd"@,
         text_of(through(runner, " stamp "@, "checkcmd"@)) == esc(runner, false) + " stamp $out -- $checkcmd"@,
         text_of(through(runner, " recreate "@, "archivecmd"@)) == esc(runner, false) + " recreate $out -- $archivecmd"@,
 {
-    reveal_strlit("$command"); reveal_strlit("command"); reveal_strlit("$archivecmd"); reveal_strlit("archivecmd");
+    reveal_strlit("$command"); reveal_strlit("command"); reveal_strlit("archivecmd");
     reveal_strlit(" stamp $out -- $checkcmd"); reveal_strlit(" recreate $out -- $archivecmd"); reveal_strlit("checkcmd");
     reveal_strlit(" stamp "); reveal_strlit(" recreate "); reveal_strlit("out"); reveal_strlit(" -- ");
     reveal_with_fuel(text_of, 6);
     assert(text_of(own()) =~= "$command"@);
-    assert(text_of(seq![Piece::Ref("archivecmd"@)]) =~= "$archivecmd"@);
     assert(text_of(through(runner, " stamp "@, "checkcmd"@)) =~= esc(runner, false) + " stamp $out -- $checkcmd"@);
     assert(text_of(through(runner, " recreate "@, "archivecmd"@)) =~= esc(runner, false) + " recreate $out -- $archivecmd"@);
 }
@@ -932,7 +927,7 @@ proof fn lemma_all_accepted(dialect: Dialect, assembles: bool, modules: bool, by
     assert(units(runner, false).len() > 0);
     lemma_units_nonempty(own());
     lemma_units_nonempty(checking);
-    lemma_units_nonempty(archiving(dialect, runner));
+    lemma_units_nonempty(archiving(runner));
     lemma_accepted("c_compile"@, own(), deps(dialect));
     lemma_accepted("cxx_compile"@, own(), deps(dialect));
     lemma_accepted("c_check"@, checking, deps(dialect));
@@ -940,7 +935,7 @@ proof fn lemma_all_accepted(dialect: Dialect, assembles: bool, modules: bool, by
     lemma_accepted("assemble"@, own(), asm);
     lemma_accepted("cxx_scan"@, own(), deps(dialect));
     lemma_accepted("cxx_collate"@, own(), restat);
-    lemma_accepted("cxx_archive"@, archiving(dialect, runner), inputs);
+    lemma_accepted("cxx_archive"@, archiving(runner), inputs);
     lemma_accepted("link_executable"@, own(), inputs);
 }
 
@@ -1037,10 +1032,10 @@ proof fn lemma_one_command(name: Seq<char>, command: Seq<Piece>, lines: Seq<Line
 }
 
 /// The command of the rule for `kind`.
-pub(super) open spec fn command_for(kind: LoweredActionKind, dialect: Dialect, runner: Seq<char>) -> Seq<Piece> {
+pub(super) open spec fn command_for(kind: LoweredActionKind, runner: Seq<char>) -> Seq<Piece> {
     match kind {
         LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp => through(runner, " stamp "@, "checkcmd"@),
-        LoweredActionKind::ArchiveStaticLibrary => archiving(dialect, runner),
+        LoweredActionKind::ArchiveStaticLibrary => archiving(runner),
         _ => own(),
     }
 }
@@ -1058,7 +1053,7 @@ proof fn lemma_rule_of(
     ensures ({
         let read = table(every(dialect, assembles, modules, by_line, runner));
         command_table(read).dom().contains(rule_text(kind))
-            && command_table(read)[rule_text(kind)] == units_of(command_for(kind, dialect, runner))
+            && command_table(read)[rule_text(kind)] == units_of(command_for(kind, runner))
     }),
 {
     let all = every(dialect, assembles, modules, by_line, runner);
@@ -1082,19 +1077,19 @@ proof fn lemma_rule_of(
         LoweredActionKind::Assemble if dialect is Msvc => seq![],
         _ => deps(dialect),
     };
-    assert(all[at] == rule(rule_text(kind), command_for(kind, dialect, runner), lines));
-    lemma_one_command(rule_text(kind), command_for(kind, dialect, runner), lines);
+    assert(all[at] == rule(rule_text(kind), command_for(kind, runner), lines));
+    lemma_one_command(rule_text(kind), command_for(kind, runner), lines);
     lemma_command_table(all, at);
 }
 
 /// What Ninja runs for an edge of `kind` whose own command is `command`,
 /// with `output` as its spelling of `$out`.
 pub(super) open spec fn runs(
-    kind: LoweredActionKind, dialect: Dialect, runner: Seq<char>, output: Seq<char>, command: Seq<char>,
+    kind: LoweredActionKind, runner: Seq<char>, output: Seq<char>, command: Seq<char>,
 ) -> Seq<char> {
     match kind {
         LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp => runner + " stamp "@ + output + " -- "@ + command,
-        LoweredActionKind::ArchiveStaticLibrary if dialect is GnuLike => runner + " recreate "@ + output + " -- "@ + command,
+        LoweredActionKind::ArchiveStaticLibrary => runner + " recreate "@ + output + " -- "@ + command,
         _ => command,
     }
 }
@@ -1126,13 +1121,13 @@ pub(super) open spec fn with_output(local: Env, output: Seq<char>) -> Env {
 /// edge and expands it to the last command bound, run through Cabin
 /// where its kind asks for that.
 pub(super) open spec fn edge_runs(
-    edge: LoweredAction, bindings: Seq<(Variable, String)>, dialect: Dialect, read: Seq<(Seq<char>, Seq<(Seq<char>, Seq<Unit>)>)>,
+    edge: LoweredAction, bindings: Seq<(Variable, String)>, read: Seq<(Seq<char>, Seq<(Seq<char>, Seq<Unit>)>)>,
     runner: Seq<char>, file: Env, output: Seq<char>,
 ) -> bool {
     let s = statement_of(edge, bindings);
     let env = with_output(edge_env(s.bindings, file), output);
     let command = bindings.filter(|b: (Variable, String)| b.0 is Command).last().1@;
-    let expected = runs(edge.kind, dialect, runner, output, command);
+    let expected = runs(edge.kind, runner, output, command);
     match lookup_command(s, command_table(read), file) {
         Some(CommandSource::Edge(text)) => text == expected,
         Some(CommandSource::Rule(units)) => eval(units, env) == expected,
@@ -1151,13 +1146,13 @@ pub(super) proof fn lemma_edge_runs(
         command_selected(statement_of(edge, bindings), edge.kind, bindings),
         binds_command(bindings),
     ensures
-        edge_runs(edge, bindings, dialect, table(every(dialect, assembles, modules, by_line, runner)), runner, file, output),
+        edge_runs(edge, bindings, table(every(dialect, assembles, modules, by_line, runner)), runner, file, output),
 {
     let s = statement_of(edge, bindings);
     let local = edge_env(s.bindings, file);
     let env = with_output(local, output);
     let table = command_table(table(every(dialect, assembles, modules, by_line, runner)));
-    let pieces = command_for(edge.kind, dialect, runner);
+    let pieces = command_for(edge.kind, runner);
     lemma_rule_of(edge.kind, dialect, assembles, modules, by_line, runner);
     assert(s.line.rule == rule_text(edge.kind));
     let source = lookup_command(s, table, file);
@@ -1169,11 +1164,7 @@ pub(super) proof fn lemma_edge_runs(
             assert(value_of(pieces, env) =~= runner + " stamp "@ + output + " -- "@ + local("checkcmd"@));
         },
         LoweredActionKind::ArchiveStaticLibrary => {
-            if dialect is GnuLike {
-                assert(value_of(pieces, env) =~= runner + " recreate "@ + output + " -- "@ + local("archivecmd"@));
-            } else {
-                assert(value_of(pieces, env) =~= local("archivecmd"@));
-            }
+            assert(value_of(pieces, env) =~= runner + " recreate "@ + output + " -- "@ + local("archivecmd"@));
         },
         _ => {},
     }

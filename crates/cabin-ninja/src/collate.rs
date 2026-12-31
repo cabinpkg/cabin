@@ -33,7 +33,7 @@ use crate::dyndep::{self, Row};
 use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 #[cfg(verus_only)]
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
-use crate::writer::write_if_changed;
+use crate::writer::{holds, write_if_changed};
 #[cfg(verus_only)]
 use vstd::{
     laws_cmp::obeys_cmp,
@@ -1102,9 +1102,10 @@ fn wrong_std<'a>(target: &str, scanned: &'a [Scanned]) -> (wrong: Option<(&'a st
 
 } // verus!
 
-/// Collate the scans the request file at `request` names.  Every
-/// output is left alone when it already holds what would be written,
-/// so that only the compiles a changed import concerns run again.
+/// Collate the scans the request file at `request` names.  A module
+/// map is left alone when it already holds what would be written, so
+/// that only the compiles a changed import concerns run again.  The
+/// dyndep file is if no output changes.
 ///
 /// # Errors
 /// When a file cannot be read or written, and when the target's
@@ -1267,6 +1268,7 @@ fn write(
     reads: Vec<BTreeMap<String, String>>,
 ) -> Result<(), NinjaError> {
     let dyndep = dyndep::render(&dyndep_rows(scanned, &reads))?;
+    let mut files = Vec::with_capacity(scanned.len() + 1);
     let mut table = Table {
         target: request.target.clone(),
         standard: request.standard.clone(),
@@ -1291,7 +1293,7 @@ fn write(
         let map = request
             .format
             .map(declares, source.internal_partition, &imports);
-        write_if_changed(Path::new(&source.unit.map), map.as_bytes())?;
+        files.push((Path::new(&source.unit.map), map.into_bytes()));
 
         if let Some((name, interface)) = declares {
             let module = Module {
@@ -1301,9 +1303,24 @@ fn write(
             table.modules.insert(name.to_owned(), module);
         }
     }
-    write_if_changed(Path::new(&request.dyndep), dyndep.as_bytes())?;
     let table = serde_json::to_vec(&table).expect("strings serialize");
-    write_if_changed(Path::new(&request.table), &table)?;
+    files.push((Path::new(&request.table), table));
+
+    // An output is missing while the others change, so if the step ends early,
+    // Ninja runs it again whatever its command is.
+    let last = Path::new(&request.dyndep);
+    if !files.iter().all(|(file, body)| holds(file, body)) {
+        if let Err(source) = std::fs::remove_file(last)
+            && source.kind() != std::io::ErrorKind::NotFound
+        {
+            let path = last.to_path_buf();
+            return Err(NinjaError::Io { path, source });
+        }
+        for (file, body) in &files {
+            write_if_changed(file, body)?;
+        }
+    }
+    write_if_changed(last, dyndep.as_bytes())?;
     Ok(())
 }
 
@@ -2347,6 +2364,33 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         std::thread::sleep(std::time::Duration::from_millis(20));
         collate(&dir, &base).unwrap();
         assert_eq!(files.map(written), before);
+    }
+
+    #[test]
+    fn a_collation_that_ends_early_lacks_an_output() {
+        let dir = TempDir::new().unwrap();
+        let sources = [("a.cc", None, &["base"][..]), ("b.cc", None, &["base"])];
+        for base in ["one", "two"] {
+            let base = target(&dir, base, &[("base.cppm", Some("base"), &[])], &[]);
+            collate(&dir, &base).unwrap();
+        }
+        let (one, two) = (("one", true), ("two", true));
+        collate(&dir, &target(&dir, "app", &sources, &[one])).unwrap();
+        let dyndep = dir.child("app+modules.dd");
+        let before = text(&dir, "app+modules.dd");
+
+        // The second map cannot be written.
+        let second = dir.child("app/b.cc.o.modmap");
+        std::fs::remove_file(second.path()).unwrap();
+        second.create_dir_all().unwrap();
+        collate(&dir, &target(&dir, "app", &sources, &[two])).unwrap_err();
+        assert!(text(&dir, "app/a.cc.o.modmap").contains("two/base"));
+        assert!(!dyndep.exists());
+
+        std::fs::remove_dir(second.path()).unwrap();
+        collate(&dir, &target(&dir, "app", &sources, &[one])).unwrap();
+        assert!(text(&dir, "app/a.cc.o.modmap").contains("one/base"));
+        assert_eq!(text(&dir, "app+modules.dd"), before);
     }
 
     #[test]
