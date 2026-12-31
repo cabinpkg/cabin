@@ -2,7 +2,7 @@
 //!
 //! This crate owns toolchain resolution, subprocess-based tool detection,
 //! sysroot selection, MSVC environment discovery, checks that the detected
-//! compilers build for the requested platform, compile/link/run probes,
+//! compilers build for the requested platform, a probe of a sysroot,
 //! compiler-wrapper resolution, and Ninja lookup. It does not parse
 //! manifests or write build plans;
 //! downstream crates consume the typed resolved values and detection reports
@@ -33,9 +33,7 @@ pub use modules::{
 pub use msvc::{msvc_environment, msvc_tool_path, path_is_discovered_msvc_cl};
 pub use ninja::{locate_ninja, ninja_reads_as_written};
 pub use path_search::is_path_lookup_name;
-pub use probe::{
-    Answer, Check, Execution, ProbeError, ProbeRequest, ProbeRunner, ProbeToolchain, Step, probe,
-};
+pub use probe::{ProbeError, ProbeRunner, Rejection, Step, SysrootProbe, probe_sysroot};
 pub use resolve::{
     ConfigToolEntry, ConfigToolchainLayer, Inputs as ResolveInputs, resolve_toolchain,
 };

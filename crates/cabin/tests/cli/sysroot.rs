@@ -215,6 +215,51 @@ fn a_sysroot_path_with_spaces_builds_c_and_cxx() {
     run_both(dir.path(), &build_dir);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_build_names_the_sysroot_only_if_a_minimal_program_fails_too() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_project(dir.path());
+    let failed_build = |variable: &str, flags: &str| {
+        let output = cabin()
+            .current_dir(dir.path())
+            .env(variable, flags)
+            .args(["build", "--sysroot", "/"])
+            .assert()
+            .failure();
+        String::from_utf8(output.get_output().stderr.clone()).unwrap()
+    };
+    // The probe passes the build's flags.
+    for (variable, flags, outcome) in [
+        (
+            "CPPFLAGS",
+            "-include cabin_no_such_header.h",
+            "does not compile against the configured sysroot /:",
+        ),
+        (
+            "LDFLAGS",
+            "-lcabin_no_such_library",
+            "compiles against the configured sysroot / but does not link:",
+        ),
+    ] {
+        let stderr = failed_build(variable, flags);
+        for language in ["C", "C++"] {
+            let help = format!("help: a minimal {language} program {outcome}");
+            assert!(stderr.contains(&help), "{stderr}");
+        }
+    }
+
+    fs::write(
+        dir.path().join("src/main.c"),
+        "int main(void) { return missing; }\n",
+    )
+    .unwrap();
+    let stderr = failed_build("CPPFLAGS", "");
+    assert!(stderr.contains("missing"), "{stderr}");
+    assert!(!stderr.contains("a minimal"), "{stderr}");
+}
+
 // GCC on Linux keeps library paths relative to its own installation
 // under a sysroot, so a headers-only sysroot can still link there.
 #[cfg(target_os = "macos")]
