@@ -19,7 +19,8 @@ use crate::bytes::{frame, replace_all, retarget_hash, revision_of, sha256_hex, t
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{SESSION_TOKENS_PATH, TRUSTPUB_TOKENS_PATH, uniform_401_with};
 use crate::legs::notifications::{at_daily_limit, at_scope_unyank_limit};
-use crate::servers::{d1, d1_json, d1_quiet};
+use crate::legs::session;
+use crate::servers::{RESET_PUBLISH_BUCKET, d1, d1_json, d1_quiet};
 use crate::step;
 use crate::text::{capture, contains};
 
@@ -135,13 +136,9 @@ fn respin(smoke: &mut Smoke, inputs: &RevisionInputs<'_>) -> Result<()> {
     // leaving it pending would put a second candidate in front of every
     // later listing and stuck-pending alert.
     let package = format!("{}/{}", inputs.scope, inputs.name);
-    let entry = listing_entry(&smoke.body, &package, inputs.version)?;
-    let verdict = verdict_respin(&entry);
-    smoke.verdict_patch(
-        &verdict_path(inputs, inputs.version),
-        verdict.as_bytes(),
-        &[200],
-    )?;
+    let entry = session::pending_entry(&smoke.body, &package, inputs.version)?;
+    let verdict = session::verdict_body(&entry, "rejected", Some("smoke respin"))?;
+    smoke.verdict_patch(&verdict_path(inputs, inputs.version), &verdict, &[200])?;
     smoke.expect_body(&format!(r#""revision":"{new_rev}""#))?;
     smoke.expect_body(r#""verification":"rejected""#)?;
     smoke.as_publisher();
@@ -716,50 +713,6 @@ fn download(smoke: &mut Smoke, at: Base, path: &str) -> Result<Vec<u8>> {
     outcome?;
     Ok(std::mem::replace(&mut smoke.body, previous_body))
 }
-
-/// `session::listing_entry`, narrowed: this caller reads only
-/// `checksum` and `published_at`, so the entry is handed back whole
-/// rather than projected onto the six-field `PendingVersion` shape the
-/// verifier legs need as bytes.  Both failures - unparsable listing,
-/// no such entry - share one wording.
-fn listing_entry(body: &[u8], name: &str, version: &str) -> Result<Value> {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|doc| {
-            doc.get("versions")?
-                .as_array()?
-                .iter()
-                .find(|entry| {
-                    entry.get("name").and_then(Value::as_str) == Some(name)
-                        && entry.get("version").and_then(Value::as_str) == Some(version)
-                })
-                .cloned()
-        })
-        .with_context(|| format!("the pending listing has no {name}@{version}"))
-}
-
-/// The respin's rejection verdict, in this field order with compact
-/// separators.
-///
-/// A missing field is written as `null`, a verdict the route refuses;
-/// no admin listing entry omits either field.
-fn verdict_respin(entry: &Value) -> String {
-    format!(
-        r#"{{"verdict":"rejected","reason":"smoke respin","checksum":{},"published_at":{}}}"#,
-        json_field(entry, "checksum"),
-        json_field(entry, "published_at"),
-    )
-}
-
-fn json_field(entry: &Value, key: &str) -> String {
-    entry
-        .get(key)
-        .map_or_else(|| "null".to_owned(), Value::to_string)
-}
-
-/// Resets the publish bucket's burst.
-const RESET_PUBLISH_BUCKET: &str = "
-  UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke');";
 
 /// The version row's download counter, for the never-counted
 /// assertions.

@@ -20,7 +20,6 @@
 //! and hands it back the same way, so nothing here selects a credential
 //! on entry.
 
-use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
@@ -31,9 +30,10 @@ use crate::context::Smoke;
 use crate::legs::finale::BREAKER_CRON;
 use crate::legs::notifications::{expect_publications, expect_yank_sent};
 use crate::legs::revisions::{UNYANKED, YANKED};
-use crate::legs::session;
+use crate::legs::session::{self, Entry};
 use crate::servers::{
-    d1, d1_quiet, d1_rows, delete_catalog, delete_upload, stored_document, stored_upload,
+    RESET_PUBLISH_BUCKET, d1, d1_quiet, d1_rows, delete_catalog, delete_upload, stored_document,
+    stored_upload,
 };
 use crate::step;
 use crate::text::{capture, contains};
@@ -86,11 +86,6 @@ const EPOCH: &str = "1970-01-01T00:00:00.000Z";
 /// every admission, rejection and revival moves.
 const STORED_BYTES: &str =
     "SELECT stored_bytes FROM users WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke')";
-
-/// The publish bucket's burst, cleared so the attempts below are not
-/// refused by the rate limit before the membership gate is reached.
-const RESET_PUBLISH_BUCKET: &str = "
-  UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke');";
 
 /// The whole leg.
 ///
@@ -152,8 +147,10 @@ fn pending_entry(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<Entry> {
 /// revival changes.
 fn stale_verdict(smoke: &mut Smoke, inputs: &BlobInputs<'_>, entry: &Entry) -> Result<()> {
     step("a verdict bound to a stale listing conflicts");
-    let verdict = verdict_stale(&entry.checksum);
-    smoke.verdict_patch(inputs.verdict2_path, verdict.as_bytes(), &[409])?;
+    let mut stale = entry.clone();
+    stale.insert("published_at".to_owned(), EPOCH.into());
+    let verdict = session::verdict_body(&stale, "verified", None)?;
+    smoke.verdict_patch(inputs.verdict2_path, &verdict, &[409])?;
     smoke.expect_body("changed since it was listed")
 }
 
@@ -166,8 +163,8 @@ fn reject_refunds(
     before_bytes: &str,
 ) -> Result<()> {
     step("rejecting a version refunds its bytes and leaves the other version's alone");
-    let verdict = verdict_rejected(&entry.checksum, &entry.published_at);
-    smoke.verdict_patch(inputs.verdict2_path, verdict.as_bytes(), &[200])?;
+    let verdict = session::verdict_body(entry, "rejected", Some("smoke rejection"))?;
+    smoke.verdict_patch(inputs.verdict2_path, &verdict, &[200])?;
     smoke.expect_body(r#""verification":"rejected""#)?;
     smoke.expect_body(r#""changed":true"#)?;
     smoke.check(inputs.artifact2_path, &[404])?;
@@ -281,8 +278,8 @@ fn reject_replacement(
         inputs.version2,
         &inputs.work.join("entry-replacement.json"),
     )?;
-    let verdict = verdict_rejected(&entry.checksum, &entry.published_at);
-    smoke.verdict_patch(inputs.verdict2_path, verdict.as_bytes(), &[200])?;
+    let verdict = session::verdict_body(&entry, "rejected", Some("smoke rejection"))?;
+    smoke.verdict_patch(inputs.verdict2_path, &verdict, &[200])?;
     smoke.as_publisher();
     if stored_bytes()? != before_bytes {
         bail!(
@@ -380,12 +377,13 @@ fn resume_released(
     d1_quiet(&format!(
         "UPDATE revisions SET upload_id = NULL WHERE upload_id = '{upload_id}';"
     ))?;
-    let verdict = verdict_verified(&entry.checksum, &entry.published_at);
-    smoke.verdict_patch(inputs.verdict2_path, verdict.as_bytes(), &[200])?;
+    let verdict = session::verdict_body(&entry, "verified", None)?;
+    smoke.verdict_patch(inputs.verdict2_path, &verdict, &[200])?;
     let rows = d1_rows(&format!(
         "SELECT verification, verification_reason FROM revisions
          WHERE checksum = '{}' AND published_at = '{}'",
-        entry.checksum, entry.published_at
+        xtask_registry_admin::display(&entry["checksum"]),
+        xtask_registry_admin::display(&entry["published_at"])
     ))?;
     let field = |key| {
         rows.first()
@@ -601,67 +599,18 @@ struct Replacement {
     archive: Vec<u8>,
 }
 
-/// The listing fields a verdict binds to: the checksum names the
-/// revision, `published_at` the publish event.
-#[derive(Debug)]
-struct Entry {
-    checksum: String,
-    published_at: String,
-}
-
-/// The two halves of the binding, read back out of the entry file the
-/// shared `listing_entry` just wrote.  A missing half fails here rather
-/// than as a verdict with no binding, whose 400 would surface as a
+/// The listing entry a verdict binds to: the checksum names the
+/// revision, `published_at` the publish event.  A missing half fails here
+/// rather than as a verdict with no binding, whose 400 would surface as a
 /// status mismatch several lines later.
 fn binding(listing: &[u8], name: &str, version: &str, out: &Path) -> Result<Entry> {
-    session::listing_entry(listing, name, version, out)?;
-    let written = fs::read(out).with_context(|| format!("read {}", out.display()))?;
-    let entry: Value =
-        serde_json::from_slice(&written).with_context(|| format!("parse {}", out.display()))?;
-    let half = |key: &str| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .with_context(|| format!("the listing entry for {name}@{version} has no {key}"))
-    };
-    Ok(Entry {
-        checksum: half("checksum")?,
-        published_at: half("published_at")?,
-    })
-}
-
-/// The real checksum, so the revision resolves, with a publish event
-/// that never happened.
-fn verdict_stale(checksum: &str) -> String {
-    format!(
-        r#"{{"verdict":"verified","checksum":{},"published_at":"{EPOCH}"}}"#,
-        json_string(checksum)
-    )
-}
-
-/// A verified verdict bound to its entry.
-fn verdict_verified(checksum: &str, published_at: &str) -> String {
-    format!(
-        r#"{{"verdict":"verified","checksum":{},"published_at":{}}}"#,
-        json_string(checksum),
-        json_string(published_at)
-    )
-}
-
-/// The two rejection verdicts, which differ only in the entry they
-/// bind to.
-fn verdict_rejected(checksum: &str, published_at: &str) -> String {
-    format!(
-        r#"{{"verdict":"rejected","reason":"smoke rejection","checksum":{},"published_at":{}}}"#,
-        json_string(checksum),
-        json_string(published_at)
-    )
-}
-
-/// One string as JSON: its quotes and any escaping.
-fn json_string(value: &str) -> String {
-    Value::String(value.to_owned()).to_string()
+    let entry = session::listing_entry(listing, name, version, out)?;
+    for key in ["checksum", "published_at"] {
+        if entry.get(key).and_then(Value::as_str).is_none() {
+            bail!("the listing entry for {name}@{version} has no {key}");
+        }
+    }
+    Ok(entry)
 }
 
 /// The publisher's `stored_bytes` as display text; the comparisons are

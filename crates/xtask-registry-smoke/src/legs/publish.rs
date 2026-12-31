@@ -20,26 +20,22 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread::sleep;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use xtask_registry_admin::{display, results};
 
 use crate::bytes::{frame, replace_all, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{PRIVATE_ALPHA, uniform_401_with};
+use crate::legs::revisions::await_row_downloads;
+use crate::legs::session::{Entry, listing_entry, run_verifier, verdict_body, verifier};
 use crate::servers::{
-    d1_json, d1_quiet, delete_upload, stored_archive, stored_document, stored_upload,
+    RESET_PUBLISH_BUCKET, d1_json, d1_quiet, delete_upload, stored_archive, stored_document,
+    stored_upload,
 };
 use crate::step;
 use crate::text::{capture, contains, grep_anywhere, grep_lines, read, text, write};
-
-/// The poll budget of `await_row_downloads`: 20 × 0.5s.
-const POLLS: u32 = 20;
-const HALF_SECOND: Duration = Duration::from_millis(500);
 
 /// The unbound verdict body, sent twice: once with the publisher's
 /// bearer (the uniform 401) and once with a verifier JWT (400).
@@ -376,7 +372,7 @@ fn unbound_verdict(smoke: &mut Smoke, inputs: &PublishInputs<'_>) -> Result<()> 
 }
 
 /// Returns the listing entry every verdict below binds to.
-fn advisory_abstain(inputs: &PublishInputs<'_>, pending: &[u8]) -> Result<Map<String, Value>> {
+fn advisory_abstain(inputs: &PublishInputs<'_>, pending: &[u8]) -> Result<Entry> {
     step("the advisory gate abstains on the skeleton-equal fixture pair");
     // `withdep` and `with-dep` fold to the same skeleton, and neither is
     // vetted yet, so the workflow's pre-download gate abstains on the
@@ -415,7 +411,7 @@ fn advisory_abstain(inputs: &PublishInputs<'_>, pending: &[u8]) -> Result<Map<St
 fn real_verification(
     smoke: &mut Smoke,
     inputs: &PublishInputs<'_>,
-    entry: &Map<String, Value>,
+    entry: &Entry,
     upload_id: &str,
     archive: &[u8],
 ) -> Result<Vec<u8>> {
@@ -540,7 +536,7 @@ fn search_and_package_routes(smoke: &mut Smoke, inputs: &PublishInputs<'_>) -> R
 fn verdict_idempotence(
     smoke: &mut Smoke,
     inputs: &PublishInputs<'_>,
-    entry: &Map<String, Value>,
+    entry: &Entry,
     verdict_verified: &[u8],
 ) -> Result<()> {
     step("verdicts are idempotent for the same value and conflict otherwise");
@@ -666,80 +662,6 @@ fn byte_identical_no_op(
 
 // --- Helpers. ---
 
-/// The one admin-listing element the verifier binary consumes,
-/// written to `out` - the six keys in this insertion order,
-/// a key the listing does not carry omitted rather than nulled
-/// (`preserve_order` is on workspace-wide, so a `Map` round trip keeps
-/// both the outer order and `metadata`'s own).
-///
-/// The parsed entry comes back because two verdict bodies and the
-/// oversized one bind to its `checksum` and `published_at`.
-fn listing_entry(
-    listing: &[u8],
-    name: &str,
-    version: &str,
-    out: &Path,
-) -> Result<Map<String, Value>> {
-    let document: Value = serde_json::from_slice(listing)
-        .with_context(|| format!("the pending listing has no {name}@{version}"))?;
-    let found = document
-        .get("versions")
-        .and_then(Value::as_array)
-        .unwrap_or(&Vec::new())
-        .iter()
-        .find(|candidate| {
-            candidate.get("name").and_then(Value::as_str) == Some(name)
-                && candidate.get("version").and_then(Value::as_str) == Some(version)
-        })
-        .cloned()
-        .with_context(|| format!("the pending listing has no {name}@{version}"))?;
-
-    let mut entry = Map::new();
-    for key in [
-        "name",
-        "version",
-        "revision",
-        "checksum",
-        "published_at",
-        "metadata",
-    ] {
-        if let Some(value) = found.get(key) {
-            entry.insert(key.to_owned(), value.clone());
-        }
-    }
-    write(out, &serde_json::to_vec(&Value::Object(entry.clone()))?)?;
-    Ok(entry)
-}
-
-/// The built binary's JSON verdict, written to `out`.  Exit 2 is an
-/// operational failure with no verdict, which must abort the run
-/// rather than pass silently.
-///
-/// The verdict comes back because the caller greps it.
-fn run_verifier(bin: &Path, archive: &Path, entry: &Path, out: &Path) -> Result<Vec<u8>> {
-    let (ok, verdict) = verifier(bin, &[archive.as_os_str(), entry.as_os_str()])?;
-    write(out, &verdict)?;
-    if !ok {
-        bail!(
-            "the verifier binary failed operationally on {}: {}",
-            archive.display(),
-            text(&verdict)
-        );
-    }
-    Ok(verdict)
-}
-
-/// The verifier binary with `args`, stdout captured and stderr left on
-/// the operator's terminal.
-fn verifier(bin: &Path, args: &[&OsStr]) -> Result<(bool, Vec<u8>)> {
-    let run = Command::new(bin)
-        .args(args)
-        .stderr(Stdio::inherit())
-        .output()
-        .with_context(|| format!("run {}", bin.display()))?;
-    Ok((run.status.success(), run.stdout))
-}
-
 /// A session GET: the website origin, the session cookie, one
 /// accepted status, and a fail wording of its own - it names the single
 /// expectation where `check`/`request` list every accepted status.
@@ -779,28 +701,6 @@ fn detached_get(smoke: &mut Smoke, url: &str, dump_headers: bool) -> Result<(u16
     Ok((status, received))
 }
 
-fn await_row_downloads(expected: &str) -> Result<()> {
-    let mut row_downloads = String::new();
-    for _ in 0..POLLS {
-        row_downloads = row_downloads_now()?;
-        if row_downloads == expected {
-            println!("    downloads(smoke/withdep@0.2.0) = {expected}");
-            return Ok(());
-        }
-        sleep(HALF_SECOND);
-    }
-    bail!("smoke/withdep@0.2.0 downloads never reached {expected} (last: {row_downloads})")
-}
-
-/// The `downloads` column of the one fixture row.
-fn row_downloads_now() -> Result<String> {
-    let json = d1_json(
-        "SELECT downloads FROM versions
-       WHERE scope = 'smoke' AND name = 'withdep' AND version = '0.2.0'",
-    )?;
-    column(&json, "downloads")
-}
-
 /// The first row's `name` column, as display text.
 fn column(json: &str, name: &str) -> Result<String> {
     let rows = results(json)?;
@@ -811,13 +711,9 @@ fn column(json: &str, name: &str) -> Result<String> {
     Ok(display(value))
 }
 
-/// The publish-bucket refund on the smoke token's owner: the bucket is
-/// the user's, not the token's.
+/// Refunds the publish charges of a leg's refused or extra attempts.
 fn refund() -> Result<()> {
-    crate::servers::d1_quiet(
-        "
-  UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke');",
-    )
+    d1_quiet(RESET_PUBLISH_BUCKET)
 }
 
 // --- Pure shapes. ---
@@ -837,26 +733,6 @@ fn oversized_verdict(checksum: &str, published_at: &str) -> Vec<u8> {
         pad = OVERSIZED_PADDING
     )
     .into_bytes()
-}
-
-/// The bound verdict bodies: the keys in this insertion order, and a
-/// binding the listing entry does not carry omitted rather than nulled.
-fn verdict_body(
-    entry: &Map<String, Value>,
-    verdict: &str,
-    reason: Option<&str>,
-) -> Result<Vec<u8>> {
-    let mut document = Map::new();
-    document.insert("verdict".to_owned(), Value::String(verdict.to_owned()));
-    if let Some(reason) = reason {
-        document.insert("reason".to_owned(), Value::String(reason.to_owned()));
-    }
-    for key in ["checksum", "published_at"] {
-        if let Some(value) = entry.get(key) {
-            document.insert(key.to_owned(), value.clone());
-        }
-    }
-    Ok(serde_json::to_vec(&Value::Object(document))?)
 }
 
 /// `packages`, `versions` and `downloads` must each be an integer of at
@@ -899,19 +775,6 @@ fn vetted_row(inputs: &PublishInputs<'_>, name: &str, vetted: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A missing field is omitted; a `null` binding is a different
-    /// document and stays one.
-    #[test]
-    fn a_missing_binding_is_omitted_and_an_explicit_null_is_kept() {
-        let mut sparse = Map::new();
-        sparse.insert("published_at".to_owned(), Value::Null);
-        let body = verdict_body(&sparse, "verified", None).expect("verdict");
-        assert_eq!(
-            String::from_utf8(body).expect("utf8"),
-            r#"{"verdict":"verified","published_at":null}"#
-        );
-    }
 
     #[test]
     fn the_oversized_verdict_pads_inside_the_document() {

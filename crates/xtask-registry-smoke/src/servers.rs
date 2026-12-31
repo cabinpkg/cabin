@@ -95,6 +95,13 @@ pub fn apply_migrations() -> Result<()> {
     ]))
 }
 
+/// Resets the publish bucket (size 5) of the smoke token's owner: the
+/// bucket is the user's, not the token's.  Legs run it so that a rate
+/// limit can never stand in for the refusal they assert, and to refund
+/// the charges of refused attempts.
+pub(crate) const RESET_PUBLISH_BUCKET: &str = "
+  UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = (SELECT user_id FROM tokens WHERE id = 'smoke');";
+
 /// `wrangler d1 execute DB --local --command <sql>`, with wrangler's
 /// own result table left on the operator's terminal; the quiet and
 /// JSON variants below capture it instead.
