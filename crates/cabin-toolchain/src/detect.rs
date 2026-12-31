@@ -27,6 +27,8 @@ use cabin_core::{
 use shared_child::SharedChild;
 use thiserror::Error;
 
+use crate::path_search::{clang_cl_suffix, split_exe};
+
 /// Run a tool with `args` and capture its merged output.
 ///
 /// The trait abstracts over `std::process::Command` so the unit
@@ -194,7 +196,10 @@ pub(crate) fn run_command_with_stdin(
     };
     let status = status.map_err(read)?;
     let stderr = stderr.map_err(read)?;
-    let stdout = collect_pipe(stdout_reader, path)?;
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| read(std::io::Error::other("output reader thread panicked")))?
+        .map_err(read)?;
     Ok(RunOutput {
         status: status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy_owned(stdout),
@@ -208,28 +213,12 @@ fn read_pipe(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn collect_pipe(
-    handle: thread::JoinHandle<std::io::Result<Vec<u8>>>,
-    path: &Path,
-) -> Result<Vec<u8>, RunError> {
-    handle
-        .join()
-        .map_err(|_| RunError::Read {
-            path: path.to_path_buf(),
-            source: std::io::Error::other("output reader thread panicked"),
-        })?
-        .map_err(|source| RunError::Read {
-            path: path.to_path_buf(),
-            source,
-        })
-}
-
 /// Errors produced by [`detect_toolchain`].
 #[derive(Debug, Error)]
 pub enum DetectionError {
     #[error(
         "failed to run {label} `{spec}` for version detection",
-        label = kind_label(*kind),
+        label = kind.human_label(),
     )]
     SubprocessFailed {
         kind: ToolKind,
@@ -237,14 +226,6 @@ pub enum DetectionError {
         #[source]
         source: RunError,
     },
-}
-
-fn kind_label(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::CCompiler => "C compiler",
-        ToolKind::CxxCompiler => "C++ compiler",
-        ToolKind::Archiver => "archiver",
-    }
 }
 
 /// Detect identity and capabilities for every tool in `toolchain`.
@@ -289,17 +270,14 @@ pub fn detect_toolchain(
     })
 }
 
-fn join<T>(thread: thread::ScopedJoinHandle<'_, T>) -> T {
+pub(crate) fn join<T>(thread: thread::ScopedJoinHandle<'_, T>) -> T {
     thread
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-#[tracing::instrument(name = "version_probe", level = "debug", skip_all, fields(tool = tool.kind.as_key()))]
-fn detect_cxx(
-    tool: &ResolvedTool,
-    runner: &dyn ToolRunner,
-) -> Result<ToolDetection<CompilerIdentity, CompilerCapabilities>, DetectionError> {
+/// Both streams of `tool --version`, whatever it exits with.
+fn version_output(tool: &ResolvedTool, runner: &dyn ToolRunner) -> Result<String, DetectionError> {
     let output = runner
         .run(tool.path().as_std_path(), &["--version"])
         .map_err(|source| DetectionError::SubprocessFailed {
@@ -307,7 +285,15 @@ fn detect_cxx(
             spec: tool.spec.display(),
             source,
         })?;
-    let combined = output.combined();
+    Ok(output.combined())
+}
+
+#[tracing::instrument(name = "version_probe", level = "debug", skip_all, fields(tool = tool.kind.as_key()))]
+fn detect_cxx(
+    tool: &ResolvedTool,
+    runner: &dyn ToolRunner,
+) -> Result<ToolDetection<CompilerIdentity, CompilerCapabilities>, DetectionError> {
+    let combined = version_output(tool, runner)?;
     // Parse the captured banner regardless of exit status: MSVC
     // `cl.exe` prints its `Microsoft (R) ... Compiler Version ...`
     // banner to stderr, then fails for want of a source file
@@ -333,18 +319,11 @@ fn detect_ar(
     tool: &ResolvedTool,
     runner: &dyn ToolRunner,
 ) -> Result<ToolDetection<ArchiverIdentity, ArchiverCapabilities>, DetectionError> {
-    let output = runner
-        .run(tool.path().as_std_path(), &["--version"])
-        .map_err(|source| DetectionError::SubprocessFailed {
-            kind: tool.kind,
-            spec: tool.spec.display(),
-            source,
-        })?;
+    let combined = version_output(tool, runner)?;
     // BSD `ar` (Apple's included) and `llvm-lib` do not implement
     // `--version`, so identity-by-output is unreliable for
     // archivers.  When parsing yields `Unknown`, fall back to the
     // conservative name-based `classify_ar_by_basename`.
-    let combined = output.combined();
     let mut identity = parse_ar_version_output(&combined);
     if matches!(identity.kind, cabin_core::ArchiverKind::Unknown)
         && let Some(by_name) = classify_ar_by_basename(tool)
@@ -367,8 +346,7 @@ fn detect_ar(
 /// the `llvm-ar-` handling in [`classify_ar_by_basename`].
 fn invoked_as_clang_cl(tool: &ResolvedTool) -> bool {
     let basename = tool.path.file_name().unwrap_or("").to_ascii_lowercase();
-    let stem = basename.strip_suffix(".exe").unwrap_or(&basename);
-    stem == "clang-cl" || stem.starts_with("clang-cl-")
+    clang_cl_suffix(split_exe(&basename).0).is_some()
 }
 
 /// Conservative basename-based classification used as a fallback
@@ -377,7 +355,7 @@ fn invoked_as_clang_cl(tool: &ResolvedTool) -> bool {
 /// Anything else stays [`cabin_core::ArchiverKind::Unknown`].
 fn classify_ar_by_basename(tool: &ResolvedTool) -> Option<cabin_core::ArchiverKind> {
     let basename = tool.path.file_name().unwrap_or("").to_ascii_lowercase();
-    let stem = basename.strip_suffix(".exe").unwrap_or(&basename);
+    let stem = split_exe(&basename).0;
     // `lib.exe` (MSVC) and `llvm-lib` (LLVM) both archive with `/OUT:`
     // syntax, so both are the `Lib` dialect. `llvm-lib` does not implement
     // `--version` - it prints `ignoring unknown argument: --version` and
@@ -407,8 +385,25 @@ pub(crate) fn first_non_empty_line(s: &str) -> String {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::{RunError, RunOutput, ToolRunner};
+    use cabin_core::{
+        ArchiverCapabilities, ArchiverIdentity, ArchiverKind, ToolDetection, derive_ar_capabilities,
+    };
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+
+    /// A detected `ar` at `path`, for reports whose archiver does not matter.
+    pub(crate) fn ar_at(path: &str) -> ToolDetection<ArchiverIdentity, ArchiverCapabilities> {
+        let identity = ArchiverIdentity {
+            kind: ArchiverKind::Ar,
+            version: None,
+            raw_version_line: String::new(),
+        };
+        ToolDetection {
+            path: path.into(),
+            capabilities: derive_ar_capabilities(&identity),
+            identity,
+        }
+    }
 
     /// In-memory `ToolRunner`: maps `(absolute path, args)` to a
     /// fixed `RunOutput`.  Anything not in the map returns a spawn
@@ -1008,5 +1003,27 @@ cl : Command line error D8003 : missing source filename
     #[test]
     fn process_runner_leftover_sleeper() {
         thread::sleep(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn clang_cl_is_known_by_its_name() {
+        for (name, expected) in [
+            ("clang-cl", true),
+            ("clang-cl.exe", true),
+            ("CLANG-CL.EXE", true),
+            ("Clang-Cl-18", true),
+            ("clang-cl-18.exe", true),
+            ("clang-cl-", true),
+            ("clang", false),
+            ("clang-cl18", false),
+            ("clang-clx.exe", false),
+            ("clang-cl.exe.exe", false),
+            ("clang-cl.bat", false),
+            ("x86_64-w64-mingw32-clang-cl", false),
+            ("cl.exe", false),
+        ] {
+            let tool = tool(ToolKind::CxxCompiler, &format!("/llvm/bin/{name}"), name);
+            assert_eq!(invoked_as_clang_cl(&tool), expected, "{name}");
+        }
     }
 }

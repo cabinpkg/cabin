@@ -36,7 +36,7 @@ use cabin_core::{
     ToolSource, ToolSpec, ToolchainResolutionError, ToolchainSelection, ToolchainSettings,
 };
 
-use crate::path_search::{find_with_exe_suffix, search_path};
+use crate::path_search::{clang_cl_suffix, find_with_exe_suffix, search_path, split_exe};
 
 /// Deterministic environment lookup the resolver consults for
 /// `CC` / `CXX` / `AR` / `PATH`.  Production callers wrap
@@ -383,13 +383,8 @@ const DRIVERS: [(&str, &str); 3] = [("gcc", "g++"), ("clang", "clang++"), ("cc",
 /// `clang-cl`, which compile both languages.
 fn sibling(lead: &Utf8Path, kind: ToolKind) -> Option<String> {
     let file = lead.file_name()?.to_ascii_lowercase();
-    let (stem, exe) = file
-        .strip_suffix(".exe")
-        .map_or((file.as_str(), ""), |stem| (stem, ".exe"));
-    let clang_cl_version = stem
-        .strip_prefix("clang-cl")
-        .filter(|rest| rest.is_empty() || rest.starts_with('-'));
-    let name = match (stem, clang_cl_version, kind) {
+    let (stem, exe) = split_exe(&file);
+    let name = match (stem, clang_cl_suffix(stem), kind) {
         ("cl", _, ToolKind::Archiver) => format!("lib{exe}"),
         (_, Some(version), ToolKind::Archiver) => format!("llvm-lib{version}{exe}"),
         ("cl", ..) | (_, Some(_), _) => file.clone(),
@@ -427,7 +422,7 @@ fn msvc_style(name: &str) -> bool {
         .file_name()
         .unwrap_or(name)
         .to_ascii_lowercase();
-    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    let stem = split_exe(&file).0;
     // Distributions version the LLVM tools: `clang-cl-18`, `llvm-lib-18`.
     let unversioned = stem
         .rsplit_once('-')

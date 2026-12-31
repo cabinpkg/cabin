@@ -177,18 +177,6 @@ pub struct CompilerWrapperIdentity {
     pub raw_version_line: String,
 }
 
-impl CompilerWrapperIdentity {
-    /// Convenience constructor for an identity whose version could
-    /// not be parsed.
-    pub fn unknown_version(kind: CompilerWrapperKind, raw_version_line: impl Into<String>) -> Self {
-        Self {
-            kind,
-            version: None,
-            raw_version_line: raw_version_line.into(),
-        }
-    }
-}
-
 /// Fully resolved compiler wrapper, ready to prefix C and C++ compile
 /// commands.
 ///

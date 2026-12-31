@@ -269,72 +269,34 @@ fn detect_identity(
             source,
         }
     })?;
-    let combined = output.combined();
-    if output.status != 0 {
-        return Ok(CompilerWrapperIdentity::unknown_version(
-            kind,
-            crate::detect::first_non_empty_line(&combined),
-        ));
-    }
-    let raw_line = crate::detect::first_non_empty_line(&combined);
-    let version = parse_wrapper_version(&combined);
+    let raw_version_line = crate::detect::first_non_empty_line(&output.combined());
+    let version = (output.status == 0)
+        .then(|| parse_wrapper_version(&raw_version_line))
+        .flatten();
     Ok(CompilerWrapperIdentity {
         kind,
         version,
-        raw_version_line: raw_line,
+        raw_version_line,
     })
 }
 
-/// Extract a numeric version substring from a wrapper's
-/// `--version` output. ccache prints `ccache version 4.10.2` on
-/// the first line; sccache prints `sccache 0.7.7`.  Returns the
-/// first run of digits and dots on the first non-empty line that
-/// [`CompilerVersion::parse`] accepts.
-fn parse_wrapper_version(text: &str) -> Option<CompilerVersion> {
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())?
-        .to_owned();
-    let bytes = first.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
-            }
-            // Trim trailing dots (`4.` → `4`).
-            let mut end = i;
-            while end > start && bytes[end - 1] == b'.' {
-                end -= 1;
-            }
-            let candidate = &first[start..end];
-            if let Some(parsed) = CompilerVersion::parse(candidate) {
-                return Some(parsed);
-            }
-            // Not a parseable version - keep scanning.
-        }
-        i += 1;
-    }
-    None
+/// The version in the first line of a wrapper's `--version` output, as
+/// ccache's `ccache version 4.10.2` or sccache's `sccache 0.7.7`: the
+/// first run of digits and dots that [`CompilerVersion::parse`] accepts.
+fn parse_wrapper_version(line: &str) -> Option<CompilerVersion> {
+    line.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find_map(|token| CompilerVersion::parse(token.trim_matches('.')))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::ProcessRunner;
     use crate::detect::test_support::FakeRunner;
-    use cabin_core::{CompilerWrapperKind, CompilerWrapperRequest, TargetPlatform, ToolSpec};
+    use cabin_core::{CompilerWrapperKind, CompilerWrapperRequest, ToolSpec};
     use camino::Utf8PathBuf;
     use std::assert_matches;
     use std::collections::{HashMap, HashSet};
     use std::ffi::OsString;
-
-    #[derive(Default)]
-    struct ManifestWrapper {
-        general: Option<CompilerWrapperRequest>,
-    }
 
     fn request(name: &str) -> CompilerWrapperRequest {
         CompilerWrapperRequest::Use {
@@ -344,12 +306,6 @@ mod tests {
 
     fn kind(name: &str) -> CompilerWrapperKind {
         CompilerWrapperKind::from_spec(&ToolSpec::parse(name))
-    }
-
-    fn host() -> TargetPlatform {
-        let mut p = TargetPlatform::current();
-        p.os = "linux".into();
-        p
     }
 
     fn fake_env(items: &[(&'static str, &str)]) -> HashMap<&'static str, OsString> {
@@ -362,15 +318,14 @@ mod tests {
 
     fn make_inputs<'a>(
         cli: Option<CompilerWrapperRequest>,
-        manifest: &'a ManifestWrapper,
-        _platform: &'a TargetPlatform,
+        manifest: Option<&'a CompilerWrapperRequest>,
         env: HashMap<&'static str, OsString>,
         existing: HashSet<PathBuf>,
     ) -> WrapperInputs<'a> {
         WrapperInputs {
             cli,
             config: None,
-            manifest: manifest.general.as_ref(),
+            manifest,
             env: Box::new(move |k| env.get(k).cloned()),
             probe: Box::new(move |p| std::path::absolute(p).is_ok_and(|p| existing.contains(&p))),
         }
@@ -391,25 +346,21 @@ mod tests {
 
     #[test]
     fn no_layer_yields_no_wrapper() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&[]);
-        let inputs = make_inputs(None, &manifest, &host, env, existing);
+        let inputs = make_inputs(None, None, env, existing);
         let resolved = resolve_compiler_wrapper(&inputs, None).unwrap();
         assert!(resolved.is_none());
     }
 
     #[test]
     fn cli_use_resolves_via_path_lookup() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         // A single PATH entry keeps the lookup portable: a `:`-joined
         // list is one entry on Windows (where `PATH` splits on `;`),
         // which would defeat the search.
         let env = fake_env(&[("PATH", "/usr/local/bin")]);
         let existing = path_set(&["/usr/local/bin/ccache"]);
-        let inputs = make_inputs(Some(request("ccache")), &manifest, &host, env, existing);
+        let inputs = make_inputs(Some(request("ccache")), None, env, existing);
         let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.path, abs("/usr/local/bin/ccache"));
@@ -419,17 +370,9 @@ mod tests {
 
     #[test]
     fn cli_use_preserves_explicit_executable_path() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/opt/tools/icecc"]);
-        let inputs = make_inputs(
-            Some(request("/opt/tools/icecc")),
-            &manifest,
-            &host,
-            env,
-            existing,
-        );
+        let inputs = make_inputs(Some(request("/opt/tools/icecc")), None, env, existing);
         let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("icecc"));
         assert_eq!(resolved.path, abs("/opt/tools/icecc"));
@@ -438,16 +381,12 @@ mod tests {
 
     #[test]
     fn cli_disabled_short_circuits_even_when_manifest_selects_a_wrapper() {
-        let manifest = ManifestWrapper {
-            general: Some(request("ccache")),
-        };
-        let host = host();
+        let manifest = request("ccache");
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(
             Some(CompilerWrapperRequest::Disabled),
-            &manifest,
-            &host,
+            Some(&manifest),
             env,
             existing,
         );
@@ -457,13 +396,10 @@ mod tests {
 
     #[test]
     fn env_overrides_manifest() {
-        let manifest = ManifestWrapper {
-            general: Some(request("sccache")),
-        };
-        let host = host();
+        let manifest = request("sccache");
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "ccache")]);
         let existing = path_set(&["/usr/bin/ccache", "/usr/bin/sccache"]);
-        let inputs = make_inputs(None, &manifest, &host, env, existing);
+        let inputs = make_inputs(None, Some(&manifest), env, existing);
         let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.source, CompilerWrapperSource::Env);
@@ -471,41 +407,28 @@ mod tests {
 
     #[test]
     fn empty_env_is_treated_as_unset() {
-        let manifest = ManifestWrapper {
-            general: Some(request("ccache")),
-        };
-        let host = host();
+        let manifest = request("ccache");
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "")]);
         let existing = path_set(&["/usr/bin/ccache"]);
-        let inputs = make_inputs(None, &manifest, &host, env, existing);
+        let inputs = make_inputs(None, Some(&manifest), env, existing);
         let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
         assert_eq!(resolved.source, CompilerWrapperSource::Manifest);
     }
 
     #[test]
     fn whitespace_env_value_yields_clear_error() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "   ")]);
         let existing = path_set(&["/usr/bin/ccache"]);
-        let inputs = make_inputs(None, &manifest, &host, env, existing);
+        let inputs = make_inputs(None, None, env, existing);
         let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
         assert_matches!(err, CompilerWrapperResolutionError::EnvParse { .. });
     }
 
     #[test]
     fn a_batch_file_wrapper_is_rejected_on_windows() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/opt/tools/cache.bat"]);
-        let inputs = make_inputs(
-            Some(request("/opt/tools/cache.bat")),
-            &manifest,
-            &host,
-            env,
-            existing,
-        );
+        let inputs = make_inputs(Some(request("/opt/tools/cache.bat")), None, env, existing);
         let result = resolve_compiler_wrapper(&inputs, None);
         if cfg!(windows) {
             assert_matches!(
@@ -524,26 +447,21 @@ mod tests {
     #[test]
     fn non_utf8_env_value_is_rejected() {
         use std::os::unix::ffi::OsStringExt;
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let mut env: HashMap<&'static str, OsString> = HashMap::new();
         env.insert("PATH", OsString::from("/usr/bin"));
         env.insert("CABIN_COMPILER_WRAPPER", OsString::from_vec(vec![0xff]));
         let existing = path_set(&["/usr/bin/ccache"]);
-        let inputs = make_inputs(None, &manifest, &host, env, existing);
+        let inputs = make_inputs(None, None, env, existing);
         let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
         assert_matches!(err, CompilerWrapperResolutionError::EnvNotUtf8);
     }
 
     #[test]
     fn config_layer_wins_over_manifest_when_no_cli_or_env_value_is_set() {
-        let manifest = ManifestWrapper {
-            general: Some(request("sccache")),
-        };
-        let host = host();
+        let manifest = request("sccache");
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/ccache", "/usr/bin/sccache"]);
-        let mut inputs = make_inputs(None, &manifest, &host, env, existing);
+        let mut inputs = make_inputs(None, Some(&manifest), env, existing);
         inputs.config = Some(ConfigWrapperLayer {
             request: request("ccache"),
             source: CompilerWrapperSource::WorkspaceConfig,
@@ -555,13 +473,10 @@ mod tests {
 
     #[test]
     fn config_layer_can_disable_wrapper_even_when_manifest_selects_one() {
-        let manifest = ManifestWrapper {
-            general: Some(request("ccache")),
-        };
-        let host = host();
+        let manifest = request("ccache");
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/ccache"]);
-        let mut inputs = make_inputs(None, &manifest, &host, env, existing);
+        let mut inputs = make_inputs(None, Some(&manifest), env, existing);
         inputs.config = Some(ConfigWrapperLayer {
             request: CompilerWrapperRequest::Disabled,
             source: CompilerWrapperSource::UserConfig,
@@ -572,11 +487,9 @@ mod tests {
 
     #[test]
     fn env_overrides_config_layer_for_wrapper() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "ccache")]);
         let existing = path_set(&["/usr/bin/ccache", "/usr/bin/sccache"]);
-        let mut inputs = make_inputs(None, &manifest, &host, env, existing);
+        let mut inputs = make_inputs(None, None, env, existing);
         inputs.config = Some(ConfigWrapperLayer {
             request: request("sccache"),
             source: CompilerWrapperSource::PackageConfig,
@@ -588,11 +501,9 @@ mod tests {
 
     #[test]
     fn missing_explicit_wrapper_yields_not_found() {
-        let manifest = ManifestWrapper::default();
-        let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&[]);
-        let mut inputs = make_inputs(None, &manifest, &host, env, existing);
+        let mut inputs = make_inputs(None, None, env, existing);
         for (given, shown) in [
             ("/opt/ccache", "/opt/ccache"),
             ("https://u:p w@h/ccache", "https://*****@h/ccache"),
@@ -658,8 +569,35 @@ mod tests {
     }
 
     #[test]
-    fn process_runner_is_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<ProcessRunner>();
+    fn a_wrapper_version_is_the_first_number_on_the_first_line() {
+        for (banner, line, version) in [
+            (
+                "\n  \n  sccache 0.7.7  \nbuild 9.9\n",
+                "sccache 0.7.7",
+                Some("0.7.7"),
+            ),
+            ("tool 4.\n", "tool 4.", Some("4")),
+            ("tool .5", "tool .5", Some("5")),
+            ("tool 1..2", "tool 1..2", Some("1..2")),
+            ("x86_64 tool 3.1", "x86_64 tool 3.1", Some("86")),
+            (
+                "v99999999999.1 then 2.3",
+                "v99999999999.1 then 2.3",
+                Some("2.3"),
+            ),
+            ("no number\n1.2\n", "no number", None),
+            ("...", "...", None),
+            ("", "", None),
+        ] {
+            let runner = FakeRunner::new().with("/usr/bin/ccache", &["--version"], banner, "", 0);
+            let identity =
+                detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
+            assert_eq!(identity.raw_version_line, line, "{banner:?}");
+            assert_eq!(
+                identity.version.as_ref().map(|v| v.raw.as_str()),
+                version,
+                "{banner:?}"
+            );
+        }
     }
 }
