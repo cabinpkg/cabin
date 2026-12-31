@@ -1073,6 +1073,14 @@ pub(super) fn record_provider(
     }
 }
 
+/// Whether `tables` has none. A lookup finds none then, and nobody has to
+/// walk to all that a target reaches to ask.
+pub(super) fn none_provides(tables: &HashMap<TargetId, ModuleExport>) -> (none: bool)
+    ensures none == forall|id: TargetId| !tables@.contains_key(id),
+{
+    tables.is_empty()
+}
+
 /// As with `HashMap::get`, interpreting the rows as lookups assumes
 /// lawful hashing and equality of (package index, target name), the
 /// identity borrow, a valid default hasher and a well-formed map.
