@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use thiserror::Error;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -17,17 +16,13 @@ use crate::language_standard::{CStandard, CxxStandard};
 
 /// Errors produced while validating detected tools against a
 /// backend's required capabilities and the requested standards.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Display), external_derive(Error))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum ToolDetectionError {
-    #[error(
-        "selected C++ compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
-    )]
-    UnknownCxxRequiresGccStyle { spec: String },
+    UnknownCxxRequiresGccStyle {
+        spec: String,
+    },
 
-    #[error(
-        "selected C++ compiler `{spec}` ({kind}) does not support the requested C++ standard `{standard}`: {detail}"
-    )]
     CxxLacksStandard {
         spec: String,
         kind: CompilerKind,
@@ -35,14 +30,10 @@ pub enum ToolDetectionError {
         detail: String,
     },
 
-    #[error(
-        "selected C compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
-    )]
-    UnknownCRequiresGccStyle { spec: String },
+    UnknownCRequiresGccStyle {
+        spec: String,
+    },
 
-    #[error(
-        "selected C compiler `{spec}` ({kind}) does not support the requested C standard `{standard}`: {detail}"
-    )]
     CLacksStandard {
         spec: String,
         kind: CompilerKind,
@@ -50,15 +41,10 @@ pub enum ToolDetectionError {
         detail: String,
     },
 
-    #[error(
-        "selected archiver `{spec}` could not be identified and the current backend requires `ar crs`-compatible behavior"
-    )]
-    UnknownArchiverRequiresArCompatible { spec: String },
+    UnknownArchiverRequiresArCompatible {
+        spec: String,
+    },
 
-    #[error(
-        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations; use version 19.30 or later",
-        language = language.human_label()
-    )]
     LacksFpContractOff {
         spec: String,
         kind: CompilerKind,
@@ -66,6 +52,57 @@ pub enum ToolDetectionError {
         version: CompilerVersion,
     },
 }
+
+// Written out, since Verus verifies what a derive adds to this type and cannot
+// verify what thiserror generates.
+impl std::fmt::Display for ToolDetectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownCxxRequiresGccStyle { spec } => write!(
+                f,
+                "selected C++ compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
+            ),
+            Self::CxxLacksStandard {
+                spec,
+                kind,
+                standard,
+                detail,
+            } => write!(
+                f,
+                "selected C++ compiler `{spec}` ({kind}) does not support the requested C++ standard `{standard}`: {detail}"
+            ),
+            Self::UnknownCRequiresGccStyle { spec } => write!(
+                f,
+                "selected C compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
+            ),
+            Self::CLacksStandard {
+                spec,
+                kind,
+                standard,
+                detail,
+            } => write!(
+                f,
+                "selected C compiler `{spec}` ({kind}) does not support the requested C standard `{standard}`: {detail}"
+            ),
+            Self::UnknownArchiverRequiresArCompatible { spec } => write!(
+                f,
+                "selected archiver `{spec}` could not be identified and the current backend requires `ar crs`-compatible behavior"
+            ),
+            Self::LacksFpContractOff {
+                spec,
+                kind,
+                language,
+                version,
+            } => write!(
+                f,
+                "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations; use version 19.30 or later",
+                language = language.human_label()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ToolDetectionError {}
 
 /// Validate that the resolved C++ compiler can drive one of
 /// Cabin's two C++ backends.

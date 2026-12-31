@@ -23,8 +23,8 @@ use vstd::prelude::verus_verify;
 /// [`crate::CompilerWrapperSource`] to preserve the existing metadata
 /// shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
-#[serde(rename_all = "kebab-case")]
+#[verus_verify]
+#[serde(remote = "ConfigValueSource", rename_all = "kebab-case")]
 pub enum ConfigValueSource {
     /// Hard-coded in Cabin (e.g., the default `dev` profile).
     BuiltinDefault,
@@ -47,6 +47,8 @@ pub enum ConfigValueSource {
     /// `--cxx`).
     Cli,
 }
+
+crate::impl_serde!(Serialize, Deserialize for ConfigValueSource);
 
 impl ConfigValueSource {
     /// Stable lower-case identifier used in JSON output and error

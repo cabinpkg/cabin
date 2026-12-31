@@ -136,3 +136,35 @@ pub use userinfo::{
     hide_credentials, hide_credentials_in_message, hide_credentials_in_value, redact_userinfo,
     url_contains_credentials,
 };
+
+/// Implements Serde's traits for a type through the functions that its derive
+/// makes with `#[serde(remote = "Type")]`. The type must derive each trait
+/// named here: without the derive's function, the implementation calls itself.
+///
+/// Verus would verify the trait implementations that Serde's derive adds to a
+/// verified type, but it does not know Serde's traits. These implementations
+/// are ordinary code outside the proofs, which verified code cannot call. So
+/// nothing checks a `verifier::type_invariant` on what `Deserialize` makes.
+#[macro_export]
+macro_rules! impl_serde {
+    (Serialize for $type:ident) => {
+        impl ::serde::Serialize for $type {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, serializer)
+            }
+        }
+    };
+    (Deserialize for $type:ident) => {
+        impl<'de> ::serde::Deserialize<'de> for $type {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                Self::deserialize(deserializer)
+            }
+        }
+    };
+    (Serialize, Deserialize for $type:ident) => {
+        $crate::impl_serde!(Serialize for $type);
+        $crate::impl_serde!(Deserialize for $type);
+    };
+}

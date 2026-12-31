@@ -229,9 +229,8 @@ pub struct BuildScriptOutput {
 
 /// What the planner asks the compiler. Verus supports no function
 /// pointer, so the proofs know nothing of the answers.
-#[derive(Debug, Clone, Copy)]
 #[cfg_attr(verus_only, verifier::external_body)]
-#[verus_verify(external_derive(Debug), external_derive(Clone), external_derive(Copy))]
+#[verus_verify]
 pub struct Probes {
     /// The absolute directories where GCC or MSVC searches for headers
     /// under the settings in a command, in order. Asked only for header units, which these
@@ -247,6 +246,22 @@ pub struct Probes {
     ) -> Result<cabin_driver::std_module::StdModule, String>,
     /// Does this C++ compile select the library used by the standard module?
     pub std_runtime: fn(cabin_driver::ModuleFormat, &[String], &camino::Utf8Path) -> bool,
+}
+
+// Verus verifies derived implementations, but it cannot look into this type.
+impl std::fmt::Debug for Probes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            include_dirs,
+            std_module,
+            std_runtime,
+        } = self;
+        f.debug_struct("Probes")
+            .field("include_dirs", include_dirs)
+            .field("std_module", std_module)
+            .field("std_runtime", std_runtime)
+            .finish()
+    }
 }
 
 /// Inputs to the build planner.

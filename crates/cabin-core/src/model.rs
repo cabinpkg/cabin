@@ -43,9 +43,11 @@ use crate::toolchain::ToolchainSettings;
 /// filesystem path component - path sinks go through
 /// [`PackageName::path_components`] instead of `as_str`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "PackageName", try_from = "String", into = "String")]
+#[verus_verify]
 pub struct PackageName(String);
+
+crate::impl_serde!(Serialize, Deserialize for PackageName);
 
 impl PackageName {
     /// Construct a [`PackageName`] after running validation rules.
@@ -724,9 +726,11 @@ impl From<PackageName> for String {
 
 /// Validated target name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "TargetName", try_from = "String", into = "String")]
+#[verus_verify]
 pub struct TargetName(String);
+
+crate::impl_serde!(Serialize, Deserialize for TargetName);
 
 impl TargetName {
     /// Construct a [`TargetName`] after running validation.
@@ -828,7 +832,8 @@ impl From<TargetName> for String {
 /// parser, surfaced by `cabin metadata`, and consumed by the build graph
 /// planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "TargetKind")]
+#[verus_verify]
 pub enum TargetKind {
     /// Static-archive library (`lib<name>.a`, or `<name>.lib` under
     /// MSVC).
@@ -861,6 +866,8 @@ pub enum TargetKind {
     #[serde(rename = "example")]
     Example,
 }
+
+crate::impl_serde!(Serialize, Deserialize for TargetKind);
 
 #[verus_verify]
 impl TargetKind {
@@ -1127,7 +1134,8 @@ impl<'de> Deserialize<'de> for TargetDep {
 // Independent switches, each a field of the manifest.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Target")]
+#[verus_verify]
 pub struct Target {
     pub name: TargetName,
     pub kind: TargetKind,
@@ -1250,12 +1258,15 @@ pub struct Target {
     pub pch: PrecompiledHeaders,
 }
 
+crate::impl_serde!(Serialize, Deserialize for Target);
+
 /// A target's precompiled headers: one header per language, which the
 /// build precompiles and every C or C++ source of the target, other
 /// than those `exclude` names, compiles after.  Private to the target:
 /// no dependent sees them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "PrecompiledHeaders")]
+#[verus_verify]
 pub struct PrecompiledHeaders {
     /// `c-pch`, relative to the package root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1269,6 +1280,8 @@ pub struct PrecompiledHeaders {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub exclude: BTreeSet<Utf8PathBuf>,
 }
+
+crate::impl_serde!(Serialize, Deserialize for PrecompiledHeaders);
 
 impl PrecompiledHeaders {
     #[must_use]
@@ -1295,8 +1308,8 @@ impl PrecompiledHeaders {
 /// platform baseline.  Each name is the GCC/Clang feature flag's
 /// (`-m<name>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "InstructionSet", rename_all = "lowercase")]
+#[verus_verify]
 pub enum InstructionSet {
     Sse2,
     Sse3,
@@ -1315,6 +1328,8 @@ pub enum InstructionSet {
     Avx512dq,
     Avx512vl,
 }
+
+crate::impl_serde!(Serialize, Deserialize for InstructionSet);
 
 verus! {
 
@@ -1374,13 +1389,15 @@ impl InstructionSet {
 
 /// A target's `fp-contract` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "FpContract", rename_all = "lowercase")]
+#[verus_verify]
 pub enum FpContract {
     /// Never fuse a multiply and an add (or other operations) into one
     /// contracted operation such as an FMA instruction.
     Off,
 }
+
+crate::impl_serde!(Serialize for FpContract);
 
 #[verus_verify]
 impl FpContract {
@@ -1416,11 +1433,14 @@ impl<'de> Deserialize<'de> for FpContract {
 /// only on platforms where `condition` holds.  The condition is
 /// platform-only; the parser rejects feature and compiler leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "ConditionalSources")]
+#[verus_verify]
 pub struct ConditionalSources {
     pub condition: Condition,
     pub sources: Vec<Utf8PathBuf>,
 }
+
+crate::impl_serde!(Serialize, Deserialize for ConditionalSources);
 
 verus! {
 
@@ -1533,11 +1553,14 @@ impl<'a> Iterator for Sources<'a> {
 /// where `condition` holds.  The condition is platform-only; the parser
 /// rejects feature and compiler leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "ConditionalInterfaceDefines")]
+#[verus_verify]
 pub struct ConditionalInterfaceDefines {
     pub condition: Condition,
     pub defines: Vec<String>,
 }
+
+crate::impl_serde!(Serialize, Deserialize for ConditionalInterfaceDefines);
 
 verus! {
 
@@ -1828,7 +1851,8 @@ fn default_true() -> bool {
 /// A package-level Cabin dependency declared in `[dependencies]`,
 /// `[dev-dependencies]`, or `[build-dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Dependency")]
+#[verus_verify]
 pub struct Dependency {
     /// The dependency alias used in the manifest.  The alias must
     /// equal the depended-on package's `[package].name`.
@@ -1877,6 +1901,8 @@ pub struct Dependency {
     pub targets: BTreeSet<TargetName>,
 }
 
+crate::impl_serde!(Serialize, Deserialize for Dependency);
+
 fn is_false<T>(value: &T) -> bool
 where
     T: PartialEq + Default,
@@ -1918,8 +1944,8 @@ impl Dependency {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "lowercase")]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "DependencyKind", rename_all = "lowercase")]
+#[verus_verify]
 pub enum DependencyKind {
     /// `[dependencies]`.  Linked into ordinary builds.
     #[default]
@@ -1933,6 +1959,8 @@ pub enum DependencyKind {
     /// features unified apart from the target context's.
     Build,
 }
+
+crate::impl_serde!(Serialize, Deserialize for DependencyKind);
 
 impl DependencyKind {
     /// Stable lowercase label, matching the manifest section name.
@@ -2117,7 +2145,8 @@ pub type WorkspaceDependencies = BTreeMap<PackageName, WorkspaceDependency>;
 /// package was loaded outside `cabin-workspace`, a workspace
 /// invariant violation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "DependencySource")]
+#[verus_verify]
 pub enum DependencySource {
     /// Local path dependency.  The path is interpreted relative to the
     /// manifest directory of the package that declared the dependency;
@@ -2139,6 +2168,8 @@ pub enum DependencySource {
         default_features: Option<bool>,
     },
 }
+
+crate::impl_serde!(Serialize, Deserialize for DependencySource);
 
 /// Top-level validated package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

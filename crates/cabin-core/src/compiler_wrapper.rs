@@ -26,9 +26,11 @@ use crate::toolchain::ToolSpec;
 
 /// Executable-family label reported in metadata and fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "CompilerWrapperKind", transparent)]
+#[verus_verify]
 pub struct CompilerWrapperKind(String);
+
+crate::impl_serde!(Serialize for CompilerWrapperKind);
 
 impl CompilerWrapperKind {
     /// Derive the wrapper family from an executable name or path.
@@ -113,8 +115,8 @@ pub enum CompilerWrapperParseError {
 /// Recorded alongside the resolved wrapper so `cabin metadata` can
 /// show the precedence without re-deriving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "CompilerWrapperSource", rename_all = "kebab-case")]
+#[verus_verify]
 pub enum CompilerWrapperSource {
     /// Set by the `--compiler-wrapper` / `--no-compiler-wrapper`
     /// CLI flag.
@@ -134,6 +136,8 @@ pub enum CompilerWrapperSource {
     /// Set by the workspace-root `[build]` table.
     Manifest,
 }
+
+crate::impl_serde!(Serialize for CompilerWrapperSource);
 
 impl CompilerWrapperSource {
     /// Stable lower-case label used in JSON output and error

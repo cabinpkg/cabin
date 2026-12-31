@@ -18,7 +18,6 @@ use std::fmt;
 use serde::de::{Deserializer, Error as _};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
@@ -30,15 +29,26 @@ const CHECKSUM_PREFIX: &str = "sha256:";
 /// Why a checksum string was rejected.  The message is the normative
 /// user-facing sentence; callers with field context wrap it (the
 /// manifest parser prefixes `[package.upstream]`).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error(
-    "checksum {value:?} must be `sha256:` followed by 64 lowercase hexadecimal characters \
-     (sha256 is the only supported algorithm)"
-)]
-#[verus_verify(external_derive(Display), external_derive(Error))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ChecksumError {
     pub value: String,
 }
+
+// Written out, since Verus verifies what a derive adds to this type and cannot
+// verify what thiserror generates.
+impl std::fmt::Display for ChecksumError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "checksum {:?} must be `sha256:` followed by 64 lowercase hexadecimal characters \
+             (sha256 is the only supported algorithm)",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for ChecksumError {}
 
 /// A validated `sha256:<64 lowercase hex>` archive checksum, stored
 /// in its canonical serialized spelling.  Constructed only by

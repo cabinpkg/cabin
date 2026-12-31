@@ -229,9 +229,11 @@ impl OptLevel {
 /// It is the same on every host, so a manifest that works on one
 /// platform names the same directories on every other.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(into = "String")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "ProfileName", into = "String")]
+#[verus_verify]
 pub struct ProfileName(String);
+
+crate::impl_serde!(Serialize for ProfileName);
 
 impl ProfileName {
     /// Construct a [`ProfileName`] after running validation.
@@ -390,8 +392,8 @@ impl ProfileSelection {
 
 /// Where a [`ResolvedProfile`] originated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "ProfileSource", rename_all = "kebab-case")]
+#[verus_verify]
 pub enum ProfileSource {
     /// One of `dev` / `release` with no manifest entry.
     Builtin,
@@ -402,6 +404,8 @@ pub enum ProfileSource {
     /// built-in (directly or transitively).
     Custom,
 }
+
+crate::impl_serde!(Serialize for ProfileSource);
 
 /// Fully resolved profile.
 #[derive(Debug, Clone, PartialEq, Eq)]

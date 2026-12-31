@@ -1739,7 +1739,7 @@ version = "0.1.0"
     let probe = load(&BTreeSet::new());
     assert!(probe.index_of("helper").is_some());
     assert!(probe.index_of("fmt").is_none());
-    assert_eq!(load(&dev_for), probe);
+    assert_eq!(format!("{:?}", load(&dev_for)), format!("{probe:?}"));
 }
 
 #[test]

@@ -52,12 +52,19 @@ pub fn render_compile_commands(graph: &BuildGraph) -> Result<String, NinjaError>
 }
 
 #[derive(Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "Entry")]
+#[verus_verify]
 struct Entry<'a> {
     directory: &'a str,
     file: &'a str,
     arguments: &'a [String],
     output: &'a str,
+}
+
+impl Serialize for Entry<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 verus! {

@@ -6,11 +6,6 @@ use vstd::prelude::*;
 /// Errors produced while serializing a [`cabin_build::BuildGraph`] as Ninja
 /// or as `compile_commands.json`.
 #[derive(Debug, Error)]
-#[verus_verify(
-    external_derive(Display),
-    external_derive(Error),
-    external_derive(From)
-)]
 pub enum NinjaError {
     #[error("failed to write {path}", path = path.display())]
     Io {
@@ -76,3 +71,13 @@ pub enum NinjaError {
     #[error("a compile has no command line: {0}")]
     Unlowerable(#[from] cabin_driver::Unlowerable),
 }
+
+verus! {
+
+// Shows Verus the variants of `NinjaError`. The type itself is not opted in, because
+// Verus cannot verify what thiserror generates for it.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+pub struct ExNinjaError(NinjaError);
+
+} // verus!
