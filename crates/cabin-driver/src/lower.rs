@@ -40,7 +40,7 @@ use cabin_core::language_standard::{
 #[cfg(verus_only)]
 use cabin_core::profile::opt_level_spellings;
 #[cfg(verus_only)]
-use vstd::string::StringSliceAdditionalSpecFns;
+use vstd::{seq_lib::lemma_concat_associative, string::StringSliceAdditionalSpecFns};
 #[verus_verify]
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -1617,30 +1617,18 @@ pub proof fn lemma_msvc_compile_depfile(compile: CompileAction)
             seq!["/showIncludes"@],
         ),
 {
-    hide(msvc_compile_head_words);
-    hide(msvc_compile_include_words);
-    hide(pch_option_words);
-    hide(msvc_precompile_words);
-    hide(msvc_compile_mode_words);
+    hide(compile_command_words);
+    let dep = msvc_compile_dep_words(compile);
     if let Some(depfile) = compile.depfile {
-        let pre = msvc_compile_head_words(compile);
-        let rest = msvc_compile_include_words(compile) + pch_option_words(
-            Dialect::Msvc,
-            compile.pch,
-        ) + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
-            + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
         let run = if compile.clang_depfile {
             seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(depfile)]
         } else {
             seq!["/showIncludes"@]
         };
-        let mt = msvc_compile_dep_words(compile).skip(run.len() as int);
-        assert(msvc_compile_dep_words(compile) =~= run + mt);
-        assert(compile_argv_words(Dialect::Msvc, compile) =~= pre + run + (mt + rest));
-        lemma_command_run(Dialect::Msvc, compile, pre, run, mt + rest);
+        lemma_argv_run(Dialect::Msvc, compile, dep, 0, run);
         if compile.clang_depfile && compile.mode is Scan {
-            assert(mt =~= seq!["/clang:-MQ"@ + path_text(scan_report(compile.mode))]);
-            lemma_command_run(Dialect::Msvc, compile, pre + run, mt, rest);
+            let target = seq!["/clang:-MQ"@ + path_text(scan_report(compile.mode))];
+            lemma_argv_run(Dialect::Msvc, compile, dep, 2, target);
         }
     }
 }
@@ -1688,53 +1676,22 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
             )
         },
 {
-    hide(gnu_compile_head_words);
-    hide(msvc_compile_head_words);
-    hide(gnu_compile_dep_words);
-    hide(gnu_compile_include_words);
-    hide(gnu_compile_module_words);
-    hide(msvc_compile_dep_words);
-    hide(msvc_compile_include_words);
-    hide(msvc_precompile_words);
-    hide(pch_option_words);
-    hide(compile_front_words);
-    let before = match dialect {
-        Dialect::GnuLike => gnu_compile_head_words(compile) + gnu_compile_dep_words(compile)
-            + gnu_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
-            + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile),
-        Dialect::Msvc => msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
-            + msvc_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
-            + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
-            + clang_cl_unit_words(compile),
-    };
-    let mode = match dialect {
-        Dialect::GnuLike => gnu_compile_mode_words(compile),
-        Dialect::Msvc => msvc_compile_mode_words(compile),
-    };
-    match compile.mode {
-        CompileMode::Object | CompileMode::Precompile(_) | CompileMode::HeaderUnit { .. } => match dialect {
-            Dialect::GnuLike => {
-                let n = mode.len();
-                let run = seq!["-o"@, path_text(compile.object)];
-                lemma_command_suffix(dialect, compile, before + mode.take(n - 2), run);
-            },
-            Dialect::Msvc => if !(compile.mode is HeaderUnit) || compile.clang_cl {
-                let run = seq![(if compile.mode is HeaderUnit { "/clang:-o"@ } else { "/Fo"@ })
-                    + path_text(compile.object)];
-                lemma_command_suffix(dialect, compile, before + mode.take(mode.len() - 1), run);
-            },
-        },
-        CompileMode::Scan { report, .. } => if dialect is Msvc && compile.clang_cl {
-            let run = seq!["/Fo"@ + path_text(compile.object)];
-            lemma_command_suffix(dialect, compile, before + mode.take(mode.len() - 1), run);
-        } else if dialect is Msvc {
-            let run = seq!["/scanDependencies"@, path_text(report)];
-            lemma_command_suffix(dialect, compile, before + mode.take(3), run);
-        } else if gcc_modules(compile) {
+    hide(compile_command_words);
+    let object = path_text(compile.object);
+    match (dialect, compile.mode) {
+        (_, CompileMode::SyntaxOnly { .. }) => {},
+        (Dialect::GnuLike, CompileMode::Scan { report, .. }) => if gcc_modules(compile) {
             let run = seq!["-fdeps-file="@ + path_text(report)];
-            lemma_command_run(dialect, compile, before + mode.take(2), run, mode.skip(3));
+            lemma_argv_run(dialect, compile, gnu_compile_mode_words(compile), 2, run);
         },
-        CompileMode::SyntaxOnly { .. } => {},
+        (Dialect::GnuLike, _) => lemma_mode_suffix(dialect, compile, seq!["-o"@, object]),
+        (Dialect::Msvc, CompileMode::Scan { report, .. }) if !compile.clang_cl => {
+            lemma_mode_suffix(dialect, compile, seq!["/scanDependencies"@, path_text(report)]);
+        },
+        (Dialect::Msvc, CompileMode::HeaderUnit { .. }) => if compile.clang_cl {
+            lemma_mode_suffix(dialect, compile, seq!["/clang:-o"@ + object]);
+        },
+        (Dialect::Msvc, _) => lemma_mode_suffix(dialect, compile, seq!["/Fo"@ + object]),
     }
 }
 
@@ -1754,14 +1711,10 @@ pub proof fn lemma_msvc_header_unit(compile: CompileAction)
             ])
         },
 {
-    let argv = msvc_compile_words(compile);
-    let mode = msvc_compile_mode_words(compile);
-    let pre = argv.take(argv.len() - mode.len());
-    assert(argv =~= pre + mode);
-    lemma_command_suffix(Dialect::Msvc, compile, pre, mode);
+    hide(compile_command_words);
     if let CompileMode::HeaderUnit { linked: Some(linked), .. } = compile.mode {
         assert(edge_outputs(BuildAction::Compile(compile)) =~= seq![compile.object, linked]);
-        assert(mode =~= seq![
+        lemma_mode_suffix(Dialect::Msvc, compile, seq![
             "/exportHeader"@, path_text(compile.source),
             "/ifcOutput"@, path_text(compile.object), "/c"@, "/Fo"@ + path_text(linked),
         ]);
@@ -1773,36 +1726,37 @@ pub open spec fn has_suffix(w: Seq<Seq<char>>, tail: Seq<Seq<char>>) -> bool {
     w.len() >= tail.len() && w.skip(w.len() - tail.len()) == tail
 }
 
-/// What ends a compile's argv ends its command.
-proof fn lemma_command_suffix(
-    dialect: Dialect,
-    compile: CompileAction,
-    pre: Seq<Seq<char>>,
-    tail: Seq<Seq<char>>,
-)
+/// What ends `w` ends every row that ends in `w`.
+proof fn lemma_suffix_after(w: Seq<Seq<char>>, tail: Seq<Seq<char>>)
     requires
-        compile_argv_words(dialect, compile) =~= pre + tail,
+        has_suffix(w, tail),
+    ensures
+        forall|x: Seq<Seq<char>>| has_suffix(#[trigger] (x + w), tail),
+{
+    assert forall|x: Seq<Seq<char>>| has_suffix(#[trigger] (x + w), tail) by {
+        assert((x + w).skip((x + w).len() - tail.len()) =~= w.skip(w.len() - tail.len()));
+    }
+}
+
+/// What ends the mode words ends the command.
+proof fn lemma_mode_suffix(dialect: Dialect, compile: CompileAction, tail: Seq<Seq<char>>)
+    requires
+        ({
+            let mode = match dialect {
+                Dialect::GnuLike => gnu_compile_mode_words(compile),
+                Dialect::Msvc => msvc_compile_mode_words(compile),
+            };
+            tail.len() <= mode.len() && mode.skip(mode.len() - tail.len()) =~= tail
+        }),
     ensures
         has_suffix(compile_command_words(dialect, compile), tail),
 {
-    let front = compile_front_words(compile);
-    let w = compile_command_words(dialect, compile);
-    assert(w =~= (front + pre) + tail);
-    assert(w.skip((front + pre).len() as int) =~= tail);
-}
-
-/// A word of a run of `w` is a word of `w`.
-proof fn lemma_run_contains(w: Seq<Seq<char>>, run: Seq<Seq<char>>, word: Seq<char>)
-    requires
-        has_run(w, run),
-        run.contains(word),
-    ensures
-        w.contains(word),
-{
-    let k = choose|k: int|
-        0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run;
-    let i = choose|i: int| 0 <= i < run.len() && #[trigger] run[i] == word;
-    assert(w.subrange(k, k + run.len() as int)[i] == w[k + i]);
+    let mode = match dialect {
+        Dialect::GnuLike => gnu_compile_mode_words(compile),
+        Dialect::Msvc => msvc_compile_mode_words(compile),
+    };
+    lemma_suffix_after(mode, tail);
+    lemma_suffix_after(compile_argv_words(dialect, compile), tail);
 }
 
 /// A syntax check's command ends in `<source> -fsyntax-only` on
@@ -1826,18 +1780,11 @@ pub proof fn lemma_syntax_only_output(dialect: Dialect, compile: CompileAction)
             ],
         ),
 {
-    match dialect {
-        Dialect::GnuLike => {
-            let tail = gnu_compile_mode_words(compile);
-            let pre = gnu_compile_words(compile).take(gnu_compile_words(compile).len() - 2);
-            lemma_command_suffix(dialect, compile, pre, tail);
-        },
-        Dialect::Msvc => {
-            let tail = msvc_compile_mode_words(compile);
-            let pre = msvc_compile_words(compile).take(msvc_compile_words(compile).len() - 2);
-            lemma_command_suffix(dialect, compile, pre, tail);
-        },
-    }
+    hide(compile_command_words);
+    lemma_mode_suffix(dialect, compile, match dialect {
+        Dialect::GnuLike => gnu_compile_mode_words(compile),
+        Dialect::Msvc => msvc_compile_mode_words(compile),
+    });
 }
 
 /// The depfile target of a syntax check is its stamp: `-MT <stamp>`
@@ -1852,23 +1799,9 @@ pub proof fn lemma_gnu_syntax_only_stamp(compile: CompileAction)
             seq!["-MT"@, path_text(syntax_stamp(compile.mode))],
         ),
 {
-    // Only the dependency block matters.
-    hide(gnu_compile_head_words);
-    hide(gnu_compile_include_words);
-    hide(pch_option_words);
-    hide(gnu_compile_module_words);
-    hide(gnu_compile_mode_words);
-    let dep = gnu_compile_dep_words(compile);
+    hide(compile_command_words);
     let run = seq!["-MT"@, path_text(syntax_stamp(compile.mode))];
-    let pre = gnu_compile_head_words(compile) + gnu_depfile_words(compile.depfile);
-    let post = gnu_compile_include_words(compile) + pch_option_words(
-        Dialect::GnuLike,
-        compile.pch,
-    ) + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile)
-        + gnu_compile_mode_words(compile);
-    assert(dep =~= gnu_depfile_words(compile.depfile) + run);
-    assert(gnu_compile_words(compile) =~= pre + run + post);
-    lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
+    lemma_argv_run(Dialect::GnuLike, compile, gnu_compile_dep_words(compile), 3, run);
 }
 
 /// The same for `clang-cl`: `/clang:-MT<stamp>`.
@@ -1883,21 +1816,13 @@ pub proof fn lemma_msvc_syntax_only_stamp(compile: CompileAction)
             seq!["/clang:-MT"@ + path_text(syntax_stamp(compile.mode))],
         ),
 {
-    let dep = msvc_compile_dep_words(compile);
+    hide(compile_command_words);
     let run = seq!["/clang:-MT"@ + path_text(syntax_stamp(compile.mode))];
-    let first = seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(compile.depfile.unwrap())];
-    let pre = msvc_compile_head_words(compile) + first;
-    let post = msvc_compile_include_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
-        + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
-        + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
-    assert(dep =~= first + run);
-    assert(msvc_compile_words(compile) =~= pre + run + post);
-    lemma_command_run(Dialect::Msvc, compile, pre, run, post);
+    lemma_argv_run(Dialect::Msvc, compile, msvc_compile_dep_words(compile), 2, run);
 }
 
 /// The source is a word of the command, or the `/Tp<source>` or
 /// `/Tc<source>` word on the MSVC dialect.
-#[verifier::spinoff_prover]
 pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
     requires
         compile_lowerable(dialect, compile),
@@ -1926,75 +1851,31 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             },
         },
 {
-    hide(isa_words);
-    hide(msvc_isa_words);
-    hide(gnu_compile_head_words);
-    hide(gnu_compile_include_words);
-    hide(gnu_compile_dep_words);
-    hide(msvc_compile_dep_words);
-    hide(gnu_compile_module_words);
-    hide(msvc_compile_head_words);
-    hide(msvc_compile_include_words);
-    hide(pch_option_words);
-    hide(msvc_precompile_words);
-    hide(gnu_compile_module_words);
-    hide(gnu_compile_include_words);
-    hide(gnu_compile_dep_words);
-    hide(msvc_compile_dep_words);
-    hide(compile_front_words);
-    match dialect {
-        Dialect::GnuLike => {
-            let mode = gnu_compile_mode_words(compile);
-            let argv = gnu_compile_words(compile);
-            let pre = argv.take(argv.len() - mode.len());
-            assert(gnu_compile_words(compile) =~= pre + mode + seq![]);
-            lemma_command_run(dialect, compile, pre, mode, seq![]);
-            let i: int = match compile.mode {
-                CompileMode::SyntaxOnly { .. } => 0,
-                CompileMode::HeaderUnit { .. } => if compile.header_map is Some { 4 } else { 3 },
-                CompileMode::Precompile(pch) => (if same_path(compile.source, pch.header) {
-                    2int
-                } else {
-                    4
-                }) + (if pch.format is Gcc {
-                    1int
-                } else {
-                    0
-                }),
-                _ => 1,
-            };
-            assert(mode[i] == path_text(compile.source));
-            lemma_run_contains(
-                compile_command_words(dialect, compile),
-                mode,
-                path_text(compile.source),
-            );
-        },
-        Dialect::Msvc => {
-            let mode = msvc_compile_mode_words(compile);
-            let command = compile_command_words(dialect, compile);
-            let start = command.len() - mode.len();
-            assert(command.skip(start) =~= mode);
-            if compile.mode is HeaderUnit && compile.clang_cl {
-                assert(mode[3] == path_text(compile.source));
-                assert(command[start + 3] == mode[3]);
-            } else if compile.mode is HeaderUnit {
-                let run = seq!["/exportHeader"@, path_text(compile.source)];
-                assert(mode.subrange(0, 2) =~= run);
-                assert(command.subrange(start, start + 2) =~= run);
-            } else if (compile.mode is Scan && !compile.clang_cl) || (!(compile.mode is SyntaxOnly)
-                && (compile.modules matches Some(m) && m.interface is Some)) {
-                let i: int = if compile.mode is Scan && !compile.clang_cl { 0 } else { 1 };
-                let run = seq![if compile.clang_cl { "-xc++-module"@ } else { "/TP"@ }, path_text(compile.source)];
-                assert(mode.subrange(i, i + 2) =~= run);
-                assert(command.subrange(start + i, start + i + 2) =~= run);
-            } else {
-                let word = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
-                let i: int = if compile.mode is SyntaxOnly { 0 } else { 1 };
-                assert(mode[i] == word);
-                assert(command[start + i] == word);
-            }
-        },
+    hide(compile_command_words);
+    let source = path_text(compile.source);
+    if dialect is GnuLike {
+        let mode = gnu_compile_mode_words(compile);
+        let k = match compile.mode {
+            CompileMode::SyntaxOnly { .. } => 0,
+            CompileMode::Scan { .. } => 1,
+            _ => mode.len() - 3,
+        };
+        lemma_argv_run(dialect, compile, mode, k, seq![source]);
+    } else {
+        let forced = seq![msvc_source_text(language_of(compile.standard)) + source];
+        let interface = compile.modules matches Some(m) && m.interface is Some;
+        let (k, run) = match compile.mode {
+            CompileMode::HeaderUnit { .. } if compile.clang_cl => (3int, seq![source]),
+            CompileMode::HeaderUnit { .. } => (0, seq!["/exportHeader"@, source]),
+            CompileMode::Scan { .. } if !compile.clang_cl => (0, seq!["/TP"@, source]),
+            CompileMode::SyntaxOnly { .. } => (0, forced),
+            _ if interface => (
+                1,
+                seq![if compile.clang_cl { "-xc++-module"@ } else { "/TP"@ }, source],
+            ),
+            _ => (1, forced),
+        };
+        lemma_argv_run(dialect, compile, msvc_compile_mode_words(compile), k, run);
     }
 }
 
@@ -2105,128 +1986,58 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
             }
         },
 {
-    // Each run is found in its own part, so the other parts stay closed.
     hide(compile_command_words);
-    hide(gnu_compile_head_words);
-    hide(gnu_compile_dep_words);
-    hide(gnu_compile_include_words);
-    hide(gnu_compile_module_words);
-    hide(gnu_compile_mode_words);
-    hide(msvc_compile_head_words);
-    hide(msvc_compile_dep_words);
-    hide(msvc_compile_include_words);
-    hide(msvc_precompile_words);
-    hide(msvc_compile_mode_words);
-    hide(pch_option_words);
     let imp = edge_implicit_inputs(BuildAction::Compile(compile));
     let pch = pch_option_words(dialect, compile.pch);
-    let extra = words(compile.arguments.extra_flags@);
-    let module = gnu_compile_module_words(compile);
     if let Some(modules) = compile.modules {
-        if dialect is Msvc && !(compile.mode is Scan) {
-            let run = seq!["@"@ + path_text(modules.map)];
-            assert(has_run(msvc_compile_words(compile), run)) by {
-                reveal(msvc_compile_head_words);
-                lemma_run_at(msvc_compile_words(compile), 1, run);
-            }
-            lemma_command_has_run(dialect, compile, run);
-            assert(imp[0] == modules.map);
-        } else if !(compile.mode is Scan) {
+        if !(compile.mode is Scan) {
             let run = match modules.format {
                 ModuleFormat::Clang | ModuleFormat::ClangCl | ModuleFormat::Msvc =>
                     seq!["@"@ + path_text(modules.map)],
                 ModuleFormat::Gcc => seq!["-fmodule-mapper="@ + path_text(modules.map)],
             };
-            assert(has_run(module, run)) by {
-                reveal(gnu_compile_module_words);
+            if dialect is Msvc {
+                lemma_argv_run(dialect, compile, msvc_compile_head_words(compile), 1, run);
+            } else {
                 let at = match modules.format {
                     ModuleFormat::Clang => (if modules.interface is Some { 2int } else { 0 }),
-                    ModuleFormat::Gcc => 3int,
-                    ModuleFormat::ClangCl | ModuleFormat::Msvc => 0int,
+                    _ => 3,
                 };
-                lemma_run_at(module, at, run);
+                lemma_argv_run(dialect, compile, gnu_compile_module_words(compile), at, run);
             }
-            lemma_part_run(
-                gnu_compile_head_words(compile),
-                gnu_compile_dep_words(compile),
-                gnu_compile_include_words(compile),
-                pch,
-                extra,
-                module,
-                gnu_compile_mode_words(compile),
-                run,
-            );
-            lemma_command_has_run(dialect, compile, run);
             assert(imp[0] == modules.map);
         }
     }
     if let Some(PchUse::Binary(binary)) = compile.pch {
         let n: int = if compile.mode is Scan || compile.modules is None { 0 } else { 1 };
         assert(imp[n] == binary.artifact);
-        match (dialect, binary.format) {
-            (Dialect::GnuLike, PchFormat::Clang) => {
-                let run = seq!["-include-pch"@, path_text(binary.artifact)];
-                assert(has_run(pch, run)) by {
-                    reveal(pch_option_words);
-                    lemma_run_at(pch, 0, run);
-                }
-                lemma_part_run(
-                    gnu_compile_head_words(compile),
-                    gnu_compile_dep_words(compile),
-                    gnu_compile_include_words(compile),
-                    pch,
-                    extra,
-                    module,
-                    gnu_compile_mode_words(compile),
-                    run,
-                );
-                lemma_command_has_run(dialect, compile, run);
-            },
-            (Dialect::GnuLike, PchFormat::Gcc) => {
-                if let Some(stub) = binary.stub {
-                    let run = seq!["-include"@, path_text(stub)];
-                    assert(has_run(pch, run)) by {
-                        reveal(pch_option_words);
-                        lemma_run_at(pch, 2, run);
-                    }
-                    lemma_part_run(
-                        gnu_compile_head_words(compile),
-                        gnu_compile_dep_words(compile),
-                        gnu_compile_include_words(compile),
-                        pch,
-                        extra,
-                        module,
-                        gnu_compile_mode_words(compile),
-                        run,
-                    );
-                    lemma_command_has_run(dialect, compile, run);
-                }
-            },
-            (Dialect::Msvc, PchFormat::Msvc) => {
-                let run = seq!["/Fp"@ + path_text(binary.artifact)];
-                assert(has_run(pch, run)) by {
-                    reveal(pch_option_words);
-                    lemma_run_at(pch, 2, run);
-                }
-                lemma_part_run(
-                    msvc_compile_head_words(compile),
-                    msvc_compile_dep_words(compile),
-                    msvc_compile_include_words(compile),
-                    pch,
-                    msvc_precompile_words(compile),
-                    extra,
-                    clang_cl_unit_words(compile) + msvc_compile_mode_words(compile),
-                    run,
-                );
-                assert(msvc_compile_words(compile) =~= msvc_compile_head_words(compile)
-                    + msvc_compile_dep_words(compile) + msvc_compile_include_words(compile) + pch
-                    + msvc_precompile_words(compile) + extra + (clang_cl_unit_words(compile)
-                    + msvc_compile_mode_words(compile)));
-                lemma_command_has_run(dialect, compile, run);
-            },
-            _ => {},
-        }
+        let (at, run) = match (dialect, binary.format) {
+            (Dialect::GnuLike, PchFormat::Clang) => (
+                0int,
+                seq!["-include-pch"@, path_text(binary.artifact)],
+            ),
+            (Dialect::GnuLike, PchFormat::Gcc) => (
+                2,
+                seq!["-include"@, path_text(binary.stub.unwrap())],
+            ),
+            (Dialect::Msvc, PchFormat::Msvc) => (2, seq!["/Fp"@ + path_text(binary.artifact)]),
+            _ => return,
+        };
+        lemma_argv_run(dialect, compile, pch, at, run);
     }
+}
+
+/// The head words of a GNU compile follow what goes in front of its argv.
+proof fn lemma_gnu_head_first(compile: CompileAction)
+    ensures
+        ({
+            let front = compile_front_words(compile);
+            let head = gnu_compile_head_words(compile);
+            let command = compile_command_words(Dialect::GnuLike, compile);
+            &&& front.len() + head.len() <= command.len()
+            &&& forall|n: int| 0 <= n < head.len() ==> command[front.len() + n] == #[trigger] head[n]
+        }),
+{
 }
 
 /// The defines, the `-I` dirs and the `-isystem` dirs of a GNU/Clang
@@ -2236,7 +2047,6 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
 /// provider flags precede the standard flag and the profile's optimization
 /// flag. The `extra_flags` follow the precompiled header's flags, ahead of
 /// the modules and the source, and can override the optimization level.
-#[verifier::spinoff_prover]
 pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     ensures
         {
@@ -2267,43 +2077,32 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
                 + gnu_compile_module_words(compile) + gnu_compile_mode_words(compile),
         ),
 {
-    hide(isa_words);
+    hide(compile_command_words);
     let args = compile.arguments;
     let head = gnu_compile_head_words(compile);
-    let dep = gnu_compile_dep_words(compile);
     let include = gnu_compile_include_words(compile);
-    let pch = pch_option_words(Dialect::GnuLike, compile.pch);
-    let extra = words(args.extra_flags@);
-    let module = gnu_compile_module_words(compile);
-    let mode = gnu_compile_mode_words(compile);
+    // The provider flags, the standard and the optimization level are in the head.
+    let provider = words(args.provider_flags@);
+    let std = gnu_std_text(compile.standard, compile.gnu_extensions);
+    let k = 1int + target_words(compile.target, compile.sysroot).len();
+    lemma_gnu_head_first(compile);
+    assert(head[k + provider.len()] == std);
+    assert(head[k + provider.len() + 1] == opt_level_spellings(args.opt_level).1);
+    lemma_argv_run(Dialect::GnuLike, compile, head, k, provider + seq![std]);
     // The defines and the directories begin the include words.
     let dirs = wrapped("-D"@, words(args.defines@), ""@) + grouped(
         seq!["-I"@],
         texts(args.include_dirs@),
     ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
-    assert(has_run(include, dirs)) by {
-        reveal(gnu_compile_include_words);
-        lemma_run_at(include, 0, dirs);
-    }
-    lemma_part_run(head, dep, include, pch, extra, module, mode, dirs);
-    lemma_command_has_run(Dialect::GnuLike, compile, dirs);
-    // The provider flags and the standard are in the head.
-    let run = words(args.provider_flags@) + seq![
-        gnu_std_text(compile.standard, compile.gnu_extensions),
-    ];
-    assert(has_run(head, run)) by {
-        reveal(gnu_compile_head_words);
-        let pre = seq![path_text(compile.compiler)] + target_words(
-            compile.target,
-            compile.sysroot,
-        );
-        lemma_run_at(head, pre.len() as int, run);
-    }
-    lemma_part_run(head, dep, include, pch, extra, module, mode, run);
-    lemma_command_has_run(Dialect::GnuLike, compile, run);
+    lemma_argv_run(Dialect::GnuLike, compile, include, 0, dirs);
     // The rest ends the argv.
-    let tail = pch + extra + module + mode;
-    lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
+    let before = head + gnu_compile_dep_words(compile) + include;
+    let pch = pch_option_words(Dialect::GnuLike, compile.pch);
+    let extra = words(args.extra_flags@);
+    let module = gnu_compile_module_words(compile);
+    let mode = gnu_compile_mode_words(compile);
+    lemma_regroup(before, pch, extra, module, mode);
+    lemma_command_run(Dialect::GnuLike, compile, before, pch + extra + module + mode, seq![]);
 }
 
 /// `-ffp-contract=off`, `-ffloat-store`, `-fno-strict-aliasing`,
@@ -2329,30 +2128,36 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
             ) + words(compile.arguments.extra_flags@),
         ),
 {
-    hide(gnu_compile_head_words);
-    hide(gnu_compile_dep_words);
-    hide(pch_option_words);
-    hide(gnu_compile_module_words);
-    hide(gnu_compile_mode_words);
+    hide(compile_command_words);
     let args = compile.arguments;
+    let before = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile);
     let dirs = wrapped("-D"@, words(args.defines@), ""@) + grouped(
         seq!["-I"@],
         texts(args.include_dirs@),
     ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
-    let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
-    let run = isa_words(args.instruction_sets@) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
-        + flag_if(args.float_store, "-ffloat-store"@) + flag_if(
-        !args.strict_aliasing,
-        "-fno-strict-aliasing"@,
-    ) + flag_if(args.wrapv, "-fwrapv"@) + flag_if(
-        args.objc_arc,
-        "-fobjc-arc"@,
-    ) + pch_option_words(
+    let isa = isa_words(args.instruction_sets@);
+    let off = flag_if(fp_contract_off(args), "-ffp-contract=off"@);
+    let store = flag_if(args.float_store, "-ffloat-store"@);
+    let alias = flag_if(!args.strict_aliasing, "-fno-strict-aliasing"@);
+    let wrapv = flag_if(args.wrapv, "-fwrapv"@);
+    let arc = flag_if(args.objc_arc, "-fobjc-arc"@);
+    let flags = isa + off + store + alias + wrapv + arc;
+    let pch = pch_option_words(Dialect::GnuLike, compile.pch);
+    let extra = words(args.extra_flags@);
+    // The include words are `dirs + flags`.
+    lemma_regroup(dirs, isa, off, store, alias);
+    lemma_concat_associative(dirs, isa + off + store + alias, wrapv);
+    lemma_concat_associative(dirs, isa + off + store + alias + wrapv, arc);
+    lemma_concat_associative(before, dirs, flags);
+    lemma_concat_associative(before + dirs, flags, pch);
+    lemma_concat_associative(before + dirs, flags + pch, extra);
+    lemma_command_run(
         Dialect::GnuLike,
-        compile.pch,
-    ) + words(args.extra_flags@);
-    let post = gnu_compile_module_words(compile) + gnu_compile_mode_words(compile);
-    lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
+        compile,
+        before + dirs,
+        flags + pch + extra,
+        gnu_compile_module_words(compile) + gnu_compile_mode_words(compile),
+    );
 }
 
 /// The same on the MSVC dialect: defines, `/I` dirs, `/external:I`
@@ -2369,11 +2174,7 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
                 + grouped(seq!["/external:I"@], texts(compile.arguments.system_include_dirs@)),
         ),
 {
-    hide(msvc_compile_head_words);
-    hide(msvc_compile_dep_words);
-    hide(pch_option_words);
-    hide(msvc_precompile_words);
-    hide(msvc_compile_mode_words);
+    hide(compile_command_words);
     let args = compile.arguments;
     let dirs = wrapped("/D"@, words(args.defines@), ""@) + grouped(
         seq!["/I"@],
@@ -2382,14 +2183,7 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
         seq!["/external:I"@],
         texts(args.system_include_dirs@),
     );
-    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
-    let post = msvc_isa_words(compile) + flag_if(
-        compile.clang_cl && fp_contract_off(args),
-        "/clang:-ffp-contract=off"@,
-    ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
-        args.extra_flags@,
-    ) + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
-    lemma_command_run(Dialect::Msvc, compile, pre, dirs, post);
+    lemma_argv_run(Dialect::Msvc, compile, msvc_compile_include_words(compile), 0, dirs);
 }
 
 /// The same on the MSVC dialect: `/clang:-ffp-contract=off`, which
@@ -2406,12 +2200,9 @@ pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
                 + words(compile.arguments.extra_flags@),
         ),
 {
-    hide(msvc_compile_head_words);
-    hide(msvc_compile_dep_words);
-    hide(pch_option_words);
-    hide(msvc_precompile_words);
-    hide(msvc_compile_mode_words);
+    hide(compile_command_words);
     let args = compile.arguments;
+    let before = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
     let dirs = wrapped("/D"@, words(args.defines@), ""@) + grouped(
         seq!["/I"@],
         texts(args.include_dirs@),
@@ -2419,26 +2210,22 @@ pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
         seq!["/external:I"@],
         texts(args.system_include_dirs@),
     );
-    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile) + dirs;
-    let run = msvc_isa_words(compile) + flag_if(
-        compile.clang_cl && fp_contract_off(args),
-        "/clang:-ffp-contract=off"@,
-    ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
-        args.extra_flags@,
+    let isa = msvc_isa_words(compile);
+    let off = flag_if(compile.clang_cl && fp_contract_off(args), "/clang:-ffp-contract=off"@);
+    let pch = pch_option_words(Dialect::Msvc, compile.pch);
+    let precompile = msvc_precompile_words(compile);
+    let extra = words(args.extra_flags@);
+    // The include words are `dirs + (isa + off)`.
+    lemma_concat_associative(dirs, isa, off);
+    lemma_concat_associative(before, dirs, isa + off);
+    lemma_regroup(before + dirs, isa + off, pch, precompile, extra);
+    lemma_command_run(
+        Dialect::Msvc,
+        compile,
+        before + dirs,
+        isa + off + pch + precompile + extra,
+        clang_cl_unit_words(compile) + msvc_compile_mode_words(compile),
     );
-    let post = clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
-    lemma_command_run(Dialect::Msvc, compile, pre, run, post);
-}
-
-/// `run` is found in `w` at `k`.
-proof fn lemma_run_at(w: Seq<Seq<char>>, k: int, run: Seq<Seq<char>>)
-    requires
-        0 <= k,
-        k + run.len() <= w.len(),
-        w.subrange(k, k + run.len() as int) =~= run,
-    ensures
-        has_run(w, run),
-{
 }
 
 /// A run of either of two rows is a run of one after the other.
@@ -2483,6 +2270,82 @@ proof fn lemma_part_run(
     lemma_run_join(a + b + c + d, e, run);
     lemma_run_join(a + b + c + d + e, f, run);
     lemma_run_join(a + b + c + d + e + f, g, run);
+}
+
+/// The run at `k` of one part of a compile's argv is a run of its command.
+/// Callers hide `compile_command_words`: vstd's default lemmas about `+` and
+/// `push` loop when the literal words of all the parts are in view.
+proof fn lemma_argv_run(
+    dialect: Dialect,
+    compile: CompileAction,
+    part: Seq<Seq<char>>,
+    k: int,
+    run: Seq<Seq<char>>,
+)
+    requires
+        part == pch_option_words(dialect, compile.pch) || match dialect {
+            Dialect::GnuLike => part == gnu_compile_head_words(compile) || part
+                == gnu_compile_dep_words(compile) || part == gnu_compile_include_words(compile)
+                || part == gnu_compile_module_words(compile) || part == gnu_compile_mode_words(
+                compile,
+            ),
+            Dialect::Msvc => part == msvc_compile_head_words(compile) || part
+                == msvc_compile_dep_words(compile) || part == msvc_compile_include_words(compile)
+                || part == msvc_compile_mode_words(compile),
+        },
+        0 <= k,
+        k + run.len() <= part.len(),
+        part.subrange(k, k + run.len()) =~= run,
+    ensures
+        has_run(compile_command_words(dialect, compile), run),
+        run.len() > 0 ==> compile_command_words(dialect, compile).contains(run[0]),
+{
+    let pch = pch_option_words(dialect, compile.pch);
+    let extra = words(compile.arguments.extra_flags@);
+    match dialect {
+        Dialect::GnuLike => lemma_part_run(
+            gnu_compile_head_words(compile),
+            gnu_compile_dep_words(compile),
+            gnu_compile_include_words(compile),
+            pch,
+            extra,
+            gnu_compile_module_words(compile),
+            gnu_compile_mode_words(compile),
+            run,
+        ),
+        Dialect::Msvc => {
+            let head = msvc_compile_head_words(compile);
+            let dep = msvc_compile_dep_words(compile);
+            let include = msvc_compile_include_words(compile);
+            let precompile = msvc_precompile_words(compile);
+            let units = clang_cl_unit_words(compile);
+            let mode = msvc_compile_mode_words(compile);
+            lemma_run_join(units, mode, run);
+            lemma_part_run(head, dep, include, pch, precompile, extra, units + mode, run);
+            lemma_concat_associative(head + dep + include + pch + precompile + extra, units, mode);
+        },
+    }
+    lemma_command_has_run(dialect, compile, run);
+    let w = compile_command_words(dialect, compile);
+    if run.len() > 0 {
+        let k = choose|k: int|
+            0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run;
+        assert(w.subrange(k, k + run.len() as int)[0] == w[k]);
+    }
+}
+
+/// The four rows after `pre` are one row after it.
+proof fn lemma_regroup(
+    pre: Seq<Seq<char>>,
+    a: Seq<Seq<char>>,
+    b: Seq<Seq<char>>,
+    c: Seq<Seq<char>>,
+    d: Seq<Seq<char>>,
+)
+    ensures
+        pre + a + b + c + d == pre + (a + b + c + d),
+{
+    assert(pre + a + b + c + d =~= pre + (a + b + c + d));
 }
 
 /// A run of `w` is a run of `w` followed by more words.
@@ -2569,12 +2432,18 @@ pub proof fn lemma_msvc_compile_tail(compile: CompileAction)
             ) + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile),
         ),
 {
-    let tail = pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile)
-        + words(compile.arguments.extra_flags@) + clang_cl_unit_words(compile)
-        + msvc_compile_mode_words(compile);
-    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
+    hide(compile_command_words);
+    let before = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
         + msvc_compile_include_words(compile);
-    lemma_command_run(Dialect::Msvc, compile, pre, tail, seq![]);
+    let pch = pch_option_words(Dialect::Msvc, compile.pch);
+    let precompile = msvc_precompile_words(compile);
+    let extra = words(compile.arguments.extra_flags@);
+    let units = clang_cl_unit_words(compile);
+    let mode = msvc_compile_mode_words(compile);
+    let tail = pch + precompile + extra + units + mode;
+    lemma_concat_associative(before, pch, precompile);
+    lemma_regroup(before, pch + precompile, extra, units, mode);
+    lemma_command_run(Dialect::Msvc, compile, before, tail, seq![]);
 }
 
 // Words.
@@ -3751,6 +3620,7 @@ pub fn rescan_command(
             Err(_) => !lowerable(dialect, *scan),
         },
 {
+    hide(command_spec);
     let mut all = lower(dialect, scan)?.command;
     if !matches!(scan, BuildAction::Compile(c) if c.clang_cl) {
         push_word(&mut all, "/sourceDependencies".to_owned());
