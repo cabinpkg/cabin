@@ -42,7 +42,7 @@ use cabin_core::standard_compatibility::{
 };
 use cabin_core::{
     LanguageStandardSettings, LanguageStandardSource, ResolvedLanguageStandards, SourceLanguage,
-    StandardDeclaration, StandardLevel, Target, classify_source, effective_c, effective_cxx,
+    StandardDeclaration, StandardLevel, Target, effective_c, effective_cxx,
 };
 use cabin_workspace::PackageKind;
 use cabin_workspace::standards::{
@@ -305,8 +305,8 @@ pub(crate) fn edge_violations(
         let Some(edges) = resolved_deps.get(tid) else {
             continue;
         };
-        let compiles_c = has_sources_of(consumer_target, SourceLanguage::C);
-        let compiles_cxx = has_sources_of(consumer_target, SourceLanguage::Cxx);
+        let compiles_c = consumer_target.has_sources_of(SourceLanguage::C);
+        let compiles_cxx = consumer_target.has_sources_of(SourceLanguage::Cxx);
         for edge in edges {
             let dep_index = index_of[&edge.to];
             // The check still runs on an edge that opts out, so the
@@ -446,8 +446,8 @@ pub(crate) fn left_out(
     Ok(cabin_core::standard_compatibility::left_out(
         dep_target.kind,
         selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard),
-        has_sources_of(target, SourceLanguage::C),
-        has_sources_of(target, SourceLanguage::Cxx),
+        target.has_sources_of(SourceLanguage::C),
+        target.has_sources_of(SourceLanguage::Cxx),
         offered(&attributes),
     ))
 }
@@ -820,10 +820,4 @@ fn requirement_origin(
             unreachable!("a compiled target without a declaration imposes no constraint (D9 row 4)")
         }
     }
-}
-
-fn has_sources_of(target: &Target, language: SourceLanguage) -> bool {
-    target
-        .declared_sources()
-        .any(|source| classify_source(source) == Some(language))
 }

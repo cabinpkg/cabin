@@ -41,7 +41,7 @@ use crate::language_standard::{
 };
 #[cfg(verus_only)]
 use crate::language_standard::{lemma_c_levels_are_a_chain, lemma_cxx_levels_are_a_chain};
-use crate::{SourceLanguage, Target, TargetKind, classify_source};
+use crate::{SourceLanguage, Target, TargetKind};
 #[cfg(verus_only)]
 use vstd::laws_cmp::{
     obeys_cmp, obeys_cmp_ord, obeys_cmp_partial_ord, obeys_partial_cmp_spec_properties,
@@ -918,22 +918,16 @@ pub fn dependency_attributes(
         DependencyKind::Compiled
     };
 
-    let has_sources_of = |language: SourceLanguage| {
-        target
-            .declared_sources()
-            .any(|source| classify_source(source) == Some(language))
-    };
-
     let impl_c = if header_only {
         target.language.c_standard_value()
-    } else if has_sources_of(SourceLanguage::C) {
+    } else if target.has_sources_of(SourceLanguage::C) {
         effective_c(package_standards, target).map(|resolved| resolved.standard)
     } else {
         None
     };
     let impl_cxx = if header_only {
         target.language.cxx_standard_value()
-    } else if has_sources_of(SourceLanguage::Cxx) {
+    } else if target.has_sources_of(SourceLanguage::Cxx) {
         effective_cxx(package_standards, target).map(|resolved| resolved.standard)
     } else {
         None

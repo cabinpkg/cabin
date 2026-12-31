@@ -898,10 +898,7 @@ fn validate_language_standard_coverage(
             ),
         ];
         for (language, field, declared) in checks {
-            let compiles = target
-                .declared_sources()
-                .any(|source| cabin_core::classify_source(source) == Some(language));
-            if compiles && !declared {
+            if target.has_sources_of(language) && !declared {
                 return Err(ManifestError::MissingLanguageStandard {
                     target: target.name.as_str().to_owned(),
                     language: language.human_label(),

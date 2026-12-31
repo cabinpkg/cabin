@@ -20,13 +20,14 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
+use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::language_standard::{
-    CStandard, CxxStandard, GnuExtensions, StandardLevel, effective_gnu_extensions,
-    resolve_language_standards,
+    CStandard, CxxStandard, GnuExtensions, StandardLevel, StandardRequirement,
+    effective_gnu_extensions, resolve_language_standards,
 };
 use crate::model::Package;
 use crate::standard_compatibility::{
@@ -332,43 +333,11 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for Cell<S> {
                 }
             }
 
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut min: Option<S> = None;
-                let mut max: Option<S> = None;
-                // Tracked separately from the parsed value: an
-                // explicit `"max": null` reads as unbounded but must
-                // still trip the duplicate check.
-                let mut saw_max = false;
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "min" => {
-                            if min.is_some() {
-                                return Err(de::Error::duplicate_field("min"));
-                            }
-                            min = Some(map.next_value()?);
-                        }
-                        "max" => {
-                            if saw_max {
-                                return Err(de::Error::duplicate_field("max"));
-                            }
-                            saw_max = true;
-                            max = map.next_value()?;
-                        }
-                        other => {
-                            return Err(de::Error::unknown_field(other, &["min", "max"]));
-                        }
-                    }
-                }
-                let Some(min) = min else {
-                    return Err(de::Error::missing_field("min"));
-                };
-                // The same `min <= max` invariant every wire format
-                // enforces (`StandardRequirement::bounded`).
-                let validated = crate::language_standard::StandardRequirement::bounded(min, max)
-                    .map_err(de::Error::custom)?;
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                let range = StandardRequirement::deserialize(MapAccessDeserializer::new(map))?;
                 Ok(Cell::Range {
-                    min: validated.min(),
-                    max: validated.max(),
+                    min: range.min(),
+                    max: range.max(),
                 })
             }
         }
@@ -380,7 +349,7 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for Cell<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language_standard::{InterfaceRequirement, StandardLevel, StandardRequirement};
+    use crate::language_standard::{InterfaceRequirement, StandardLevel};
     use crate::model::{Package, PackageName, Target, TargetKind, TargetName};
     use crate::{GnuExtensions, LanguageStandardSettings, StandardDeclaration};
     use camino::Utf8PathBuf;
@@ -806,6 +775,30 @@ mod tests {
                 || err.to_string().contains("invalid value"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn a_malformed_requirement_table_is_named() {
+        for (cell, expected) in [
+            (r#"{ "max": "c++20" }"#, "missing field `min`"),
+            (
+                r#"{ "min": "c++17", "min": "c++20" }"#,
+                "duplicate field `min`",
+            ),
+            (
+                r#"{ "min": "c++17", "max": null, "max": null }"#,
+                "duplicate field `max`",
+            ),
+            (
+                r#"{ "min": "c++17", "until": "c++20" }"#,
+                "unknown field `until`, expected `min` or `max`",
+            ),
+        ] {
+            let json =
+                format!(r#"{{ "targets": {{ "lib": {{ "interface": {{ "c++": {cell} }} }} }} }}"#);
+            let err = serde_json::from_str::<StandardsMetadata>(&json).unwrap_err();
+            assert!(err.to_string().starts_with(expected), "{cell}: {err}");
+        }
     }
 
     /// Unknown fields anywhere in the table are rejected.
