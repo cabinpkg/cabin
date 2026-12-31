@@ -106,8 +106,8 @@ pub(crate) struct RawStandardHeaderShadowing {
 /// `[toolchain]` table.  Adding new fields here requires a matching
 /// extension in `cabin_core::toolchain`.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "RawToolchain", deny_unknown_fields)]
+#[verus_verify]
 pub(crate) struct RawToolchain {
     #[serde(default)]
     pub(crate) cc: Option<String>,
@@ -116,6 +116,8 @@ pub(crate) struct RawToolchain {
     #[serde(default)]
     pub(crate) ar: Option<String>,
 }
+
+cabin_core::impl_serde!(Deserialize for RawToolchain);
 
 /// `[build]` table.
 #[derive(Debug, Deserialize)]
@@ -164,8 +166,8 @@ pub(crate) struct RawProfileTable {
 /// Conditional general or named `[target.'cfg(...)'.profile...]`
 /// flag-bag.  Same shape as the per-package base flags on `[profile]`.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "RawProfileFlags", deny_unknown_fields)]
+#[verus_verify]
 pub(crate) struct RawProfileFlags {
     #[serde(default)]
     pub(crate) defines: Vec<String>,
@@ -184,6 +186,8 @@ pub(crate) struct RawProfileFlags {
     #[serde(default, rename = "weak-frameworks")]
     pub(crate) weak_frameworks: Vec<String>,
 }
+
+cabin_core::impl_serde!(Deserialize for RawProfileFlags);
 
 /// One row in the `[patch]` table.  The only supported source
 /// kind is `path = "..."`; every other key is rejected by
@@ -209,8 +213,8 @@ pub(crate) struct RawPatch {
 /// `cabin_core::resolve_build_flags`; an empty list adds nothing and
 /// does not clear inherited values.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "RawProfile", deny_unknown_fields)]
+#[verus_verify]
 pub(crate) struct RawProfile {
     #[serde(default)]
     pub(crate) inherits: Option<String>,
@@ -237,6 +241,8 @@ pub(crate) struct RawProfile {
     #[serde(default, rename = "weak-frameworks")]
     pub(crate) weak_frameworks: Option<Vec<String>>,
 }
+
+cabin_core::impl_serde!(Deserialize for RawProfile);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

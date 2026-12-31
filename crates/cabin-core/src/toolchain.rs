@@ -115,8 +115,8 @@ pub struct Sysroot {
 /// explicit filesystem path.  The resolver turns either form into a
 /// concrete [`Utf8PathBuf`] when it builds a [`ResolvedTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "ToolSpec", untagged)]
+#[verus_verify]
 pub enum ToolSpec {
     /// Filesystem path.  Absolute paths are validated as-is;
     /// relative paths are resolved against the current working
@@ -125,6 +125,8 @@ pub enum ToolSpec {
     /// Bare command name searched on `PATH`.
     Name(String),
 }
+
+crate::impl_serde!(Serialize for ToolSpec);
 
 impl ToolSpec {
     /// Parse a user-supplied string into the matching variant.

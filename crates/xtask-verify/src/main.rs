@@ -22,7 +22,7 @@ mod items;
 
 /// The Verus release.  The workspace's `vstd` requirement is the one
 /// this release names, which `--check-toolchain` checks.
-const VERUS: &str = "0.2026.12.13.c2ee748";
+const VERUS: &str = "0.2026.12.27.fb52791";
 /// The Rust toolchain that release is built on.
 const TOOLCHAIN: &str = "1.100.1";
 
@@ -141,27 +141,27 @@ fn release() -> Result<(&'static str, &'static str)> {
     Ok(match (OS, ARCH) {
         ("linux", "x86_64") => (
             "x86-linux",
-            "89abcab3d7c28414c3f6b8a438e67a5d1f45d4432e67a6f565130be60d76e865",
+            "5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75",
         ),
         ("linux", "aarch64") => (
             "arm64-linux",
-            "5911851bd2a2083bf4072359f14d06c57f92c31ab17237f6e75506f3d4dfc5ac",
+            "ddbe77ddad5d4b790c0cad567b45a1445baab3bc12335178791467f7e223f7a2",
         ),
         ("macos", "x86_64") => (
             "x86-macos",
-            "70042d176161d91590d1fc5ba785dcc510ae02ffeec040948108c99a96d2c4ef",
+            "edd33299a44ad7c545499a7bf7e1d22b675410cff25166a3a9a47ecdf80de3fa",
         ),
         ("macos", "aarch64") => (
             "arm64-macos",
-            "cd4dadc450ecead8bc9b52a7e14f8da43d9d38d4fc57f157a23fc06a08afa6e3",
+            "9aa31006c93e010339b03eabcee58125ea1e92fdf31816a2d50788462eb720cd",
         ),
         ("windows", "x86_64") => (
             "x86-win",
-            "71f396cb014bce5a5dbe5cc90e23ad04974131c6d4e3560389dab24e2e3e35d1",
+            "929d955bf76d53f192973bfa6284d91ba72979b774e50c0f546b551cf359a9be",
         ),
         ("windows", "aarch64") => (
             "arm64-win",
-            "c4637739e21106e192ebb88d8f3eb8544b9930ca2621b1698a041a1872f0d32a",
+            "5222d526cba889a561dbf4cafc6885db41dfb271dd4e8f1967bece2b5d502f50",
         ),
         _ => bail!("Verus {VERUS} has no release for {OS} on {ARCH}"),
     })

@@ -15,8 +15,8 @@ use super::stamp::{listed, sound, stamped};
 
 /// The active-day clock.
 #[derive(Debug, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
-#[serde(deny_unknown_fields)]
+#[verus_verify]
+#[serde(remote = "State", deny_unknown_fields)]
 pub struct State {
     pub version: u32,
     /// UTC day (days since the Unix epoch) of the latest recorded use.
@@ -32,6 +32,8 @@ pub struct State {
     /// catalog), so a command that finds its plan here records nothing.
     pub plans: Vec<String>,
 }
+
+cabin_core::impl_serde!(Serialize, Deserialize for State);
 
 verus! {
 

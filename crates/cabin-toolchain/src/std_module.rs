@@ -19,16 +19,19 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[derive(Deserialize)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Metadata")]
+#[verus_verify]
 struct Metadata {
     version: u32,
     revision: u32,
     modules: Vec<Module>,
 }
 
+cabin_core::impl_serde!(Deserialize for Metadata);
+
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Module", rename_all = "kebab-case")]
+#[verus_verify]
 struct Module {
     logical_name: String,
     is_std_library: bool,
@@ -37,24 +40,34 @@ struct Module {
     local_arguments: LocalArguments,
 }
 
+cabin_core::impl_serde!(Deserialize for Module);
+
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(
+    remote = "LocalArguments",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
+#[verus_verify]
 struct LocalArguments {
     #[serde(default)]
     system_include_directories: Vec<Utf8PathBuf>,
 }
 
+cabin_core::impl_serde!(Deserialize for LocalArguments);
+
 /// What Microsoft's STL installs beside its headers.
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "StlMetadata", rename_all = "kebab-case")]
+#[verus_verify]
 struct StlMetadata {
     version: u32,
     revision: u32,
     library: String,
     module_sources: Vec<Utf8PathBuf>,
 }
+
+cabin_core::impl_serde!(Deserialize for StlMetadata);
 
 // cl.exe has no option that prints macros. The preprocessor replaces each
 // macro here by its value and leaves the name of an undefined one.
@@ -373,7 +386,8 @@ fn installed_files(
 /// Serde encodes these fields before hashing. The compiler supplies the
 /// version, search paths and dependencies for this target and sysroot.
 #[derive(Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "IdentityInputs")]
+#[verus_verify]
 struct IdentityInputs<'a> {
     command: &'a [String],
     macros: &'a str,
@@ -381,6 +395,12 @@ struct IdentityInputs<'a> {
     metadata: (&'a Utf8PathBuf, &'a str),
     sources: [&'a Utf8PathBuf; 2],
     headers: &'a str,
+}
+
+impl Serialize for IdentityInputs<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 /// Facts reported by the driver's preprocessor after including <version>.

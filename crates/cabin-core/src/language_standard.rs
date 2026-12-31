@@ -39,7 +39,8 @@ use crate::{ResolvedProfileFlags, SourceLanguage, Target, classify_source};
 /// in the chain.  The `c90` alias is normalized away by
 /// [`Self::parse`] and is not an element of the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "CStandard")]
+#[verus_verify]
 pub enum CStandard {
     #[serde(rename = "c89")]
     C89,
@@ -52,6 +53,8 @@ pub enum CStandard {
     #[serde(rename = "c23")]
     C23,
 }
+
+crate::impl_serde!(Serialize, Deserialize for CStandard);
 
 impl CStandard {
     pub const ALL: [Self; 5] = [Self::C89, Self::C99, Self::C11, Self::C17, Self::C23];
@@ -106,7 +109,8 @@ impl std::str::FromStr for CStandard {
 /// the chain.  The `c++03` alias is normalized away by
 /// [`Self::parse`] and is not an element of the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "CxxStandard")]
+#[verus_verify]
 pub enum CxxStandard {
     #[serde(rename = "c++98")]
     Cxx98,
@@ -123,6 +127,8 @@ pub enum CxxStandard {
     #[serde(rename = "c++26")]
     Cxx26,
 }
+
+crate::impl_serde!(Serialize, Deserialize for CxxStandard);
 
 // `Ord` on the two chains is written out, not derived: Verus proves a
 // written `cmp` against its specification and can only assume a
@@ -615,11 +621,18 @@ impl StandardLevel for CxxStandard {
 /// Keep both fields private. A declaration must come from
 /// [`Self::at_least`] or [`Self::bounded`], including on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "StandardRequirement")]
+#[verus_verify]
 pub struct StandardRequirement<S> {
     min: S,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<S>,
+}
+
+impl<S: Serialize> Serialize for StandardRequirement<S> {
+    fn serialize<Ser: serde::Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 verus! {
@@ -1019,7 +1032,8 @@ impl<'de> Deserialize<'de> for GnuExtensions {
 /// GNU-extension compiler flag spellings only and never participates
 /// in interface compatibility. Only targets can enable `import-std`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "LanguageStandardSettings")]
+#[verus_verify]
 pub struct LanguageStandardSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_standard: Option<StandardDeclaration<CStandard>>,
@@ -1034,6 +1048,8 @@ pub struct LanguageStandardSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub import_std: bool,
 }
+
+crate::impl_serde!(Serialize, Deserialize for LanguageStandardSettings);
 
 impl LanguageStandardSettings {
     #[must_use]
@@ -1143,7 +1159,8 @@ pub fn effective_gnu_extensions(package: &LanguageStandardSettings, target: &Tar
 /// on `[package]`.  Plain values only - the opt-in marker is not
 /// accepted on the `[workspace]` table itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "WorkspaceStandardDefaults")]
+#[verus_verify]
 pub struct WorkspaceStandardDefaults {
     #[serde(rename = "c-standard", skip_serializing_if = "Option::is_none")]
     pub c_standard: Option<CStandard>,
@@ -1161,6 +1178,8 @@ pub struct WorkspaceStandardDefaults {
     pub interface_cxx_standard: Option<InterfaceRequirement<CxxStandard>>,
 }
 
+crate::impl_serde!(Serialize for WorkspaceStandardDefaults);
+
 impl WorkspaceStandardDefaults {
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -1173,13 +1192,15 @@ impl WorkspaceStandardDefaults {
 
 /// Provenance of an effective implementation standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "LanguageStandardSource", rename_all = "kebab-case")]
+#[verus_verify]
 pub enum LanguageStandardSource {
     Package,
     Target,
     Workspace,
 }
+
+crate::impl_serde!(Serialize for LanguageStandardSource);
 
 impl LanguageStandardSource {
     pub const fn as_key(self) -> &'static str {
@@ -1196,14 +1217,16 @@ impl LanguageStandardSource {
 /// field was declared, so the requirement equals the target's
 /// effective implementation standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "InterfaceStandardSource", rename_all = "kebab-case")]
+#[verus_verify]
 pub enum InterfaceStandardSource {
     Target,
     Package,
     CompileStandard,
     Workspace,
 }
+
+crate::impl_serde!(Serialize for InterfaceStandardSource);
 
 impl InterfaceStandardSource {
     pub const fn as_key(self) -> &'static str {
@@ -1218,18 +1241,32 @@ impl InterfaceStandardSource {
 
 /// A resolved implementation standard plus where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "ResolvedStandard")]
+#[verus_verify]
 pub struct ResolvedStandard<S> {
     pub standard: S,
     pub source: LanguageStandardSource,
 }
 
+impl<S: Serialize> Serialize for ResolvedStandard<S> {
+    fn serialize<Ser: serde::Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
 /// A resolved interface requirement plus where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "InterfaceStandard")]
+#[verus_verify]
 pub struct InterfaceStandard<S> {
     pub requirement: InterfaceRequirement<S>,
     pub source: InterfaceStandardSource,
+}
+
+impl<S: Serialize> Serialize for InterfaceStandard<S> {
+    fn serialize<Ser: serde::Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 /// Package-level effective implementation standards.  `None` means
@@ -1459,12 +1496,8 @@ pub fn imposes_requirement(
 
 /// A first-class standard declaration conflicting with an explicit
 /// standard flag in the same package's manifest-derived flags.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "package `{package}` declares a first-class {} standard (`{field}`) but its `{flag_list}` also select one via `{flag}`; remove the flag, or drop the `{field}` declaration and keep the raw flag",
-    .language.human_label()
-)]
-#[verus_verify(external_derive(Display), external_derive(Error))]
+#[derive(Debug, PartialEq, Eq)]
+#[verus_verify]
 pub struct StandardFlagConflict {
     pub package: String,
     pub language: SourceLanguage,
@@ -1483,6 +1516,28 @@ pub struct StandardFlagConflict {
     /// matching compile is planned.
     pub target: Option<String>,
 }
+
+// Written out, since Verus verifies what a derive adds to this type and cannot
+// verify what thiserror generates.
+impl std::fmt::Display for StandardFlagConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            package,
+            language,
+            field,
+            flag_list,
+            flag,
+            target: _,
+        } = self;
+        write!(
+            f,
+            "package `{package}` declares a first-class {} standard (`{field}`) but its `{flag_list}` also select one via `{flag}`; remove the flag, or drop the `{field}` declaration and keep the raw flag",
+            language.human_label()
+        )
+    }
+}
+
+impl std::error::Error for StandardFlagConflict {}
 
 #[verus_verify]
 impl Clone for StandardFlagConflict {

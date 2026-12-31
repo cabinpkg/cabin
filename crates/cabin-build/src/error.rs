@@ -6,11 +6,6 @@ use vstd::prelude::*;
 
 /// Errors produced while planning a build graph.
 #[derive(Debug, Error)]
-#[verus_verify(
-    external_derive(Display),
-    external_derive(Error),
-    external_derive(From)
-)]
 pub enum BuildError {
     #[error("target dependency cycle detected: {}", format_cycle(.0))]
     DependencyCycle(Vec<String>),
@@ -448,18 +443,27 @@ pub enum BuildError {
     PlannedStandard(#[from] PlannedStandardError),
 }
 
+verus! {
+
+// Shows Verus the variants of `BuildError`. The type itself is not opted in, because
+// Verus cannot verify what thiserror generates for it.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+pub struct ExBuildError(BuildError);
+
+} // verus!
+
 /// A problem the planner records against one planned action
 /// ([`crate::StandardViolation`]) instead of failing at once, so the
 /// `cabin check` rewrite can drop those of pruned compiles.
 /// `validate_planned_standards` surfaces the first survivor as
 /// [`BuildError::PlannedStandard`].
-#[derive(Debug, Error, PartialEq, Eq)]
-#[verus_verify(external_derive(Display), external_derive(Error))]
+#[derive(Debug, PartialEq, Eq)]
+#[verus_verify]
 pub enum PlannedStandardError {
     /// Two dependencies a target compiles against define one macro
     /// with different values through their `interface-defines`.
     /// `first` and `second` each read `` `NAME=value` from a -> b ``.
-    #[error("target {target:?} receives conflicting definitions of `{name}`: {first} and {second}")]
     ConflictingInterfaceDefines {
         target: String,
         name: String,
@@ -467,16 +471,13 @@ pub enum PlannedStandardError {
         second: String,
     },
 
-    #[error(
-        "target {target:?} has the Objective-C or Objective-C++ source `{path}`, which needs a GCC or Clang driver that supports the language"
-    )]
-    ObjectiveCUnsupported { target: String, path: Utf8PathBuf },
+    ObjectiveCUnsupported {
+        target: String,
+        path: Utf8PathBuf,
+    },
 
     /// An assembly source whose syntax the active toolchain cannot
     /// assemble: GNU `.S` needs GCC/Clang, MASM `.asm` needs MSVC.
-    #[error(
-        "target {target:?} has {syntax} assembly source `{path}`, which needs {needs}; list it in a `[target.'cfg(...)'.sources]` table for the platforms whose toolchain assembles it"
-    )]
     AssemblyNeedsToolchain {
         target: String,
         path: Utf8PathBuf,
@@ -485,7 +486,6 @@ pub enum PlannedStandardError {
     },
 
     /// Only a link combines objects and chooses the C++ runtime.
-    #[error("cannot link target {target:?}: {reason}")]
     StdModuleLink {
         target: String,
         reason: &'static str,
@@ -499,14 +499,10 @@ pub enum PlannedStandardError {
     /// `cabin check` that only compiles the selected packages' own
     /// translation units.  Boxed: the payload dwarfs the other
     /// variants (`clippy::result_large_err`).
-    #[error(transparent)]
     IncompatibleLanguageStandard(Box<IncompatibleLanguageStandardError>),
 
     /// An MSVC-dialect compile requests a standard the compiler has no
     /// stable `/std:` flag for.
-    #[error(
-        "target `{target}` requests {language} standard `{standard}`, for which this compiler has no stable MSVC `/std:` flag; use c11, c17, c++14, c++17, c++20 or, with cl 19.52 or later, c++23, or build with a GCC/Clang toolchain"
-    )]
     StandardUnsupportedOnMsvcDialect {
         target: String,
         language: &'static str,
@@ -517,18 +513,76 @@ pub enum PlannedStandardError {
     /// `gnu-extensions = true`.
     /// `cl.exe` has no GNU dialect mode, so the flag cannot be
     /// honored and is never silently ignored.
-    #[error(
-        "target `{target}` enables `gnu-extensions`, but this compiler has no GNU dialect mode; remove `gnu-extensions`, set it to `\"if-available\"` if the sources also build without GNU extensions, or build with a GCC/Clang toolchain"
-    )]
-    GnuExtensionsUnsupportedOnMsvcDialect { target: String },
+    GnuExtensionsUnsupportedOnMsvcDialect {
+        target: String,
+    },
 
     /// A planned compile carries both a first-class standard
     /// declaration and an explicit `-std=` / `/std:` token in its
     /// manifest-derived flag list.  Boxed to keep the enum small;
-    /// `#[source]` keeps the typed conflict reachable on the error
+    /// `source` keeps the typed conflict reachable on the error
     /// chain so the diagnostic registry can attach its stable code.
-    #[error("the manifest declares conflicting standard selections")]
-    StandardFlagConflict(#[source] Box<cabin_core::StandardFlagConflict>),
+    StandardFlagConflict(Box<cabin_core::StandardFlagConflict>),
+}
+
+// Written out, since Verus verifies what a derive adds to this type and cannot
+// verify what thiserror generates.
+impl std::fmt::Display for PlannedStandardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConflictingInterfaceDefines {
+                target,
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "target {target:?} receives conflicting definitions of `{name}`: {first} and {second}"
+            ),
+            Self::ObjectiveCUnsupported { target, path } => write!(
+                f,
+                "target {target:?} has the Objective-C or Objective-C++ source `{path}`, which needs a GCC or Clang driver that supports the language"
+            ),
+            Self::AssemblyNeedsToolchain {
+                target,
+                path,
+                syntax,
+                needs,
+            } => write!(
+                f,
+                "target {target:?} has {syntax} assembly source `{path}`, which needs {needs}; list it in a `[target.'cfg(...)'.sources]` table for the platforms whose toolchain assembles it"
+            ),
+            Self::StdModuleLink { target, reason } => {
+                write!(f, "cannot link target {target:?}: {reason}")
+            }
+            Self::IncompatibleLanguageStandard(error) => std::fmt::Display::fmt(error, f),
+            Self::StandardUnsupportedOnMsvcDialect {
+                target,
+                language,
+                standard,
+            } => write!(
+                f,
+                "target `{target}` requests {language} standard `{standard}`, for which this compiler has no stable MSVC `/std:` flag; use c11, c17, c++14, c++17, c++20 or, with cl 19.52 or later, c++23, or build with a GCC/Clang toolchain"
+            ),
+            Self::GnuExtensionsUnsupportedOnMsvcDialect { target } => write!(
+                f,
+                "target `{target}` enables `gnu-extensions`, but this compiler has no GNU dialect mode; remove `gnu-extensions`, set it to `\"if-available\"` if the sources also build without GNU extensions, or build with a GCC/Clang toolchain"
+            ),
+            Self::StandardFlagConflict(_) => {
+                f.write_str("the manifest declares conflicting standard selections")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlannedStandardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::IncompatibleLanguageStandard(error) => error.source(),
+            Self::StandardFlagConflict(conflict) => Some(conflict),
+            _ => None,
+        }
+    }
 }
 
 #[verus_verify]
@@ -689,12 +743,8 @@ fn format_gated_targets(gated: &[(String, Vec<String>)]) -> String {
 }
 
 /// Payload of [`PlannedStandardError::IncompatibleLanguageStandard`].
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "target `{consumer}` compiles {language} as `{consumer_standard}`, but its dependency `{dependency}` accepts {language} consumers at `{required}` for its public interface (from {requirement_source}); {}",
-    interface_remedy(.consumer, .language, *.kind)
-)]
-#[verus_verify(external_derive(Display), external_derive(Error))]
+#[derive(Debug, PartialEq, Eq)]
+#[verus_verify]
 pub struct IncompatibleLanguageStandardError {
     pub consumer: String,
     pub dependency: String,
@@ -705,6 +755,29 @@ pub struct IncompatibleLanguageStandardError {
     pub kind: crate::InterfaceViolationKind,
     pub requirement_source: &'static str,
 }
+
+// Written out, since Verus verifies what a derive adds to this type and cannot
+// verify what thiserror generates.
+impl std::fmt::Display for IncompatibleLanguageStandardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            consumer,
+            dependency,
+            language,
+            consumer_standard,
+            required,
+            kind,
+            requirement_source,
+        } = self;
+        write!(
+            f,
+            "target `{consumer}` compiles {language} as `{consumer_standard}`, but its dependency `{dependency}` accepts {language} consumers at `{required}` for its public interface (from {requirement_source}); {}",
+            interface_remedy(consumer, language, *kind)
+        )
+    }
+}
+
+impl std::error::Error for IncompatibleLanguageStandardError {}
 
 #[verus_verify]
 impl Clone for IncompatibleLanguageStandardError {

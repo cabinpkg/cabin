@@ -128,7 +128,8 @@ pub enum CollateError {
 /// What a collation is asked: a [`CollateAction`], as the build file
 /// hands it over.
 #[derive(Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Request")]
+#[verus_verify]
 struct Request {
     target: String,
     #[serde(with = "module_format")]
@@ -139,6 +140,8 @@ struct Request {
     dyndep: String,
     table: String,
 }
+
+cabin_core::impl_serde!(Serialize, Deserialize for Request);
 
 mod module_format {
     use cabin_driver::ModuleFormat;
@@ -157,7 +160,8 @@ mod module_format {
 }
 
 #[derive(Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Unit")]
+#[verus_verify]
 struct Unit {
     source: String,
     scan: String,
@@ -169,24 +173,33 @@ struct Unit {
     headers: Vec<(String, String)>,
 }
 
+cabin_core::impl_serde!(Serialize, Deserialize for Unit);
+
 #[derive(Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Dependency")]
+#[verus_verify]
 struct Dependency {
     table: String,
     visible: bool,
 }
 
+cabin_core::impl_serde!(Serialize, Deserialize for Dependency);
+
 /// The modules one target declares.
 #[derive(Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Table")]
+#[verus_verify]
 struct Table {
     target: String,
     standard: String,
     modules: BTreeMap<String, Module>,
 }
 
+cabin_core::impl_serde!(Serialize, Deserialize for Table);
+
 #[derive(Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[serde(remote = "Module")]
+#[verus_verify]
 struct Module {
     /// The compiled module interface.
     interface: String,
@@ -194,6 +207,8 @@ struct Module {
     /// this one reads with it, by module name.
     imports: BTreeMap<String, String>,
 }
+
+cabin_core::impl_serde!(Serialize, Deserialize for Module);
 
 /// One declared name and the compiled interfaces needed to import it.
 #[verus_verify]
@@ -251,14 +266,18 @@ impl CollatedModule {
 
 /// The parts of a P1689 report a collation reads.
 #[derive(Deserialize)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Scan")]
+#[verus_verify]
 struct Scan {
     #[serde(default)]
     rules: Vec<Rule>,
 }
 
+cabin_core::impl_serde!(Deserialize for Scan);
+
 #[derive(Deserialize)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Rule")]
+#[verus_verify]
 struct Rule {
     #[serde(default)]
     provides: Vec<Named>,
@@ -266,8 +285,11 @@ struct Rule {
     requires: Vec<Named>,
 }
 
+cabin_core::impl_serde!(Deserialize for Rule);
+
 #[derive(Deserialize)]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Named")]
+#[verus_verify]
 struct Named {
     #[serde(rename = "logical-name")]
     name: String,
@@ -277,17 +299,21 @@ struct Named {
     lookup: Lookup,
 }
 
+cabin_core::impl_serde!(Deserialize for Named);
+
 /// How a source names what it imports. cl reports a header unit by the
 /// kind of its include search.
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Deserialize))]
+#[serde(remote = "Lookup", rename_all = "kebab-case")]
+#[verus_verify]
 enum Lookup {
     #[default]
     ByName,
     IncludeAngle,
     IncludeQuote,
 }
+
+cabin_core::impl_serde!(Deserialize for Lookup);
 
 /// The request [`collate_modules`] reads for `action`, on one line.
 pub(crate) fn request(action: &CollateAction) -> String {

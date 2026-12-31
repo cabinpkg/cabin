@@ -38,15 +38,9 @@ impl From<cabin_manifest::RootSettings> for RootSettings {
 ///
 /// Packages appear in topological order: a package's dependencies
 /// always appear before the package itself in [`PackageGraph::packages`].
-#[derive(Debug, Clone, PartialEq, Eq)]
 // The proofs that take a graph never look inside.
 #[cfg_attr(verus_only, verifier::external_body)]
-#[verus_verify(
-    external_derive(Debug),
-    external_derive(Clone),
-    external_derive(PartialEq),
-    external_derive(Eq)
-)]
+#[verus_verify]
 pub struct PackageGraph {
     /// Path to the manifest the user passed (canonicalized to absolute).
     pub root_manifest_path: PathBuf,
@@ -83,6 +77,50 @@ pub struct PackageGraph {
     pub excluded_members: Vec<PathBuf>,
     /// All loaded packages, in topological order.
     pub packages: Vec<WorkspacePackage>,
+}
+
+// Verus verifies derived implementations, but it cannot look into this type.
+impl std::fmt::Debug for PackageGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            root_manifest_path,
+            root_dir,
+            is_workspace_root,
+            root_package,
+            root_settings,
+            primary_packages,
+            default_members,
+            excluded_members,
+            packages,
+        } = self;
+        f.debug_struct("PackageGraph")
+            .field("root_manifest_path", root_manifest_path)
+            .field("root_dir", root_dir)
+            .field("is_workspace_root", is_workspace_root)
+            .field("root_package", root_package)
+            .field("root_settings", root_settings)
+            .field("primary_packages", primary_packages)
+            .field("default_members", default_members)
+            .field("excluded_members", excluded_members)
+            .field("packages", packages)
+            .finish()
+    }
+}
+
+impl Clone for PackageGraph {
+    fn clone(&self) -> Self {
+        Self {
+            root_manifest_path: self.root_manifest_path.clone(),
+            root_dir: self.root_dir.clone(),
+            is_workspace_root: self.is_workspace_root,
+            root_package: self.root_package,
+            root_settings: self.root_settings.clone(),
+            primary_packages: self.primary_packages.clone(),
+            default_members: self.default_members.clone(),
+            excluded_members: self.excluded_members.clone(),
+            packages: self.packages.clone(),
+        }
+    }
 }
 
 impl PackageGraph {

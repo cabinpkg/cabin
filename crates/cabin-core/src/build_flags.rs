@@ -37,7 +37,8 @@ use crate::profile::{ProfileDefinition, ProfileName, ResolvedProfile};
 /// Every field is optional so omission means "no contribution at
 /// this layer".  The manifest parser rejects unknown fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "ProfileFlags")]
+#[verus_verify]
 pub struct ProfileFlags {
     /// Preprocessor macro definitions, one per entry.  Each value
     /// is either `"NAME"` (defines without a value) or
@@ -96,6 +97,8 @@ pub struct ProfileFlags {
     #[serde(rename = "weak-frameworks", skip_serializing_if = "Vec::is_empty")]
     pub weak_frameworks: Vec<String>,
 }
+
+crate::impl_serde!(Serialize for ProfileFlags);
 
 #[verus_verify]
 impl ProfileFlags {

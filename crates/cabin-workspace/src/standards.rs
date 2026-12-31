@@ -186,16 +186,10 @@ pub enum Attained {
 }
 
 /// The declaration-shaped end of a provenance chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
 // Language pairing carries each origin unchanged. Its declaration
 // site and source are opaque to the proof.
 #[cfg_attr(verus_only, verifier::external_body)]
-#[verus_verify(
-    external_derive(Debug),
-    external_derive(Clone),
-    external_derive(PartialEq),
-    external_derive(Eq)
-)]
+#[verus_verify]
 pub struct Origin {
     /// Which D9 row produced the requirement.
     pub source: ReqOfSource,
@@ -206,6 +200,35 @@ pub struct Origin {
     /// to cite.
     pub site: DeclarationSite,
 }
+
+// Verus verifies derived implementations, but it cannot look into this type.
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { source, site } = self;
+        f.debug_struct("Origin")
+            .field("source", source)
+            .field("site", site)
+            .finish()
+    }
+}
+
+impl Clone for Origin {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source,
+            site: self.site.clone(),
+        }
+    }
+}
+
+impl PartialEq for Origin {
+    fn eq(&self, other: &Self) -> bool {
+        let Self { source, site } = self;
+        *source == other.source && *site == other.site
+    }
+}
+
+impl Eq for Origin {}
 
 /// Compute `R_L` for every target and both languages (D10) in
 /// one topological pass over the public-edge subgraph - `O(|V| +

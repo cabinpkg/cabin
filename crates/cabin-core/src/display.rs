@@ -8,8 +8,8 @@ use url::{Position, Url};
 use vstd::prelude::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Serialize))]
+#[serde(remote = "PackageDisplay", rename_all = "kebab-case")]
+#[verus_verify]
 pub struct PackageDisplay {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -26,6 +26,8 @@ pub struct PackageDisplay {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<String>,
 }
+
+crate::impl_serde!(Serialize for PackageDisplay);
 
 #[derive(Debug, Error)]
 pub enum DisplayError {
