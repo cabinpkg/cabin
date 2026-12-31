@@ -2868,6 +2868,57 @@ version = "10.2.1"
         dest.child("a.c").assert(predicate::path::missing());
     }
 
+    /// The tar reader needs no end-of-archive blocks.
+    #[test]
+    fn a_tarball_may_end_at_the_stream_cap() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("pkg.tar.gz");
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1024);
+        tar.append_data(&mut header, "a.c", &[b'x'; 1024][..])
+            .unwrap();
+        let bytes = tar.into_inner().unwrap();
+        let mut gz = GzEncoder::new(File::create(&archive).unwrap(), Compression::default());
+        gz.write_all(&bytes[..1536]).unwrap();
+        gz.finish().unwrap();
+        let extract = |cap| {
+            let limits = ExtractLimits {
+                ratio: 1,
+                ratio_floor_bytes: cap,
+                ..small_limits(1024, 1024, 1)
+            };
+            let dest = dir.child(cap.to_string());
+            dest.create_dir_all().unwrap();
+            let options = SafeExtractOptions::default();
+            safe_extract_tar_gz_with_limits(archive.path(), dest.path(), limits, options)
+        };
+        extract(1536).unwrap();
+        assert_matches!(
+            extract(1535),
+            Err(ArtifactError::ArchiveStreamTooLarge { cap: 1535 })
+        );
+    }
+
+    #[test]
+    fn metadata_after_a_file_is_capped() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.tar.gz");
+        let limits = small_limits(1 << 20, 1 << 20, 2);
+        let long = "n".repeat(usize::try_from(limits.metadata_cap()).unwrap());
+        make_archive(archive.path(), &[("a.c", "x"), (&long, "x")]);
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let err = safe_extract_tar_gz_with_limits(
+            archive.path(),
+            dest.path(),
+            limits,
+            SafeExtractOptions::default(),
+        )
+        .unwrap_err();
+        assert_matches!(err, ArtifactError::ArchiveMetadataTooLarge { limit: 8192 });
+    }
+
     #[test]
     fn zip_aggregate_cap_scales_down_with_the_compressed_size() {
         // The zip side has no whole-stream cap, so the aggregate cap
