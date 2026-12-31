@@ -4153,6 +4153,28 @@ mod tests {
         }
     }
 
+    /// The link of an executable from `inputs`, and nothing else.
+    fn link_action(linker: &str, inputs: &[&str], output: &str) -> LinkAction {
+        LinkAction {
+            linker: Utf8PathBuf::from(linker),
+            clang_cl: false,
+            target: None,
+            sysroot: None,
+            output: Utf8PathBuf::from(output),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
+            rpath_link: Vec::new(),
+            inputs: inputs.iter().map(Utf8PathBuf::from).collect(),
+            arguments: vec![],
+            link_libs: vec![],
+            frameworks: vec![],
+            weak_frameworks: vec![],
+            rerun_stamp: None,
+            flag_files: Vec::new(),
+            description: format!("LINK {output}"),
+        }
+    }
+
     fn module_compile(format: ModuleFormat, importable: bool, mode: CompileMode) -> CompileAction {
         let mut compile = cxx_compile(mode);
         compile.source = Utf8PathBuf::from("/abs/src/greet.cppm");
@@ -4864,22 +4886,9 @@ mod tests {
             description: String::new(),
         });
         let link = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("/usr/bin/clang++"),
-            clang_cl: false,
             target,
             sysroot: sysroot.clone(),
-            output: Utf8PathBuf::from("/abs/build/app"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![],
-            arguments: vec![],
-            link_libs: vec![],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: String::new(),
+            ..link_action("/usr/bin/clang++", &[], "/abs/build/app")
         });
         for action in [
             BuildAction::Compile(c),
@@ -4900,22 +4909,9 @@ mod tests {
     fn shared_library_links_lower_per_format() {
         let link = |output: &str, produces: LinkOutput, rpath: &[&str]| {
             BuildAction::Link(LinkAction {
-                linker: Utf8PathBuf::from("cc"),
-                clang_cl: false,
-                target: None,
-                sysroot: None,
-                output: Utf8PathBuf::from(output),
                 produces,
                 rpath: rpath.iter().map(Utf8PathBuf::from).collect(),
-                rpath_link: Vec::new(),
-                inputs: vec![Utf8PathBuf::from("/b/a.o")],
-                arguments: vec![],
-                link_libs: vec![],
-                frameworks: vec![],
-                weak_frameworks: vec![],
-                rerun_stamp: None,
-                flag_files: Vec::new(),
-                description: String::new(),
+                ..link_action("cc", &["/b/a.o"], output)
             })
         };
         let shared = LinkOutput::SharedLibrary;
@@ -5014,22 +5010,9 @@ mod tests {
     #[test]
     fn a_link_searches_more_than_the_run_path_it_records() {
         let program = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("cc"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("/b/app"),
-            produces: LinkOutput::Executable,
             rpath: vec![Utf8PathBuf::from("/b/dep")],
             rpath_link: vec![Utf8PathBuf::from("/b/far")],
-            inputs: vec![Utf8PathBuf::from("/b/a.o")],
-            arguments: vec![],
-            link_libs: vec![],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: String::new(),
+            ..link_action("cc", &["/b/a.o"], "/b/app")
         });
         assert_eq!(
             lower(Dialect::GnuLike, &program).command.join(" "),
@@ -5337,25 +5320,12 @@ mod tests {
     #[test]
     fn gnu_link_lowers_to_driver_inputs_ldflags_output() {
         let action = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("/usr/bin/g++"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("/abs/build/app"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![
-                Utf8PathBuf::from("/abs/build/main.o"),
-                Utf8PathBuf::from("/abs/build/libfoo.a"),
-            ],
             arguments: strs(&["-Wl,--as-needed"]),
-            link_libs: vec![],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: "LINK /abs/build/app".to_owned(),
+            ..link_action(
+                "/usr/bin/g++",
+                &["/abs/build/main.o", "/abs/build/libfoo.a"],
+                "/abs/build/app",
+            )
         });
         let lowered = lower(Dialect::GnuLike, &action);
         assert_eq!(lowered.kind, LoweredActionKind::LinkExecutable);
@@ -5915,25 +5885,12 @@ mod tests {
     #[test]
     fn msvc_link_lowers_to_cl_fe_with_link_options() {
         let action = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("cl.exe"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("C:/build/app.exe"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![
-                Utf8PathBuf::from("C:/build/main.obj"),
-                Utf8PathBuf::from("C:/build/foo.lib"),
-            ],
             arguments: strs(&["/DEBUG"]),
-            link_libs: vec![],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: "LINK C:/build/app.exe".to_owned(),
+            ..link_action(
+                "cl.exe",
+                &["C:/build/main.obj", "C:/build/foo.lib"],
+                "C:/build/app.exe",
+            )
         });
         let lowered = lower(Dialect::Msvc, &action);
         assert_eq!(
@@ -5953,24 +5910,11 @@ mod tests {
 
     #[test]
     fn msvc_link_names_the_console_subsystem_without_ldflags() {
-        let action = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("cl.exe"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("C:/build/app.exe"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
-            arguments: vec![],
-            link_libs: vec![],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: "LINK C:/build/app.exe".to_owned(),
-        });
+        let action = BuildAction::Link(link_action(
+            "cl.exe",
+            &["C:/build/main.obj"],
+            "C:/build/app.exe",
+        ));
         let lowered = lower(Dialect::Msvc, &action);
         assert_eq!(
             lowered.command,
@@ -5988,25 +5932,14 @@ mod tests {
     #[test]
     fn gnu_link_lowers_link_libs_after_archives() {
         let action = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("/usr/bin/cc"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("/abs/build/app"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![
-                Utf8PathBuf::from("/abs/build/main.o"),
-                Utf8PathBuf::from("/abs/build/libsqlite3.a"),
-            ],
-            arguments: vec![],
             link_libs: strs(&["pthread", "m"]),
             frameworks: strs(&["CoreFoundation"]),
             weak_frameworks: strs(&["CoreHaptics"]),
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: "LINK /abs/build/app".to_owned(),
+            ..link_action(
+                "/usr/bin/cc",
+                &["/abs/build/main.o", "/abs/build/libsqlite3.a"],
+                "/abs/build/app",
+            )
         });
         let lowered = lower(Dialect::GnuLike, &action);
         assert_eq!(
@@ -6032,22 +5965,8 @@ mod tests {
     #[test]
     fn msvc_link_lowers_link_libs_as_dot_lib_inputs() {
         let action = BuildAction::Link(LinkAction {
-            linker: Utf8PathBuf::from("cl.exe"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
-            output: Utf8PathBuf::from("C:/build/app.exe"),
-            produces: LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
-            inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
-            arguments: vec![],
             link_libs: strs(&["user32"]),
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
-            description: "LINK C:/build/app.exe".to_owned(),
+            ..link_action("cl.exe", &["C:/build/main.obj"], "C:/build/app.exe")
         });
         let lowered = lower(Dialect::Msvc, &action);
         assert_eq!(
