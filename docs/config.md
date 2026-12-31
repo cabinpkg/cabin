@@ -49,8 +49,8 @@ package-local and workspace layer, which cannot set it; see [`[term]`](#term)):
    its `$HOME/.config/` fallback) unless `CABIN_CONFIG_HOME` overrides it.
 5. **Manifest-declared package defaults** - e.g., `[toolchain]`, `[profile]`, `[profile.<name>]`,
    and `[build] compiler-wrapper` on the entry-point manifest.
-6. **Built-in defaults** - Cabin's documented fallbacks (`dev` profile, `c++`/`clang++`/`g++` for
-   the C++ compiler, `ar` for the archiver).
+6. **Built-in defaults** - Cabin's documented fallbacks, such as the `dev` profile and the
+   [tools it looks for on each platform](toolchains.md#tool-kinds).
 
 A `CABIN_CONFIG` file ranks where a workspace or project file does, and is then the only file.
 

@@ -263,7 +263,8 @@ unknown feature "missing" for package "demo"
 ## `cabin metadata`
 
 `cabin metadata --format json` includes a per-package `features` block (omitted when empty) and a
-resolved `configuration` block whenever the package declared features:
+resolved `configuration` block whenever the package declares features or a
+[language setting](language-standards.md#metadata):
 
 ```json
 {

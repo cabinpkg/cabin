@@ -19,10 +19,11 @@ A compiler chosen for one language above the defaults (CLI, environment, config,
 C++ compiler if both are) also leads the slots left to the defaults: each first tries the tool
 beside it, with the same directory, target prefix, and version suffix.  Beside
 `x86_64-w64-mingw32-g++` the C compiler is `x86_64-w64-mingw32-gcc` and the archiver
-`x86_64-w64-mingw32-ar`; beside `clang++-18` they are `clang-18` and `llvm-ar-18`; beside `g++`
-the archiver is `ar`; `cl` and `clang-cl` compile both languages and archive with `lib` and
-`llvm-lib`.  Without such a tool the fallback list applies, minus `cl`, `lib`, and `llvm-lib`
-beside a GCC-style compiler, so a defaulted slot does not mix in another toolchain.
+`x86_64-w64-mingw32-ar`; beside `clang++-18` they are `clang-18` and `llvm-ar-18`; beside `g++` the
+archiver is `ar`; `cl` and `clang-cl` compile both languages and archive with `lib` and `llvm-lib`.
+Beside GCC, and beside any compiler with a target prefix, the name of the archiver has no version:
+it is `ar` beside `g++-14`.  Without such a tool the fallback list applies, minus `cl`, `lib`, and
+`llvm-lib` beside a GCC-style compiler, so a defaulted slot does not mix in MSVC tools.
 
 The C and the C++ compiler are **separate** choices.  The [extension of a
 source](targets.md#cc-source-languages) says which one compiles it.
