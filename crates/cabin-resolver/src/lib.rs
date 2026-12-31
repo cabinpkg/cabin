@@ -661,7 +661,7 @@ fn convert_root_dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cabin_core::PackageName;
+    use cabin_core::{DependencyKind, PackageName};
     use cabin_index::{IndexEntry, PackageIndex, VersionMetadata};
     use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
@@ -1301,7 +1301,7 @@ mod tests {
         assert!(provider.get_dependencies(&node, &version("1.0.0")).is_ok());
         assert!(matches!(
             provider.get_dependencies(&node, &version("1.0.0")),
-            Err(ResolveError::TooManySplitRanges { .. })
+            Err(ResolveError::TooManySplitRanges { package, limit: 1_000_000 }) if package == "lib"
         ));
     }
 
@@ -1325,11 +1325,76 @@ mod tests {
         // The package and two features: six intervals past the first.
         provider.intervals_left.set(6);
         assert!(provider.get_dependencies(&root, &version("0.1.0")).is_ok());
-        provider.intervals_left.set(5);
-        assert!(matches!(
-            provider.get_dependencies(&root, &version("0.1.0")),
-            Err(ResolveError::TooManySplitRanges { .. })
-        ));
+        // Too few for a feature, and for the package itself.
+        for left in [5, 1] {
+            provider.intervals_left.set(left);
+            assert!(matches!(
+                provider.get_dependencies(&root, &version("0.1.0")),
+                Err(ResolveError::TooManySplitRanges { package, limit: 1_000_000 })
+                    if package == "lib"
+            ));
+        }
+    }
+
+    /// Without conflicts so far, a node without candidates is decided first,
+    /// then features before packages, each kind with the fewest candidates in
+    /// range first, and last what a lazily loaded index has not fetched.
+    #[test]
+    fn features_and_nodes_with_fewer_candidates_are_decided_first() {
+        use pubgrub::{DependencyProvider as _, PackageResolutionStatistics};
+        let with = |features: &[(&str, &[&str])]| featured_version(vec![], &[], features);
+        let mut index = build_index(vec![
+            featured(
+                "lib",
+                vec![
+                    ("1.0.0", with(&[("f", &[])])),
+                    ("1.1.0", with(&[("f", &[])])),
+                    ("1.2.0", with(&[])),
+                    ("1.3.0", with(&[])),
+                    ("2.0.0", with(&[("f", &[])])),
+                ],
+            ),
+            featured(
+                "other",
+                ["1.0.0", "1.1.0", "1.2.0"]
+                    .map(|version| (version, with(&[("g", &[])])))
+                    .into(),
+            ),
+            featured("absent", vec![]),
+        ]);
+        let mut input = make_input(vec![]);
+        input.lazy_index = true;
+        // The index has more versions of it, which do not count.
+        let mut released = index.packages[&pkg_name("lib")].clone();
+        released.name = pkg_name("fork");
+        index.packages.insert(released.name.clone(), released);
+        input.local_packages.insert(pkg_name("fork"), plain("fork"));
+        let provider = Provider::new(&input, &index, BTreeMap::new(), Vec::new());
+        let feature = |name, feature: &str| Node::Feature(pkg_name(name), feature.to_owned());
+        let package = |name| Node::Package(pkg_name(name));
+        let order = [
+            package("absent"),
+            feature("lib", "f"),
+            feature("other", "g"),
+            feature("lib", "default"),
+            package("fork"),
+            package("other"),
+            package("lib"),
+            package("unfetched"),
+        ];
+        let priorities = order.each_ref().map(|node| {
+            let range = Ranges::strictly_lower_than(version("2.0.0"));
+            provider.prioritize(node, &range, &PackageResolutionStatistics::default())
+        });
+        for (nodes, pair) in order.windows(2).zip(priorities.windows(2)) {
+            assert!(pair[0] > pair[1], "{} before {}", nodes[0], nodes[1]);
+        }
+        let unfetched = provider.prioritize(
+            &feature("unfetched", "f"),
+            &Ranges::full(),
+            &PackageResolutionStatistics::default(),
+        );
+        assert!(priorities[6] > unfetched);
     }
 
     #[test]
@@ -1642,17 +1707,21 @@ mod tests {
     #[test]
     fn locked_mode_fails_when_locked_version_missing_from_index() {
         let index = build_index(vec![entry("fmt", vec![("10.2.1", vec![], false)])]);
-        let input = input_with_locked(
-            vec![("fmt", "*")],
-            vec![("fmt", "9.9.9")],
-            ResolveMode::Locked,
-        );
-        let err = resolve(&input, &index).unwrap_err();
-        assert_matches!(
-            err,
-            ResolveError::LockedVersionMissing { name, version }
-                if name == "fmt" && version == "9.9.9"
-        );
+        // That the pin is missing comes first, also where the requirement
+        // does not admit it.
+        for requirement in ["*", "^10"] {
+            let input = input_with_locked(
+                vec![("fmt", requirement)],
+                vec![("fmt", "9.9.9")],
+                ResolveMode::Locked,
+            );
+            let err = resolve(&input, &index).unwrap_err();
+            assert_matches!(
+                err,
+                ResolveError::LockedVersionMissing { name, version }
+                    if name == "fmt" && version == "9.9.9"
+            );
+        }
     }
 
     /// A yank stops new selections, not a lockfile that pins the
@@ -2033,21 +2102,22 @@ mod tests {
 
     #[test]
     fn prerelease_version_excluded_under_wide_range() {
-        let index = build_index(vec![entry(
-            "fmt",
-            vec![
-                ("1.0.0-alpha", vec![], false),
-                ("1.0.0", vec![], false),
-                ("1.5.0", vec![], false),
-            ],
-        )]);
-        let out = resolve(&make_input(vec![("fmt", ">=1.0.0, <2.0.0")]), &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("1.5.0"));
+        for (versions, expected) in [
+            (&["1.0.0-alpha", "1.0.0", "1.5.0"][..], Some("1.5.0")),
+            (&["1.4.0", "1.5.0-alpha"], Some("1.4.0")),
+            (&["1.5.0-alpha"], None),
+        ] {
+            let index = build_index(vec![split_entry(versions)]);
+            let result = resolve(&make_input(vec![("lib", ">=1.0.0, <2.0.0")]), &index);
+            if let Some(expected) = expected {
+                assert_eq!(selected(&result.unwrap(), "lib").version, version(expected));
+            } else {
+                assert_matches!(
+                    result,
+                    Err(ResolveError::NoMatchingVersion { package, .. }) if package == "lib"
+                );
+            }
+        }
     }
 
     /// `PreferLocked` must fall back to a compatible release
@@ -2651,6 +2721,40 @@ mod tests {
     }
 
     #[test]
+    fn a_lockfile_violation_lists_each_constraint_once_by_its_origin() {
+        let constraints = [
+            ("spdlog", "^11"),
+            ("app", "^11"),
+            ("spdlog", "<10"),
+            ("spdlog", "^11"),
+        ];
+        let constraints = constraints.map(|(origin, requirement)| {
+            let (origin, requirement) = (pkg_name(origin), req(requirement));
+            ResolverConstraint {
+                origin,
+                requirement,
+            }
+        });
+        let message = ResolveError::LockedVersionViolatesConstraint {
+            name: "fmt".into(),
+            version: "10.0.0".into(),
+            constraints: constraints.into(),
+        }
+        .to_string();
+        let listed = [
+            "app requires ^11",
+            "spdlog requires <10",
+            "spdlog requires ^11",
+        ];
+        let [app, below, caret] = listed.map(|constraint| {
+            let places = message.match_indices(constraint).collect::<Vec<_>>();
+            assert_eq!(places.len(), 1, "{message}");
+            places[0].0
+        });
+        assert!(app < below.min(caret), "{message}");
+    }
+
+    #[test]
     fn conflict_diagnostic_includes_packages_and_explanation() {
         let index = build_index(vec![
             entry(
@@ -2993,16 +3097,18 @@ mod tests {
             entry("bbb", vec![("1.0.0", vec![], false)]),
         );
         let out = resolve(&input, &index).unwrap();
-        let names: Vec<(&str, ResolvedSource)> = out.packages[1..]
+        let names: Vec<(&str, &str)> = out
+            .packages
             .iter()
-            .map(|p| (p.name.as_str(), p.source))
+            .map(|p| (p.name.as_str(), p.source.as_str()))
             .collect();
         assert_eq!(
             names,
             [
-                ("aaa", ResolvedSource::Index),
-                ("bbb", ResolvedSource::Local),
-                ("ddd", ResolvedSource::Index),
+                ("app", "root"),
+                ("aaa", "index"),
+                ("bbb", "local"),
+                ("ddd", "index"),
             ]
         );
 
@@ -3055,15 +3161,18 @@ mod tests {
     #[test]
     fn a_local_prerelease_must_satisfy_every_active_declaration() {
         let index = build_index(vec![]);
-        let base = "1.2.0-beta.1";
-        let path = format!("={base}");
+        let bare = "1.2.0-beta.1";
+        let built = "1.2.0-beta.1+build";
+        let path = format!("={bare}");
         // Without the feature only the first requirement of a pair is active.
-        for (normal, build, alone, both) in [
-            (path.as_str(), "^1.2.0-beta.1", "", ""),
-            (&path, "^1", "", "^1"),
-            (&path, "*", "", "*"),
-            ("^1", "^2", "^1", "^1 and ^2"),
-            ("^1", "^1", "^1", "^1"),
+        for (base, normal, build, alone, both) in [
+            (bare, path.as_str(), "^1.2.0-beta.1", "", ""),
+            (built, &path, "^1.2.0-beta.1", "", ""),
+            (bare, &path, "^1", "", "^1"),
+            (built, &path, "^1", "", "^1"),
+            (bare, &path, "*", "", "*"),
+            (bare, "^1", "^2", "^1", "^1 and ^2"),
+            (bare, "^1", "^1", "^1", "^1"),
         ] {
             let mut source = featured_version(
                 vec![("base", edge(normal))],
@@ -3224,6 +3333,28 @@ mod tests {
         ])
         .unwrap_err();
         assert_matches!(err, ResolveError::LinksCollision { .. });
+
+        // The first identity in order, with each target that claims it once,
+        // whatever the order of the claims.
+        let claims = [
+            ("b", "zb", "z"),
+            ("a", "za", "z"),
+            ("c", "png", "png"),
+            ("b", "png", "png"),
+            ("a", "png", "png"),
+            ("b", "apng", "png"),
+            ("b", "png", "png"),
+        ]
+        .map(|(package, target, links)| local_claim(package, "0.1.0", target, links));
+        assert_matches!(
+            detect_links_collision(&claims),
+            Err(ResolveError::LinksCollision { links, claimants })
+                if links == "png"
+                    && claimants
+                        .iter()
+                        .map(|c| (c.package.as_str(), c.target.as_str()))
+                        .eq([("a", "png"), ("b", "apng"), ("b", "png"), ("c", "png")])
+        );
     }
 
     /// The rendered diagnostic carries the stable resolver code, the
@@ -3698,17 +3829,31 @@ mod tests {
     }
 
     /// A version that declares nothing relevant to the consumer outranks a
-    /// newer one that is incompatible with it (tier 2 over tier 3).
+    /// newer one that is incompatible with it (tier 2 over tier 3).  One
+    /// target or one of the consumer's languages is enough for that.
     #[test]
     fn undeclared_version_outranks_a_newer_incompatible_one() {
         let c = c_table(Requirement::Min(CStandard::C17));
         let cxx = cxx_table(Requirement::Min(CxxStandard::Cxx20));
         let nothing = StandardsMetadata::default();
+        let both = ConsumerStandards { c: C11.c, ..CXX17 };
+        let fits_c = c_table(Requirement::Min(CStandard::C11));
+        let fits_cxx = cxx_table(Requirement::Min(CxxStandard::Cxx17));
+        let targets = |a: &StandardsMetadata, b: &StandardsMetadata| StandardsMetadata {
+            targets: BTreeMap::from([
+                ("a".to_owned(), a.targets["lib"]),
+                ("b".to_owned(), b.targets["lib"]),
+            ]),
+        };
         for (consumer, older, newer) in [
             (C11, &nothing, &c),
             (C11, &cxx, &c),
             (CXX17, &nothing, &cxx),
             (CXX17, &c, &cxx),
+            (CXX17, &nothing, &targets(&fits_cxx, &cxx)),
+            (CXX17, &nothing, &targets(&cxx, &fits_cxx)),
+            (both, &nothing, &targets(&fits_c, &cxx)),
+            (both, &nothing, &targets(&c, &fits_cxx)),
         ] {
             let out = select_fmt(consumer, older, newer);
             assert_eq!(
@@ -4159,35 +4304,72 @@ mod tests {
 
     /// A `"none"` (forbidden) interface on the newer version is
     /// reported with the declared-`"none"` wording rather than a
-    /// minimum level.
+    /// minimum level.  Each language that the consumer compiles and the
+    /// version does not fit is named with its own requirement, C first.
     #[test]
     fn holdback_message_for_forbidden_interface() {
-        let mut index = build_index(vec![entry(
-            "fmt",
-            vec![("2.0.0", vec![], false), ("1.0.0", vec![], false)],
-        )]);
-        set_standards(
-            &mut index,
-            "fmt",
-            "2.0.0",
-            cxx_table(Requirement::Forbidden),
+        use Requirement::{Forbidden, Min, Unconstrained};
+        let table = |interface_c, interface_cxx| {
+            let row = TargetStandards {
+                interface_c,
+                interface_cxx,
+                ..Default::default()
+            };
+            StandardsMetadata {
+                targets: BTreeMap::from([("lib".to_owned(), row)]),
+            }
+        };
+        let older = table(Min(CStandard::C11), Min(CxxStandard::Cxx17));
+        let older_cxx = table(Unconstrained, Min(CxxStandard::Cxx17));
+        let both = ConsumerStandards { c: C11.c, ..CXX17 };
+        let c17 = Min(CStandard::C17);
+        let cxx20 = Min(CxxStandard::Cxx20);
+        let no_c = (SourceLanguage::C, None, "not consumable from c");
+        let no_cxx = (SourceLanguage::Cxx, None, "not consumable from c++");
+        let c17_only = (
+            SourceLanguage::C,
+            Some("c17 or newer"),
+            "requires interface c17 or newer",
         );
-        set_standards(
-            &mut index,
-            "fmt",
-            "1.0.0",
-            cxx_table(Requirement::Min(CxxStandard::Cxx17)),
+        let cxx20_only = (
+            SourceLanguage::Cxx,
+            Some("c++20 or newer"),
+            "requires interface c++20 or newer",
         );
-        let out = resolve(
-            &cxx_consumer_input(vec![("fmt", "*")], CxxStandard::Cxx17),
-            &index,
-        )
-        .unwrap();
-        assert_eq!(fmt_version(&out), version("1.0.0"));
-        assert_eq!(
-            out.held_back[0].message(),
-            "fmt v1.0.0 (available: v2.0.0, not consumable from c++)"
-        );
+        for (consumer, older, c, cxx, unmet) in [
+            (CXX17, &older_cxx, Unconstrained, Forbidden, &[no_cxx][..]),
+            (CXX17, &older, Forbidden, Forbidden, &[no_cxx]),
+            (C11, &older, Forbidden, Unconstrained, &[no_c]),
+            (both, &older, Unconstrained, Forbidden, &[no_cxx]),
+            (both, &older, Forbidden, cxx20, &[no_c, cxx20_only]),
+            (both, &older, c17, Forbidden, &[c17_only, no_cxx]),
+        ] {
+            let out = select_fmt(consumer, older, &table(c, cxx));
+            assert_eq!(fmt_version(&out), version("1.0.0"));
+            let held_back = &out.held_back[0];
+            let blocked_by = held_back.blocked_by.iter();
+            let blocked_by =
+                blocked_by.map(|blocked| (blocked.language, blocked.accepted.as_deref()));
+            let expected = unmet
+                .iter()
+                .map(|&(language, accepted, _)| (language, accepted));
+            assert!(blocked_by.eq(expected), "{:?}", held_back.blocked_by);
+
+            let message = held_back.message();
+            let clauses = message.strip_prefix("fmt v1.0.0 (available: v2.0.0, ");
+            let clauses = clauses.and_then(|rest| rest.strip_suffix(')')).unwrap();
+            match unmet {
+                [(_, _, only)] => assert_eq!(clauses, *only),
+                [(_, _, first), (_, _, second)] => {
+                    let between = clauses.strip_prefix(first);
+                    let between = between.and_then(|rest| rest.strip_suffix(second));
+                    // Not "c" at the start of "c++".
+                    let apart = |text: &str| !text.is_empty() && !text.starts_with('+');
+                    assert!(between.is_some_and(apart), "{message}");
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     /// A bounded interface on the newer version holds it back for a
@@ -4488,7 +4670,10 @@ mod tests {
             featured("proto", vec![("1.0.0", proto()), ("2.0.0", proto())]),
             plain("needed"),
         ]);
-        for lib in ["=1.0.0", "=2.0.0"] {
+        for (lib, required, enabled) in [
+            ("=1.0.0", DependencyKind::Build, DependencyKind::Normal),
+            ("=2.0.0", DependencyKind::Normal, DependencyKind::Build),
+        ] {
             for (requested, expected, active) in [
                 (None, "2.0.0", &["tool"][..]),
                 (Some("rt"), "1.0.0", &["base", "net", "tool"]),
@@ -4502,6 +4687,18 @@ mod tests {
                 let mut found = proto.features.clone();
                 found.remove(DEFAULT_FEATURE_KEY);
                 assert_eq!(found, set(active.iter().copied()), "{lib} {requested:?}");
+                let edges = [
+                    Some((required, "needed")),
+                    Some((required, "proto")),
+                    requested.map(|_| (enabled, "proto")),
+                ];
+                let edges = edges.into_iter().flatten();
+                let edges = edges.map(|(kind, name)| (pkg_name("lib"), kind, pkg_name(name)));
+                assert_eq!(
+                    out.selected_edges(&input, &index),
+                    edges.collect(),
+                    "{lib} {requested:?}"
+                );
             }
 
             let mut input = make_input(vec![("lib", lib)]);
@@ -4525,8 +4722,13 @@ mod tests {
             let mut generator = featured_version(normal.to_vec(), &[], &[]);
             generator.build_dependencies =
                 build.iter().map(|dep| (pkg_name(dep), edge("*"))).collect();
+            let mut tool = featured_version(vec![], &[], &[]);
+            tool.build_dependencies = BTreeMap::from([(pkg_name("helper"), edge("*"))]);
+            let helper = featured_version(vec![("miniz", edge("*"))], &[], &[]);
             let mut index = build_index(vec![
                 featured("gen", vec![("1.0.0", generator)]),
+                featured("tool", vec![("1.0.0", tool)]),
+                featured("helper", vec![("1.0.0", helper)]),
                 plain("zlib"),
                 plain("miniz"),
                 plain("zng"),
@@ -4548,6 +4750,8 @@ mod tests {
         let mut input = make_input(vec![("gen", "*"), ("zlib", "*")]);
         resolve_packages(&input, &index(&[], &["miniz"])).unwrap();
         collision(&input, &index(&[], &["miniz", "zng"]), ["miniz", "zng"]);
+        // What a build dependency needs in turn, of either kind, runs there too.
+        collision(&input, &index(&[], &["tool", "zng"]), ["miniz", "zng"]);
         // The caller's build domain gains the registry package's.
         let domain = |roots: &[&str]| LinkDomain {
             roots: roots.iter().map(|name| pkg_name(name)).collect(),
@@ -4558,14 +4762,55 @@ mod tests {
 
         let input = make_input(vec![("gen", "*")]);
         let normal = [("miniz", edge("*"))];
-        resolve_packages(&input, &index(&normal, &["miniz"])).unwrap();
+        let out = resolve_packages(&input, &index(&normal, &["miniz"])).unwrap();
+        assert_eq!(names(&out), ["gen", "miniz"]);
         collision(&input, &index(&normal, &["miniz", "zng"]), ["miniz", "zng"]);
 
-        let input = make_input(vec![("gen", "*"), ("zlib", "*")]);
+        let mut input = make_input(vec![("gen", "*"), ("zlib", "*")]);
         collision(&input, &index(&normal, &["miniz"]), ["miniz", "zlib"]);
         // An optional normal edge no feature enables is not followed.
         let normal = [("miniz", optional("*"))];
-        resolve_packages(&input, &index(&normal, &["miniz"])).unwrap();
+        let mut index = index(&normal, &["miniz"]);
+        let out = resolve_packages(&input, &index).unwrap();
+        assert_eq!(names(&out), ["gen", "miniz", "zlib"]);
+        // One that a feature enables is, in each context that reaches its
+        // package.
+        input.link_domains = Some([domain(&["gen", "zlib"]), domain(&["gen"])]);
+        let generator = index.packages.get_mut(&pkg_name("gen")).unwrap();
+        let generator = generator.versions.get_mut(&version("1.0.0")).unwrap();
+        let entries = vec!["dep:miniz".to_owned()];
+        generator
+            .features
+            .features
+            .insert("fast".to_owned(), entries);
+        request(&mut input, "gen", &["fast"]);
+        collision(&input, &index, ["miniz", "zlib"]);
+        let generator = index.packages.get_mut(&pkg_name("gen")).unwrap();
+        let generator = generator.versions.get_mut(&version("1.0.0")).unwrap();
+        generator.build_dependencies.clear();
+        input.link_domains = Some([domain(&["gen"]), domain(&["gen", "zlib"])]);
+        collision(&input, &index, ["miniz", "zlib"]);
+    }
+
+    /// The root is listed as the workspace states it: with each name that it
+    /// requires or only requests features of, and with no features itself.
+    #[test]
+    fn the_root_depends_on_what_it_requires_or_requests_features_of() {
+        let mut input = make_input(vec![("zlib", "*"), ("fmt", "*")]);
+        input.local_packages.insert(pkg_name("fork"), plain("fork"));
+        request(&mut input, "fork", &[]);
+        request(&mut input, "fmt", &["default"]);
+        let out = resolve(&input, &build_index(vec![plain("zlib"), plain("fmt")])).unwrap();
+        assert_eq!(
+            out.packages[0],
+            ResolvedPackage {
+                name: pkg_name("app"),
+                version: version("0.1.0"),
+                source: ResolvedSource::Root,
+                features: BTreeSet::new(),
+                dependencies: ["fmt", "fork", "zlib"].map(pkg_name).into(),
+            }
+        );
     }
 
     /// Without the caller's domains every package the root requires is
@@ -4712,31 +4957,122 @@ mod tests {
     }
 
     /// Feature entries naming a dependency gated to another platform
-    /// resolve it like any other: the lockfile serves every platform.
+    /// resolve it like any other: the lockfile serves every platform.  A
+    /// `d/y` enables `d`, with what its edge requests if it requests
+    /// anything, whether a `dep:d` stands before it, after it or nowhere.
     #[test]
     fn features_enable_dependencies_gated_to_any_platform() {
-        let gated = cabin_index::IndexPackageDependency {
+        let gated = |features: &[&str]| cabin_index::IndexPackageDependency {
+            features: features.iter().map(|&feature| feature.to_owned()).collect(),
             condition: Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap()),
             ..optional("^1")
         };
-        let index = build_index(vec![
+        let a = |own: &[&str]| {
             featured(
                 "a",
                 vec![(
                     "1.0.0",
-                    featured_version(vec![("d", gated)], &[], &[("x", &["dep:d", "d/y"])]),
+                    featured_version(
+                        vec![("d", gated(own))],
+                        &[],
+                        &[
+                            ("before", &["dep:d", "d/y"]),
+                            ("after", &["d/y", "dep:d"]),
+                            ("nowhere", &["d/y"]),
+                        ],
+                    ),
                 )],
-            ),
-            featured(
-                "d",
-                vec![("1.0.0", featured_version(vec![], &[], &[("y", &[])]))],
+            )
+        };
+        let d = featured_version(vec![], &[], &[("own", &[]), ("y", &[])]);
+        let mut input = make_input(vec![("a", "^1")]);
+        for (own, expected) in [(&[][..], &["y"][..]), (&["own"], &["own", "y"])] {
+            let index = build_index(vec![a(own), featured("d", vec![("1.0.0", d.clone())])]);
+            for feature in ["before", "after", "nowhere"] {
+                request(&mut input, "a", &[feature]);
+                let out = resolve(&input, &index).unwrap();
+                assert_eq!(names(&out), ["a", "d"], "{feature}");
+                let expected = set(expected.iter().copied());
+                assert_eq!(selected(&out, "d").features, expected, "{feature}");
+            }
+        }
+    }
+
+    /// A feature and what it implies come from one version.  Where one of
+    /// them enables a dependency that the version does not have, an older one
+    /// is selected, and without any the conflict names the dependency.
+    #[test]
+    fn a_version_whose_feature_names_an_undeclared_dependency_gives_way_to_an_older_one() {
+        let d = |entries: &[&str]| {
+            featured_version(
+                vec![],
+                &[],
+                &[("a", &["b", "c"]), ("b", entries), ("c", &[])],
+            )
+        };
+        let index = build_index(vec![featured(
+            "d",
+            vec![("1.0.0", d(&[])), ("2.0.0", d(&["dep:gone"]))],
+        )]);
+        let mut input = make_input(vec![("d", "*")]);
+        request(&mut input, "d", &["a"]);
+        let out = resolve(&input, &index).unwrap();
+        assert_eq!(selected(&out, "d").version, version("1.0.0"));
+        assert_eq!(selected(&out, "d").features, set(["a", "b", "c"]));
+
+        input
+            .root_dependencies
+            .insert(pkg_name("d"), vec![req("^2")]);
+        let err = resolve(&input, &index).unwrap_err();
+        assert_matches!(
+            err,
+            ResolveError::Conflict { detail, .. } if detail.contains("undeclared dependency gone")
+        );
+    }
+
+    /// The report can need a package that the selection does without: the
+    /// optional dependency of a version that only `allow` selects.  It lists
+    /// what is held back by full name, each with its own reason.
+    #[test]
+    fn a_lazy_index_is_asked_for_what_only_the_report_reaches() {
+        let a = |entries: &[&str]| {
+            featured_version(vec![("u", optional("^1"))], &[], &[("f", entries)])
+        };
+        let mut index = build_index(vec![
+            featured("a/two", vec![("1.0.0", a(&[])), ("2.0.0", a(&["dep:u"]))]),
+            entry(
+                "b/one",
+                vec![("1.0.0", vec![], false), ("2.0.0", vec![], false)],
             ),
         ]);
-        let mut input = make_input(vec![("a", "^1")]);
-        request(&mut input, "a", &["x"]);
+        for (pkg, ver, level) in [
+            ("a/two", "1.0.0", CxxStandard::Cxx17),
+            ("a/two", "2.0.0", CxxStandard::Cxx20),
+            ("b/one", "1.0.0", CxxStandard::Cxx17),
+        ] {
+            set_standards(&mut index, pkg, ver, cxx_table(Requirement::Min(level)));
+        }
+        let mut input =
+            cxx_consumer_input(vec![("a/two", "*"), ("b/one", "*")], CxxStandard::Cxx17);
+        input.lazy_index = true;
+        request(&mut input, "a/two", &["f"]);
+        assert_matches!(
+            resolve(&input, &index),
+            Err(ResolveError::MetadataNeeded(names)) if names == BTreeSet::from([pkg_name("u")])
+        );
+        let lean = resolve_packages(&input, &index).unwrap();
+
+        index.packages.insert(pkg_name("u"), plain("u"));
         let out = resolve(&input, &index).unwrap();
-        assert_eq!(names(&out), ["a", "d"]);
-        assert_eq!(selected(&out, "d").features, set(["y"]));
+        assert_eq!(out.packages, lean.packages);
+        let notes: Vec<_> = out.held_back.iter().map(HeldBack::message).collect();
+        assert_eq!(
+            notes,
+            [
+                "a/two v1.0.0 (available: v2.0.0, requires interface c++20 or newer)",
+                "b/one v1.0.0 (available: v2.0.0, preferred as declared-compatible over the undeclared newer version)",
+            ]
+        );
     }
 
     /// A version the fallback graph's feature requests rule out is not
@@ -4865,11 +5201,12 @@ mod tests {
         assert!(!detail.contains('\u{1b}'), "{detail}");
     }
 
-    /// A root request no in-range version declares is a targeted error;
-    /// a transitive one is a conflict naming the feature node.
+    /// A root request no in-range version declares is a targeted error,
+    /// except for `default`; a transitive one is a conflict naming the
+    /// feature node.
     #[test]
     fn unknown_features_are_reported() {
-        let index = build_index(vec![
+        let mut index = build_index(vec![
             featured(
                 "a",
                 vec![(
@@ -4880,13 +5217,23 @@ mod tests {
             plain("b"),
         ]);
         let mut input = make_input(vec![("a", "^1")]);
+        request(&mut input, "a", &["default"]);
+        assert_eq!(names(&resolve(&input, &index).unwrap()), ["a", "b"]);
+
         request(&mut input, "a", &["nope"]);
-        let err = resolve(&input, &index).unwrap_err();
-        assert_matches!(
-            &err,
-            ResolveError::UnknownFeature { package, feature }
-                if package == "a" && feature == "nope"
-        );
+        let refused = |index: &PackageIndex| {
+            assert_matches!(
+                resolve(&input, index).unwrap_err(),
+                ResolveError::UnknownFeature { package, feature }
+                    if package == "a" && feature == "nope"
+            );
+        };
+        refused(&index);
+        // One out of range that declares it changes nothing.
+        let out_of_range = featured_version(vec![], &[], &[("nope", &[])]);
+        let a = index.packages.get_mut(&pkg_name("a")).unwrap();
+        a.versions.insert(version("2.0.0"), out_of_range);
+        refused(&index);
 
         request(&mut input, "a", &["x"]);
         let err = resolve(&input, &index).unwrap_err();
@@ -5053,11 +5400,56 @@ mod tests {
         );
     }
 
-    /// A pure workspace's synthetic root name is never fetched, so a
-    /// lazy round reports it as reserved rather than asking for it.
+    /// A lazily loaded index is asked for a package whatever the edge onto it
+    /// requests, and once: an entry without versions says that the registry
+    /// has none, so an older version that does without it is selected.
+    #[test]
+    fn lazy_index_is_asked_once_for_an_absent_package() {
+        for (optional, default_features, features) in [
+            (false, true, &["f"][..]),
+            (false, false, &["f"]),
+            (false, false, &[]),
+            (true, false, &[]),
+        ] {
+            let gone = cabin_index::IndexPackageDependency {
+                optional,
+                default_features,
+                features: features.iter().map(|&f| f.to_owned()).collect(),
+                ..edge("^1")
+            };
+            let enables: &[&str] = if optional { &["dep:gone"] } else { &[] };
+            let mut index = build_index(vec![featured(
+                "a",
+                vec![
+                    ("1.0.0", featured_version(vec![], &[], &[("x", &[])])),
+                    (
+                        "1.1.0",
+                        featured_version(vec![("gone", gone)], &[], &[("x", enables)]),
+                    ),
+                ],
+            )]);
+            let mut input = make_input(vec![("a", "^1")]);
+            input.lazy_index = true;
+            request(&mut input, "a", &["x"]);
+            assert_matches!(
+                resolve(&input, &index),
+                Err(ResolveError::MetadataNeeded(names))
+                    if names == BTreeSet::from([pkg_name("gone")])
+            );
+            index
+                .packages
+                .insert(pkg_name("gone"), featured("gone", vec![]));
+            let out = resolve(&input, &index).unwrap();
+            assert_eq!(selected(&out, "a").version, version("1.0.0"));
+        }
+    }
+
+    /// The resolver never asks for a pure workspace's synthetic root name: a
+    /// lazy round reports it as reserved.  Nor does a published package stand
+    /// in for it.  A root that is a package itself supplies its own name.
     #[test]
     fn lazy_index_reports_the_reserved_root_name() {
-        let index = build_index(vec![featured(
+        let mut index = build_index(vec![featured(
             "a",
             vec![(
                 "1.0.0",
@@ -5068,6 +5460,17 @@ mod tests {
         input.lazy_index = true;
         let err = resolve(&input, &index).unwrap_err();
         assert_matches!(err, ResolveError::ReservedRootName(_));
+
+        let app = |ver| (pkg_name("app"), entry("app", vec![(ver, vec![], false)]));
+        index.packages.extend([app("0.1.9")]);
+        let err = resolve(&input, &index).unwrap_err();
+        assert_matches!(err, ResolveError::ReservedRootName(_));
+
+        input.local_packages.extend([app("0.1.0")]);
+        let out = resolve(&input, &index).unwrap();
+        assert_eq!(names(&out), ["a", "app"]);
+        assert_eq!(out.packages[2].version, version("0.1.0"));
+        assert_eq!(out.packages[2].source, ResolvedSource::Local);
     }
 
     /// A round stops for every unfetched package it reached, not one
