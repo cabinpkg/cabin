@@ -493,7 +493,7 @@ cxxflags = ["-pg"]
 
 #[test]
 fn metadata_build_config_orders_all_four_layers() {
-    // Layer order documented in `docs/profiles.md`:
+    // Layer order documented in `docs/toolchains.md`:
     // [profile] → matching [target.'cfg()'.profile]
     // → inherited profile parent → selected profile
     let host_os = std::env::consts::OS;

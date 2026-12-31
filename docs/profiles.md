@@ -321,22 +321,8 @@ it as weak.
   `defines`, the last definition of a macro wins ([Field-level
   merging](toolchains.md#field-level-merging)).
 
-The flags reach the command line in this order:
-
-```text
-[profile]
-[target.'cfg(...)'.profile]
-
-[profile.<root>]
-[target.'cfg(...)'.profile.<root>]
-
-[profile.<child>]
-[target.'cfg(...)'.profile.<child>]
-```
-
-`<root>` is the profile at the start of the inheritance chain, and `<child>` the next one, down to
-the selected profile.  When several conditions match, their tables apply in the [order of the
-conditions](target-dependencies.md#order-of-the-conditions).
+The `[profile]` table and the conditional tables have their own places in the [order of all
+layers](toolchains.md#layer-order).
 
 For example, with
 

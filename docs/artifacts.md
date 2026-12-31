@@ -39,21 +39,8 @@ its root`` or `` source archive for `fmt 10.2.1` contains package `fmt 10.1.0` `
 ## Index reference
 
 In the local JSON index, each [packaging revision](package-index.md#packaging-revisions) of a
-version carries a `source` block alongside its `checksum`:
-
-```json
-"source": {
-  "type": "archive",
-  "path": "../archives/fmt/fmt-10.2.1-0123456789abcdef.zip",
-  "format": "zip"
-}
-```
-
-| Field | Allowed values | Description |
-| --- | --- | --- |
-| `type` | `"archive"`, `"recipe"` | What the archive holds: the package's source tree, or a [recipe](#recipes) for it. |
-| `format` | `"zip"` | Zip archive. |
-| `path` | non-empty string | Filesystem path to a file inside the index root.  Relative paths resolve against the directory containing the `<package>.json` index file. |
+version carries a [`source` block](package-index.md#source-artifact) that names its archive,
+alongside the archive's `checksum`.
 
 `checksum` is the `sha256:<hex>` digest of that revision's archive bytes, and its leading 16 hex
 characters are the revision id.  A version needs at least one revision before Cabin can fetch or
@@ -169,24 +156,6 @@ outside any workspace, so only the current-directory rule applies to the cache i
 own config needs [`[trust]`](config.md#trust) for some
 directories ([`[paths]`](config.md#paths)).
 
-## `cabin fetch` workflow
-
-```sh
-# Fetch every resolved registry package: write cabin.lock, verify
-# checksums, copy archives into the cache, and extract sources.
-cabin fetch --manifest-path app/cabin.toml --index-path index
-
-# Use a non-default cache directory.
-cabin fetch --manifest-path app/cabin.toml --index-path index --cache-dir /tmp/cabin-cache
-
-# CI mode: require existing cache + lockfile; refuse to populate.
-cabin fetch --frozen --manifest-path app/cabin.toml --index-path index
-```
-
-`cabin build --index-path <path>` accepts the same `--cache-dir`, `--locked`, and `--frozen` flags.
-It fetches in the same way before it builds.  See [`lockfile.md`](lockfile.md) for the `--locked` /
-`--frozen` contract.
-
 ## HTTP artifact downloads
 
 `cabin fetch` and `cabin build` use the same artifact cache with `--index-url <url>`.
@@ -244,6 +213,25 @@ artifacts for this selection, including cache hits. The lockfile may also retain
 `cabin.lock` unless `--locked` or `--frozen` forbids it.  It then downloads, checks and extracts
 what the cache lacks, and prints the packages.  `-v` also reports each archive's checksum match on
 stderr.
+
+### `cabin fetch` workflow
+
+```sh
+# Fetch every resolved registry package: write cabin.lock, verify
+# checksums, copy archives into the cache, and extract sources.
+cabin fetch --manifest-path app/cabin.toml --index-path index
+
+# Use a non-default cache directory.
+cabin fetch --manifest-path app/cabin.toml --index-path index --cache-dir /tmp/cabin-cache
+
+# CI mode: require existing cache + lockfile; refuse to populate.
+cabin fetch --frozen --manifest-path app/cabin.toml --index-path index
+```
+
+`cabin build` accepts the same index, `--cache-dir`, `--locked`, and `--frozen` flags and fetches in
+the same way before it builds, except that with an HTTP index it can [skip the
+requests](package-index.md#when-builds-contact-the-registry).  See [`lockfile.md`](lockfile.md) for
+the `--locked` / `--frozen` contract.
 
 ### `--frozen`
 
