@@ -3,8 +3,8 @@
 //! [`read`] says so exactly, and Verus proves that [`end_record`] gives
 //! that answer.  The zip parser must not settle on another record: it tries
 //! the signatures from the last one back, passes over one with fewer than
-//! 22 bytes from it to the end of the file, and finds none further back
-//! than a comment can reach.
+//! 22 bytes from it to the end of the file, and looks no further back than
+//! the bytes that the caller hands to [`end_record`].
 
 #[cfg(verus_only)]
 use vstd::bytes::{spec_u16_from_le_bytes, spec_u32_from_le_bytes};
@@ -27,6 +27,15 @@ pub(super) enum EndRecordError {
 /// The length of an end record without its comment.
 const FIXED: usize = 22;
 
+/// `PK\x05\x06`, which begins an end record.
+pub(super) const END_SIG: u32 = 0x0605_4b50;
+
+/// `PK\x06\x07`, which begins a zip64 locator.
+pub(super) const LOCATOR_SIG: u32 = 0x0706_4b50;
+
+/// `PK\x01\x02`, which begins the entry of a file in the directory.
+pub(super) const LISTING_SIG: u32 = 0x0201_4b50;
+
 pub(super) open spec fn le16(bytes: Seq<u8>, at: int) -> u16 {
     spec_u16_from_le_bytes(bytes.subrange(at, at + 2))
 }
@@ -35,10 +44,9 @@ pub(super) open spec fn le32(bytes: Seq<u8>, at: int) -> u32 {
     spec_u32_from_le_bytes(bytes.subrange(at, at + 4))
 }
 
-/// `PK` and the two bytes that name a kind of record are at `at`.
-pub(super) open spec fn signed(bytes: Seq<u8>, at: int, kind: (u8, u8)) -> bool {
-    &&& 0 <= at && at + 4 <= bytes.len()
-    &&& bytes[at] == b'P' && bytes[at + 1] == b'K' && bytes[at + 2] == kind.0 && bytes[at + 3] == kind.1
+/// The kind of record that `signature` begins is at `at`.
+pub(super) open spec fn signed(bytes: Seq<u8>, at: int, signature: u32) -> bool {
+    0 <= at && at + 4 <= bytes.len() && le32(bytes, at) == signature
 }
 
 /// The last end-record signature that starts before `end`, or -1.
@@ -47,7 +55,7 @@ pub(super) open spec fn last_signed(tail: Seq<u8>, end: int) -> int
 {
     if end <= 0 {
         -1
-    } else if signed(tail, end - 1, (5, 6)) {
+    } else if signed(tail, end - 1, END_SIG) {
         end - 1
     } else {
         last_signed(tail, end - 1)
@@ -56,7 +64,7 @@ pub(super) open spec fn last_signed(tail: Seq<u8>, end: int) -> int
 
 /// `tail` ends in a whole record without a comment.
 pub(super) open spec fn closed(tail: Seq<u8>) -> bool {
-    signed(tail, tail.len() - 22, (5, 6)) && le16(tail, tail.len() - 2) == 0
+    signed(tail, tail.len() - 22, END_SIG) && le16(tail, tail.len() - 2) == 0
 }
 
 /// Where the record that counts is.  A signature after a record that ends
@@ -74,7 +82,7 @@ pub(super) open spec fn read(tail: Seq<u8>, from: int, most: int) -> Result<(u16
         Err(EndRecordError::Missing)
     } else if tail.len() < at + 22 || tail.len() < at + 22 + le16(tail, at + 20) {
         Err(EndRecordError::CutShort)
-    } else if signed(tail, at - 20, (6, 7)) {
+    } else if signed(tail, at - 20, LOCATOR_SIG) {
         Err(EndRecordError::Zip64)
     } else if le16(tail, at + 4) != 0 || le16(tail, at + 6) != 0 || le16(tail, at + 8) != count {
         Err(EndRecordError::SeveralDisks)
@@ -105,11 +113,10 @@ fn u32_at(bytes: &[u8], at: usize) -> (value: u32)
     u32::from_le_bytes(four)
 }
 
-fn is_signed(bytes: &[u8], at: usize, kind: (u8, u8)) -> (found: bool)
-    ensures found == signed(bytes@, at as int, kind),
+fn is_signed(bytes: &[u8], at: usize, signature: u32) -> (found: bool)
+    ensures found == signed(bytes@, at as int, signature),
 {
-    bytes.len() >= 4 && at <= bytes.len() - 4 && bytes[at] == b'P' && bytes[at + 1] == b'K' && bytes[at + 2] == kind.0
-        && bytes[at + 3] == kind.1
+    bytes.len() >= 4 && at <= bytes.len() - 4 && u32_at(bytes, at) == signature
 }
 
 fn find(tail: &[u8]) -> (found: Option<usize>)
@@ -120,7 +127,7 @@ fn find(tail: &[u8]) -> (found: Option<usize>)
         },
 {
     let len = tail.len();
-    if len >= FIXED && is_signed(tail, len - FIXED, (5, 6)) && u16_at(tail, len - 2) == 0 {
+    if len >= FIXED && is_signed(tail, len - FIXED, END_SIG) && u16_at(tail, len - 2) == 0 {
         return Some(len - FIXED);
     }
     let mut end = len;
@@ -132,7 +139,7 @@ fn find(tail: &[u8]) -> (found: Option<usize>)
         decreases end,
     {
         end -= 1;
-        if is_signed(tail, end, (5, 6)) {
+        if is_signed(tail, end, END_SIG) {
             return Some(end);
         }
     }
@@ -151,7 +158,7 @@ pub(super) fn end_record(tail: &[u8], from: u64, most: usize) -> (result: Result
     if len - at < FIXED || len - at - FIXED < usize::from(u16_at(tail, at + 20)) {
         return Err(EndRecordError::CutShort);
     }
-    if at >= 20 && is_signed(tail, at - 20, (6, 7)) {
+    if at >= 20 && is_signed(tail, at - 20, LOCATOR_SIG) {
         return Err(EndRecordError::Zip64);
     }
     let count = u16_at(tail, at + 10);

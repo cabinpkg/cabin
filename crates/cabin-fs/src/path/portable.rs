@@ -304,9 +304,42 @@ pub open spec fn components(path: Seq<char>) -> Seq<Seq<char>>
     }
 }
 
+pub open spec fn views(parts: Seq<String>) -> Seq<Seq<char>> {
+    parts.map_values(|part: String| part@)
+}
+
+pub open spec fn joined(parts: Seq<Seq<char>>) -> Seq<char>
+    decreases parts.len(),
+{
+    if parts.len() == 0 {
+        seq![]
+    } else if parts.len() == 1 {
+        parts[0]
+    } else {
+        joined(parts.drop_last()).push('/') + parts.last()
+    }
+}
+
+/// `path` is a directory above the one that `parts` name.
+pub open spec fn above(path: Seq<char>, parts: Seq<Seq<char>>) -> bool {
+    exists|k: int| 0 < k < parts.len() && path == joined(#[trigger] parts.take(k))
+}
+
+/// One more part makes a longer path.
+pub proof fn lemma_longer(parts: Seq<Seq<char>>, k: int, l: int)
+    requires 0 < k < l <= parts.len(),
+    ensures joined(parts.take(k)).len() < joined(parts.take(l)).len(),
+    decreases l,
+{
+    assert(parts.take(l).drop_last() =~= parts.take(l - 1));
+    if k < l - 1 {
+        lemma_longer(parts, k, l - 1);
+    }
+}
+
 /// The parts of `path` between its slashes.
-fn split(path: &str) -> (parts: Vec<String>)
-    ensures parts@.map_values(|part: String| part@) == components(path@),
+pub fn split(path: &str) -> (parts: Vec<String>)
+    ensures views(parts@) == components(path@),
 {
     let mut parts: Vec<String> = Vec::new();
     let mut part = String::new();
@@ -349,6 +382,51 @@ fn split(path: &str) -> (parts: Vec<String>)
     parts.push(part);
     assert(parts@.map_values(|part: String| part@) =~= before.push(last));
     parts
+}
+
+/// The path of the first part, of the first two parts and so on.
+pub fn leading_paths(parts: &[String]) -> (paths: Vec<String>)
+    ensures
+        paths@.len() == parts@.len(),
+        forall|k: int| 0 < k <= parts@.len() ==> (#[trigger] paths@[k - 1])@ == joined(views(parts@).take(k)),
+{
+    let ghost all = views(parts@);
+    let mut paths: Vec<String> = Vec::new();
+    let mut path = String::new();
+    for part in seen: parts
+        invariant
+            all == views(parts@),
+            paths@.len() == seen.index(),
+            path@ == joined(all.take(seen.index() as int)),
+            forall|k: int| 0 < k <= seen.index() ==> (#[trigger] paths@[k - 1])@ == joined(all.take(k)),
+    {
+        let ghost at = seen.index() as int;
+        assert(all.take(at + 1).drop_last() =~= all.take(at));
+        assert(all[at] == part@);
+        if !paths.is_empty() {
+            path.push('/');
+        }
+        path.push_str(part.as_str());
+        assert(path@ =~= joined(all.take(at + 1)));
+        paths.push(path.clone());
+    }
+    paths
+}
+
+/// No part has a slash.
+pub proof fn lemma_no_slash(path: Seq<char>, i: int)
+    requires 0 <= i < components(path).len(),
+    ensures !components(path)[i].contains('/'),
+    decreases path.len(),
+{
+    path.index_of_last_ensures('/');
+    if let Some(slash) = path.index_of_last('/') {
+        if i < components(path.take(slash)).len() {
+            lemma_no_slash(path.take(slash), i);
+        } else {
+            assert(forall|at: int| 0 <= at < path.skip(slash + 1).len() ==> #[trigger] path.skip(slash + 1)[at] == path[slash + 1 + at]);
+        }
+    }
 }
 
 /// A slash starts a new, empty part.

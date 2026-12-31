@@ -14,6 +14,7 @@ publish = false
 # Free-function leaves at crates/<crate>/src/<module>.rs.
 guarded-modules = [
   "cabin-artifact/extract/end_record",
+  "cabin-artifact/extract/path",
   "cabin-artifact/patch/hunks",
   "cabin-build/check",
   "cabin-build/gc/group",

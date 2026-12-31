@@ -1,20 +1,31 @@
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use cabin_core::PackageName;
-use cabin_fs::path::is_safe_relative_path;
+use cabin_core::upstream::collision_fold;
 use cabin_package::archive::{MAX_ENTRIES, MAX_PATH_BYTES};
 use vstd::prelude::*;
 
 use crate::error::ArtifactError;
 
 #[verus_verify]
+mod budget;
+#[verus_verify]
 mod end_record;
-use end_record::{EndRecordError, end_record};
+#[verus_verify]
+mod path;
+#[verus_verify]
+mod plan;
+#[verus_verify]
+mod tree;
+use budget::{Budget, CapExceeded, at_most, next_header};
+use end_record::{EndRecordError, LISTING_SIG, end_record};
+use path::PathError;
+use plan::{Extraction, Kind, Refusal, zip_kind};
+use tree::ClaimError;
 
 /// Maximum decompressed bytes Cabin will write for a single archive
 /// entry.  Single source files larger than 256 MiB do not occur in
@@ -22,13 +33,6 @@ use end_record::{EndRecordError, end_record};
 /// refuses an entry whose tiny compressed payload expands to a huge
 /// size (a "decompression bomb").
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-
-// POSIX `st_mode` file-type bits (see `<sys/stat.h>`), used to
-// classify zip entries whose type travels in the Unix mode field.
-const S_IFMT: u32 = 0o170_000; // type field mask
-const S_IFLNK: u32 = 0o120_000; // symbolic link
-const S_IFREG: u32 = 0o100_000; // regular file
-const S_IFDIR: u32 = 0o040_000; // directory
 
 /// Maximum aggregate decompressed bytes Cabin will write across
 /// every entry in one archive.  Even with the per-entry cap, an
@@ -154,61 +158,31 @@ impl ExtractLimits {
     }
 }
 
-/// Which budget a [`CappedReader`] ran out of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CapExceeded {
-    Stream,
-    Metadata,
+/// Runs `body`, which reads the contents of a file.  The metadata phase
+/// is back afterwards, including on the error path.
+fn in_body<T>(budget: &Cell<Budget>, body: impl FnOnce() -> T) -> T {
+    let phase = |in_body| {
+        budget.set(Budget {
+            in_body,
+            ..budget.get()
+        });
+    };
+    phase(true);
+    let out = body();
+    phase(false);
+    out
 }
 
-/// Two budgets the decompressed byte stream is drawn against, shared
-/// between the reader (buried inside `tar::Archive`) and the
-/// extraction loop that knows which phase the reader is in.
-///
-/// Every decompressed byte is charged to `stream_remaining`.  Bytes
-/// read while `in_body` is false - tar headers, padding, and the
-/// metadata records the tar reader buffers - are additionally
-/// charged to `metadata_remaining`.  The extraction loop marks the
-/// body phase only while it is copying a regular file's contents to
-/// disk, which is the one place tar bytes flow straight through
-/// instead of into memory.
-#[derive(Debug)]
-struct StreamBudget {
-    stream_remaining: Cell<u64>,
-    metadata_remaining: Cell<u64>,
-    in_body: Cell<bool>,
-    exceeded: Cell<Option<CapExceeded>>,
-}
-
-impl StreamBudget {
-    fn new(stream_cap: u64, metadata_cap: u64) -> Rc<Self> {
-        Rc::new(StreamBudget {
-            stream_remaining: Cell::new(stream_cap),
-            metadata_remaining: Cell::new(metadata_cap),
-            in_body: Cell::new(false),
-            exceeded: Cell::new(None),
-        })
-    }
-
-    /// Run `body`, charging the bytes it reads to the stream budget
-    /// only.  Restores the metadata phase afterwards, including on
-    /// the error path.
-    fn in_body<T>(&self, body: impl FnOnce() -> T) -> T {
-        self.in_body.set(true);
-        let out = body();
-        self.in_body.set(false);
-        out
-    }
-}
-
-/// A reader that refuses to produce more bytes than its
-/// [`StreamBudget`] allows.  Unlike [`io::Take`], crossing a budget
-/// is an error (recorded on the budget so the caller can tell a bomb
-/// from a corrupt stream), not a silent EOF - a truncated tar must
-/// never pass as a complete one.
+/// A reader that refuses to produce more bytes than its [`Budget`]
+/// allows.  The budget is shared with the extraction loop, which knows
+/// whether the tar reader is in a file body: the one place where tar
+/// bytes flow straight to disk instead of into memory.  Unlike
+/// [`io::Take`], crossing a cap is an error (recorded on the budget so
+/// the caller can tell a bomb from a corrupt stream), not a silent
+/// EOF - a truncated tar must never pass as a complete one.
 struct CappedReader<R> {
     inner: R,
-    budget: Rc<StreamBudget>,
+    budget: Rc<Cell<Budget>>,
 }
 
 impl<R: Read> Read for CappedReader<R> {
@@ -216,35 +190,19 @@ impl<R: Read> Read for CappedReader<R> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let in_body = self.budget.in_body.get();
-        let stream = self.budget.stream_remaining.get();
-        let metadata = self.budget.metadata_remaining.get();
-        let allowance = if in_body {
-            stream
-        } else {
-            stream.min(metadata)
-        };
-        if allowance == 0 {
+        let budget = self.budget.get();
+        let allowed = budget.allowance(buf.len());
+        if allowed == 0 {
             // At a cap: only a clean EOF may follow.  Probe one byte
             // to tell the two apart.
-            let mut probe = [0u8; 1];
-            if self.inner.read(&mut probe)? == 0 {
+            if self.inner.read(&mut [0])? == 0 {
                 return Ok(0);
             }
-            let kind = if in_body || stream == 0 {
-                CapExceeded::Stream
-            } else {
-                CapExceeded::Metadata
-            };
-            self.budget.exceeded.set(Some(kind));
+            self.budget.set(budget.overrun());
             return Err(io::Error::other("decompressed size cap exceeded"));
         }
-        let allowed = usize::try_from(allowance.min(buf.len() as u64)).unwrap_or(buf.len());
         let read = self.inner.read(&mut buf[..allowed])?;
-        self.budget.stream_remaining.set(stream - read as u64);
-        if !in_body {
-            self.budget.metadata_remaining.set(metadata - read as u64);
-        }
+        self.budget.set(budget.charge(read));
         Ok(read)
     }
 }
@@ -264,7 +222,7 @@ impl Read for DirectoryReader {
             self.exceeded.set(true);
             return Err(io::Error::other("zip central directory cap exceeded"));
         }
-        let allowed = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let allowed = at_most(remaining, buf.len());
         let read = self.inner.read(&mut buf[..allowed])?;
         self.remaining.set(remaining - read as u64);
         Ok(read)
@@ -282,13 +240,13 @@ impl io::Seek for DirectoryReader {
 ///
 /// `Default` strips no prefix and rejects symlink entries.
 #[derive(Debug, Clone, Copy, Default)]
+#[verus_verify]
 pub struct SafeExtractOptions<'a> {
     /// If `Some`, every archive entry must start with this single
     /// directory component; the component is stripped before the
-    /// path is joined into `dest`.  The post-strip path is then
-    /// re-checked by the same path-safety rules as a top-level
-    /// entry, so a malicious archive that ships
-    /// `<prefix>/../escape` is rejected after the strip.
+    /// path is joined into `dest`.  The path-safety rules cover the
+    /// path as the archive has it, so a malicious archive that ships
+    /// `<prefix>/../escape` is rejected.
     ///
     /// An entry that does not begin with `strip_prefix`, or an
     /// archive with no entry that does, produces
@@ -391,9 +349,6 @@ fn safe_extract_zip_with_limits(
             source,
         })?
         .len();
-    let max_total_bytes = limits
-        .stream_cap(compressed_size)
-        .min(limits.max_total_bytes);
     // Cap the archive file itself: it is already downloaded and its
     // SHA-256 verified, so the aggregate ceiling is a generous bound.
     // It does not bound the parser's memory; `DirectoryReader` does.
@@ -403,6 +358,12 @@ fn safe_extract_zip_with_limits(
             limit: limits.max_total_bytes,
         });
     }
+    let limits = ExtractLimits {
+        max_total_bytes: limits
+            .stream_cap(compressed_size)
+            .min(limits.max_total_bytes),
+        ..limits
+    };
     check_zip_end_record(&mut f, archive, limits.max_entries)?;
     f.seek(io::SeekFrom::Start(0))
         .map_err(|source| ArtifactError::Io {
@@ -431,14 +392,14 @@ fn safe_extract_zip_with_limits(
     remaining.set(u64::MAX);
 
     // Authoritative re-check on the parsed directory.
-    if zip.len() > limits.max_entries {
-        return Err(ArtifactError::ArchiveTooManyEntries {
-            limit: limits.max_entries,
-        });
-    }
+    let refuse = |refusal, name: &str| refused(refusal, name, limits, options);
+    let mut extraction = Extraction::new(options, limits);
+    extraction
+        .count(zip.len())
+        .map_err(|refusal| refuse(refusal, ""))?;
 
     // The `zip` crate keys entries by raw name, collapsing duplicate
-    // records "last wins" before `TargetTree` below could see them - the
+    // records "last wins" before the extraction below could see them - the
     // zip alias that lets one set of bytes be inspected while another is
     // extracted.  Published registry package archives extract here.
     if zip.has_duplicate_names() {
@@ -450,123 +411,30 @@ fn safe_extract_zip_with_limits(
     if zip.has_overlapping_files().map_err(extract_err)? {
         return Err(ArtifactError::ArchiveOverlappingEntries);
     }
-    let mut total_bytes: u64 = 0;
-    let mut saw_prefix = false;
-    let mut tree = TargetTree::default();
-
     for index in 0..zip.len() {
-        let entry = zip.by_index(index).map_err(extract_err)?;
+        let mut entry = zip.by_index(index).map_err(extract_err)?;
         let display = entry.name().map_err(extract_err)?.into_owned();
-        write_zip_entry(
-            entry,
-            display,
-            dest,
-            limits,
-            max_total_bytes,
-            options,
-            &mut tree,
-            &mut saw_prefix,
-            &mut total_bytes,
-        )?;
+        // Zip has no first-class entry-type field; the Unix mode bits
+        // travel in the external attributes when the archive was
+        // produced on a Unix host.
+        let kind = zip_kind(entry.unix_mode(), entry.is_dir());
+        let path = extraction
+            .enter(&display, kind, true, collision_fold)
+            .map_err(|refusal| refuse(refusal, &display))?;
+        if let Some(path) = path {
+            let declared = entry.size();
+            let target = dest.join(path);
+            write_entry(
+                &mut extraction,
+                &mut entry,
+                kind,
+                declared,
+                &target,
+                |refusal| refuse(refusal, &display),
+            )?;
+        }
     }
-    if let Some(prefix) = options.strip_prefix
-        && !saw_prefix
-    {
-        return Err(ArtifactError::MissingStripPrefix {
-            strip_prefix: prefix.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Validate and materialize one zip entry.  Mirrors the tar per-entry
-/// path: entry-type gate, path safety, target-tree conflict check,
-/// byte caps, and the header-size truncation check.
-#[allow(clippy::too_many_arguments)]
-fn write_zip_entry<R: Read>(
-    mut entry: zip::read::ZipFile<'_, R>,
-    display: String,
-    dest: &Path,
-    limits: ExtractLimits,
-    max_total_bytes: u64,
-    options: SafeExtractOptions<'_>,
-    tree: &mut TargetTree,
-    saw_prefix: &mut bool,
-    total_bytes: &mut u64,
-) -> Result<(), ArtifactError> {
-    if display.len() > limits.max_path_bytes {
-        return Err(ArtifactError::ArchiveEntryPathTooLong {
-            path: truncate_for_display(display.as_bytes()),
-            limit: limits.max_path_bytes,
-        });
-    }
-
-    // Zip has no first-class entry-type field; the Unix mode bits
-    // travel in the external attributes when the archive was produced
-    // on a Unix host.  Reject anything that is recorded as neither a
-    // regular file nor a directory (symlinks foremost), mirroring the
-    // tar entry-type policy; symlinks alone may instead be skipped
-    // when the caller opted in (nothing is materialized either way).
-    let file_type = entry.unix_mode().map(|mode| mode & S_IFMT);
-    let skip_symlink = file_type == Some(S_IFLNK) && options.skip_symlinks;
-    if let Some(file_type) = file_type
-        && !skip_symlink
-        && file_type != 0
-        && file_type != S_IFREG
-        && file_type != S_IFDIR
-    {
-        return Err(ArtifactError::UnsupportedArchiveEntry(display));
-    }
-
-    // Path-safety and prefix checks run for skipped symlinks too,
-    // exactly like the tar path: skipping avoids materializing the
-    // entry, not validating the archive.
-    let entry_path = PathBuf::from(&display);
-    let Some(target) = resolve_safe_target(
-        &entry_path,
-        dest,
-        limits.max_path_bytes,
-        options,
-        saw_prefix,
-    )?
-    else {
-        return Ok(());
-    };
-    if skip_symlink || (options.skip_case_collisions && tree.respelled(&target, dest)) {
-        return Ok(());
-    }
-    let is_dir = entry.is_dir();
-    tree.claim(&target, dest, is_dir, &display, limits.max_entries)?;
-
-    if is_dir {
-        fs::create_dir_all(&target).map_err(|source| ArtifactError::Io {
-            path: target.clone(),
-            source,
-        })?;
-        return Ok(());
-    }
-    let expected = entry.size();
-    let written = write_file_capped(
-        &mut entry,
-        &target,
-        &display,
-        limits.max_entry_bytes,
-        max_total_bytes,
-        total_bytes,
-    )?;
-    // A stored entry whose local header overstates its uncompressed
-    // size hands the reader a short body; the tar side refuses the
-    // same mismatch, so mirror it here rather than materialize a
-    // silently truncated source file.
-    if written != expected {
-        let _ = fs::remove_file(&target);
-        return Err(ArtifactError::ArchiveEntryTruncated {
-            path: display,
-            expected,
-            actual: written,
-        });
-    }
-    Ok(())
+    extraction.finish().map_err(|refusal| refuse(refusal, ""))
 }
 
 /// Refuse, before the parser runs, a zip whose end record is not one
@@ -615,7 +483,7 @@ fn check_zip_end_record(
         let mut signature = [0; 4];
         f.seek(io::SeekFrom::Start(start)).map_err(io_error)?;
         f.read_exact(&mut signature).map_err(io_error)?;
-        if signature != *b"PK\x01\x02" {
+        if u32::from_le_bytes(signature) != LISTING_SIG {
             return Err(misplaced());
         }
     }
@@ -683,10 +551,10 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 ///   the memory the tar reader can spend buffering them as well as
 ///   the total disk written;
 /// - when [`SafeExtractOptions::strip_prefix`] is set, require
-///   every entry to begin with that single directory component
-///   and re-run path-safety checks on the post-strip path.  An
-///   archive whose entries never match the declared prefix
-///   surfaces [`ArtifactError::MissingStripPrefix`].
+///   every entry to begin with that single directory component,
+///   once the whole path is known to be safe.  An archive whose
+///   entries never match the declared prefix surfaces
+///   [`ArtifactError::MissingStripPrefix`].
 ///
 /// The rules are lexical by design: no destination ever needs
 /// `fs::canonicalize`, because nothing that could redirect a path
@@ -740,7 +608,12 @@ fn safe_extract_tar_gz_with_limits(
     let compressed_size = fs::metadata(archive).map_err(io_error)?.len();
     let cap = limits.stream_cap(compressed_size);
     let metadata_cap = limits.metadata_cap();
-    let budget = StreamBudget::new(cap, metadata_cap);
+    let budget = Rc::new(Cell::new(Budget {
+        stream: cap,
+        metadata: metadata_cap,
+        in_body: false,
+        exceeded: None,
+    }));
     let f = File::open(archive).map_err(io_error)?;
     let dec = flate2::read::GzDecoder::new(f);
     let mut tar = tar::Archive::new(CappedReader {
@@ -754,7 +627,7 @@ fn safe_extract_tar_gz_with_limits(
     // came back - is what distinguishes a decompression bomb from a
     // corrupt stream.  It takes priority over `result` for exactly
     // that reason.
-    match budget.exceeded.get() {
+    match budget.get().exceeded {
         Some(CapExceeded::Stream) => Err(ArtifactError::ArchiveStreamTooLarge { cap }),
         Some(CapExceeded::Metadata) => Err(ArtifactError::ArchiveMetadataTooLarge {
             limit: metadata_cap,
@@ -769,28 +642,21 @@ fn extract_tar_entries<R: Read>(
     dest: &Path,
     limits: ExtractLimits,
     options: SafeExtractOptions<'_>,
-    budget: &StreamBudget,
+    budget: &Cell<Budget>,
 ) -> Result<(), ArtifactError> {
     let entries = tar.entries().map_err(|source| ArtifactError::Extract {
         path: archive.to_path_buf(),
         detail: source.to_string(),
     })?;
 
-    let mut total_bytes: u64 = 0;
-    let mut entry_count: usize = 0;
-    let mut saw_prefix = false;
-    let mut tree = TargetTree::default();
+    let refuse = |refusal, name: &str| refused(refusal, name, limits, options);
+    let mut extraction = Extraction::new(options, limits);
     // Where the next entry's own header starts if no long-name or PAX
     // record precedes it.
     let mut undecorated_at = 0;
 
     for entry_result in entries {
-        entry_count += 1;
-        if entry_count > limits.max_entries {
-            return Err(ArtifactError::ArchiveTooManyEntries {
-                limit: limits.max_entries,
-            });
-        }
+        extraction.count(1).map_err(|refusal| refuse(refusal, ""))?;
 
         let mut entry = entry_result.map_err(|source| ArtifactError::Extract {
             path: archive.to_path_buf(),
@@ -798,9 +664,7 @@ fn extract_tar_entries<R: Read>(
         })?;
         let entry_kind = entry.header().entry_type();
         let decorated = entry.raw_header_position() != undecorated_at;
-        undecorated_at = entry
-            .raw_file_position()
-            .saturating_add(entry.size().saturating_add(511) & !511);
+        undecorated_at = next_header(entry.raw_file_position(), entry.size());
         if !check_headers(&mut entry, decorated, limits.max_path_bytes, archive)? {
             continue;
         }
@@ -813,79 +677,49 @@ fn extract_tar_entries<R: Read>(
             .into_owned();
         let display = entry_path.to_string_lossy().into_owned();
 
-        let Some(target) = resolve_safe_target(
-            &entry_path,
-            dest,
-            limits.max_path_bytes,
-            options,
-            &mut saw_prefix,
-        )?
-        else {
+        // `cabin package` never emits a name that is not UTF-8.
+        let Some(name) = entry_path.to_str() else {
+            return Err(ArtifactError::UnsafeArchiveEntry(display));
+        };
+        let kind = match entry_kind {
+            tar::EntryType::Regular => Kind::File,
+            tar::EntryType::Directory => Kind::Directory,
+            tar::EntryType::Symlink => Kind::Symlink,
+            _ => Kind::Other,
+        };
+        let path = extraction
+            .enter(name, kind, false, collision_fold)
+            .map_err(|refusal| refuse(refusal, &display))?;
+        let Some(path) = path else {
             // Only a file has a body, by `check_headers`: read past it as
             // the file bytes it is, not as tar metadata.
-            skip_body(&mut entry, archive, budget)?;
+            in_body(budget, || io::copy(&mut entry, &mut io::sink())).map_err(|source| {
+                ArtifactError::Io {
+                    path: archive.to_path_buf(),
+                    source,
+                }
+            })?;
             continue;
         };
-
-        // A skipped symlink materializes nothing; every other
-        // special type still fails inside `write_entry`.  It claims
-        // no target either, so it is exempt from the tree checks.
-        if entry_kind == tar::EntryType::Symlink && options.skip_symlinks {
-            continue;
-        }
-        // Only what would be written is skipped for its spelling:
-        // every other entry type still fails in `write_entry`.
-        if options.skip_case_collisions
-            && matches!(
-                entry_kind,
-                tar::EntryType::Regular | tar::EntryType::Directory
+        // `Entry::size` is the *effective* size: it honors a PAX `size`
+        // record, which `header().size()` does not.
+        let declared = entry.size();
+        let target = dest.join(path);
+        // Only the file's own bytes stream straight to disk; everything
+        // else the tar reader pulls is metadata it buffers in memory, and
+        // is charged accordingly.
+        in_body(budget, || {
+            write_entry(
+                &mut extraction,
+                &mut entry,
+                kind,
+                declared,
+                &target,
+                |refusal| refuse(refusal, &display),
             )
-            && tree.respelled(&target, dest)
-        {
-            skip_body(&mut entry, &target, budget)?;
-            continue;
-        }
-        tree.claim(
-            &target,
-            dest,
-            entry_kind == tar::EntryType::Directory,
-            &display,
-            limits.max_entries,
-        )?;
-        write_entry(
-            &mut entry,
-            entry_kind,
-            &target,
-            &display,
-            limits,
-            &mut total_bytes,
-            budget,
-        )?;
-    }
-    if let Some(prefix) = options.strip_prefix
-        && !saw_prefix
-    {
-        return Err(ArtifactError::MissingStripPrefix {
-            strip_prefix: prefix.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Read past the body of an entry that is not written, as the file
-/// bytes it is: left to the tar reader, it would be charged as metadata.
-fn skip_body<R: Read>(
-    entry: &mut tar::Entry<'_, R>,
-    path: &Path,
-    budget: &StreamBudget,
-) -> Result<(), ArtifactError> {
-    budget
-        .in_body(|| io::copy(entry, &mut io::sink()))
-        .map_err(|source| ArtifactError::Io {
-            path: path.to_path_buf(),
-            source,
         })?;
-    Ok(())
+    }
+    extraction.finish().map_err(|refusal| refuse(refusal, ""))
 }
 
 fn ambiguous<R: Read>(entry: &tar::Entry<'_, R>, reason: &'static str) -> ArtifactError {
@@ -1026,356 +860,81 @@ fn truncate_for_display(raw: &[u8]) -> String {
     format!("{head}...")
 }
 
-/// The destinations claimed so far, used to reject two archive
-/// shapes that have no consistent extraction and that `cabin
-/// package` never produces:
-///
-/// - a regular file written twice ("last wins" confusion), and
-/// - a regular file used as another entry's parent directory (`foo`
-///   plus `foo/bar`, in either order).
-///
-/// Both would otherwise surface as a bare filesystem error, or - for
-/// the duplicate - as a silent overwrite.  `dirs` holds implied
-/// parent directories as well as explicit directory entries, since
-/// the extractor creates them with `create_dir_all`.  Directory
-/// entries themselves may repeat: `create_dir_all` is idempotent and
-/// some archivers list a directory more than once.
-#[derive(Debug, Default)]
-struct TargetTree {
-    files: HashSet<PathBuf>,
-    dirs: HashSet<PathBuf>,
-    /// The first spelling seen of each path, keyed by its collision
-    /// fold.  Filled by [`Self::respelled`] alone.
-    spellings: HashMap<String, PathBuf>,
-}
-
-impl TargetTree {
-    /// Whether `target`, or a directory above it, collides under the
-    /// collision fold with a path an earlier call saw spelled
-    /// differently.  Otherwise records the spelling of `target` and of
-    /// each directory above it.
-    fn respelled(&mut self, target: &Path, dest: &Path) -> bool {
-        let mut spelled = dest.to_path_buf();
-        let mut folded = String::new();
-        for component in target.strip_prefix(dest).unwrap_or(target).components() {
-            let name = component.as_os_str();
-            spelled.push(name);
-            folded.push('/');
-            folded.push_str(&cabin_core::upstream::collision_fold(
-                &name.to_string_lossy(),
-            ));
-            // A component seen for the first time has nothing below
-            // it yet, so nothing is recorded ahead of a collision.
-            if *self
-                .spellings
-                .entry(folded.clone())
-                .or_insert_with(|| spelled.clone())
-                != spelled
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn claim(
-        &mut self,
-        target: &Path,
-        dest: &Path,
-        is_dir: bool,
-        display: &str,
-        max_dirs: usize,
-    ) -> Result<(), ArtifactError> {
-        let conflict = |at: &Path| ArtifactError::ConflictingArchiveEntry {
-            path: display.to_owned(),
-            conflict: at
-                .strip_prefix(dest)
-                .unwrap_or(at)
-                .to_string_lossy()
-                .into_owned(),
-        };
-        // Every ancestor below `dest` becomes a directory; a regular
-        // file already claiming one of them cannot also be a parent.
-        for parent in target.ancestors().skip(1) {
-            if parent == dest || !parent.starts_with(dest) {
-                break;
-            }
-            if self.files.contains(parent) {
-                return Err(conflict(parent));
-            }
-            self.dirs.insert(parent.to_path_buf());
-        }
-        if is_dir {
-            if self.files.contains(target) {
-                return Err(conflict(target));
-            }
-            self.dirs.insert(target.to_path_buf());
-        } else if self.dirs.contains(target) {
-            return Err(conflict(target));
-        } else if !self.files.insert(target.to_path_buf()) {
-            return Err(ArtifactError::DuplicateArchiveEntry(display.to_owned()));
-        }
-        // Checked before the entry is written, so no directory past the
-        // cap is created.
-        if self.dirs.len() > max_dirs {
-            return Err(ArtifactError::ArchiveTooManyDirectories { limit: max_dirs });
-        }
-        Ok(())
-    }
-}
-
-/// The names [`SafeExtractOptions::skip_excluded_names`] leaves out.
-fn is_excluded_name(name: &str) -> bool {
-    cabin_fs::path::is_git_dir_name(name) || cabin_fs::path::is_precompiled_header_name(name)
-}
-
-/// Returns true when every component of `path` names the same file on
-/// a Windows filesystem as it does lexically here.
-///
-/// Thin adapter over [`cabin_fs::path::component_portability`], which
-/// owns the per-component rules (Win32-forbidden characters,
-/// leading/trailing space, trailing dot, reserved DOS device names)
-/// so this crate and the hosted-registry verifier enforce one shared
-/// definition.  A non-UTF-8 component - never something `cabin
-/// package` emits - is refused rather than reasoned about.
-fn is_portable_relative_path(path: &Path, skip_excluded_names: bool) -> bool {
-    path.components().all(|component| match component {
-        Component::Normal(name) => name.to_str().is_some_and(|name| {
-            (skip_excluded_names && is_excluded_name(name))
-                || cabin_fs::path::component_portability(name).is_none()
-        }),
-        // `CurDir` is harmless; every other component kind was
-        // already refused by `is_safe_relative_path`.
-        _ => true,
-    })
-}
-
-/// Apply path-safety + optional `strip_prefix` to `entry_path`
-/// and return the absolute target under `dest`.
-///
-/// Returns `Ok(None)` when there is nothing to extract: the entry was
-/// the prefix directory itself, or
-/// [`SafeExtractOptions::skip_excluded_names`] leaves it out.  Returns
-/// [`ArtifactError::MissingStripPrefix`] when an entry's first
-/// component does not match the declared prefix; this surfaces
-/// the actionable diagnostic the user can fix by correcting the
-/// declared `[package.upstream].strip-prefix`.
-fn resolve_safe_target(
-    entry_path: &Path,
-    dest: &Path,
-    max_path_bytes: usize,
-    options: SafeExtractOptions<'_>,
-    saw_prefix: &mut bool,
-) -> Result<Option<PathBuf>, ArtifactError> {
-    let display = || entry_path.to_string_lossy().into_owned();
-
-    // Cap the raw (pre-strip) path length.  Bounds what one entry
-    // can make the extractor allocate and, transitively, how deep a
-    // nested tree can get; checked before any other validation so
-    // an over-long hostile path is refused without being processed.
-    if entry_path.as_os_str().len() > max_path_bytes {
-        return Err(ArtifactError::ArchiveEntryPathTooLong {
-            path: truncate_for_display(display().as_bytes()),
-            limit: max_path_bytes,
-        });
-    }
-
-    // First pass: the raw entry path must be a safe relative
-    // path even before stripping.  Catches `../escape` and
-    // absolute paths in the literal entry header.
-    if !is_safe_relative_path(entry_path) {
-        return Err(ArtifactError::UnsafeArchiveEntry(display()));
-    }
-    // Reject shapes that stay lexically inside the target but that a
-    // Windows filesystem would alias to a *different* destination
-    // (so two archive entries could collide) or route to a device
-    // instead of a file.  Enforced on every platform so behavior is
-    // deterministic and a Linux-built archive that would misbehave on
-    // Windows is refused everywhere, mirroring the hosted verifier's
-    // cross-platform `\` rejection.  `cabin package` never emits any
-    // of these from a real C/C++ source tree.
-    if !is_portable_relative_path(entry_path, options.skip_excluded_names) {
-        return Err(ArtifactError::UnsafeArchiveEntry(display()));
-    }
-
-    let stripped: PathBuf = match options.strip_prefix {
-        None => entry_path.to_path_buf(),
-        Some(prefix) => {
-            let mut components = entry_path.components();
-            // Skip leading `./` segments.  GNU tar (and several
-            // common archiving tools) emit `./<prefix>/...`
-            // entries; treating them as missing the prefix would
-            // reject otherwise-valid tarballs.
-            let mut first = components.next();
-            while matches!(first, Some(Component::CurDir)) {
-                first = components.next();
-            }
-            match first {
-                // Bare `./` (or any pure `./././…` chain): this is
-                // a harmless root marker `tar` emits for archives
-                // built from `.`.  Skip the entry rather than
-                // failing the whole extraction - the prefix gets
-                // observed on subsequent real entries.
-                None => return Ok(None),
-                Some(Component::Normal(name)) if name == std::ffi::OsStr::new(prefix) => {
-                    *saw_prefix = true;
-                    components.as_path().to_path_buf()
-                }
-                _ => {
-                    return Err(ArtifactError::MissingStripPrefix {
-                        strip_prefix: prefix.to_owned(),
-                    });
-                }
-            }
-        }
-    };
-
-    if stripped.is_empty() {
-        return Ok(None);
-    }
-
-    // Re-validate after stripping in case the post-strip path
-    // picked up unsafe components.
-    if !is_safe_relative_path(&stripped) {
-        return Err(ArtifactError::UnsafeArchiveEntry(display()));
-    }
-    if options.skip_excluded_names
-        && stripped
-            .components()
-            .any(|part| part.as_os_str().to_str().is_some_and(is_excluded_name))
-    {
-        return Ok(None);
-    }
-    let target = dest.join(&stripped);
-    if !target.starts_with(dest) {
-        return Err(ArtifactError::UnsafeArchiveEntry(display()));
-    }
-    Ok(Some(target))
-}
-
-/// Write one tar entry to `target`.  Enforces the byte caps and
-/// removes any partial file when a cap is exceeded.
-fn write_entry<R: Read>(
-    entry: &mut tar::Entry<'_, R>,
-    entry_kind: tar::EntryType,
-    target: &Path,
-    display: &str,
+/// The error for the entry that the archive calls `name`.
+fn refused(
+    refusal: Refusal,
+    name: &str,
     limits: ExtractLimits,
-    total_bytes: &mut u64,
-    budget: &StreamBudget,
-) -> Result<(), ArtifactError> {
-    match entry_kind {
-        tar::EntryType::Directory => {
-            fs::create_dir_all(target).map_err(|source| ArtifactError::Io {
-                path: target.to_path_buf(),
-                source,
-            })?;
-            Ok(())
+    options: SafeExtractOptions<'_>,
+) -> ArtifactError {
+    let path = name.to_owned();
+    match refusal {
+        Refusal::TooManyEntries => ArtifactError::ArchiveTooManyEntries {
+            limit: limits.max_entries,
+        },
+        Refusal::PathTooLong => ArtifactError::ArchiveEntryPathTooLong {
+            path: truncate_for_display(name.as_bytes()),
+            limit: limits.max_path_bytes,
+        },
+        Refusal::Unsupported => ArtifactError::UnsupportedArchiveEntry(path),
+        Refusal::Path(PathError::Unsafe) => ArtifactError::UnsafeArchiveEntry(path),
+        Refusal::Path(PathError::MissingPrefix) => ArtifactError::MissingStripPrefix {
+            strip_prefix: options.strip_prefix.unwrap_or_default().to_owned(),
+        },
+        Refusal::Claim(ClaimError::Conflict(conflict)) => {
+            ArtifactError::ConflictingArchiveEntry { path, conflict }
         }
-        tar::EntryType::Regular => {
-            // `Entry::size` is the *effective* size: it honors a PAX
-            // `size` record, which `header().size()` does not.  Using
-            // the raw header field here would reject as truncated any
-            // entry whose PAX `size` disagrees with that field.
-            let expected = entry.size();
-            // Only the file's own bytes stream straight to disk;
-            // everything else the tar reader pulls is metadata it
-            // buffers in memory, and is charged accordingly.
-            let written = budget.in_body(|| {
-                write_file_capped(
-                    entry,
-                    target,
-                    display,
-                    limits.max_entry_bytes,
-                    limits.max_total_bytes,
-                    total_bytes,
-                )
-            })?;
-            // A header whose `size` overstates the bytes the archive
-            // actually holds truncates the file silently: tar hands
-            // back a short read at the end of the stream.  Refuse the
-            // archive instead of materializing a partial source file.
-            if written != expected {
-                let _ = fs::remove_file(target);
-                return Err(ArtifactError::ArchiveEntryTruncated {
-                    path: display.to_owned(),
-                    expected,
-                    actual: written,
-                });
+        Refusal::Claim(ClaimError::Duplicate) => ArtifactError::DuplicateArchiveEntry(path),
+        Refusal::Claim(ClaimError::TooManyDirectories) => {
+            ArtifactError::ArchiveTooManyDirectories {
+                limit: limits.max_entries,
             }
-            Ok(())
         }
-        // `extract_tar_entries` skips metadata records before calling
-        // `write_entry`.
-        tar::EntryType::GNULongName
-        | tar::EntryType::GNULongLink
-        | tar::EntryType::XHeader
-        | tar::EntryType::XGlobalHeader => Ok(()),
-        // Reject every other entry type by design (symlinks,
-        // hard links, char/block devices, fifos, sparse, etc.).
-        // Cabin source archives only need regular files and
-        // directories.
-        _ => Err(ArtifactError::UnsupportedArchiveEntry(display.to_owned())),
+        Refusal::EntryTooLarge => ArtifactError::ArchiveEntryTooLarge {
+            path,
+            limit: limits.max_entry_bytes,
+        },
+        Refusal::ArchiveTooLarge => ArtifactError::ArchiveTooLarge {
+            limit: limits.max_total_bytes,
+        },
+        Refusal::Truncated { declared, written } => ArtifactError::ArchiveEntryTruncated {
+            path,
+            expected: declared,
+            actual: written,
+        },
     }
 }
 
-/// Write one regular-file archive entry's bytes to `target`,
-/// enforcing the per-entry and aggregate decompression caps against
-/// the actual decompressed byte count, and returning that count.
-/// Shared by the tar and zip extractors; removes any partial file
-/// when a cap is exceeded or the copy fails.
-fn write_file_capped<R: Read>(
+/// Makes the directory `target`, or the file `target` from `reader`, whose
+/// length the archive `declared`.  The limits hold for the bytes that are
+/// actually read.  A file that fails is removed.
+fn write_entry<R: Read>(
+    extraction: &mut Extraction<'_>,
     reader: &mut R,
+    kind: Kind,
+    declared: u64,
     target: &Path,
-    display: &str,
-    max_entry_bytes: u64,
-    max_total_bytes: u64,
-    total_bytes: &mut u64,
-) -> Result<u64, ArtifactError> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|source| ArtifactError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let mut out = File::create(target).map_err(|source| ArtifactError::Io {
-        path: target.to_path_buf(),
+    refuse: impl Fn(Refusal) -> ArtifactError,
+) -> Result<(), ArtifactError> {
+    let io_error = |path: &Path, source| ArtifactError::Io {
+        path: path.to_path_buf(),
         source,
-    })?;
-    // Cap the read at one byte over the per-entry
-    // limit so a successful copy of exactly the limit
-    // is distinguishable from an overflow.
-    let mut limited = reader.take(max_entry_bytes + 1);
-    let written = match io::copy(&mut limited, &mut out) {
-        Ok(written) => written,
-        // A mid-copy failure (truncated stream, stream cap crossed,
-        // disk error) must not leave a half-written file behind.
-        Err(source) => {
-            drop(out);
-            let _ = fs::remove_file(target);
-            return Err(ArtifactError::Io {
-                path: target.to_path_buf(),
-                source,
-            });
-        }
     };
-    if written > max_entry_bytes {
+    if kind == Kind::Directory {
+        return fs::create_dir_all(target).map_err(|source| io_error(target, source));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+    }
+    let mut out = File::create(target).map_err(|source| io_error(target, source))?;
+    let result = io::copy(&mut reader.take(extraction.read_limit()), &mut out)
+        .map_err(|source| io_error(target, source))
+        .and_then(|written| extraction.write(written, declared).map_err(refuse));
+    if result.is_err() {
         drop(out);
         let _ = fs::remove_file(target);
-        return Err(ArtifactError::ArchiveEntryTooLarge {
-            path: display.to_owned(),
-            limit: max_entry_bytes,
-        });
     }
-    *total_bytes = total_bytes.saturating_add(written);
-    if *total_bytes > max_total_bytes {
-        drop(out);
-        let _ = fs::remove_file(target);
-        return Err(ArtifactError::ArchiveTooLarge {
-            limit: max_total_bytes,
-        });
-    }
-    Ok(written)
+    result
 }
 
 /// Validate that an extracted source tree at `source_dir` matches the
@@ -1834,6 +1393,8 @@ version = "10.2.1"
             ("pkg/.git", "gitdir: elsewhere"),
             ("pkg/vendor/.GIT/objects/pack", big.as_str()),
             ("pkg/include/a.h.gch", "x"),
+            // On Windows too, where the rest is a drive and a path.
+            ("pkg/C:cache.gch", "x"),
             ("pkg/include/a.h", "a"),
             ("pkg/.gitignore", "b"),
         ];
@@ -1858,9 +1419,14 @@ version = "10.2.1"
             }
             dest.child("include/a.h").assert("a");
             dest.child(".gitignore").assert("b");
-            for absent in [".git", "vendor", "include/a.h.gch"] {
-                dest.child(absent).assert(predicate::path::missing());
-            }
+            dest.child("include/a.h.gch")
+                .assert(predicate::path::missing());
+            let mut top: Vec<_> = fs::read_dir(dest.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            top.sort();
+            assert_eq!(top, [".gitignore", "include"]);
         }
     }
 
@@ -2403,6 +1969,15 @@ version = "10.2.1"
             err,
             ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "zlib-1.3.1"
         );
+
+        let archive = dir.child("empty.zip");
+        make_zip(archive.path(), &[]);
+        let options = SafeExtractOptions {
+            strip_prefix: Some("zlib-1.3.1"),
+            ..SafeExtractOptions::default()
+        };
+        let err = safe_extract_zip(archive.path(), dest.path(), options).unwrap_err();
+        assert_matches!(err, ArtifactError::MissingStripPrefix { .. });
     }
 
     #[test]
@@ -2520,6 +2095,53 @@ version = "10.2.1"
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
         dest.child("evil").assert(predicate::path::missing());
+    }
+
+    #[test]
+    fn a_zip_entry_is_refused_for_its_type_first_and_a_tar_entry_for_its_path() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("bad.zip");
+        let mut writer = zip::ZipWriter::new(File::create(archive.path()).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.add_symlink("../escape", "x", options).unwrap();
+        writer.finish().unwrap().flush().unwrap();
+        let err = safe_extract_zip(archive.path(), dir.path(), SafeExtractOptions::default())
+            .unwrap_err();
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
+
+        let archive = dir.child("bad.tar.gz");
+        let symlink = tar::EntryType::Symlink;
+        make_archive_with_raw_name(archive.path(), "../escape", symlink, Some("x"), b"");
+        let err = safe_extract_tar_gz(archive.path(), dir.path(), SafeExtractOptions::default())
+            .unwrap_err();
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
+    }
+
+    #[test]
+    fn an_entry_is_read_one_byte_past_its_cap_at_most() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.child("file");
+        let mut extraction = Extraction::new(
+            SafeExtractOptions::default(),
+            small_limits(1024, 1_000_000, 1000),
+        );
+        let mut body: &[u8] = &[0; 4096];
+        let refusal = Cell::new(None);
+        write_entry(
+            &mut extraction,
+            &mut body,
+            Kind::File,
+            4096,
+            &target,
+            |why| {
+                refusal.set(Some(why));
+                ArtifactError::UnsafeArchiveEntry(String::new())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(refusal.take(), Some(Refusal::EntryTooLarge));
+        assert_eq!(body.len(), 4096 - 1025);
+        target.assert(predicate::path::missing());
     }
 
     #[test]
@@ -2741,6 +2363,55 @@ version = "10.2.1"
         u32len(out, cd_size);
         u32len(out, cd_start);
         u16le(out, 0); // comment length
+    }
+
+    /// Without a prefix to strip, `a/` and `a/.` name directories.
+    #[test]
+    fn a_file_named_like_a_directory_is_rejected_in_both_formats() {
+        let dir = TempDir::new().unwrap();
+        let tar = dir.child("a.tar.gz");
+        let zip = dir.child("a.zip");
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let refused = |result: Result<(), ArtifactError>| {
+            assert_matches!(result, Err(ArtifactError::UnsafeArchiveEntry(_)));
+            dest.child("a").assert(predicate::path::missing());
+        };
+        let options = SafeExtractOptions::default();
+        for name in ["a/", "a/."] {
+            make_archive_with_raw_name(tar.path(), name, tar::EntryType::Regular, None, b"");
+            refused(safe_extract_tar_gz(tar.path(), dest.path(), options));
+        }
+        zip.write_binary(&raw_zip(&[RawEntry {
+            name: "a/.",
+            data: b"x",
+            uncompressed: 1,
+        }]))
+        .unwrap();
+        refused(safe_extract_zip(zip.path(), dest.path(), options));
+    }
+
+    #[test]
+    fn a_directory_name_may_end_in_a_dot_in_both_formats() {
+        let dir = TempDir::new().unwrap();
+        let tar = dir.child("a.tar.gz");
+        make_archive_with_raw_name(tar.path(), "a/./", tar::EntryType::Directory, None, b"");
+        let zip = dir.child("a.zip");
+        zip.write_binary(&raw_zip(&[RawEntry {
+            name: "a/./",
+            data: b"",
+            uncompressed: 0,
+        }]))
+        .unwrap();
+        let options = SafeExtractOptions::default();
+        let dest = dir.child("tar");
+        dest.create_dir_all().unwrap();
+        safe_extract_tar_gz(tar.path(), dest.path(), options).unwrap();
+        dest.child("a").assert(predicate::path::is_dir());
+        let dest = dir.child("zip");
+        dest.create_dir_all().unwrap();
+        safe_extract_zip(zip.path(), dest.path(), options).unwrap();
+        dest.child("a").assert(predicate::path::is_dir());
     }
 
     #[test]

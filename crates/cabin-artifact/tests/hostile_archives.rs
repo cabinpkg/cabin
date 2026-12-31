@@ -379,10 +379,6 @@ fn windows_aliasing_and_device_paths_are_rejected() {
     // collide) or routes to a device.  Rejected on every platform so
     // an archive built on Linux cannot smuggle them to a Windows
     // client.
-    // `\` is not in this list: on Windows the `tar` crate treats `\`
-    // as a path separator (this harness writes `a\b` as `a/b`), so the
-    // entry is harmless nesting there and is not rejected on every
-    // platform.  `cabin_fs::path`'s unit tests cover the `\` rule.
     for name in [
         "cabin.toml.",       // trailing dot: Win32 strips it
         "cabin.toml ",       // trailing space: same
@@ -396,10 +392,11 @@ fn windows_aliasing_and_device_paths_are_rejected() {
         "cabin~1.tom",       // 8.3 short name form
         "sub/.GIT/config",   // Git directory
         "include/a.h.gch",   // precompiled header
+        "sub\\evil.c",       // a separator on Windows only
     ] {
         let corpus = Corpus::new();
         let mut b = builder(corpus.archive().path());
-        append_file(&mut b, name, b"x");
+        append_raw(&mut b, name, tar::EntryType::Regular, None, b"x");
         finish(b);
         assert_matches!(
             corpus.expect_rejected(),
