@@ -1422,6 +1422,22 @@ fn a_library_a_script_supplies_is_one_the_build_links() {
     assert_eq!(report.targets["demo"].link_files, [out.join("z.lib")]);
 }
 
+/// `start`, padded with zeros to `len` bytes.
+fn head(start: &[u8], len: usize) -> Vec<u8> {
+    let mut file = start.to_vec();
+    file.resize(len, 0);
+    file
+}
+
+/// An arm64 PE32+ image: a DOS header that places the PE one at 0x40.
+fn pe_header() -> Vec<u8> {
+    let mut file = head(b"MZ", 0x40 + 248);
+    file[0x3c] = 0x40;
+    file[0x40..0x46].copy_from_slice(b"PE\0\0\x64\xaa");
+    file[0x58..0x5a].copy_from_slice(&[0x0b, 0x02]);
+    file
+}
+
 /// Each format's header names the machine alone: these files are no more
 /// than one.
 #[test]
@@ -1435,21 +1451,12 @@ fn a_library_names_its_machine_in_its_header() {
         ..fixture.script()
     };
     let (_, regions) = script.prepare().unwrap();
-    let head = |head: &[u8], len| {
-        let mut file = head.to_vec();
-        file.resize(len, 0);
-        file
-    };
     let mut bigobj = head(&[0, 0, 0xff, 0xff, 2, 0, 0x64, 0xaa], 56);
     bigobj[12..28].copy_from_slice(&[
         0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc,
         0xb8,
     ]);
-    // A DOS header that places the PE one at 0x40, for a PE32+ image.
-    let mut pe = head(b"MZ", 0x40 + 248);
-    pe[0x3c] = 0x40;
-    pe[0x40..0x46].copy_from_slice(b"PE\0\0\x64\xaa");
-    pe[0x58..0x5a].copy_from_slice(&[0x0b, 0x02]);
+    let pe = pe_header();
     for (name, file) in [
         (
             "macho.o",
@@ -1482,11 +1489,6 @@ fn a_library_names_its_machine_in_its_header() {
 #[test]
 fn a_library_a_program_loads_says_so_in_its_header() {
     let temp = TempDir::new().unwrap();
-    let head = |head: &[u8], len| {
-        let mut file = head.to_vec();
-        file.resize(len, 0);
-        file
-    };
     // The type follows the sixteen bytes that identify an ELF file.
     let elf = |kind: u8| {
         let mut file = head(&[0x7f, b'E', b'L', b'F', 2, 1, 1], 64);
@@ -1504,13 +1506,9 @@ fn a_library_a_program_loads_says_so_in_its_header() {
     fat[8..20].copy_from_slice(&[1, 0, 0, 0x0c, 0, 0, 0, 0, 0, 0, 0, 64]);
     fat[23] = 32;
     fat.extend(macho(6));
-    // A DOS header that places the PE one at 0x40, whose characteristics
-    // end the file header.
+    // The characteristics end the PE file header.
     let pe = |dll: u8| {
-        let mut file = head(b"MZ", 0x40 + 248);
-        file[0x3c] = 0x40;
-        file[0x40..0x46].copy_from_slice(b"PE\0\0\x64\xaa");
-        file[0x58..0x5a].copy_from_slice(&[0x0b, 0x02]);
+        let mut file = pe_header();
         file[0x57] = dll;
         file
     };

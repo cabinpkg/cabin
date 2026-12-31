@@ -954,6 +954,7 @@ mod tests {
     use assert_fs::prelude::*;
     use std::assert_matches;
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     // The fixture-based tests below run a fake test executable.  On Unix
     // that fixture is a `#!/bin/sh` script marked executable; Windows
@@ -1090,11 +1091,8 @@ sources = ["test.cc"]
     fn result_for(target: &str, status: TestRunStatus) -> TestRunResult {
         TestRunResult {
             executable: TestExecutable {
-                package: "demo".into(),
                 target: target.into(),
-                executable: PathBuf::from("/tmp/x"),
-                working_dir: PathBuf::from("/tmp"),
-                env: BTreeMap::new(),
+                ..executable(Path::new("/tmp"), "x")
             },
             status,
             duration: Duration::ZERO,
@@ -1210,48 +1208,14 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
     #[test]
     #[cfg(unix)]
     fn run_tests_reports_pass_and_fail_in_summary() {
-        struct RecordingSink {
-            finished: Vec<String>,
-        }
-        impl TestOutputSink for RecordingSink {
-            fn write_stdout(&mut self, _e: &TestExecutable, _b: &[u8]) -> io::Result<()> {
-                Ok(())
-            }
-            fn write_stderr(&mut self, _e: &TestExecutable, _b: &[u8]) -> io::Result<()> {
-                Ok(())
-            }
-            fn test_finished(&mut self, result: &TestRunResult) -> io::Result<()> {
-                self.finished.push(result.executable.target.clone());
-                Ok(())
-            }
-        }
-
         let dir = TempDir::new().unwrap();
-        let pass = dir.child("pass_test");
-        let fail = dir.child("fail_test");
-        write_executable(&pass, "#!/bin/sh\nexit 0\n");
-        write_executable(&fail, "#!/bin/sh\nexit 1\n");
         let plan = TestPlan {
             executables: vec![
-                TestExecutable {
-                    package: "demo".into(),
-                    target: "fail_test".into(),
-                    executable: fail.to_path_buf(),
-                    working_dir: dir.path().to_path_buf(),
-                    env: BTreeMap::new(),
-                },
-                TestExecutable {
-                    package: "demo".into(),
-                    target: "pass_test".into(),
-                    executable: pass.to_path_buf(),
-                    working_dir: dir.path().to_path_buf(),
-                    env: BTreeMap::new(),
-                },
+                script(&dir, "fail_test", "exit 1\n"),
+                script(&dir, "pass_test", "exit 0\n"),
             ],
         };
-        let mut sink = RecordingSink {
-            finished: Vec::new(),
-        };
+        let mut sink = Recorder::default();
         let summary = run_tests(&plan, &options(1, None), &mut sink).unwrap();
         assert_eq!(summary.total(), 2);
         assert_eq!(summary.passed(), 1);
@@ -1267,7 +1231,7 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
         assert_eq!(summary.results[1].executable.target, "pass_test");
         assert!(summary.results[1].status.is_success());
         // the sink saw each completion as it happened, in order.
-        assert_eq!(sink.finished, vec!["fail_test", "pass_test"]);
+        assert_eq!(sink.finished(), ["fail_test", "pass_test"]);
     }
 
     #[test]
@@ -1303,11 +1267,10 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 
         let dir = TempDir::new().unwrap();
         let marker = dir.child("sink-saw-output");
-        let script = dir.child("streaming_test");
-        write_executable(
-            &script,
-            r#"#!/bin/sh
-printf 'ready\n'
+        let mut test = script(
+            &dir,
+            "streaming_test",
+            r#"printf 'ready\n'
 i=0
 while [ "$i" -lt 40 ]; do
   if [ -f "$MARKER" ]; then
@@ -1319,14 +1282,10 @@ done
 exit 42
 "#,
         );
+        test.env
+            .insert("MARKER".to_owned(), marker.path().as_os_str().to_owned());
         let plan = TestPlan {
-            executables: vec![TestExecutable {
-                package: "demo".into(),
-                target: "streaming_test".into(),
-                executable: script.to_path_buf(),
-                working_dir: dir.path().to_path_buf(),
-                env: BTreeMap::from([("MARKER".to_owned(), marker.path().as_os_str().to_owned())]),
-            }],
+            executables: vec![test],
         };
         let mut sink = MarkerSink {
             marker: marker.to_path_buf(),
@@ -1378,18 +1337,22 @@ exit 42
         }
     }
 
-    /// A `#!/bin/sh` test executable named `name`, run in `dir`.
-    #[cfg(unix)]
-    fn script(dir: &TempDir, name: &str, body: &str) -> TestExecutable {
-        let file = dir.child(name);
-        write_executable(&file, &format!("#!/bin/sh\n{body}"));
+    /// The test `name` of package `demo`, at `dir/name` and run in `dir`.
+    fn executable(dir: &Path, name: &str) -> TestExecutable {
         TestExecutable {
             package: "demo".into(),
             target: name.into(),
-            executable: file.to_path_buf(),
-            working_dir: dir.path().to_path_buf(),
+            executable: dir.join(name),
+            working_dir: dir.to_path_buf(),
             env: BTreeMap::new(),
         }
+    }
+
+    /// A `#!/bin/sh` test executable named `name`, run in `dir`.
+    #[cfg(unix)]
+    fn script(dir: &TempDir, name: &str, body: &str) -> TestExecutable {
+        write_executable(&dir.child(name), &format!("#!/bin/sh\n{body}"));
+        executable(dir.path(), name)
     }
 
     #[test]
@@ -1641,15 +1604,11 @@ while [ ! -f seen ]; do sleep 0.01; done
     #[test]
     fn run_tests_reports_spawn_failures_and_keeps_going() {
         let dir = TempDir::new().unwrap();
-        let missing = |name: &str| TestExecutable {
-            package: "demo".into(),
-            target: name.into(),
-            executable: dir.path().join(name),
-            working_dir: dir.path().to_path_buf(),
-            env: BTreeMap::new(),
-        };
         let plan = TestPlan {
-            executables: vec![missing("a_test"), missing("b_test")],
+            executables: vec![
+                executable(dir.path(), "a_test"),
+                executable(dir.path(), "b_test"),
+            ],
         };
         let mut sink = Recorder::default();
 
@@ -1672,13 +1631,7 @@ while [ ! -f seen ]; do sleep 0.01; done
         let test = dir.child("cross_test");
         test.write_str("").unwrap();
         let plan = TestPlan {
-            executables: vec![TestExecutable {
-                package: "demo".into(),
-                target: "cross_test".into(),
-                executable: test.to_path_buf(),
-                working_dir: dir.path().to_path_buf(),
-                env: BTreeMap::new(),
-            }],
+            executables: vec![executable(dir.path(), "cross_test")],
         };
         let options = TestRunOptions {
             args: vec!["--filter".into()],
@@ -1699,13 +1652,7 @@ while [ ! -f seen ]; do sleep 0.01; done
     fn run_tests_names_a_runner_that_cannot_start() {
         let dir = TempDir::new().unwrap();
         let plan = TestPlan {
-            executables: vec![TestExecutable {
-                package: "demo".into(),
-                target: "cross_test".into(),
-                executable: dir.path().join("cross_test"),
-                working_dir: dir.path().to_path_buf(),
-                env: BTreeMap::new(),
-            }],
+            executables: vec![executable(dir.path(), "cross_test")],
         };
         let missing = dir.path().join("no-such-runner");
         let options = TestRunOptions {
@@ -1863,13 +1810,7 @@ head -c {MIB} /dev/zero | tr '\0' '{byte}' >&2
             stdout: Vec::<u8>::new(),
             stderr: Vec::<u8>::new(),
         };
-        let exe = TestExecutable {
-            package: "demo".into(),
-            target: "x".into(),
-            executable: PathBuf::from("/tmp/x"),
-            working_dir: PathBuf::from("/tmp"),
-            env: BTreeMap::new(),
-        };
+        let exe = executable(Path::new("/tmp"), "x");
         sink.write_stdout(&exe, &[]).unwrap();
         sink.write_stderr(&exe, &[]).unwrap();
         assert!(sink.stdout.is_empty());
