@@ -5,14 +5,17 @@ interface FixtureFile {
     name: string;
     data: Uint8Array;
     method: 0 | 8;
+    // The effort of method 8; 0 stores the text in a deflate stream.
+    level?: number;
 }
 
 export function fixtureFile(
     name: string,
     text: string,
     method: 0 | 8,
+    level?: number,
 ): FixtureFile {
-    return { name, data: new TextEncoder().encode(text), method };
+    return { name, data: new TextEncoder().encode(text), method, level };
 }
 
 // Builds a profile archive: contiguous local records, then the central
@@ -26,7 +29,9 @@ export function buildArchive(files: FixtureFile[]): Uint8Array {
     for (const file of files) {
         const name = encoder.encode(file.name);
         const compressed =
-            file.method === 8 ? deflateRawSync(file.data) : file.data;
+            file.method === 8
+                ? deflateRawSync(file.data, { level: file.level })
+                : file.data;
         const local = new Uint8Array(30 + name.length + compressed.length);
         const lv = new DataView(local.buffer);
         lv.setUint32(0, 0x04034b50, true);
