@@ -225,3 +225,48 @@ fn normalize_explanation(detail: &str) -> String {
         .trim_end()
         .to_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pubgrub::{Derived, Map};
+
+    /// A shared derivation counts at every reference to it, since
+    /// collapsing copies it for each, and a size that no `u64` holds is
+    /// still above the limit.
+    #[test]
+    fn a_shared_derivation_counts_at_every_reference() {
+        let derived = |cause1: &Arc<Tree>, cause2: &Arc<Tree>| {
+            Arc::new(DerivationTree::Derived(Derived {
+                terms: Map::default(),
+                shared_id: None,
+                cause1: Arc::clone(cause1),
+                cause2: Arc::clone(cause2),
+            }))
+        };
+        let size = |tree: &Tree| tree_size(tree, &mut HashMap::new());
+        let root = Node::Root(cabin_core::PackageName::new("app").unwrap());
+        let leaf = Arc::new(DerivationTree::External(External::NotRoot(
+            root,
+            Version::new(0, 1, 0),
+        )));
+        let mut tree = Arc::clone(&leaf);
+        for _ in 0..3 {
+            tree = derived(&tree, &tree);
+        }
+        // Eight leaves and what joins them.
+        assert_eq!(size(&tree), 15);
+        for _ in 0..100 {
+            tree = derived(&tree, &tree);
+        }
+        assert!(size(&derived(&tree, &leaf)) > COLLAPSE_LIMIT);
+    }
+
+    #[test]
+    fn an_explanation_loses_only_trailing_whitespace() {
+        assert_eq!(
+            normalize_explanation("a \t\n\n  b\n    c  \n \n"),
+            "a\n\n  b\n    c"
+        );
+    }
+}
