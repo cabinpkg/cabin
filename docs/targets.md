@@ -35,9 +35,9 @@ The extension of a source file decides its language:
 | `.mm`                                       | Objective-C++                               |
 | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`   | C++, declaring a [module](#c-modules)       |
 
-- `.c` and `.m` sources compile with the **C compiler** (`cc`, `clang`, `gcc`) as the target's C
+- `.c` and `.m` sources compile with the [C compiler](toolchains.md#tool-kinds) as the target's C
   standard, which is required (see [Language standards](language-standards.md)).
-- C++ and `.mm` sources compile with the **C++ compiler** (`c++`, `clang++`, `g++`) as the target's
+- C++ and `.mm` sources compile with the [C++ compiler](toolchains.md#tool-kinds) as the target's
   C++ standard, also required.
 - The C++ compiler links a target when its own objects or those of a static library in the link (see
   [What gets linked](#what-gets-linked)) include one from C++ or Objective-C++.  Otherwise the C

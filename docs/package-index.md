@@ -54,7 +54,7 @@ registry/
 ```
 
 When a `config.json` is present at the index root the loader uses the registry-root layout:
-`config.packages` (default `"packages"`) points at the directory holding `<name>.json` files, and
+`config.packages` (required) points at the directory holding `<name>.json` files, and
 source paths in those files resolve relative to that directory - i.e.
 `"../archives/fmt/fmt-10.2.1-0123456789abcdef.zip"` lands at
 `registry/archives/fmt/fmt-10.2.1-0123456789abcdef.zip`.  The trailing segment of every archive
@@ -82,8 +82,7 @@ absolute paths in the configured subdirectories.  Over the sparse HTTP index the
 additionally resolve, once joined onto the index URL, to the same origin as that URL, at or below its
 path, and with no `userinfo` - so a subdirectory cannot move metadata or archive fetches to another
 host; only `dl` names another host, and only for archives.  A subdirectory containing `%`, `\`, `?`, or `#` is rejected outright, because a URL parser and
-a filesystem path disagree about what those characters mean.  See
-[`registry-design.md`](registry-design.md) for the full layout contract.
+a filesystem path disagree about what those characters mean.
 
 To use a local registry from Cabin 0.18.0 with current Cabin, keep a copy for old clients and
 update both the registry configuration and the package files.

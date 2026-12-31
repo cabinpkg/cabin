@@ -254,4 +254,4 @@ Source-artifact fetching does **not** support:
 - a binary artifact cache or remote build cache;
 - artifact signing or trust configuration.
 
-See [`registry-design.md`](registry-design.md) for what is deferred and what is out of scope.
+See [`registry-design.md`](registry-design.md#out-of-scope) for what else is out of scope.

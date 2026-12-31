@@ -672,16 +672,14 @@ pub(crate) struct ManifestArgs {
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
-    /// Feature selection flags.  Empty by default.  When any
-    /// selection flag is passed, `cabin metadata --format json`
-    /// adds a `configuration` block to each primary package
-    /// describing the resolved configuration.
+    /// Feature selection flags.  Empty by default.
     #[command(flatten)]
     pub selection: ConfigSelectionArgs,
 
     /// Workspace package-selection flags.  The metadata view
-    /// always reports every loaded package; selection flags only
-    /// narrow the `selected_packages` list.
+    /// always reports every loaded package; selection flags choose
+    /// the packages in `selected_packages`, from which feature
+    /// resolution starts.
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 
