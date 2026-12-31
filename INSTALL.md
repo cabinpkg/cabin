@@ -1,22 +1,19 @@
 # Installing Cabin from Source
 
-The recommended way to get Cabin is from [the docs site](https://cabinpkg.com/docs/installation/),
-which covers the `cargo install cabinpkg` path (the installed command is `cabin`).  Building from
-source is supported for users who need an unreleased revision or want to verify a build locally.
+To install a release, follow [Installation](https://cabinpkg.com/docs/installation/).  Build from
+source if you need an unreleased revision or want to verify a build yourself.
 
 ## Prerequisites
 
 - A [Rust toolchain](https://www.rust-lang.org/tools/install) (1.99 or newer) on the stable channel.
 - A C compiler and archiver for the build script of `ring` (TLS), which compiles bundled C sources.
   GCC or Clang with `ar` on Linux, the Xcode Command Line Tools on macOS, or the Visual Studio Build
-  Tools on Windows (plus Clang on Windows on Arm, which `ring` requires there) - mostly the tools
-  the Rust toolchain already needs for linking.
+  Tools on Windows.  Windows on Arm also needs Clang.
 - `git`.
 
-These build Cabin itself.  The C/C++ toolchains, Ninja, and the format / static-analysis helpers
-that `cabin build` / `cabin fmt` / `cabin tidy` drive are separate runtime requirements, documented
-in [Installation: Runtime
-Requirements](https://cabinpkg.com/docs/installation/#runtime-requirements).
+These build Cabin itself.  [Runtime
+requirements](https://cabinpkg.com/docs/installation/#runtime-requirements) lists the tools that
+Cabin runs: C and C++ compilers, Ninja, and the tools behind `cabin fmt` and `cabin tidy`.
 
 ## Build
 
@@ -39,5 +36,3 @@ it directly:
 git pull
 cargo build --release
 ```
-
-`cargo build` reuses the incremental cache so subsequent builds are fast.

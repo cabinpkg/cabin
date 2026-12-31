@@ -1551,10 +1551,8 @@ version = "0.1.0"
 
 #[test]
 fn resolve_includes_versioned_deps_introduced_by_patched_manifest() {
-    // Regression: a patched fork's own `[dependencies]` were dropped
-    // from the resolver input.  The root declares only the patched
-    // `fmt`; the fork depends on registry-only `spdlog`, which
-    // `cabin resolve` must include.
+    // Only the patched fmt package depends on spdlog.  Cabin must
+    // resolve spdlog as well.
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");
     write_root_manifest(

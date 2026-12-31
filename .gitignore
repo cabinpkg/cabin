@@ -7,9 +7,6 @@ Cargo.lock.bak
 build/
 examples/**/build/
 
-# Stale MkDocs build output (docs now render via the Astro website).
-/site
-
 # IDE / editor
 .idea/
 .vscode/
