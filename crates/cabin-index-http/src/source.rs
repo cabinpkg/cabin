@@ -23,13 +23,12 @@ use crate::saved::{NOT_FOUND, SavedIndex};
 /// miss a fifth new keep-alive connection.
 pub(crate) const PARALLEL_FETCHES: usize = 4;
 
-/// Parsed-and-validated `<base>/config.json` document.  The fields
-/// mirror `cabin_registry_file::RegistryConfig`; we re-implement the
-/// shape here so `cabin-index-http` does not depend on that crate.
+/// What Cabin reads of a validated `<base>/config.json`.
+/// `cabin_registry_file::RegistryConfig` has the whole shape; it is
+/// stated again here so that `cabin-index-http` does not depend on
+/// that crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HttpIndexConfig {
-    schema: u32,
-    kind: String,
     packages: String,
     archives: String,
     /// `auth-required`: every request to this registry except
@@ -817,8 +816,6 @@ impl HttpIndexConfig {
                 message: format!("`dl` is not a usable URL: {message}"),
             })?;
         Ok(Self {
-            schema: raw.schema,
-            kind: raw.kind,
             packages: packages.to_owned(),
             archives: raw.archives,
             auth_required: raw.auth_required.unwrap_or(false),
