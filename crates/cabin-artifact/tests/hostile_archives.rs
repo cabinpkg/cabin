@@ -125,7 +125,7 @@ fn finish(builder: tar::Builder<GzEncoder<File>>) {
 /// would refuse `..` and absolute paths).
 fn append_raw<W: std::io::Write>(
     builder: &mut tar::Builder<W>,
-    raw_name: &str,
+    raw_name: impl AsRef<[u8]>,
     entry_type: tar::EntryType,
     link_name: Option<&str>,
     body: &[u8],
@@ -141,7 +141,7 @@ fn append_raw<W: std::io::Write>(
             let n = bytes.len().min(old.linkname.len());
             old.linkname[..n].copy_from_slice(&bytes[..n]);
         }
-        let bytes = raw_name.as_bytes();
+        let bytes = raw_name.as_ref();
         let n = bytes.len().min(old.name.len());
         old.name[..n].copy_from_slice(&bytes[..n]);
     }
@@ -407,6 +407,19 @@ fn windows_aliasing_and_device_paths_are_rejected() {
             "{name:?} was not rejected"
         );
     }
+}
+
+#[test]
+fn a_path_that_is_not_utf8_is_rejected() {
+    let corpus = Corpus::new();
+    let mut b = builder(corpus.archive().path());
+    append_raw(&mut b, b"a\xff.c", tar::EntryType::Regular, None, b"x");
+    finish(b);
+    // On Windows the `tar` reader itself refuses the path.
+    assert_matches!(
+        corpus.expect_rejected(),
+        ArtifactError::UnsafeArchiveEntry(_) | ArtifactError::Extract { .. }
+    );
 }
 
 #[test]
@@ -755,6 +768,7 @@ fn agreeing_pax_records_extract() {
         "10 path=a\n10 path=a\n9 size=1\n",
     );
     append_file(&mut b, "c", b"x");
+    append_pax(&mut b, tar::EntryType::XGlobalHeader, "13 comment=x\n");
     // A binary extended attribute holding a newline.
     append_pax(&mut b, tar::EntryType::XHeader, "22 SCHILY.xattr.x=a\nb\n");
     append_file(&mut b, "d", b"x");
@@ -766,6 +780,7 @@ fn agreeing_pax_records_extract() {
     b.append_data(&mut header, "e", &b"x"[..]).unwrap();
     finish(b);
     corpus.extract().unwrap();
+    corpus.dest().child("e").assert("x");
 }
 
 /// A global header between a record and its file: the `tar` reader
