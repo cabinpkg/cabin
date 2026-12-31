@@ -172,6 +172,7 @@ openssl = { version = "^3", optional = true }
     assert_eq!(openssl["optional"].as_bool(), Some(true));
     let fmt = deps.iter().find(|d| d["name"] == "fmt").unwrap();
     assert_eq!(fmt["default_features"].as_bool(), Some(false));
+    assert!(fmt.get("optional").is_none(), "{fmt}");
     let features: Vec<&str> = fmt["features"]
         .as_array()
         .unwrap()

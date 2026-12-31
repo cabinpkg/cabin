@@ -16,7 +16,7 @@ use clap::{Args, Subcommand};
 use crate::cli::{
     ConfigSelectionArgs, ResolveFormat, ToolchainSelectionArgs, WorkspaceSelectionArgs,
     build_selection_request, build_workspace_selection, compiler_wrapper_override_from_args,
-    compute_feature_resolution, lockfile_path_for, read_optional_lockfile, resolve_invocation,
+    inspection_features, lockfile_path_for, read_optional_lockfile, resolve_invocation,
     workspace_compiler_wrapper_settings,
 };
 
@@ -125,25 +125,14 @@ pub(crate) fn explain(
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &explain_selection)?;
     let platform = args.toolchain.platform();
-    let feature_resolution = compute_feature_resolution(
+    let (feature_resolution, build_features) = inspection_features(
         &graph,
         &resolved_selection,
         &request,
-        Some(&platform),
-        &std::collections::BTreeSet::new(),
+        &platform,
+        &active_patches,
     )?;
     let build_machine = cabin_core::TargetPlatform::current();
-    let build_features = cabin_feature::resolve_build_context_features(
-        &graph,
-        &feature_resolution,
-        Some(&platform),
-        Some(&build_machine),
-    )?;
-    crate::cli::patch::validate_patch_versions(
-        &graph,
-        &active_patches,
-        feature_resolution.included.union(&build_features.included),
-    )?;
 
     let explanation = match &args.command {
         ExplainCommand::Package { name } => {
