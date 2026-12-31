@@ -1,8 +1,6 @@
 import type { APIRoute } from "astro";
 import { getPackageSearchIndex } from "../lib/packages";
 
-export const prerender = true;
-
 export const GET: APIRoute = () => {
     const packages = getPackageSearchIndex();
 

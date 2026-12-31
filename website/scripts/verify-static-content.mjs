@@ -216,6 +216,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         };
         return { html, content, expect };
     };
+    // Null, with the failure recorded, for a page the build left out.
+    const optionalPage = (relativePath, options) =>
+        page(relativePath, options).catch(() => {
+            failures.push(`${relativePath}: page missing from the build`);
+            return null;
+        });
 
     {
         const home = await page("index.html");
@@ -255,11 +261,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         for (const href of [scopeHelp, ownership]) {
             const { pathname, hash } = new URL(href, "https://cabinpkg.com");
             const relativePath = path.join(pathname, "index.html");
-            let target;
-            try {
-                target = await page(relativePath, { scriptingEnabled: true });
-            } catch {
-                failures.push(`${relativePath}: page missing from the build`);
+            const target = await optionalPage(relativePath, {
+                scriptingEnabled: true,
+            });
+            if (target === null) {
                 continue;
             }
             target.expect(
@@ -417,13 +422,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     isIndex ? "" : version,
                     "index.html",
                 );
-                let detail;
-                try {
-                    detail = await page(relativePath);
-                } catch {
-                    failures.push(
-                        `${relativePath}: page missing from the build`,
-                    );
+                const detail = await optionalPage(relativePath);
+                if (detail === null) {
                     continue;
                 }
                 const lines = markedText(detail.html, "data-dependency-line", {
@@ -522,13 +522,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                         "source",
                         "index.html",
                     );
-                    let viewer;
-                    try {
-                        viewer = await page(relativePath);
-                    } catch {
-                        failures.push(
-                            `${relativePath}: page missing from the build`,
-                        );
+                    const viewer = await optionalPage(relativePath);
+                    if (viewer === null) {
                         continue;
                     }
                     viewer.expect(

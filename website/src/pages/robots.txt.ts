@@ -1,8 +1,6 @@
 import type { APIRoute } from "astro";
 import { SITE_URL } from "../lib/constants";
 
-export const prerender = true;
-
 export const GET: APIRoute = () =>
     new Response(
         [

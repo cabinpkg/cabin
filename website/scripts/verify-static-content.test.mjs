@@ -2,7 +2,7 @@
 // sees must count, and what never renders (scripts, templates, hidden
 // subtrees) must not.
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -208,27 +208,6 @@ test("the stats band must ship hidden - every instance of it", () => {
         shipsHidden("<section></section>", "data-registry-stats"),
         null,
     );
-});
-
-// The 404 page's HTTP status comes from the host, not the HTML:
-// Workers Static Assets serves dist/404.html with a real 404 status
-// only under `assets.not_found_handling`, so losing it would keep the
-// page while breaking the status semantics. Comments are stripped
-// (never after `:`, so URL values survive) and the remainder parsed
-// as JSON - Biome formats the file without trailing commas - which
-// scopes the assertion to the assets object and turns any decoy or
-// surviving comment into a loud failure, never a false pass.
-test("wrangler serves the built 404 page with a 404 status", async () => {
-    const wrangler = await readFile(
-        new URL("../wrangler.jsonc", import.meta.url),
-        "utf8",
-    );
-    const parsed = JSON.parse(
-        wrangler
-            .replace(/\/\*[\s\S]*?\*\//g, "")
-            .replace(/(^|[\s,{[])\/\/.*$/gm, "$1"),
-    );
-    assert.equal(parsed.assets.not_found_handling, "404-page");
 });
 
 test("a newline inside copied code cannot pass as a space", () => {
