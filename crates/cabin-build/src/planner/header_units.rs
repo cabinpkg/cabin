@@ -17,6 +17,7 @@ use vstd::string::StringSliceAdditionalSpecFns;
 #[cfg(verus_only)]
 use vstd::utf8::{encode_utf8, encode_utf8_concat};
 
+use super::compile::described;
 use crate::trusted::path_from;
 
 /// Walk only the imports of the active source. Inactive conditional
@@ -484,15 +485,13 @@ fn unit(
 ) -> (action: CompileAction)
     ensures compiles(action, template, source, object, system, linked, imports),
 {
-    let mut description = "HEADER UNIT ".to_owned();
-    description.push_str(path_str(&source));
     let mut arguments = template.arguments;
     if system && linked.is_some() {
         arguments.extra_flags.push("/w".to_owned());
     }
     CompileAction {
         depfile: Some(super::lowering::depfile_path(&object)),
-        description,
+        description: described("HEADER UNIT", &source),
         mode: CompileMode::HeaderUnit { system: system && linked.is_none(), linked },
         header_units: imports,
         arguments,

@@ -31,6 +31,9 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::iter::IteratorSpec;
 
+use super::compile::described;
+#[cfg(verus_only)]
+use super::header_units::suffix;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
 use super::lowering::{compile_dispatch, depfile_path, side_path};
@@ -171,11 +174,9 @@ pub(super) fn objective_c_pch_reason(path: &Utf8Path) -> (reason: Option<&'stati
 
 pub(super) fn unsupported_objective_c(path: &Utf8Path, dialect: Dialect) -> (refuse: bool)
     ensures
-        refuse == ((extension(path) == Some("m"@) || extension(path) == Some("mm"@))
-            && dialect is Msvc),
+        refuse == (is_objective_c(path) && dialect is Msvc),
 {
-    matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
-        && matches!(dialect, Dialect::Msvc)
+    objective_c(path) && matches!(dialect, Dialect::Msvc)
 }
 
 /// Classify the declared or reported path before resolving its directory.
@@ -514,7 +515,7 @@ pub(super) open spec fn scans(
     support: cabin_driver::ModuleSupport,
 ) -> bool {
     &&& reserved(scan, report)
-    &&& scan.description@ == "SCAN "@ + path_text(compile.object)
+    &&& scan.description@ == "SCAN"@ + " "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
     &&& scan.header_units@ == compile.header_units@
     &&& scan.flag_files@ == compile.flag_files@
@@ -625,12 +626,7 @@ pub(super) fn prepare_scan(
                     &&& path_text(depfile) == path_text(report) + ".d"@
                     &&& match modules.interface {
                         None => !importable,
-                        Some(path) => importable && path_text(path) == object + match support.format {
-                            cabin_driver::ModuleFormat::Clang | cabin_driver::ModuleFormat::ClangCl =>
-                                ".pcm"@,
-                            cabin_driver::ModuleFormat::Gcc => ".gcm"@,
-                            cabin_driver::ModuleFormat::Msvc => ".ifc"@,
-                        },
+                        Some(path) => importable && path_text(path) == object + suffix(support.format),
                     }
                 },
             }
@@ -678,15 +674,13 @@ fn scan_action(
 ) -> (scan: CompileAction)
     ensures scans(scan, *compile, depfile, report, *support),
 {
-    let mut description = "SCAN ".to_owned();
-    description.push_str(path_str(&compile.object));
     CompileAction {
         // clang-scan-deps does not print /showIncludes.
         clang_depfile: compile.clang_cl,
         module_response: if compile.clang_cl { Some(side_path(&report, ".rsp")) } else { None },
         depfile: Some(depfile),
         mode: CompileMode::Scan { report, scanner: support.scanner.clone() },
-        description,
+        description: described("SCAN", &compile.object),
         compiler: match &support.scan_compiler {
             Some(path) => path.clone(),
             None => compile.compiler.clone(),

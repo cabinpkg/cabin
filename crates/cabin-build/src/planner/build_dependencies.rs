@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use cabin_core::{Target, TargetKind, TargetName, TargetPlatform};
 use cabin_workspace::{DependencyEdge, PackageGraph};
 
-use super::{ManifestTargetSelector, TargetId, default_selection};
+use super::{ManifestTargetSelector, TargetId, default_selection, enabled_for};
 use crate::error::BuildError;
 
 /// Select what the build machine builds for the active build edges,
@@ -91,7 +91,6 @@ pub fn build_script_inputs(
     enabled_optional_deps: &BTreeSet<String>,
     enabled_features: &HashMap<usize, BTreeSet<String>>,
 ) -> Result<BuildScriptInputs, BuildError> {
-    let empty = BTreeSet::new();
     let mut inputs = BuildScriptInputs::default();
     let kind = cabin_core::DependencyKind::Build;
     for edge in graph.active_edges(package, kind, platform, enabled_optional_deps) {
@@ -107,7 +106,7 @@ pub fn build_script_inputs(
             )?);
         }
         if edge.targets.is_empty() {
-            let enabled = enabled_features.get(&edge.index).unwrap_or(&empty);
+            let enabled = enabled_for(Some(enabled_features), edge.index);
             let built = |target: &&Target| target.missing_required_features(enabled).is_empty();
             let (libraries, tools): (Vec<&Target>, Vec<&Target>) = dependency
                 .targets
@@ -177,8 +176,7 @@ fn check_listed_target<'a>(
             kind: target.kind.to_string(),
         });
     }
-    let empty = BTreeSet::new();
-    let missing = target.missing_required_features(enabled_features.get(&dep).unwrap_or(&empty));
+    let missing = target.missing_required_features(enabled_for(Some(enabled_features), dep));
     if !missing.is_empty() {
         return Err(BuildError::BuildDependencyTargetRequiresFeatures {
             dependency,

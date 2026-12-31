@@ -427,10 +427,7 @@ impl PlanRequest<'_> {
     /// The optional dependencies `package` enables in this plan's
     /// context.
     fn enabled_optional_deps_of(&self, package: usize) -> &BTreeSet<String> {
-        static NONE: BTreeSet<String> = BTreeSet::new();
-        self.enabled_optional_deps
-            .and_then(|enabled| enabled.get(&package))
-            .unwrap_or(&NONE)
+        enabled_for(self.enabled_optional_deps, package)
     }
 
     /// The `kind` dependency edges of `package` this plan's context
@@ -448,6 +445,17 @@ impl PlanRequest<'_> {
             .active_edges(package, kind, &self.platform, enabled)
             .filter(move |_| !dev_in_build_context)
     }
+}
+
+/// The names `enabled` lists for `package`: none for one it leaves out.
+fn enabled_for(
+    enabled: Option<&HashMap<usize, BTreeSet<String>>>,
+    package: usize,
+) -> &BTreeSet<String> {
+    static NONE: BTreeSet<String> = BTreeSet::new();
+    enabled
+        .and_then(|enabled| enabled.get(&package))
+        .unwrap_or(&NONE)
 }
 
 /// One declared or generated source resolved to its absolute path and the
@@ -639,26 +647,23 @@ pub fn libraries_left_to_build_scripts(
 /// default-buildable set) into concrete target IDs, hard-erroring on
 /// missing required features for explicitly named targets.
 fn select_targets(req: &PlanRequest<'_>) -> Result<Vec<TargetId>, BuildError> {
-    let empty_features = BTreeSet::new();
-    let enabled_of = |pkg_idx: usize| -> &BTreeSet<String> {
-        req.enabled_features
-            .and_then(|m| m.get(&pkg_idx))
-            .unwrap_or(&empty_features)
-    };
-
     let scripts = req
         .build_scripts
         .iter()
         .map(|script| (script.package, script.name().to_owned()));
     if let Some(sel) = &req.selected {
-        let mut selected = resolve_selection(sel, req.graph, req.selected_packages)?;
+        let mut selected = sel
+            .iter()
+            .map(|sel| resolve_top_level_selector(sel, req.graph, req.selected_packages))
+            .collect::<Result<Vec<_>, _>>()?;
         // Explicitly named targets hard-error when their
         // `required-features` are not enabled - a silent skip here
         // would turn a typo'd feature selection into "built
         // nothing".
         for tid in &selected {
             let target = lookup_target(tid, req.graph)?;
-            let missing = target.missing_required_features(enabled_of(tid.0));
+            let missing =
+                target.missing_required_features(enabled_for(req.enabled_features, tid.0));
             if !missing.is_empty() {
                 return Err(BuildError::TargetRequiresFeatures {
                     target: format_target_id(tid, req.graph),
@@ -708,12 +713,6 @@ fn resolve_dependencies(
     selected: &[TargetId],
     req: &PlanRequest<'_>,
 ) -> Result<ResolvedTargets, BuildError> {
-    let empty_features = BTreeSet::new();
-    let enabled_of = |pkg_idx: usize| -> &BTreeSet<String> {
-        req.enabled_features
-            .and_then(|m| m.get(&pkg_idx))
-            .unwrap_or(&empty_features)
-    };
     let mut resolved_deps: HashMap<TargetId, Vec<TargetDepEdge>> = HashMap::new();
     let mut reachable: HashSet<TargetId> = HashSet::new();
     let mut to_visit: Vec<TargetId> = selected.to_vec();
@@ -750,7 +749,8 @@ fn resolve_dependencies(
             // dep target whose required features are not enabled
             // on its package is a hard error, not a skip.
             let dep_target = lookup_target(&dep, req.graph)?;
-            let missing = dep_target.missing_required_features(enabled_of(dep.0));
+            let missing =
+                dep_target.missing_required_features(enabled_for(req.enabled_features, dep.0));
             if !missing.is_empty() {
                 // CLI feature selection applies to the selected
                 // roots only, so the actionable fix depends on how
@@ -760,11 +760,8 @@ fn resolve_dependencies(
                 // edge wins, so the help only points at
                 // `[dev-dependencies]` when the dep is reachable
                 // through an activated dev edge alone.
-                let gated_pkg_is_root = match req.selected_packages {
-                    Some(s) => s.contains(&dep.0),
-                    None => req.graph.primary_packages.contains(&dep.0),
-                };
-                let fix = if gated_pkg_is_root {
+                let roots = req.selected_packages.unwrap_or(&req.graph.primary_packages);
+                let fix = if roots.contains(&dep.0) {
                     crate::error::FeatureGateFix::RootSelection
                 } else if dep.0 == tid.0 {
                     crate::error::FeatureGateFix::UpstreamEdge
@@ -1715,7 +1712,7 @@ fn emit_actions(
             | TargetKind::Example
             | TargetKind::SharedLibrary
             | TargetKind::Plugin => {
-                let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
+                let apple = link::apple(req.platform.os.as_str());
                 let name = target.name.as_str();
                 let plugin = target.kind == TargetKind::Plugin;
                 let (exe_path, import_library) = if target.kind.is_loaded() {
@@ -2333,18 +2330,6 @@ fn interface_violation<S: cabin_core::StandardLevel>(
 // internal: manifest-target selector resolution
 // ---------------------------------------------------------------------------
 
-fn resolve_selection(
-    selectors: &[ManifestTargetSelector],
-    graph: &PackageGraph,
-    selected_packages: Option<&[usize]>,
-) -> Result<Vec<TargetId>, BuildError> {
-    let mut out: Vec<TargetId> = Vec::with_capacity(selectors.len());
-    for sel in selectors {
-        out.push(resolve_top_level_selector(sel, graph, selected_packages)?);
-    }
-    Ok(out)
-}
-
 fn resolve_top_level_selector(
     sel: &ManifestTargetSelector,
     graph: &PackageGraph,
@@ -2370,40 +2355,29 @@ fn resolve_top_level_selector(
 
     // Under an active package selection, an unqualified selector
     // searches only the selected packages, never a root package
-    // outside them that the user did not select.
-    let candidates: Vec<usize> = if let Some(s) = selected_packages {
-        s.to_vec()
-    } else {
-        // Unqualified selector with no workspace selection
-        // active: walk the root first, then every primary.
-        let mut root_match: Option<TargetId> = None;
-        if let Some(root_idx) = graph.root_package {
-            let root = &graph.packages[root_idx];
-            if find_target(&root.package, &sel.name).is_some() {
-                root_match = Some((root_idx, sel.name.clone()));
-            }
-        }
-        if let Some(tid) = root_match {
-            return Ok(tid);
-        }
-        graph.primary_packages.clone()
-    };
-
-    let mut matches: Vec<TargetId> = Vec::new();
-    for idx in candidates {
-        let pkg = &graph.packages[idx];
-        if find_target(&pkg.package, &sel.name).is_some() {
-            matches.push((idx, sel.name.clone()));
-        }
+    // outside them that the user did not select.  With no selection
+    // active, the root comes first, then every primary.
+    let declares = |idx: usize| find_target(&graph.packages[idx].package, &sel.name).is_some();
+    if selected_packages.is_none()
+        && let Some(root) = graph.root_package
+        && declares(root)
+    {
+        return Ok((root, sel.name.clone()));
     }
-    match matches.len() {
-        0 => Err(BuildError::UnknownTargetReference(sel.name.clone())),
-        1 => Ok(matches.into_iter().next().unwrap()),
+    let candidates = selected_packages.unwrap_or(&graph.primary_packages);
+    let matches: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&idx| declares(idx))
+        .collect();
+    match matches[..] {
+        [] => Err(BuildError::UnknownTargetReference(sel.name.clone())),
+        [idx] => Ok((idx, sel.name.clone())),
         _ => Err(BuildError::AmbiguousTarget(
             sel.name.clone(),
             matches
                 .iter()
-                .map(|(i, t)| format!("{}:{}", graph.packages[*i].package.name.as_str(), t))
+                .map(|&idx| format!("{}:{}", graph.packages[idx].package.name.as_str(), sel.name))
                 .collect(),
         )),
     }
@@ -2418,18 +2392,11 @@ fn default_selection(
     selected_packages: Option<&[usize]>,
     enabled_features: Option<&HashMap<usize, BTreeSet<String>>>,
 ) -> (Vec<TargetId>, Vec<(TargetId, Vec<String>)>) {
-    let empty = BTreeSet::new();
     let mut out = Vec::new();
     let mut gated = Vec::new();
-    let pkg_indices: &[usize] = match selected_packages {
-        Some(s) => s,
-        None => graph.primary_packages.as_slice(),
-    };
-    for &pkg_idx in pkg_indices {
+    for &pkg_idx in selected_packages.unwrap_or(&graph.primary_packages) {
         let pkg = &graph.packages[pkg_idx];
-        let enabled = enabled_features
-            .and_then(|m| m.get(&pkg_idx))
-            .unwrap_or(&empty);
+        let enabled = enabled_for(enabled_features, pkg_idx);
         for target in &pkg.package.targets {
             if !target.kind.is_default_buildable() {
                 continue;
@@ -2490,13 +2457,8 @@ fn selector_gate(
 ) -> Option<(String, Vec<String>)> {
     let package = sel.package.as_ref()?;
     let idx = graph.index_of(package)?;
-    let target = graph.packages[idx]
-        .package
-        .targets
-        .iter()
-        .find(|t| t.name.as_str() == sel.name)?;
-    let empty = BTreeSet::new();
-    let missing = target.missing_required_features(enabled_features.get(&idx).unwrap_or(&empty));
+    let target = find_target(&graph.packages[idx].package, &sel.name)?;
+    let missing = target.missing_required_features(enabled_for(Some(enabled_features), idx));
     (!missing.is_empty()).then(|| (format!("{package}:{}", sel.name), missing))
 }
 
@@ -2526,12 +2488,8 @@ pub fn select_targets_of_kind(
     selected_packages: Option<&[usize]>,
     kind: TargetKind,
 ) -> Vec<ManifestTargetSelector> {
-    let pkg_indices: &[usize] = match selected_packages {
-        Some(s) => s,
-        None => graph.primary_packages.as_slice(),
-    };
     let mut out = Vec::new();
-    for &pkg_idx in pkg_indices {
+    for &pkg_idx in selected_packages.unwrap_or(&graph.primary_packages) {
         let pkg = &graph.packages[pkg_idx];
         for target in &pkg.package.targets {
             if target.kind == kind {

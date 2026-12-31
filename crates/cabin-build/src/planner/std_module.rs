@@ -1,6 +1,9 @@
 //! One private provider of `std` and `std.compat` per compatible compiler
 //! invocation.
 
+use super::compile::described;
+#[cfg(verus_only)]
+use super::header_units::suffix;
 use super::lowering::side_path;
 use super::sources::prepare_scan;
 use crate::{PlannedStandardError, StandardViolation};
@@ -73,9 +76,7 @@ pub(super) open spec fn has_table(actions: Seq<BuildAction>, table: Seq<char>) -
 }
 
 pub(super) open spec fn interface_at(path: Utf8PathBuf, object: Utf8PathBuf, support: ModuleSupport) -> bool {
-    &&& support.format is Clang || support.format is ClangCl ==> path_text(path) == path_text(object) + ".pcm"@
-    &&& support.format is Gcc ==> path_text(path) == path_text(object) + ".gcm"@
-    &&& support.format is Msvc ==> path_text(path) == path_text(object) + ".ifc"@
+    path_text(path) == path_text(object) + suffix(support.format)
 }
 
 /// The exact scan and compile of one module, which adds the last of `units`.
@@ -472,10 +473,9 @@ pub(super) fn install_archive(
             return a.output.clone();
         }
     }
-    let mut description = "AR ".to_owned();
-    description.push_str(path_str(&output));
     super::sources::finish_archive(actions, ArchiveAction {
-        archiver, windows_rsp_quoting, output: output.clone(), inputs: vec![object.std, object.compat], description,
+        archiver, windows_rsp_quoting, output: output.clone(), inputs: vec![object.std, object.compat],
+        description: described("AR", &output),
     });
     output
 }
