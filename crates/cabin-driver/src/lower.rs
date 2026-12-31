@@ -2471,11 +2471,19 @@ fn mapper_string(windows: bool, file: &Utf8PathBuf) -> (text: String)
     text
 }
 
-fn push_word(command: &mut Vec<String>, word: String)
+fn push_word(command: &mut Vec<String>, word: &str)
     ensures
         words(final(command)@) =~= words(old(command)@).push(word@),
 {
-    command.push(word);
+    command.push(word.to_owned());
+}
+
+/// Appends `prefix` and `text` as one word.
+fn push_joined(command: &mut Vec<String>, prefix: &str, text: &str)
+    ensures
+        words(final(command)@) =~= words(old(command)@).push(prefix@ + text@),
+{
+    command.push(prefixed(prefix, text));
 }
 
 fn insert_word(command: &mut Vec<String>, at: usize, word: String)
@@ -2588,8 +2596,8 @@ fn push_grouped(command: &mut Vec<String>, head: &str, items: &[String])
             ),
         decreases items.len() - done,
     {
-        push_word(command, head.to_owned());
-        push_word(command, items[done].clone());
+        push_word(command, head);
+        push_word(command, items[done].as_str());
         done += 1;
         assert(items@.take(done as int) =~= items@.take(done - 1).push(items@[done - 1]));
         assert(words(items@.take(done as int)).drop_last() =~= words(items@.take(done - 1)));
@@ -2610,13 +2618,13 @@ pub(crate) fn gnu_system_includes(command: &mut Vec<String>, dirs: &[Utf8PathBuf
 
 /// Appends `-Xlinker <name> -Xlinker <value>`.  `-Xlinker` hands a
 /// word to the linker whole; `-Wl,` would split it at a comma.
-fn push_xlinker(command: &mut Vec<String>, name: &str, value: String)
+fn push_xlinker(command: &mut Vec<String>, name: &str, value: &str)
     ensures
         words(final(command)@) =~= words(old(command)@) + xlinker(name@) + seq![value@],
 {
-    push_word(command, "-Xlinker".to_owned());
-    push_word(command, name.to_owned());
-    push_word(command, "-Xlinker".to_owned());
+    push_word(command, "-Xlinker");
+    push_word(command, name);
+    push_word(command, "-Xlinker");
     push_word(command, value);
 }
 
@@ -2635,7 +2643,7 @@ fn push_xlinker_each(command: &mut Vec<String>, name: &str, items: &[String])
             ),
         decreases items.len() - done,
     {
-        push_xlinker(command, name, items[done].clone());
+        push_xlinker(command, name, items[done].as_str());
         done += 1;
         assert(items@.take(done as int) =~= items@.take(done - 1).push(items@[done - 1]));
         assert(words(items@.take(done as int)).drop_last() =~= words(items@.take(done - 1)));
@@ -2657,15 +2665,15 @@ fn gnu_target_args(target: &Option<String>, sysroot: &Option<Sysroot>) -> (args:
 {
     let mut args = Vec::new();
     if let Some(triple) = target {
-        push_word(&mut args, prefixed("--target=", triple.as_str()));
+        push_joined(&mut args, "--target=", triple.as_str());
     }
     match sysroot {
         Some(sysroot) if sysroot.apple => {
-            push_word(&mut args, "-isysroot".to_owned());
-            push_word(&mut args, path_string(&sysroot.path));
+            push_word(&mut args, "-isysroot");
+            push_word(&mut args, path_str(&sysroot.path));
         }
         Some(sysroot) => {
-            push_word(&mut args, prefixed("--sysroot=", path_str(&sysroot.path)));
+            push_joined(&mut args, "--sysroot=", path_str(&sysroot.path));
         }
         None => {}
     }
@@ -2679,12 +2687,12 @@ fn lower_assemble_gnu(assemble: &AssembleAction) -> (command: Vec<String>)
     // The driver preprocesses a `.S` input by its extension before
     // assembling it, so defines and include dirs apply as for C.
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&assemble.assembler));
+    push_word(&mut command, path_str(&assemble.assembler));
     push_all(&mut command, gnu_target_args(&assemble.target, &assemble.sysroot));
     if let Some(depfile) = &assemble.depfile {
-        push_word(&mut command, "-MD".to_owned());
-        push_word(&mut command, "-MF".to_owned());
-        push_word(&mut command, path_string(depfile));
+        push_word(&mut command, "-MD");
+        push_word(&mut command, "-MF");
+        push_word(&mut command, path_str(depfile));
     }
     push_all(&mut command, gnu_assemble_tail(assemble));
     command
@@ -2697,12 +2705,12 @@ fn gnu_assemble_tail(assemble: &AssembleAction) -> (command: Vec<String>)
     let mut command = wrap_each(&assemble.defines, "-D", "");
     push_grouped(&mut command, "-I", &path_words(&assemble.include_dirs));
     if assemble.pic {
-        push_word(&mut command, "-fPIC".to_owned());
+        push_word(&mut command, "-fPIC");
     }
-    push_word(&mut command, "-c".to_owned());
-    push_word(&mut command, path_string(&assemble.source));
-    push_word(&mut command, "-o".to_owned());
-    push_word(&mut command, path_string(&assemble.object));
+    push_word(&mut command, "-c");
+    push_word(&mut command, path_str(&assemble.source));
+    push_word(&mut command, "-o");
+    push_word(&mut command, path_str(&assemble.object));
     command
 }
 
@@ -2713,9 +2721,9 @@ fn lower_archive_gnu(archive: &ArchiveAction) -> (command: Vec<String>)
     // GNU `ar` archives with the `crs` mode flags (create, replace,
     // write index): `ar crs <lib> <obj>...`.
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&archive.archiver));
-    push_word(&mut command, "crs".to_owned());
-    push_word(&mut command, path_string(&archive.output));
+    push_word(&mut command, path_str(&archive.archiver));
+    push_word(&mut command, "crs");
+    push_word(&mut command, path_str(&archive.output));
     push_all(&mut command, path_words(&archive.inputs));
     command
 }
@@ -2726,20 +2734,20 @@ fn gnu_link_head(link: &LinkAction) -> (command: Vec<String>)
         words(command@) =~= gnu_link_head_words(*link),
 {
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&link.linker));
+    push_word(&mut command, path_str(&link.linker));
     push_all(&mut command, gnu_target_args(&link.target, &link.sysroot));
     if let LinkOutput::SharedLibrary(format) = &link.produces {
         match format {
-            SharedLibraryFormat::MachO => push_word(&mut command, "-dynamiclib".to_owned()),
+            SharedLibraryFormat::MachO => push_word(&mut command, "-dynamiclib"),
             // What a plugin leaves undefined the program that loads it
             // defines, which `-shared` takes for granted.
             SharedLibraryFormat::MachOBundle => {
-                push_word(&mut command, "-bundle".to_owned());
-                push_word(&mut command, "-undefined".to_owned());
-                push_word(&mut command, "dynamic_lookup".to_owned());
+                push_word(&mut command, "-bundle");
+                push_word(&mut command, "-undefined");
+                push_word(&mut command, "dynamic_lookup");
             }
             SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => {
-                push_word(&mut command, "-shared".to_owned());
+                push_word(&mut command, "-shared");
             }
         }
     }
@@ -2758,15 +2766,15 @@ fn gnu_link_name(link: &LinkAction) -> (command: Vec<String>)
         // path, never the build-tree path the link was given.
         match format {
             SharedLibraryFormat::Elf => {
-                push_xlinker(&mut command, "-soname", leaf_string(&link.output));
+                push_xlinker(&mut command, "-soname", leaf_string(&link.output).as_str());
             }
             SharedLibraryFormat::MachO => {
-                push_word(&mut command, "-install_name".to_owned());
-                push_word(&mut command, prefixed("@rpath/", leaf_string(&link.output).as_str()));
+                push_word(&mut command, "-install_name");
+                push_joined(&mut command, "@rpath/", leaf_string(&link.output).as_str());
             }
             SharedLibraryFormat::MachOBundle => {}
             SharedLibraryFormat::Coff { import_library } => {
-                push_xlinker(&mut command, "--out-implib", path_string(import_library));
+                push_xlinker(&mut command, "--out-implib", path_str(import_library));
             }
         }
     }
@@ -2789,8 +2797,8 @@ fn lower_link_gnu(link: &LinkAction) -> (command: Vec<String>)
     push_all(&mut command, gnu_link_name(link));
     push_xlinker_each(&mut command, "-rpath", &path_words(&link.rpath));
     push_xlinker_each(&mut command, "-rpath-link", &path_words(&link.rpath_link));
-    push_word(&mut command, "-o".to_owned());
-    push_word(&mut command, path_string(&link.output));
+    push_word(&mut command, "-o");
+    push_word(&mut command, path_str(&link.output));
     command
 }
 
@@ -2801,9 +2809,9 @@ fn lower_archive_msvc(archive: &ArchiveAction) -> (command: Vec<String>)
         words(command@) =~= msvc_archive_words(*archive),
 {
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&archive.archiver));
-    push_word(&mut command, "/nologo".to_owned());
-    push_word(&mut command, prefixed("/OUT:", path_string(&archive.output).as_str()));
+    push_word(&mut command, path_str(&archive.archiver));
+    push_word(&mut command, "/nologo");
+    push_joined(&mut command, "/OUT:", path_str(&archive.output));
     push_all(&mut command, path_words(&archive.inputs));
     command
 }
@@ -2815,11 +2823,11 @@ fn msvc_link_kind(produces: &LinkOutput) -> (command: Vec<String>)
 {
     let mut command = Vec::new();
     match produces {
-        LinkOutput::Executable => push_word(&mut command, "/SUBSYSTEM:CONSOLE".to_owned()),
+        LinkOutput::Executable => push_word(&mut command, "/SUBSYSTEM:CONSOLE"),
         LinkOutput::SharedLibrary(format) => {
-            push_word(&mut command, "/DLL".to_owned());
+            push_word(&mut command, "/DLL");
             if let SharedLibraryFormat::Coff { import_library } = format {
-                push_word(&mut command, prefixed("/IMPLIB:", path_string(import_library).as_str()));
+                push_joined(&mut command, "/IMPLIB:", path_str(import_library));
             }
         }
     }
@@ -2840,12 +2848,12 @@ fn lower_link_msvc(link: &LinkAction) -> (command: Vec<String>)
     // name it for every console executable too; a later `/SUBSYSTEM` in
     // ldflags still wins.
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&link.linker));
-    push_word(&mut command, "/nologo".to_owned());
+    push_word(&mut command, path_str(&link.linker));
+    push_word(&mut command, "/nologo");
     push_all(&mut command, path_words(&link.inputs));
     push_all(&mut command, wrap_each(&link.link_libs, "", ".lib"));
-    push_word(&mut command, prefixed("/Fe", path_string(&link.output).as_str()));
-    push_word(&mut command, "/link".to_owned());
+    push_joined(&mut command, "/Fe", path_str(&link.output));
+    push_word(&mut command, "/link");
     push_all(&mut command, msvc_link_kind(&link.produces));
     push_all(&mut command, link.arguments.clone());
     command
@@ -2856,14 +2864,14 @@ fn lower_assemble_msvc(assemble: &AssembleAction) -> (command: Vec<String>)
         words(command@) =~= msvc_assemble_words(*assemble),
 {
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&assemble.assembler));
-    push_word(&mut command, "/nologo".to_owned());
-    push_word(&mut command, "/c".to_owned());
+    push_word(&mut command, path_str(&assemble.assembler));
+    push_word(&mut command, "/nologo");
+    push_word(&mut command, "/c");
     push_all(&mut command, wrap_each(&assemble.defines, "/D", ""));
     push_grouped(&mut command, "/I", &path_words(&assemble.include_dirs));
-    push_word(&mut command, "/Fo".to_owned());
-    push_word(&mut command, path_string(&assemble.object));
-    push_word(&mut command, path_string(&assemble.source));
+    push_word(&mut command, "/Fo");
+    push_word(&mut command, path_str(&assemble.object));
+    push_word(&mut command, path_str(&assemble.source));
     command
 }
 
@@ -2979,31 +2987,31 @@ fn pch_flags(dialect: Dialect, pch: &PchUse) -> (flags: Vec<String>)
     match pch {
         PchUse::Text(header) => match dialect {
             Dialect::GnuLike => {
-                push_word(&mut flags, "-include".to_owned());
-                push_word(&mut flags, path_string(header));
+                push_word(&mut flags, "-include");
+                push_word(&mut flags, path_str(header));
             }
-            Dialect::Msvc => push_word(&mut flags, prefixed("/FI", path_string(header).as_str())),
+            Dialect::Msvc => push_joined(&mut flags, "/FI", path_str(header)),
         },
         PchUse::Binary(pch) => match pch.format {
             PchFormat::Gcc => match &pch.stub {
                 Some(stub) => {
-                    push_word(&mut flags, "-Winvalid-pch".to_owned());
+                    push_word(&mut flags, "-Winvalid-pch");
                     // So a compiler cache that preprocesses first reads
                     // the `.gch` there too, not the stub.
-                    push_word(&mut flags, "-fpch-preprocess".to_owned());
-                    push_word(&mut flags, "-include".to_owned());
-                    push_word(&mut flags, path_string(stub));
+                    push_word(&mut flags, "-fpch-preprocess");
+                    push_word(&mut flags, "-include");
+                    push_word(&mut flags, path_str(stub));
                 }
                 None => unreachable!("the planner gives GCC's header a stub"),
             },
             PchFormat::Clang => {
-                push_word(&mut flags, "-include-pch".to_owned());
-                push_word(&mut flags, path_string(&pch.artifact));
+                push_word(&mut flags, "-include-pch");
+                push_word(&mut flags, path_str(&pch.artifact));
             }
             PchFormat::Msvc => {
-                push_word(&mut flags, prefixed("/Yu", path_string(&pch.header).as_str()));
-                push_word(&mut flags, prefixed("/FI", path_string(&pch.header).as_str()));
-                push_word(&mut flags, prefixed("/Fp", path_string(&pch.artifact).as_str()));
+                push_joined(&mut flags, "/Yu", path_str(&pch.header));
+                push_joined(&mut flags, "/FI", path_str(&pch.header));
+                push_joined(&mut flags, "/Fp", path_str(&pch.artifact));
             }
         },
     }
@@ -3086,19 +3094,19 @@ fn gnu_compile_head(compile: &CompileAction) -> (command: Vec<String>)
 {
     let args = &compile.arguments;
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&compile.compiler));
+    push_word(&mut command, path_str(&compile.compiler));
     push_all(&mut command, gnu_target_args(&compile.target, &compile.sysroot));
     push_all(&mut command, args.provider_flags.clone());
-    push_word(&mut command, gnu_std_string(compile.standard, compile.gnu_extensions));
-    push_word(&mut command, args.opt_level.as_flag().to_owned());
+    push_word(&mut command, gnu_std_string(compile.standard, compile.gnu_extensions).as_str());
+    push_word(&mut command, args.opt_level.as_flag());
     if args.debug_info {
-        push_word(&mut command, "-g".to_owned());
+        push_word(&mut command, "-g");
     }
     if args.pic {
-        push_word(&mut command, "-fPIC".to_owned());
+        push_word(&mut command, "-fPIC");
     }
     if args.define_ndebug {
-        push_word(&mut command, "-DNDEBUG".to_owned());
+        push_word(&mut command, "-DNDEBUG");
     }
     command
 }
@@ -3114,9 +3122,9 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
         // system include dirs, so an edit under an `-isystem` path
         // (an extracted registry package, a pkg-config dir) would
         // stop invalidating rebuilds.
-        push_word(&mut command, "-MD".to_owned());
-        push_word(&mut command, "-MF".to_owned());
-        push_word(&mut command, path_string(depfile));
+        push_word(&mut command, "-MD");
+        push_word(&mut command, "-MF");
+        push_word(&mut command, path_str(depfile));
         match &compile.mode {
             // In syntax-only mode `-MT` names the stamp, the edge's
             // output, as the depfile's target; the driver's default target
@@ -3124,12 +3132,12 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
             // scan's is its report.
             CompileMode::SyntaxOnly { stamp: output }
             | CompileMode::Scan { report: output, .. } => {
-                push_word(&mut command, "-MT".to_owned());
-                push_word(&mut command, path_string(output));
+                push_word(&mut command, "-MT");
+                push_word(&mut command, path_str(output));
             }
             CompileMode::Precompile(_) => {
-                push_word(&mut command, "-MT".to_owned());
-                push_word(&mut command, path_string(&compile.object));
+                push_word(&mut command, "-MT");
+                push_word(&mut command, path_str(&compile.object));
             }
             CompileMode::Object | CompileMode::HeaderUnit { .. } => {}
         }
@@ -3154,19 +3162,19 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     gnu_system_includes(&mut command, &args.system_include_dirs);
     push_all(&mut command, isa_flags(&args.instruction_sets));
     if matches!(args.fp_contract, Some(FpContract::Off)) {
-        push_word(&mut command, "-ffp-contract=off".to_owned());
+        push_word(&mut command, "-ffp-contract=off");
     }
     if args.float_store {
-        push_word(&mut command, "-ffloat-store".to_owned());
+        push_word(&mut command, "-ffloat-store");
     }
     if !args.strict_aliasing {
-        push_word(&mut command, "-fno-strict-aliasing".to_owned());
+        push_word(&mut command, "-fno-strict-aliasing");
     }
     if args.wrapv {
-        push_word(&mut command, "-fwrapv".to_owned());
+        push_word(&mut command, "-fwrapv");
     }
     if args.objc_arc {
-        push_word(&mut command, "-fobjc-arc".to_owned());
+        push_word(&mut command, "-fobjc-arc");
     }
     command
 }
@@ -3184,32 +3192,29 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
             ModuleFormat::ClangCl | ModuleFormat::Msvc => {}
             ModuleFormat::Clang => {
                 if modules.interface.is_some() {
-                    push_word(&mut command, "-x".to_owned());
-                    push_word(&mut command, "c++-module".to_owned());
+                    push_word(&mut command, "-x");
+                    push_word(&mut command, "c++-module");
                 }
                 if !scan {
-                    push_word(&mut command, prefixed("@", path_string(&modules.map).as_str()));
+                    push_joined(&mut command, "@", path_str(&modules.map));
                 }
             }
             ModuleFormat::Gcc => {
                 // GCC takes a module extension for a file to link.
-                push_word(&mut command, "-fmodules-ts".to_owned());
-                push_word(&mut command, "-x".to_owned());
-                push_word(&mut command, "c++".to_owned());
+                push_word(&mut command, "-fmodules-ts");
+                push_word(&mut command, "-x");
+                push_word(&mut command, "c++");
                 if !scan {
-                    push_word(
-                        &mut command,
-                        prefixed("-fmodule-mapper=", path_string(&modules.map).as_str()),
-                    );
+                    push_joined(&mut command, "-fmodule-mapper=", path_str(&modules.map));
                     // Keeps rules Ninja cannot read out of the depfile. The
                     // dyndep file has the imports.
-                    push_word(&mut command, "-Mno-modules".to_owned());
+                    push_word(&mut command, "-Mno-modules");
                 }
             }
         }
     }
     if compile.arguments.enable_cxx_modules {
-        push_word(&mut command, "-fcxx-modules".to_owned());
+        push_word(&mut command, "-fcxx-modules");
     }
     match &compile.header_map {
         None => push_all(
@@ -3217,18 +3222,14 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
             wrap_each(&path_words(&compile.header_units), "-fmodule-file=", ""),
         ),
         Some(map) => {
-            let file = path_string(&map.file);
             if compile.modules.is_none() {
-                push_word(&mut command, "-fmodules-ts".to_owned());
+                push_word(&mut command, "-fmodules-ts");
                 // Keeps rules Ninja cannot read out of the depfile.
-                push_word(&mut command, "-Mno-modules".to_owned());
-                push_word(&mut command, prefixed("-fmodule-mapper=", file.as_str()));
+                push_word(&mut command, "-Mno-modules");
+                push_joined(&mut command, "-fmodule-mapper=", path_str(&map.file));
             } else if scan {
                 let file = mapper_string(cfg!(windows), &map.file);
-                push_word(
-                    &mut command,
-                    prefixed("-fmodule-mapper=|@g++-mapper-server -f - ", file.as_str()),
-                );
+                push_joined(&mut command, "-fmodule-mapper=|@g++-mapper-server -f - ", file.as_str());
             }
         }
     }
@@ -3245,9 +3246,9 @@ fn header_unit_kind(system: bool) -> (command: Vec<String>)
         ("c++-header", "-fmodule-header")
     };
     let mut command = Vec::new();
-    push_word(&mut command, "-x".to_owned());
-    push_word(&mut command, kind.to_owned());
-    push_word(&mut command, flag.to_owned());
+    push_word(&mut command, "-x");
+    push_word(&mut command, kind);
+    push_word(&mut command, flag);
     command
 }
 
@@ -3268,58 +3269,55 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
         // GCC reports while it preprocesses, and what it preprocessed
         // is of no use.
         CompileMode::Scan { report, .. } if gcc_modules => {
-            push_word(&mut command, "-E".to_owned());
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, prefixed("-fdeps-file=", path_string(report).as_str()));
-            push_word(
-                &mut command,
-                prefixed("-fdeps-target=", path_string(&compile.object).as_str()),
-            );
-            push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
-            push_word(&mut command, "-o".to_owned());
-            push_word(&mut command, NULL_DEVICE.to_owned());
+            push_word(&mut command, "-E");
+            push_word(&mut command, path_str(&compile.source));
+            push_joined(&mut command, "-fdeps-file=", path_str(report));
+            push_joined(&mut command, "-fdeps-target=", path_str(&compile.object));
+            push_word(&mut command, "-fdeps-format=p1689r5");
+            push_word(&mut command, "-o");
+            push_word(&mut command, NULL_DEVICE);
         }
         // `clang-scan-deps` reads the compile it reports on.
         CompileMode::Object | CompileMode::Scan { .. } => {
-            push_word(&mut command, "-c".to_owned());
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, "-o".to_owned());
-            push_word(&mut command, path_string(&compile.object));
+            push_word(&mut command, "-c");
+            push_word(&mut command, path_str(&compile.source));
+            push_word(&mut command, "-o");
+            push_word(&mut command, path_str(&compile.object));
         }
         CompileMode::SyntaxOnly { .. } => {
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, "-fsyntax-only".to_owned());
+            push_word(&mut command, path_str(&compile.source));
+            push_word(&mut command, "-fsyntax-only");
         }
         CompileMode::HeaderUnit { system, .. } => {
             // With `-w`, GCC links what it wrote unless told not to.
             // Clang warns that it does not use the option here.
             if compile.header_map.is_some() {
-                push_word(&mut command, "-c".to_owned());
+                push_word(&mut command, "-c");
             }
             push_all(&mut command, header_unit_kind(*system));
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, "-o".to_owned());
-            push_word(&mut command, path_string(&compile.object));
+            push_word(&mut command, path_str(&compile.source));
+            push_word(&mut command, "-o");
+            push_word(&mut command, path_str(&compile.object));
         }
         CompileMode::Precompile(pch) => {
             if compile.source != pch.header {
-                push_word(&mut command, "-include".to_owned());
-                push_word(&mut command, path_string(&pch.header));
+                push_word(&mut command, "-include");
+                push_word(&mut command, path_str(&pch.header));
             }
             let kind = match compile.standard.language() {
                 SourceLanguage::C => "c-header",
                 SourceLanguage::Cxx => "c++-header",
             };
-            push_word(&mut command, "-x".to_owned());
-            push_word(&mut command, kind.to_owned());
+            push_word(&mut command, "-x");
+            push_word(&mut command, kind);
             // With `-w` and no `-c`, GCC goes on to link the header. Clang
             // does not, and `-c` would let sccache restore a stale file.
             if matches!(pch.format, PchFormat::Gcc) {
-                push_word(&mut command, "-c".to_owned());
+                push_word(&mut command, "-c");
             }
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, "-o".to_owned());
-            push_word(&mut command, path_string(&compile.object));
+            push_word(&mut command, path_str(&compile.source));
+            push_word(&mut command, "-o");
+            push_word(&mut command, path_str(&compile.object));
         }
     }
     command
@@ -3391,18 +3389,18 @@ fn query_end(kind: CompilerKind) -> (end: Vec<String>)
         words(end@) =~= query_end_words(kind),
 {
     let mut end = Vec::new();
-    push_word(&mut end, "-x".to_owned());
-    push_word(&mut end, "c".to_owned());
-    push_word(&mut end, "-fsyntax-only".to_owned());
-    push_word(&mut end, "-".to_owned());
+    push_word(&mut end, "-x");
+    push_word(&mut end, "c");
+    push_word(&mut end, "-fsyntax-only");
+    push_word(&mut end, "-");
     match kind {
         CompilerKind::Clang | CompilerKind::AppleClang => {
-            push_word(&mut end, "-MJ".to_owned());
-            push_word(&mut end, NULL_DEVICE.to_owned());
-            push_word(&mut end, "--serialize-diagnostics".to_owned());
-            push_word(&mut end, NULL_DEVICE.to_owned());
+            push_word(&mut end, "-MJ");
+            push_word(&mut end, NULL_DEVICE);
+            push_word(&mut end, "--serialize-diagnostics");
+            push_word(&mut end, NULL_DEVICE);
         }
-        CompilerKind::ClangCl => push_word(&mut end, prefixed("/clang:-MJ", NULL_DEVICE)),
+        CompilerKind::ClangCl => push_joined(&mut end, "/clang:-MJ", NULL_DEVICE),
         _ => {}
     }
     end
@@ -3496,25 +3494,25 @@ fn compile_argv_gnu(compile: &CompileAction) -> (command: Vec<String>)
 /// to C++; Cabin also classifies `.cc`, `.c++`, and `.C` as C++ (and
 /// `.c` as C).  Forcing the language makes every supported extension
 /// compile as the language Cabin classified it.
-fn msvc_source_flag(language: SourceLanguage) -> (flag: String)
+fn msvc_source_flag(language: SourceLanguage) -> (flag: &'static str)
     ensures
         flag@ == msvc_source_text(language),
 {
     match language {
-        SourceLanguage::C => "/Tc".to_owned(),
-        SourceLanguage::Cxx => "/Tp".to_owned(),
+        SourceLanguage::C => "/Tc",
+        SourceLanguage::Cxx => "/Tp",
     }
 }
 
-fn msvc_opt_flag(opt: OptLevel) -> (flag: String)
+fn msvc_opt_flag(opt: OptLevel) -> (flag: &'static str)
     ensures
         flag@ == msvc_opt_text(opt),
 {
     match opt {
-        OptLevel::O0 => "/Od".to_owned(),
-        OptLevel::O1 | OptLevel::S | OptLevel::Z => "/O1".to_owned(),
+        OptLevel::O0 => "/Od",
+        OptLevel::O1 | OptLevel::S | OptLevel::Z => "/O1",
         // cl.exe has no `/O3`; `/O2` is its maximum speed setting.
-        OptLevel::O2 | OptLevel::O3 => "/O2".to_owned(),
+        OptLevel::O2 | OptLevel::O3 => "/O2",
     }
 }
 
@@ -3523,15 +3521,15 @@ fn msvc_driver(compile: &CompileAction) -> (command: Vec<String>)
         words(command@) =~= msvc_driver_words(*compile),
 {
     let mut command = Vec::new();
-    push_word(&mut command, path_string(&compile.compiler));
+    push_word(&mut command, path_str(&compile.compiler));
     match &compile.modules {
         Some(m) if !matches!(compile.mode, CompileMode::Scan { .. }) => {
-            push_word(&mut command, prefixed("@", path_str(&m.map)));
+            push_joined(&mut command, "@", path_str(&m.map));
         }
         _ => {}
     }
     if let Some(map) = &compile.header_map {
-        push_word(&mut command, prefixed("@", path_str(&map.file)));
+        push_joined(&mut command, "@", path_str(&map.file));
     }
     command
 }
@@ -3623,8 +3621,8 @@ pub fn rescan_command(
     hide(command_spec);
     let mut all = lower(dialect, scan)?.command;
     if !matches!(scan, BuildAction::Compile(c) if c.clang_cl) {
-        push_word(&mut all, "/sourceDependencies".to_owned());
-        push_word(&mut all, list.to_owned());
+        push_word(&mut all, "/sourceDependencies");
+        push_word(&mut all, list);
     }
     // Both compilers read a response file on any host.
     let mut command = response_file_prefix(dialect, scan, true);
@@ -3637,7 +3635,7 @@ pub fn rescan_command(
         assert(rsp_encodes(windows_rsp(dialect, *scan, true), args@, body@));
     }
     let contents = prefixed(dialect.response_file_header(), body.as_str());
-    push_word(&mut command, prefixed("@", response));
+    push_joined(&mut command, "@", response);
     Ok((command, contents))
 }
 
@@ -3652,7 +3650,7 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     hide(msvc_driver_words);
     let args = &compile.arguments;
     let mut command = msvc_driver(compile);
-    push_word(&mut command, "/nologo".to_owned());
+    push_word(&mut command, "/nologo");
     // GCC and Clang interpret source files as UTF-8 by default, while
     // `cl` falls back to the machine's active code page unless told
     // otherwise.  Pinning `/utf-8` makes the dialects agree on what a
@@ -3660,19 +3658,19 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     // {fmt}'s `static_assert` on the literal encoding) compile out of
     // the box.  Every `cl` new enough to pass Cabin's `/std:`
     // validation (19.10+) understands the flag, as does `clang-cl`.
-    push_word(&mut command, "/utf-8".to_owned());
+    push_word(&mut command, "/utf-8");
     // Without `/bigobj`, `cl` fails a translation unit that needs
     // more than 65,279 sections (C1128), which template-heavy headers
     // reach.  `clang-cl` accepts the flag and ignores it: LLVM picks
     // the object format from the section count.
-    push_word(&mut command, "/bigobj".to_owned());
+    push_word(&mut command, "/bigobj");
     push_all(&mut command, args.provider_flags.clone());
     match compile.standard.msvc_spelling() {
-        Some(standard) => push_word(&mut command, standard.to_owned()),
+        Some(standard) => push_word(&mut command, standard),
         None => unreachable!("the standard has a `/std:` flag"),
     }
     match compile.standard.language() {
-        SourceLanguage::Cxx => push_word(&mut command, "/EHsc".to_owned()),
+        SourceLanguage::Cxx => push_word(&mut command, "/EHsc"),
         SourceLanguage::C => {}
     }
     // Without it `cl` defines `__cplusplus` as `199711L` whatever
@@ -3680,19 +3678,19 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     // branch on `cl` alone.
     match compile.standard.language() {
         SourceLanguage::Cxx => if args.zc_cplusplus {
-            push_word(&mut command, "/Zc:__cplusplus".to_owned());
+            push_word(&mut command, "/Zc:__cplusplus");
         },
         SourceLanguage::C => {}
     }
     push_word(&mut command, msvc_opt_flag(args.opt_level));
     if args.debug_info {
-        push_word(&mut command, "/Z7".to_owned());
+        push_word(&mut command, "/Z7");
     }
     if args.define_ndebug {
-        push_word(&mut command, "/DNDEBUG".to_owned());
+        push_word(&mut command, "/DNDEBUG");
     }
     if args.dynamic_runtime {
-        push_word(&mut command, "/MD".to_owned());
+        push_word(&mut command, "/MD");
     }
     command
 }
@@ -3709,17 +3707,17 @@ fn msvc_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
     let mut command = Vec::new();
     if let Some(depfile) = &compile.depfile {
         if compile.clang_depfile {
-            push_word(&mut command, "/clang:-MD".to_owned());
-            push_word(&mut command, prefixed("/clang:-MF", path_string(depfile).as_str()));
+            push_word(&mut command, "/clang:-MD");
+            push_joined(&mut command, "/clang:-MF", path_str(depfile));
             match &compile.mode {
                 CompileMode::SyntaxOnly { stamp } =>
-                    push_word(&mut command, prefixed("/clang:-MT", path_str(stamp))),
+                    push_joined(&mut command, "/clang:-MT", path_str(stamp)),
                 CompileMode::Scan { report, .. } =>
-                    push_word(&mut command, prefixed("/clang:-MQ", path_str(report))),
+                    push_joined(&mut command, "/clang:-MQ", path_str(report)),
                 _ => {}
             }
         } else {
-            push_word(&mut command, "/showIncludes".to_owned());
+            push_word(&mut command, "/showIncludes");
         }
     }
     command
@@ -3741,7 +3739,7 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     // semantics.  The planner only populates the system bucket when
     // the detected `cl` / `clang-cl` understands `/external:`.
     if !args.system_include_dirs.is_empty() {
-        push_word(&mut command, "/external:W0".to_owned());
+        push_word(&mut command, "/external:W0");
     }
     push_grouped(&mut command, "/external:I", &path_words(&args.system_include_dirs));
     if compile.clang_cl {
@@ -3752,7 +3750,7 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     // `/fp:` has no switch for it, so `clang-cl` takes Clang's; `cl.exe`
     // from 19.30 contracts nothing by default.
     if compile.clang_cl && matches!(args.fp_contract, Some(FpContract::Off)) {
-        push_word(&mut command, "/clang:-ffp-contract=off".to_owned());
+        push_word(&mut command, "/clang:-ffp-contract=off");
     }
     command
 }
@@ -3763,49 +3761,49 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
         words(command@) =~= msvc_compile_mode_words(*compile),
 {
     let source = prefixed(
-        msvc_source_flag(compile.standard.language()).as_str(),
-        path_string(&compile.source).as_str(),
+        msvc_source_flag(compile.standard.language()),
+        path_str(&compile.source),
     );
     let mut command = Vec::new();
     match &compile.mode {
         CompileMode::Scan { report, .. } if !compile.clang_cl => {
-            push_word(&mut command, "/TP".to_owned());
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, prefixed("/Fo", path_str(&compile.object)));
-            push_word(&mut command, "/scanDependencies".to_owned());
-            push_word(&mut command, path_string(report));
+            push_word(&mut command, "/TP");
+            push_word(&mut command, path_str(&compile.source));
+            push_joined(&mut command, "/Fo", path_str(&compile.object));
+            push_word(&mut command, "/scanDependencies");
+            push_word(&mut command, path_str(report));
         }
         CompileMode::Object | CompileMode::Precompile(_) | CompileMode::Scan { .. } => {
             // clang-tidy drops `-c` from the compile database. It keeps
             // `/c`, which `/WX` makes an error because nothing uses it.
-            push_word(&mut command, "-c".to_owned());
+            push_word(&mut command, "-c");
             if matches!(&compile.modules, Some(m) if m.interface.is_some()) {
                 let language = if compile.clang_cl { "-xc++-module" } else { "/TP" };
-                push_word(&mut command, language.to_owned());
-                push_word(&mut command, path_string(&compile.source));
+                push_word(&mut command, language);
+                push_word(&mut command, path_str(&compile.source));
             } else {
-                push_word(&mut command, source);
+                push_word(&mut command, source.as_str());
             }
-            push_word(&mut command, prefixed("/Fo", path_string(&compile.object).as_str()));
+            push_joined(&mut command, "/Fo", path_str(&compile.object));
         }
         CompileMode::HeaderUnit { system, .. } if compile.clang_cl => {
             push_all(&mut command, header_unit_kind(*system));
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, prefixed("/clang:-o", path_str(&compile.object)));
+            push_word(&mut command, path_str(&compile.source));
+            push_joined(&mut command, "/clang:-o", path_str(&compile.object));
         }
         CompileMode::HeaderUnit { linked, .. } => {
-            push_word(&mut command, "/exportHeader".to_owned());
-            push_word(&mut command, path_string(&compile.source));
-            push_word(&mut command, "/ifcOutput".to_owned());
-            push_word(&mut command, path_string(&compile.object));
-            push_word(&mut command, "/c".to_owned());
+            push_word(&mut command, "/exportHeader");
+            push_word(&mut command, path_str(&compile.source));
+            push_word(&mut command, "/ifcOutput");
+            push_word(&mut command, path_str(&compile.object));
+            push_word(&mut command, "/c");
             if let Some(object) = linked {
-                push_word(&mut command, prefixed("/Fo", path_str(object)));
+                push_joined(&mut command, "/Fo", path_str(object));
             }
         }
         CompileMode::SyntaxOnly { .. } => {
-            push_word(&mut command, source);
-            push_word(&mut command, "/Zs".to_owned());
+            push_word(&mut command, source.as_str());
+            push_word(&mut command, "/Zs");
         }
     }
     command
@@ -3828,9 +3826,9 @@ fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
     push_all(&mut command, msvc_compile_includes(compile));
     push_all(&mut command, pch_option_flags(Dialect::Msvc, compile));
     if let CompileMode::Precompile(pch) = &compile.mode {
-        push_word(&mut command, prefixed("/Yc", path_string(&pch.header).as_str()));
-        push_word(&mut command, prefixed("/FI", path_string(&pch.header).as_str()));
-        push_word(&mut command, prefixed("/Fp", path_string(&pch.artifact).as_str()));
+        push_joined(&mut command, "/Yc", path_str(&pch.header));
+        push_joined(&mut command, "/FI", path_str(&pch.header));
+        push_joined(&mut command, "/Fp", path_str(&pch.artifact));
     }
     push_all(&mut command, compile.arguments.extra_flags.clone());
     if compile.clang_cl {
@@ -3966,14 +3964,14 @@ fn compile_front(compile: &CompileAction) -> (command: Vec<String>)
         // The scanner takes the compile's command line.
         CompileMode::Scan { scanner, .. } => {
             if let Some(scanner) = scanner {
-                push_word(&mut command, path_string(scanner));
-                push_word(&mut command, "-format=p1689".to_owned());
-                push_word(&mut command, "--".to_owned());
+                push_word(&mut command, path_str(scanner));
+                push_word(&mut command, "-format=p1689");
+                push_word(&mut command, "--");
             }
         }
         _ => {
             if let Some(wrapper) = &compile.compiler_wrapper {
-                push_word(&mut command, path_string(wrapper));
+                push_word(&mut command, path_str(wrapper));
             }
         }
     }
