@@ -2,8 +2,9 @@
 //! backend emits.
 //!
 //! The planner emits commands in one of two dialects - GCC/Clang-style
-//! or MSVC-style - chosen by the detected C++ compiler; `cabin_driver`'s
-//! lowering spells each action's argv.  Any compiler / archiver that
+//! or MSVC-style - chosen by the lead compiler: the C++ compiler, or the
+//! C compiler of a toolchain without one.  `cabin_driver`'s lowering
+//! spells each action's argv.  Any compiler / archiver that
 //! cannot run those shapes - or that lacks the flag for a *requested*
 //! language standard - is rejected up front rather than left to fail
 //! with a confusing Ninja error.
@@ -202,7 +203,7 @@ pub fn collect_requested_standards<S: BuildHasher>(
 /// target's C source) that no planned compile uses must not gate
 /// the build.
 ///
-/// Beyond the per-tool checks, the C++ compiler and archiver must
+/// Beyond the per-tool checks, the lead compiler and the archiver must
 /// belong to the *same* dialect: Cabin emits one command-line
 /// dialect per build, so an MSVC compiler paired with a GNU `ar`
 /// (or the reverse) is rejected rather than left to fail
@@ -261,7 +262,7 @@ pub fn validate_toolchain_for_backend(
 /// unrelated C executable in a dependency package, or a dependency
 /// compile that `cabin check` drops can never gate the build.
 /// Runs after `plan()` and before any Ninja file is written; the
-/// plan-independent C++/archiver shape checks in
+/// plan-independent compiler and archiver shape checks in
 /// [`validate_toolchain_for_backend`] stay pre-plan so a broken
 /// toolchain still fails fast.
 ///
