@@ -1,6 +1,5 @@
-use std::borrow::Cow;
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cabin_build::BuildGraph;
 use cabin_build::layout::EMPTY_HEADER;
@@ -73,11 +72,12 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// `toolchain_identity` to [`TOOLCHAIN_STAMP`] beside it.  Returns
 /// whether `build.ninja` changed.
 ///
-/// Each file is written only when its contents change, and then, but for
-/// [`BuildGraph::flag_stamps`], atomically: the new bytes land in a
-/// sibling temporary file and only rename onto `path` after a successful
-/// write, so an interrupted run leaves the previous `build.ninja` in
-/// place.  The parent directory must already exist.
+/// Each file is written only when its contents change or it is a link, and
+/// then, but for [`BuildGraph::flag_stamps`], atomically: the new bytes
+/// land in a sibling temporary file and only rename onto the file after a
+/// successful write.  These files are replaced side by side, so after an
+/// interrupted run or a failure each is the old one or the new one.  The
+/// parent directory must already exist.
 ///
 /// `check_stamp_runner` is the path to the `cabin` executable; the
 /// syntax-check rule invokes it as `cabin stamp` to run the
@@ -110,13 +110,14 @@ pub fn write_build_ninja(
     let body = render_build_ninja(graph, check_stamp_runner)?;
     // Unchanged, a file Cabin writes keeps the time that the compiles
     // which read it compare their outputs with.
+    let mut changed = Changed::default();
     for action in &graph.actions {
         let BuildAction::Compile(compile) = action else {
             continue;
         };
         let mut files = Vec::new();
         if let CompileMode::Precompile(pch) = &compile.mode {
-            files.extend(pch.stub.as_ref().zip(pch.format.stub().map(Cow::from)));
+            files.extend(pch.stub.as_ref().zip(pch.format.stub().map(String::from)));
             files.extend(
                 pch.format
                     .source()
@@ -128,17 +129,18 @@ pub fn write_build_ninja(
             &compile.header_map,
             matches!(compile.mode, CompileMode::Scan { .. }),
         ) {
-            files.push((&map.file, map.text(graph.dialect).into()));
+            files.push((&map.file, map.text(graph.dialect)));
         }
         for (file, text) in files {
             let file = file.as_std_path();
-            if let Some(dir) = file.parent() {
+            if changed.add(file, text)
+                && let Some(dir) = file.parent()
+            {
                 std::fs::create_dir_all(dir).map_err(|source| NinjaError::Io {
                     path: dir.to_path_buf(),
                     source,
                 })?;
             }
-            write_if_changed(file, text.as_bytes())?;
         }
     }
     // `cabin check` drops actions.  Written now, a stamp that only those
@@ -152,13 +154,11 @@ pub fn write_build_ninja(
             })?;
         }
     }
-    let changed = write_if_changed(path, body.as_bytes())?;
-    write_if_changed(
-        &path.with_file_name(TOOLCHAIN_STAMP),
-        toolchain_identity.as_bytes(),
-    )?;
-    write_empty_header(path, graph.dialect)?;
-    Ok(changed)
+    let differs = changed.add(path, body);
+    changed.add(&path.with_file_name(TOOLCHAIN_STAMP), toolchain_identity);
+    changed.add_empty_header(path, graph.dialect);
+    changed.write()?;
+    Ok(differs)
 }
 
 verus! {
@@ -215,42 +215,116 @@ fn read_files(actions: &[BuildAction]) -> (read: StringHashSet)
     read
 }
 
-} // verus!
+/// How many files [`Changed::write`] replaces at once.
+const WRITES_AT_ONCE: usize = 16;
 
-/// Make the [`EMPTY_HEADER`] beside `file` an empty regular file, which
-/// a GNU compile reads.  One that already is stays untouched, so no
-/// compile runs again, and a link there is replaced, not followed.
-pub(crate) fn write_empty_header(file: &Path, dialect: Dialect) -> Result<(), NinjaError> {
-    let path = file.with_file_name(EMPTY_HEADER);
-    let kept = std::fs::symlink_metadata(&path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0);
-    if dialect == Dialect::GnuLike && !kept {
-        write_atomic(&path, b"").map_err(|source| NinjaError::Io { path, source })?;
-    }
-    Ok(())
+/// The size of the chunks in which `files` files are replaced: the least
+/// that leaves at most [`WRITES_AT_ONCE`] chunks.
+fn chunk_size(files: usize) -> (size: usize)
+    ensures
+        size > 0,
+        files <= size * WRITES_AT_ONCE,
+        size == 1 || files > (size - 1) * WRITES_AT_ONCE,
+{
+    files.saturating_sub(1) / WRITES_AT_ONCE + 1
 }
 
-/// Atomically replace `path` with `body` unless it already holds exactly
-/// `body`, and return whether it wrote.  Leaving an identical file alone
-/// keeps its modification time for the tools watching it and skips the
-/// atomic write's fsyncs, which dominate an unchanged build's write cost.
-/// Any IO error is tagged with `path` so callers can point users at the
-/// destination that failed.
-#[tracing::instrument(
-    level = "debug",
-    skip_all,
-    fields(bytes = body.len(), changed = tracing::field::Empty)
-)]
-pub(crate) fn write_if_changed(path: &Path, body: &[u8]) -> Result<bool, NinjaError> {
-    let changed = !holds(path, body);
-    tracing::Span::current().record("changed", u8::from(changed));
-    if changed {
-        write_atomic(path, body).map_err(|source| NinjaError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+} // verus!
+
+/// The files that do not hold what they should, to be replaced together.
+/// Leaving an identical file alone keeps its modification time for the
+/// tools watching it and skips the atomic write's fsyncs, which dominate
+/// the time that writing takes.
+#[derive(Default)]
+pub(crate) struct Changed(Vec<(PathBuf, Vec<u8>)>);
+
+/// Put the [`EMPTY_HEADER`] beside `file`, a compilation database written
+/// without a `build.ninja`, unless it is there.
+///
+/// # Errors
+/// Returns [`NinjaError::Io`] when the header cannot be written.
+pub fn write_empty_header(file: &Path, dialect: Dialect) -> Result<(), NinjaError> {
+    let mut changed = Changed::default();
+    changed.add_empty_header(file, dialect);
+    changed.write()
+}
+
+impl Changed {
+    /// Take `path` in unless it holds exactly `body`, and return whether
+    /// it does not.  No path may be added twice, and
+    /// [`cabin_build::validate_output_paths`] refuses a plan with two
+    /// files at one path.
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
+        fields(bytes = tracing::field::Empty, changed = tracing::field::Empty)
+    )]
+    pub(crate) fn add(&mut self, path: &Path, body: impl Into<Vec<u8>>) -> bool {
+        let body = body.into();
+        let differs = !holds(path, &body);
+        let span = tracing::Span::current();
+        span.record("bytes", body.len());
+        span.record("changed", u8::from(differs));
+        if differs {
+            self.0.push((path.to_path_buf(), body));
+        }
+        differs
     }
-    Ok(changed)
+
+    /// Take in the [`EMPTY_HEADER`] beside `file`, which a GNU compile
+    /// reads, unless it is an empty regular file.  One that already is
+    /// stays untouched, so no compile runs again, and a link there is
+    /// replaced, not followed.
+    pub(crate) fn add_empty_header(&mut self, file: &Path, dialect: Dialect) {
+        let path = file.with_file_name(EMPTY_HEADER);
+        let kept = std::fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0);
+        if dialect == Dialect::GnuLike && !kept {
+            self.0.push((path, Vec::new()));
+        }
+    }
+
+    /// Atomically replace each file, side by side: a replacement waits for
+    /// the disk twice, and a file system can end the waits of many at once.
+    ///
+    /// Verus has no model of scoped threads.  This assumes that the scope
+    /// joins every helper.  The standard library decides the rest: `chunks`
+    /// puts each file in one chunk, and results collected in the order of
+    /// the files give the first error.
+    /// `each_file_is_replaced_and_the_first_error_is_given` covers both.
+    ///
+    /// # Errors
+    /// That of the first file, as they were added, that cannot be written.
+    #[tracing::instrument(level = "debug", skip_all, fields(files = self.0.len()))]
+    pub(crate) fn write(self) -> Result<(), NinjaError> {
+        let write = |files: &[(PathBuf, Vec<u8>)]| {
+            files.iter().try_for_each(|(path, body)| {
+                write_atomic(path, body).map_err(|source| NinjaError::Io {
+                    path: path.clone(),
+                    source,
+                })
+            })
+        };
+        let mut chunks = self.0.chunks(chunk_size(self.0.len()));
+        let first = chunks.next().unwrap_or_default();
+        std::thread::scope(|scope| {
+            let helpers: Vec<_> = chunks
+                .map(|chunk| {
+                    let helper =
+                        std::thread::Builder::new().spawn_scoped(scope, move || write(chunk));
+                    (chunk, helper)
+                })
+                .collect();
+            let rest = helpers.into_iter().map(|(chunk, helper)| match helper {
+                Ok(helper) => helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // No thread to spare.
+                Err(_) => write(chunk),
+            });
+            std::iter::once(write(first)).chain(rest).collect()
+        })
+    }
 }
 
 /// Put a new file with `body` at `path`, so that a link there is replaced,
@@ -266,15 +340,19 @@ fn write_new(path: &Path, body: &[u8]) -> std::io::Result<()> {
     std::fs::File::create_new(path)?.write_all(body)
 }
 
-/// Whether `path` holds exactly `body`, read a block at a time so a
-/// large file is never in memory twice.  Unreadable means no.
+/// Whether `path` is a regular file that holds exactly `body`, read a
+/// block at a time so a large file is never in memory twice.  Unreadable
+/// means no, and so does a link: it may name another generated file, which
+/// is about to change.
 fn holds(path: &Path, body: &[u8]) -> bool {
+    if !std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && u64::try_from(body.len()).is_ok_and(|len| len == m.len()))
+    {
+        return false;
+    }
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    if file.metadata().map(|m| m.len()).ok() != u64::try_from(body.len()).ok() {
-        return false;
-    }
     let mut block = vec![0; 64 * 1024];
     body.chunks(block.len()).all(|expected| {
         let block = &mut block[..expected.len()];
@@ -3677,18 +3755,64 @@ build lib: cxx_archive
     fn a_difference_anywhere_in_a_multi_block_file_is_written() {
         let dir = assert_fs::TempDir::new().unwrap();
         let path = dir.path().join("big");
+        let write = |body: &[u8]| {
+            let mut changed = Changed::default();
+            let differs = changed.add(&path, body);
+            changed.write().unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), body);
+            differs
+        };
         // Three full 64 KiB blocks and a partial one.
-        let body = vec![b'a'; 200 * 1024];
-        assert!(write_if_changed(&path, &body).unwrap());
-        assert!(!write_if_changed(&path, &body).unwrap());
+        let mut body = vec![b'a'; 200 * 1024];
+        assert!(write(&body));
+        assert!(!write(&body));
 
-        let mut last_byte = body.clone();
-        *last_byte.last_mut().unwrap() = b'b';
-        assert!(write_if_changed(&path, &last_byte).unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), last_byte);
+        *body.last_mut().unwrap() = b'b';
+        assert!(write(&body));
+        assert!(write(&body[..body.len() - 1]));
+    }
 
-        let shorter = &last_byte[..last_byte.len() - 1];
-        assert!(write_if_changed(&path, shorter).unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), shorter);
+    /// A file whose directory is missing cannot be written.
+    #[test]
+    fn each_file_is_replaced_and_the_first_error_is_given() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        // Three files in each chunk but the last, which has one.
+        let count = 3 * (WRITES_AT_ONCE - 1) + 1;
+        let write = |text: &str, writable: usize| {
+            let mut changed = Changed::default();
+            for index in 0..count {
+                let parent = if index < writable { "." } else { "missing" };
+                let file = dir.path().join(parent).join(index.to_string());
+                changed.add(&file, format!("{text} {index}"));
+            }
+            changed.write()
+        };
+        write("old", count).unwrap();
+        write("new", count).unwrap();
+        for index in 0..count {
+            let written = std::fs::read_to_string(dir.path().join(index.to_string())).unwrap();
+            assert_eq!(written, format!("new {index}"));
+        }
+        // The first that fails is the last of its chunk, so most of the
+        // later chunks have failed by then.
+        let error = write("newer", 8).unwrap_err();
+        assert!(
+            matches!(&error, NinjaError::Io { path, .. } if path.ends_with("missing/8")),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_of_the_files_is_replaced() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::write(&one, "same").unwrap();
+        std::os::unix::fs::symlink(&one, &two).unwrap();
+        let mut changed = Changed::default();
+        assert!(changed.add(&one, "other"));
+        assert!(changed.add(&two, "same"));
+        changed.write().unwrap();
+        assert_eq!(std::fs::read_to_string(&two).unwrap(), "same");
     }
 }

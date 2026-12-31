@@ -361,6 +361,11 @@ fn compile_database_is_generated_at_profile_root() {
         body.contains("main.cc"),
         "compile database should mention the source file: {body}"
     );
+    // The commands of every compiler but MSVC's read it.
+    if body.contains(".cabin-empty.h") {
+        let header = cdb.with_file_name(".cabin-empty.h");
+        assert_eq!(fs::read_to_string(header).unwrap(), "");
+    }
 }
 
 #[test]

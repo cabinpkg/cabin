@@ -8,7 +8,7 @@ use serde::Serialize;
 use vstd::prelude::*;
 
 use crate::error::NinjaError;
-use crate::writer::{write_empty_header, write_if_changed};
+use crate::writer::Changed;
 
 /// Write a Clang JSON Compilation Database describing every C/C++ compile in
 /// `graph` to `path`, and return whether the file changed.
@@ -18,11 +18,14 @@ use crate::writer::{write_empty_header, write_if_changed};
 /// quoting of the host Clang tooling runs on (Windows command-line
 /// rules on Windows, Bash rules elsewhere).
 ///
-/// The file is written only when its contents change, and then
-/// atomically: the rendered JSON lands in a sibling temporary file and
+/// The file is written only when its contents change or it is a link, and
+/// then atomically: the rendered JSON lands in a sibling temporary file and
 /// only renames onto `path` after a successful write, so an interrupted
 /// run leaves the previous `compile_commands.json` in place.  The parent
 /// directory must already exist.
+///
+/// The commands read the empty header that [`crate::write_build_ninja`]
+/// puts beside the file; without one, call [`crate::write_empty_header`].
 ///
 /// # Errors
 /// Propagates [`NinjaError::Json`] from [`render_compile_commands`], and
@@ -31,9 +34,10 @@ use crate::writer::{write_empty_header, write_if_changed};
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_compile_commands(path: &Path, graph: &BuildGraph) -> Result<bool, NinjaError> {
     let body = render_compile_commands(graph)?;
-    let changed = write_if_changed(path, body.as_bytes())?;
-    write_empty_header(path, graph.dialect)?;
-    Ok(changed)
+    let mut changed = Changed::default();
+    let differs = changed.add(path, body);
+    changed.write()?;
+    Ok(differs)
 }
 
 /// Render the compilation database as a UTF-8 JSON string.  Pulled out so
