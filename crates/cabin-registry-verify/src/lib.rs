@@ -65,6 +65,8 @@ mod limits;
 pub mod names;
 mod scan;
 mod upstream;
+#[vstd::prelude::verus_verify]
+mod verdict;
 
 pub use limits::{Limits, LimitsError, limits_from_env};
 
@@ -95,6 +97,7 @@ pub struct PendingVersion {
 
 /// The verifier's verdict on one pending version.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub enum Verdict {
     Verified,
     /// Rejected, with the machine-readable reason codes (the first
@@ -360,7 +363,7 @@ pub enum VerifyError {
 /// downloaded from the metadata's `upstream.url`.  It must be
 /// supplied exactly when the stored metadata declares an `upstream`
 /// block; a mismatch either way is an operational error, not a
-/// verdict - the archive bytes were never judged.
+/// verdict, unless a check of the archive alone rejects it first.
 ///
 /// # Errors
 ///
@@ -401,29 +404,25 @@ pub fn inspect_bytes(
         });
     }
 
-    let (manifest, files) = match scan::scan_archive(archive, limits) {
-        scan::ScanOutcome::Manifest { bytes, files } => (bytes, files),
-        scan::ScanOutcome::Reject(reason) => return Ok(Verdict::Rejected(vec![reason])),
+    let scanned = match scan::scan_archive(archive, limits) {
+        scan::ScanOutcome::Manifest { bytes, files } => Ok((bytes, files)),
+        scan::ScanOutcome::Reject(reason) => Err(reason),
     };
-    let archive_checksum = cabin_core::Checksum::of_bytes(archive);
-
-    let package = match consistency::check(&manifest, &files, pending, &archive_checksum)? {
-        Ok(package) => package,
-        Err(reason) => return Ok(Verdict::Rejected(vec![reason])),
-    };
-
-    // The consistency pass just proved the stored document is what
-    // the archived manifest derives, so the archive is a recipe
-    // exactly when that manifest declares `[package.upstream]`.
-    match (&package.upstream, upstream_archive) {
-        (None, None) => Ok(Verdict::Verified),
-        (Some(declared), Some(path)) => match upstream::check(path, declared, archive, &files)? {
-            Some(reason) => Ok(Verdict::Rejected(vec![reason])),
-            None => Ok(Verdict::Verified),
+    verdict::judge(
+        scanned,
+        |(manifest, files)| {
+            let checksum = cabin_core::Checksum::of_bytes(archive);
+            let package = consistency::check(manifest, files, pending, &checksum)?;
+            // The stored document is what the archived manifest derives,
+            // so the archive is a recipe exactly when that manifest
+            // declares `[package.upstream]`.
+            Ok(package.map(|package| package.upstream))
         },
-        (Some(_), None) => Err(VerifyError::MissingUpstreamArchive),
-        (None, Some(_)) => Err(VerifyError::UnexpectedUpstreamArchive),
-    }
+        upstream_archive,
+        VerifyError::MissingUpstreamArchive,
+        VerifyError::UnexpectedUpstreamArchive,
+        |(_, files), declared, path| upstream::check(path, &declared, archive, files),
+    )
 }
 
 #[cfg(test)]
