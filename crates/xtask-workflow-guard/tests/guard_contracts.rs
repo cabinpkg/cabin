@@ -3,12 +3,9 @@
 //! and what it left in `$GITHUB_OUTPUT`, the two channels the gated
 //! workflows read.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-
-use sha2::{Digest as _, Sha256};
 
 /// Handed to every git call and to the guard itself, so the corpus is
 /// reproducible and the machine's own git configuration is neither
@@ -97,6 +94,19 @@ fn push_commit(work: &Path, name: &str, message: &str) -> String {
     git(work, &["rev-parse", "HEAD"])
 }
 
+/// Runs `superseded` with `arguments` for the commit `sha` in `work`,
+/// writing to `output`.
+fn superseded(work: &Path, arguments: &[&str], sha: &str, output: &Path) -> Output {
+    guard(
+        work,
+        &[&["superseded"], arguments].concat(),
+        &[
+            ("GITHUB_SHA", sha),
+            ("GITHUB_OUTPUT", &output.to_string_lossy()),
+        ],
+    )
+}
+
 /// `superseded` answers exclusively through `$GITHUB_OUTPUT`: any
 /// later origin/main commit appends `superseded=true`, the newest
 /// commit appends nothing, and an unreachable origin fails the step
@@ -110,26 +120,12 @@ fn superseded_answers_through_github_output() {
     let newest = push_commit(&work, "website/page.astro", "third");
 
     let output = scratch.path().join("overtaken");
-    let run = guard(
-        &work,
-        &["superseded"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &output.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &[], &first, &output);
     assert!(run.status.success(), "{run:?}");
     assert_eq!(fs::read_to_string(&output).unwrap(), "superseded=true\n");
 
     let quiet = scratch.path().join("newest");
-    let run = guard(
-        &work,
-        &["superseded"],
-        &[
-            ("GITHUB_SHA", &newest),
-            ("GITHUB_OUTPUT", &quiet.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &[], &newest, &quiet);
     assert!(run.status.success(), "{run:?}");
     assert!(!quiet.exists(), "nothing follows the newest commit");
 
@@ -138,14 +134,7 @@ fn superseded_answers_through_github_output() {
         &["remote", "set-url", "origin", "../not-a-repository.git"],
     );
     let unwritten = scratch.path().join("unreachable");
-    let run = guard(
-        &work,
-        &["superseded"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &unwritten.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &[], &first, &unwritten);
     assert!(
         !run.status.success(),
         "an unreachable origin fails the step"
@@ -167,14 +156,7 @@ fn superseded_fails_closed_when_the_range_cannot_be_walked() {
     push_commit(&work, "api/src/lib.rs", "second");
 
     let answered = scratch.path().join("answered");
-    let run = guard(
-        &work,
-        &["superseded"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &answered.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &[], &first, &answered);
     assert!(run.status.success(), "{run:?}");
     assert_eq!(fs::read_to_string(&answered).unwrap(), "superseded=true\n");
 
@@ -223,14 +205,7 @@ registry:
     push_commit(&work, "website/page.astro", "website only");
 
     let ignored = scratch.path().join("ignored");
-    let run = guard(
-        &work,
-        &["superseded", "--relevant-to", "registry"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &ignored.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &["--relevant-to", "registry"], &first, &ignored);
     assert!(run.status.success(), "{run:?}");
     assert!(
         !ignored.exists(),
@@ -240,25 +215,16 @@ registry:
 
     push_commit(&work, "api/src/main.rs", "registry again");
     let output = scratch.path().join("overtaken");
-    let run = guard(
-        &work,
-        &["superseded", "--relevant-to", "registry"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &output.to_string_lossy()),
-        ],
-    );
+    let run = superseded(&work, &["--relevant-to", "registry"], &first, &output);
     assert!(run.status.success(), "{run:?}");
     assert_eq!(fs::read_to_string(&output).unwrap(), "superseded=true\n");
 
     let unscoped = scratch.path().join("unscoped");
-    let run = guard(
+    let run = superseded(
         &work,
-        &["superseded", "--relevant-to", "no-such-filter"],
-        &[
-            ("GITHUB_SHA", &first),
-            ("GITHUB_OUTPUT", &unscoped.to_string_lossy()),
-        ],
+        &["--relevant-to", "no-such-filter"],
+        &first,
+        &unscoped,
     );
     assert!(!run.status.success(), "an unusable list fails: {run:?}");
     assert!(!unscoped.exists(), "and writes nothing");
@@ -277,14 +243,8 @@ fn stamp_corpus(root: &Path, applied: &str) {
 
 const SQL: &str = "create table t (x);\n";
 
-fn stamp() -> String {
-    Sha256::digest(SQL.as_bytes())
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
-}
+/// The SHA-256 of [`SQL`].
+const STAMP: &str = "5fdcebe589ab7812135a79826ff9f89451607475a2b8b22cf2b4dcbe937bb8af";
 
 /// The one `::error` annotation a blocked gate prints, or `None`.
 fn blocked_annotation(run: &Output) -> Option<String> {
@@ -317,7 +277,7 @@ fn migrations_gate(root: &Path) -> (Output, bool) {
 #[test]
 fn migrations_pending_blocks_the_deploy_until_the_stamp_matches() {
     let current = assert_fs::TempDir::new().unwrap();
-    stamp_corpus(current.path(), &format!("{}\n", stamp()));
+    stamp_corpus(current.path(), &format!("{STAMP}\n"));
     let (run, wrote) = migrations_gate(current.path());
     assert!(run.status.success(), "{run:?}");
     assert!(run.stdout.is_empty() && !wrote, "{run:?}");
@@ -340,7 +300,7 @@ fn migrations_pending_blocks_the_deploy_until_the_stamp_matches() {
 #[test]
 fn a_migration_change_without_its_stamp_blocks_the_merge() {
     let edited = assert_fs::TempDir::new().unwrap();
-    stamp_corpus(edited.path(), &format!("{}\n", stamp()));
+    stamp_corpus(edited.path(), &format!("{STAMP}\n"));
     fs::write(
         edited.path().join("api/migrations/0001_init.sql"),
         format!("{SQL}create table added (y);\n"),
@@ -351,7 +311,7 @@ fn a_migration_change_without_its_stamp_blocks_the_merge() {
     assert!(blocked_annotation(&run).is_some(), "{run:?}");
 
     let added = assert_fs::TempDir::new().unwrap();
-    stamp_corpus(added.path(), &format!("{}\n", stamp()));
+    stamp_corpus(added.path(), &format!("{STAMP}\n"));
     fs::write(
         added.path().join("api/migrations/0002_next.sql"),
         "create table next (z);\n",

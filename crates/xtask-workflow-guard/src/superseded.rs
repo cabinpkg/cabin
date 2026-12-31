@@ -37,8 +37,6 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
 
-const OUTPUT_LINE: &str = "superseded=true\n";
-
 /// The shared filter file, relative to the repository root the
 /// workflows run the alias from.
 pub(crate) const FILTER_FILE: &str = ".github/path-filters.yml";
@@ -65,7 +63,7 @@ pub fn run(relevant_to: Option<&str>, emit_pathspecs: bool) -> Result<()> {
         crate::append_github_output(&pathspecs_output(&pathspecs))?;
     }
     if superseded(&sha, &pathspecs)? {
-        record_superseded()?;
+        crate::append_github_output("superseded=true\n")?;
     }
     Ok(())
 }
@@ -178,12 +176,6 @@ pub(crate) fn is_commit_id(sha: &str) -> bool {
         && sha
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Reachable only in the positive case, so an unset `GITHUB_OUTPUT`
-/// fails the step there and nowhere else.
-fn record_superseded() -> Result<()> {
-    crate::append_github_output(OUTPUT_LINE)
 }
 
 #[cfg(test)]

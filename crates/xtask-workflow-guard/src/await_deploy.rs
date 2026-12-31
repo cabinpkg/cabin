@@ -392,14 +392,11 @@ fn landed_deploy(shell: &mut dyn Shell, sha: &str, repository: &str) -> Landed {
         ],
         &[],
     );
-    if !listed {
-        return Landed::Blind;
+    if listed {
+        scan(shell, sha, repository, &text(candidates))
+    } else {
+        Landed::Blind
     }
-    let mut blind = false;
-    if let Some(report) = scan(shell, sha, repository, &text(candidates), &mut blind) {
-        return Landed::Found(report);
-    }
-    if blind { Landed::Blind } else { Landed::Miss }
 }
 
 /// How the same-SHA Registry run left its `deploy-registry` job.
@@ -454,17 +451,12 @@ fn same_sha_deploy(shell: &mut dyn Shell, repository: &str, runs: &[u8]) -> Same
 
 /// The successful runs, in the order the API listed them, until one
 /// whose head contains this SHA carries a Deploy step that ran and
-/// succeeded.  A candidate lookup that failed to run sets
-/// `blind` - the caller must not conclude a terminal Stop from an
-/// iteration that may have missed a landed deploy.  A lookup that ran
-/// and answered non-success is a clean miss, not blindness.
-fn scan(
-    shell: &mut dyn Shell,
-    sha: &str,
-    repository: &str,
-    candidates: &str,
-    blind: &mut bool,
-) -> Option<Report> {
+/// succeeded.  A candidate lookup that failed to run makes a miss
+/// [`Landed::Blind`] - the caller must not conclude a terminal Stop
+/// from an iteration that may have missed a landed deploy.  A lookup
+/// that ran and answered non-success is a clean miss, not blindness.
+fn scan(shell: &mut dyn Shell, sha: &str, repository: &str, candidates: &str) -> Landed {
+    let mut miss = Landed::Miss;
     for line in candidates.split('\n') {
         let (run_id, head) = read_two(line);
         if run_id.is_empty() {
@@ -487,34 +479,28 @@ fn scan(
         );
         if !ran {
             conclusion.extend_from_slice(b"transient\n");
-            *blind = true;
+            miss = Landed::Blind;
         }
         if crate::substitute(conclusion) == b"success".as_slice() {
-            return Some(Report::Done(format!(
+            return Landed::Found(Report::Done(format!(
                 "registry deploy {run_id} (head {head}) contains this SHA"
             )));
         }
     }
-    None
+    miss
 }
 
 /// `jq` prints nothing for empty input, which is diagnosed as a
 /// non-integer and answers false - the iteration then reads an empty
-/// conclusion and waits.
+/// conclusion and waits.  Nothing reads `jq`'s status.
 fn empty_list(shell: &mut dyn Shell, runs: &[u8]) -> bool {
-    let length = jq(shell, runs, &["jq", "length"]);
+    let (_, length) = shell.capture(&["jq", "length"], runs);
+    let length = text(length);
     let Ok(count) = length.trim().parse::<i64>() else {
         eprintln!("`jq length` gave `{length}`, not an integer; the run list reads as non-empty");
         return false;
     };
     count == 0
-}
-
-/// `runs` piped through `jq`, captured. Nothing reads `jq`'s status,
-/// so only the text comes back.
-fn jq(shell: &mut dyn Shell, runs: &[u8], argv: &[&str]) -> String {
-    let (_, output) = shell.capture(argv, runs);
-    text(output)
 }
 
 /// A capture as it is compared: `substitute`'s byte rules, then the
