@@ -940,9 +940,11 @@ pub(crate) fn validate_feature_identifier(name: &str) -> Result<(), ValidationEr
 mod tests {
     use super::*;
     use crate::profile::{
-        ProfileDefinition, ProfileName, ProfileSelection, ResolvedProfile, resolve_profile,
+        OptLevel, ProfileDefinition, ProfileName, ProfileSelection, ResolvedProfile,
+        resolve_profile,
     };
     use camino::Utf8PathBuf;
+    use std::sync::LazyLock;
 
     #[test]
     fn feature_entries_report_the_first_unsupported_character() {
@@ -1014,7 +1016,7 @@ mod tests {
 
     #[test]
     fn features_validate_ok_for_simple_decls() {
-        feats(&["simd"], &[("simd", &[]), ("ssl", &[])])
+        feats(&["simd"], &[("simd", &[]), ("Open_SSL-3", &[])])
             .validate()
             .unwrap();
     }
@@ -1055,25 +1057,60 @@ mod tests {
 
     #[test]
     fn features_reject_cycles() {
-        let f = feats(&[], &[("a", &["b"]), ("b", &["a"])]);
-        match f.validate().unwrap_err() {
-            ValidationError::FeatureCycle(cycle) => {
-                assert!(cycle.iter().any(|n| n == "a"));
-                assert!(cycle.iter().any(|n| n == "b"));
+        // In the second, `a` leads to the cycle and is no part of it.
+        let two = feats(&[], &[("a", &["b"]), ("b", &["a"])]);
+        let behind = feats(&[], &[("a", &["b"]), ("b", &["c"]), ("c", &["b"])]);
+        for (features, expected) in [(two, ["a", "b", "a"]), (behind, ["b", "c", "b"])] {
+            match features.validate() {
+                Err(ValidationError::FeatureCycle(cycle)) => assert_eq!(cycle, expected),
+                other => panic!("{expected:?}: {other:?}"),
             }
-            other => panic!("unexpected: {other:?}"),
         }
     }
 
     #[test]
     fn features_reject_invalid_name() {
-        let f = feats(&[], &[("foo/bar", &[])]);
-        match f.validate().unwrap_err() {
-            ValidationError::InvalidConfigName { kind, value } => {
-                assert_eq!(kind, "feature");
-                assert_eq!(value, "foo/bar");
+        for name in ["foo/bar", "foo.bar", "foo:bar", "foo bar", "foo+bar", "é"] {
+            match feats(&[], &[(name, &[])]).validate() {
+                Err(ValidationError::InvalidConfigName { kind, value }) => {
+                    assert_eq!((kind, value.as_str()), ("feature", name));
+                }
+                other => panic!("{name:?}: {other:?}"),
             }
-            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// The inputs of a package that declares nothing, built with `dev`.
+    fn defaults() -> BuildConfigurationInput<'static> {
+        static FEATURES: LazyLock<Features> = LazyLock::new(Features::default);
+        static REQUEST: LazyLock<SelectionRequest> = LazyLock::new(SelectionRequest::default);
+        BuildConfigurationInput {
+            package: "demo",
+            features: &FEATURES,
+            request: &REQUEST,
+            profile: dev(),
+            toolchain: ToolchainSummary::default(),
+            build_flags: ResolvedProfileFlags::default(),
+            language: LanguageStandardsSummary::default(),
+            targets: &[],
+            dependencies: &[],
+        }
+    }
+
+    fn enabled(features: &Features, request: &SelectionRequest) -> Vec<String> {
+        let input = BuildConfigurationInput {
+            features,
+            request,
+            ..defaults()
+        };
+        let configuration = BuildConfiguration::resolve(input).unwrap();
+        configuration.enabled_features.into_iter().collect()
+    }
+
+    fn request(features: &[&str]) -> SelectionRequest {
+        SelectionRequest {
+            features: features.iter().map(|&name| name.to_owned()).collect(),
+            ..SelectionRequest::default()
         }
     }
 
@@ -1081,145 +1118,137 @@ mod tests {
     fn features_expand_default_set() {
         let f = feats(
             &["full"],
-            &[("simd", &[]), ("ssl", &[]), ("full", &["simd", "ssl"])],
+            &[
+                ("simd", &[]),
+                ("ssl", &["tls"]),
+                ("tls", &[]),
+                ("full", &["simd", "ssl"]),
+            ],
         );
         f.validate().unwrap();
-        let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let v: Vec<&str> = cfg.enabled_features.iter().map(String::as_str).collect();
-        assert_eq!(v, vec!["full", "simd", "ssl"]);
+        assert_eq!(enabled(&f, &request(&[])), ["full", "simd", "ssl", "tls"]);
     }
 
     #[test]
     fn no_default_features_drops_defaults() {
         let f = feats(&["simd"], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
-        let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &SelectionRequest {
-                no_default_features: true,
-                ..Default::default()
-            },
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        assert!(cfg.enabled_features.is_empty());
+        let request = SelectionRequest {
+            no_default_features: true,
+            ..SelectionRequest::default()
+        };
+        assert!(enabled(&f, &request).is_empty());
     }
 
     #[test]
     fn explicit_features_are_added() {
-        let f = feats(&[], &[("simd", &[]), ("ssl", &[])]);
-        f.validate().unwrap();
-        let mut req = SelectionRequest::default();
-        req.features.insert("ssl".into());
-        let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &req,
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let v: Vec<&str> = cfg.enabled_features.iter().map(String::as_str).collect();
-        assert_eq!(v, vec!["ssl"]);
+        for (default, expected) in [(&[][..], &["ssl"][..]), (&["simd"], &["simd", "ssl"])] {
+            let f = feats(default, &[("lto", &[]), ("simd", &[]), ("ssl", &[])]);
+            f.validate().unwrap();
+            assert_eq!(enabled(&f, &request(&["ssl"])), expected);
+        }
     }
 
     #[test]
     fn all_features_enables_every_declared_feature() {
         let f = feats(&[], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
-        let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &SelectionRequest {
-                all_features: true,
-                ..Default::default()
-            },
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let v: Vec<&str> = cfg.enabled_features.iter().map(String::as_str).collect();
-        assert_eq!(v, vec!["simd", "ssl"]);
+        let request = SelectionRequest {
+            all_features: true,
+            ..SelectionRequest::default()
+        };
+        assert_eq!(enabled(&f, &request), ["simd", "ssl"]);
     }
 
     #[test]
     fn unknown_feature_in_request_errors() {
-        let f = feats(&[], &[("simd", &[])]);
-        let mut req = SelectionRequest::default();
-        req.features.insert("missing".into());
-        match BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &req,
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap_err()
-        {
-            ValidationError::UnknownFeature { feature, .. } => assert_eq!(feature, "missing"),
-            other => panic!("unexpected: {other:?}"),
+        for all_features in [false, true] {
+            let input = BuildConfigurationInput {
+                features: &feats(&[], &[("simd", &[])]),
+                request: &SelectionRequest {
+                    all_features,
+                    ..request(&["missing"])
+                },
+                ..defaults()
+            };
+            match BuildConfiguration::resolve(input) {
+                Err(ValidationError::UnknownFeature { feature, .. }) => {
+                    assert_eq!(feature, "missing", "all features {all_features}");
+                }
+                other => panic!("all features {all_features}: {other:?}"),
+            }
         }
+    }
+
+    fn fingerprint(input: BuildConfigurationInput<'_>) -> String {
+        BuildConfiguration::resolve(input).unwrap().fingerprint
+    }
+
+    /// Each case is a name and a fingerprint, a SHA-256 in hexadecimal that
+    /// no other case has.
+    fn assert_distinct(cases: impl IntoIterator<Item = (impl Into<String>, String)>) {
+        let mut seen = BTreeMap::new();
+        for (name, fingerprint) in cases {
+            let name = name.into();
+            assert_eq!(fingerprint.len(), 64, "{name}: {fingerprint}");
+            if let Some(other) = seen.insert(fingerprint, name.clone()) {
+                panic!("{other:?} and {name:?} have the same fingerprint");
+            }
+        }
+    }
+
+    /// The target `app` with what `base` and then `fields`, in JSON, declare.
+    fn target(base: &str, fields: &str) -> crate::Target {
+        let mut target = serde_json::Map::from_iter([("name".to_owned(), "app".into())]);
+        for declared in [base, fields] {
+            let declared: serde_json::Map<_, _> = serde_json::from_str(declared).unwrap();
+            target.extend(declared);
+        }
+        serde_json::from_value(target.into())
+            .unwrap_or_else(|error| panic!("{base} with {fields}: {error}"))
     }
 
     #[test]
     fn fingerprint_is_stable_for_same_inputs() {
         let f = feats(&["simd"], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
-        let cfg1 = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let cfg2 = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        assert_eq!(cfg1.fingerprint, cfg2.fingerprint);
-        assert_eq!(cfg1.fingerprint.len(), 64);
+        let flags = || vec!["B".to_owned(), "A=1".to_owned()];
+        let dirs = || vec![Utf8PathBuf::from("vendor/include"), "include".into()];
+        let declared = || {
+            vec![target(
+                r#"{ "kind": "header-only" }"#,
+                r#"{
+                    "interface_defines": ["B", "A=1"],
+                    "conditional_interface_defines": [
+                        { "condition": "os = \"windows\"", "defines": ["WIN32"] }
+                    ]
+                }"#,
+            )]
+        };
+        let fingerprint = |targets: Vec<crate::Target>| {
+            fingerprint(BuildConfigurationInput {
+                features: &f,
+                targets: &targets,
+                build_flags: ResolvedProfileFlags {
+                    defines: flags(),
+                    include_dirs: dirs(),
+                    extra_compile_args: flags(),
+                    cflags: flags(),
+                    cxxflags: flags(),
+                    ldflags: flags(),
+                    link_libs: flags(),
+                    frameworks: flags(),
+                    weak_frameworks: flags(),
+                },
+                ..defaults()
+            })
+        };
+        let targets: [fn() -> Vec<crate::Target>; 2] = [Vec::new, declared];
+        for targets in targets {
+            let first = fingerprint(targets());
+            assert_eq!(first, fingerprint(targets()));
+            assert_eq!(first.len(), 64, "{first} of {} targets", targets().len());
+        }
     }
 
     #[test]
@@ -1227,995 +1256,451 @@ mod tests {
         // What an enabled feature enables counts: it can be an optional
         // dependency.  A feature that is not enabled does not.
         let fingerprint = |simd: &[&str], ssl: &[&str], enabled: &[&str]| {
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                targets: &[],
-                package: "demo",
+            fingerprint(BuildConfigurationInput {
                 features: &feats(&[], &[("simd", simd), ("ssl", ssl)]),
-                request: &SelectionRequest {
-                    features: enabled.iter().map(|&name| name.to_owned()).collect(),
-                    ..SelectionRequest::default()
-                },
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
+                request: &request(enabled),
+                ..defaults()
             })
-            .unwrap()
-            .fingerprint
         };
         let none = fingerprint(&[], &[], &[]);
         let simd = fingerprint(&[], &[], &["simd"]);
         assert_ne!(none, simd);
+        assert_ne!(simd, fingerprint(&[], &[], &["ssl"]));
         assert_ne!(simd, fingerprint(&["dep:engine"], &[], &["simd"]));
         assert_eq!(simd, fingerprint(&[], &["dep:engine"], &["simd"]));
     }
-    /// Helper: resolve a `BuildConfiguration` with the supplied
-    /// build flags; every other input is the boring default.
-    fn resolve_with_flags(flags: ResolvedProfileFlags) -> BuildConfiguration {
-        BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: flags,
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap()
-    }
-
-    /// Helper: resolve a `BuildConfiguration` with the supplied
-    /// language-standards summary; every other input is the boring
-    /// default.
-    fn resolve_with_language(language: LanguageStandardsSummary) -> BuildConfiguration {
-        BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language,
-        })
-        .unwrap()
-    }
 
     #[test]
-    fn fingerprint_differs_when_package_cxx_standard_changes() {
-        use crate::language_standard::{CxxStandard, LanguageStandardSource, ResolvedStandard};
-        let baseline = resolve_with_language(LanguageStandardsSummary::default());
-        let bumped = resolve_with_language(LanguageStandardsSummary {
-            cxx: Some(ResolvedStandard {
-                standard: CxxStandard::Cxx20,
-                source: LanguageStandardSource::Package,
-            }),
-            ..Default::default()
-        });
-        assert_ne!(baseline.fingerprint, bumped.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_package_c_standard_changes() {
-        use crate::language_standard::{CStandard, LanguageStandardSource, ResolvedStandard};
-        let baseline = resolve_with_language(LanguageStandardsSummary::default());
-        let bumped = resolve_with_language(LanguageStandardsSummary {
-            c: Some(ResolvedStandard {
-                standard: CStandard::C17,
-                source: LanguageStandardSource::Package,
-            }),
-            ..Default::default()
-        });
-        assert_ne!(baseline.fingerprint, bumped.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_target_standard_override_changes() {
+    fn fingerprint_covers_the_language_standards_without_their_provenance() {
         use crate::language_standard::{
-            CxxStandard, LanguageStandardSource, ResolvedStandard, TargetStandardsSummary,
+            CStandard, CxxStandard, GnuExtensions, InterfaceRequirement, InterfaceStandard,
+            InterfaceStandardSource, LanguageStandardSource, ResolvedStandard, StandardRequirement,
+            TargetStandardsSummary,
         };
-        let baseline = LanguageStandardsSummary::default();
-        let mut with_target = baseline.clone();
-        with_target.targets.insert(
-            "core".to_owned(),
-            TargetStandardsSummary {
-                c: baseline.c,
-                cxx: Some(ResolvedStandard {
-                    standard: CxxStandard::Cxx20,
-                    source: LanguageStandardSource::Target,
+        let fingerprint = |language| {
+            fingerprint(BuildConfigurationInput {
+                language,
+                ..defaults()
+            })
+        };
+        let package = |c: Option<CStandard>, cxx: Option<CxxStandard>, source| {
+            fingerprint(LanguageStandardsSummary {
+                c: c.map(|standard| ResolvedStandard { standard, source }),
+                cxx: cxx.map(|standard| ResolvedStandard { standard, source }),
+                ..Default::default()
+            })
+        };
+        let target = |target| {
+            fingerprint(LanguageStandardsSummary {
+                targets: BTreeMap::from([("core".to_owned(), target)]),
+                ..Default::default()
+            })
+        };
+        let interface = |min, max| {
+            target(TargetStandardsSummary {
+                interface_cxx: Some(InterfaceStandard {
+                    requirement: InterfaceRequirement::Requirement(
+                        StandardRequirement::bounded(min, max).unwrap(),
+                    ),
+                    source: InterfaceStandardSource::Target,
                 }),
                 ..Default::default()
-            },
-        );
-        let mut inherited = baseline.clone();
-        inherited.targets.insert(
-            "core".to_owned(),
-            TargetStandardsSummary {
-                c: baseline.c,
-                cxx: baseline.cxx,
+            })
+        };
+        let gnu = |gnu_extensions| {
+            target(TargetStandardsSummary {
+                gnu_extensions,
                 ..Default::default()
-            },
-        );
-        assert_ne!(
-            resolve_with_language(with_target).fingerprint,
-            resolve_with_language(inherited).fingerprint
-        );
-    }
-
-    #[test]
-    fn fingerprint_differs_when_interface_standard_changes() {
-        use crate::language_standard::{
-            CxxStandard, InterfaceRequirement, InterfaceStandard, InterfaceStandardSource,
-            StandardRequirement, TargetStandardsSummary,
+            })
         };
-        let base = LanguageStandardsSummary::default();
-        let summary_with_interface = |min: CxxStandard| {
-            let mut s = base.clone();
-            s.targets.insert(
-                "core".to_owned(),
-                TargetStandardsSummary {
-                    c: base.c,
-                    cxx: base.cxx,
-                    interface_cxx: Some(InterfaceStandard {
-                        requirement: InterfaceRequirement::Requirement(
-                            StandardRequirement::at_least(min),
-                        ),
-                        source: InterfaceStandardSource::Target,
+        let (cxx17, from_package) = (Some(CxxStandard::Cxx17), LanguageStandardSource::Package);
+        assert_distinct([
+            ("nothing", fingerprint(LanguageStandardsSummary::default())),
+            ("C17", package(Some(CStandard::C17), None, from_package)),
+            (
+                "C++20",
+                package(None, Some(CxxStandard::Cxx20), from_package),
+            ),
+            ("a target", target(TargetStandardsSummary::default())),
+            (
+                "a target with C++20",
+                target(TargetStandardsSummary {
+                    cxx: Some(ResolvedStandard {
+                        standard: CxxStandard::Cxx20,
+                        source: LanguageStandardSource::Target,
                     }),
                     ..Default::default()
-                },
-            );
-            s
-        };
-        assert_ne!(
-            resolve_with_language(summary_with_interface(CxxStandard::Cxx17)).fingerprint,
-            resolve_with_language(summary_with_interface(CxxStandard::Cxx14)).fingerprint
-        );
-    }
-
-    #[test]
-    fn fingerprint_differs_when_interface_maximum_changes() {
-        use crate::language_standard::{
-            CxxStandard, InterfaceRequirement, InterfaceStandard, InterfaceStandardSource,
-            StandardRequirement, TargetStandardsSummary,
-        };
-        let base = LanguageStandardsSummary::default();
-        let summary_with_range = |max: CxxStandard| {
-            let mut s = base.clone();
-            s.targets.insert(
-                "core".to_owned(),
-                TargetStandardsSummary {
-                    c: base.c,
-                    cxx: base.cxx,
-                    interface_cxx: Some(InterfaceStandard {
-                        requirement: InterfaceRequirement::Requirement(
-                            StandardRequirement::bounded(CxxStandard::Cxx11, Some(max)).unwrap(),
-                        ),
-                        source: InterfaceStandardSource::Target,
-                    }),
-                    ..Default::default()
-                },
-            );
-            s
-        };
-        assert_ne!(
-            resolve_with_language(summary_with_range(CxxStandard::Cxx14)).fingerprint,
-            resolve_with_language(summary_with_range(CxxStandard::Cxx20)).fingerprint
-        );
-    }
-
-    /// `"if-available"` lowers like `true` on every dialect where `true`
-    /// builds, so the two share a fingerprint; `false` differs.
-    #[test]
-    fn fingerprint_follows_the_gnu_extensions_spelling() {
-        use crate::language_standard::{GnuExtensions, TargetStandardsSummary};
-        let with = |gnu_extensions| {
-            let mut summary = LanguageStandardsSummary::default();
-            summary.targets.insert(
-                "core".to_owned(),
-                TargetStandardsSummary {
-                    gnu_extensions,
-                    ..Default::default()
-                },
-            );
-            resolve_with_language(summary).fingerprint
-        };
-        assert_ne!(with(GnuExtensions::Off), with(GnuExtensions::On));
-        assert_eq!(with(GnuExtensions::IfAvailable), with(GnuExtensions::On));
-    }
-
-    #[test]
-    fn fingerprint_is_stable_when_only_standard_provenance_differs() {
-        use crate::language_standard::{CxxStandard, LanguageStandardSource, ResolvedStandard};
-        let declared = LanguageStandardsSummary {
-            cxx: Some(ResolvedStandard {
-                standard: CxxStandard::Cxx17,
-                source: LanguageStandardSource::Package,
-            }),
-            ..Default::default()
-        };
-        let mut inherited = declared.clone();
-        // Same value, different provenance: the fingerprint hashes
-        // values only.
-        inherited.cxx = Some(ResolvedStandard {
-            standard: CxxStandard::Cxx17,
-            source: LanguageStandardSource::Workspace,
-        });
+                }),
+            ),
+            ("C++14 or newer", interface(CxxStandard::Cxx14, None)),
+            ("C++17 or newer", interface(CxxStandard::Cxx17, None)),
+            (
+                "C++11 to 14",
+                interface(CxxStandard::Cxx11, Some(CxxStandard::Cxx14)),
+            ),
+            (
+                "C++11 to 20",
+                interface(CxxStandard::Cxx11, Some(CxxStandard::Cxx20)),
+            ),
+            ("GNU extensions", gnu(GnuExtensions::On)),
+        ]);
         assert_eq!(
-            resolve_with_language(declared).fingerprint,
-            resolve_with_language(inherited).fingerprint
+            package(None, cxx17, from_package),
+            package(None, cxx17, LanguageStandardSource::Workspace)
         );
+        // `"if-available"` lowers like `true` on every dialect where `true`
+        // builds.
+        assert_eq!(gnu(GnuExtensions::IfAvailable), gnu(GnuExtensions::On));
     }
 
+    /// The same text in each list: which one it is in counts, and in it the
+    /// order, as on the command line.
     #[test]
-    fn fingerprint_differs_when_defines_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            defines: vec!["FOO=1".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_include_dirs_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            include_dirs: vec![Utf8PathBuf::from("include")],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_extra_compile_args_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            extra_compile_args: vec!["-Wall".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_cflags_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            cflags: vec!["-std=c99".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_cxxflags_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            cxxflags: vec!["-fno-rtti".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_distinguishes_c_only_from_cxx_only_extra_args() {
-        // The C-only and C++-only slots route to different compile
-        // commands, so the same flag string in each must produce
-        // different fingerprints.
-        let c_only = resolve_with_flags(ResolvedProfileFlags {
-            cflags: vec!["-Wsome-warning".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        let cxx_only = resolve_with_flags(ResolvedProfileFlags {
-            cxxflags: vec!["-Wsome-warning".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(c_only.fingerprint, cxx_only.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_keeps_values_apart_from_section_labels_and_each_other() {
-        let define_named_like_a_label = resolve_with_flags(ResolvedProfileFlags {
-            defines: vec!["include-dirs".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        let include_dir_of_that_name = resolve_with_flags(ResolvedProfileFlags {
-            include_dirs: vec![Utf8PathBuf::from("include-dirs")],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(
-            define_named_like_a_label.fingerprint,
-            include_dir_of_that_name.fingerprint
-        );
-
-        let one_flag = resolve_with_flags(ResolvedProfileFlags {
-            cflags: vec!["-DA\n-DB".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        let two_flags = resolve_with_flags(ResolvedProfileFlags {
-            cflags: vec!["-DA".to_owned(), "-DB".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(one_flag.fingerprint, two_flags.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_ldflags_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            ldflags: vec!["-Wl,--as-needed".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_link_libs_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            link_libs: vec!["pthread".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_frameworks_change() {
-        let baseline = resolve_with_flags(ResolvedProfileFlags::default());
-        let added = resolve_with_flags(ResolvedProfileFlags {
-            frameworks: vec!["CoreFoundation".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, added.fingerprint);
-        let weak = resolve_with_flags(ResolvedProfileFlags {
-            weak_frameworks: vec!["CoreFoundation".to_owned()],
-            ..ResolvedProfileFlags::default()
-        });
-        assert_ne!(baseline.fingerprint, weak.fingerprint);
-        assert_ne!(added.fingerprint, weak.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_instruction_sets_change() {
-        use crate::{InstructionSet, TargetKind, TargetName};
-        let resolve = |sets: Vec<InstructionSet>| {
-            let target = crate::Target {
-                name: TargetName::new("sum").unwrap(),
-                kind: TargetKind::Library,
-                sources: vec![Utf8PathBuf::from("src/sum_simd.c")],
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: crate::LanguageStandardSettings::default(),
-                links: None,
-                interface_defines: Vec::new(),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: Vec::new(),
-                instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                header_units: BTreeMap::new(),
-                pch: crate::PrecompiledHeaders::default(),
-            };
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[target],
-            })
-            .unwrap()
-            .fingerprint
-        };
-        assert_ne!(
-            resolve(vec![InstructionSet::Sse41]),
-            resolve(vec![InstructionSet::Avx2])
-        );
-        assert_ne!(resolve(Vec::new()), resolve(vec![InstructionSet::Avx2]));
-    }
-
-    #[test]
-    fn fingerprint_differs_when_a_targets_type_defines_or_include_dirs_change() {
-        let resolve = |kind, name: &str, defines: &[&str], include_dirs: &[&str]| {
-            let target = crate::Target {
-                name: crate::TargetName::new(name).unwrap(),
-                kind,
-                sources: vec![Utf8PathBuf::from("src/a.c")],
-                include_dirs: include_dirs.iter().map(Utf8PathBuf::from).collect(),
-                defines: defines.iter().map(|define| (*define).to_owned()).collect(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: crate::LanguageStandardSettings::default(),
-                links: None,
-                interface_defines: Vec::new(),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: Vec::new(),
-                instruction_sets: BTreeMap::new(),
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                header_units: BTreeMap::new(),
-                pch: crate::PrecompiledHeaders::default(),
-            };
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[target],
-            })
-            .unwrap()
-            .fingerprint
-        };
-        let fingerprint = |name: &str, defines: &[&str], include_dirs: &[&str]| {
-            resolve(crate::TargetKind::Library, name, defines, include_dirs)
-        };
-        let variants = [
-            fingerprint("app", &[], &[]),
-            resolve(crate::TargetKind::SharedLibrary, "app", &[], &[]),
-            fingerprint("app", &["A=1"], &[]),
-            fingerprint("app", &["A=2"], &[]),
-            fingerprint("app", &["A=1", "B"], &[]),
-            fingerprint("app", &["B", "A=1"], &[]),
-            fingerprint("lib", &["A=1"], &[]),
-            fingerprint("app", &[], &["include"]),
-            fingerprint("app", &[], &["include", "vendor"]),
-            fingerprint("app", &[], &["vendor", "include"]),
-            fingerprint("lib", &[], &["include"]),
-        ];
-        for (at, variant) in variants.iter().enumerate() {
-            assert!(!variants[..at].contains(variant), "variant {at}");
-        }
-    }
-
-    #[test]
-    fn fingerprint_differs_when_sources_deps_or_required_features_change() {
-        let fingerprint = |fields: serde_json::Value| {
-            let mut target = serde_json::json!({ "name": "app", "kind": "library" });
-            target
-                .as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[serde_json::from_value(target).unwrap()],
-            })
-            .unwrap()
-            .fingerprint
-        };
-        let on = |condition: &str, sources: &[&str]| {
-            serde_json::json!({
-                "conditional_sources": [{ "condition": condition, "sources": sources }]
-            })
-        };
-        let variants = [
-            serde_json::json!({}),
-            serde_json::json!({ "sources": ["a.c"] }),
-            serde_json::json!({ "sources": ["a.c", "b.c"] }),
-            serde_json::json!({ "sources": ["b.c", "a.c"] }),
-            on(r#"os = "linux""#, &["a.c"]),
-            on(r#"os = "macos""#, &["a.c"]),
-            on(r#"os = "linux""#, &["a.c", "b.c"]),
-            serde_json::json!({ "deps": ["zlib"] }),
-            serde_json::json!({ "deps": [{ "name": "zlib", "public": true }] }),
-            serde_json::json!({ "deps": ["zlib", "png"] }),
-            serde_json::json!({ "deps": ["png", "zlib"] }),
-            serde_json::json!({ "required_features": ["zlib"] }),
-        ]
-        .map(fingerprint);
-        for (at, variant) in variants.iter().enumerate() {
-            assert!(!variants[..at].contains(variant), "variant {at}");
-        }
-    }
-
-    #[test]
-    fn fingerprint_differs_when_a_dependency_ignores_the_interface_standard() {
-        let dep =
-            |name: &str, kind: &str, ignore: bool, condition: Option<&str>| -> crate::Dependency {
-                serde_json::from_value(serde_json::json!({
-                    "name": name,
-                    "source": { "version": "*" },
-                    "kind": kind,
-                    "ignore_interface_standard": ignore,
-                    "condition": condition,
-                }))
-                .unwrap()
-            };
-        let variants = [
-            &[dep("zlib", "normal", false, None)][..],
-            &[dep("zlib", "normal", true, None)],
-            &[dep("png", "normal", true, None)],
-            &[dep("zlib", "normal", true, Some(r#"os = "macos""#))],
-            &[dep("zlib", "dev", true, None)],
-            &[crate::Dependency {
-                optional: true,
-                ..dep("zlib", "normal", true, None)
-            }],
-            &[crate::Dependency {
-                targets: [crate::TargetName::new("z").unwrap()].into(),
-                ..dep("zlib", "build", false, None)
-            }],
-            &[dep("zlib", "build", false, None)],
-            // A test takes the entry of `[dependencies]` over the other.
-            &[
-                dep("zlib", "normal", false, None),
-                dep("zlib", "dev", true, None),
-            ],
-        ]
-        .map(|dependencies| {
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[],
-                dependencies,
-            })
-            .unwrap()
-            .fingerprint
-        });
-        for (at, variant) in variants.iter().enumerate() {
-            assert!(!variants[..at].contains(variant), "variant {at}");
-        }
-    }
-
-    #[test]
-    fn fingerprint_differs_when_interface_defines_change() {
-        use crate::{Condition, ConditionalInterfaceDefines, TargetKind, TargetName};
-        let resolve = |defines: &[&str], condition: &str, conditional: &[&str]| {
-            let strings = |list: &[&str]| list.iter().map(|d| (*d).to_owned()).collect();
-            let target = crate::Target {
-                name: TargetName::new("lib").unwrap(),
-                kind: TargetKind::HeaderOnly,
-                sources: Vec::new(),
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: crate::LanguageStandardSettings::default(),
-                links: None,
-                interface_defines: strings(defines),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: vec![ConditionalInterfaceDefines {
-                    condition: Condition::parse_cfg(condition).unwrap(),
-                    defines: strings(conditional),
-                }],
-                instruction_sets: BTreeMap::new(),
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                header_units: BTreeMap::new(),
-                pch: crate::PrecompiledHeaders::default(),
-            };
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[target],
-            })
-            .unwrap()
-            .fingerprint
-        };
-        let windows = r#"cfg(os = "windows")"#;
-        let baseline = resolve(&["API"], windows, &["WIN32"]);
-        assert_eq!(baseline, resolve(&["API"], windows, &["WIN32"]));
-        assert_ne!(baseline, resolve(&["API=1"], windows, &["WIN32"]));
-        assert_ne!(baseline, resolve(&["API"], windows, &["WIN32=1"]));
-        assert_ne!(
-            resolve(&["API"], windows, &["LEVEL=1"]),
-            resolve(&["API"], windows, &["LEVEL=2"])
-        );
-        assert_ne!(
-            baseline,
-            resolve(&["API"], r#"cfg(os = "linux")"#, &["WIN32"])
-        );
-        assert_ne!(baseline, resolve(&["API", "WIN32"], windows, &[]));
-    }
-
-    #[test]
-    fn fingerprint_differs_when_a_typed_compile_setting_changes() {
-        use crate::{FpContract, TargetKind, TargetName};
-        let fingerprint =
-            |name: &str, fp_contract, float_store, strict_aliasing, wrapv, objc_arc| {
-                let target = crate::Target {
-                    name: TargetName::new(name).unwrap(),
-                    kind: TargetKind::Library,
-                    sources: vec![Utf8PathBuf::from("src/gemm.c")],
-                    include_dirs: Vec::new(),
-                    defines: Vec::new(),
-                    deps: Vec::new(),
-                    required_features: Vec::new(),
-                    language: crate::LanguageStandardSettings::default(),
-                    links: None,
-                    interface_defines: Vec::new(),
-                    conditional_sources: Vec::new(),
-                    conditional_interface_defines: Vec::new(),
-                    instruction_sets: BTreeMap::new(),
-                    header_units: BTreeMap::new(),
-                    fp_contract,
-                    float_store,
-                    strict_aliasing,
-                    wrapv,
-                    objc_arc,
-                    pch: crate::PrecompiledHeaders::default(),
-                };
-                BuildConfiguration::resolve(BuildConfigurationInput {
-                    dependencies: &[],
-                    package: "demo",
-                    features: &Features::default(),
-                    request: &SelectionRequest::default(),
-                    profile: dev(),
-                    toolchain: ToolchainSummary::default(),
-                    build_flags: ResolvedProfileFlags::default(),
-                    language: LanguageStandardsSummary::default(),
-                    targets: &[target],
-                })
-                .unwrap()
-                .fingerprint
-            };
-        let resolve = |name: &str, fp_contract: Option<FpContract>, float_store: bool| {
-            fingerprint(name, fp_contract, float_store, true, false, false)
-        };
-        let arc = fingerprint("gemm", None, false, true, false, true);
-        let wrapping = fingerprint("gemm", None, false, true, true, false);
-        let relaxed = fingerprint("gemm", None, false, false, false, false);
-        assert_ne!(arc, relaxed);
-        assert_ne!(arc, wrapping);
-        assert_ne!(wrapping, relaxed);
-        for float_store in [false, true] {
-            let plain = resolve("gemm", None, float_store);
-            assert!(![&arc, &wrapping, &relaxed].contains(&&plain));
-        }
-        let off = Some(FpContract::Off);
-        assert_ne!(resolve("gemm", None, false), resolve("gemm", off, false));
-        assert_ne!(resolve("gemm", off, false), resolve("gemv", off, false));
-        assert_ne!(resolve("gemm", None, false), resolve("gemm", None, true));
-        assert_ne!(resolve("gemm", None, true), resolve("gemv", None, true));
-        assert_ne!(resolve("gemm", off, false), resolve("gemm", None, true));
-        assert_ne!(resolve("gemm", off, false), resolve("gemm", off, true));
-    }
-
-    #[test]
-    fn fingerprint_differs_when_headers_or_their_importers_change() {
-        use crate::{PrecompiledHeaders, TargetKind, TargetName};
-        let fingerprint = |pch: PrecompiledHeaders, header_units| {
-            let target = crate::Target {
-                name: TargetName::new("app").unwrap(),
-                kind: TargetKind::Executable,
-                sources: vec![Utf8PathBuf::from("src/main.cc")],
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: crate::LanguageStandardSettings::default(),
-                links: None,
-                interface_defines: Vec::new(),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: Vec::new(),
-                instruction_sets: BTreeMap::new(),
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                header_units,
-                pch,
-            };
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[target],
-            })
-            .unwrap()
-            .fingerprint
-        };
-        let imports = |source: &str, headers: &[&str]| {
-            fingerprint(
-                PrecompiledHeaders::default(),
-                BTreeMap::from([(
-                    source.to_owned(),
-                    headers.iter().map(|s| (*s).to_owned()).collect(),
-                )]),
-            )
-        };
-        let resolve = |pch| fingerprint(pch, BTreeMap::new());
-        let first = imports("src/main.cc", &["a.h", "b.h"]);
-        assert_ne!(first, resolve(PrecompiledHeaders::default()));
-        assert_ne!(first, imports("src/other.cc", &["a.h", "b.h"]));
-        assert_ne!(first, imports("src/main.cc", &["a.h,b.h"]));
-        assert_ne!(first, imports("src/main.cc", &["b.h", "a.h"]));
-        let header = PrecompiledHeaders {
-            cxx: Some(Utf8PathBuf::from("pch.h")),
-            ..PrecompiledHeaders::default()
-        };
-        assert_ne!(
-            resolve(PrecompiledHeaders::default()),
-            resolve(header.clone())
-        );
-        assert_ne!(
-            resolve(header.clone()),
-            resolve(PrecompiledHeaders {
-                c: header.cxx.clone(),
-                cxx: None,
-                ..PrecompiledHeaders::default()
-            })
-        );
-        assert_ne!(
-            resolve(header.clone()),
-            resolve(PrecompiledHeaders {
-                exclude: [Utf8PathBuf::from("src/main.cc")].into(),
-                ..header
-            })
-        );
-    }
-
-    #[test]
-    fn fingerprint_is_stable_for_same_build_flags() {
-        let flags = ResolvedProfileFlags {
-            defines: vec!["FOO=1".to_owned(), "BAR=2".to_owned()],
-            include_dirs: vec![
-                Utf8PathBuf::from("include"),
-                Utf8PathBuf::from("vendor/include"),
-            ],
-            extra_compile_args: vec!["-Wall".to_owned()],
-            cflags: vec!["-std=c99".to_owned()],
-            cxxflags: vec!["-fno-rtti".to_owned()],
-            ldflags: vec!["-Wl,--as-needed".to_owned()],
-            link_libs: vec!["pthread".to_owned()],
-            frameworks: vec!["CoreFoundation".to_owned()],
-            weak_frameworks: vec!["CoreHaptics".to_owned()],
-        };
-        let a = resolve_with_flags(flags.clone());
-        let b = resolve_with_flags(flags);
-        assert_eq!(a.fingerprint, b.fingerprint);
-        assert_eq!(a.fingerprint.len(), 64, "sha256 hex digest is 64 chars");
-    }
-
-    fn release() -> ResolvedProfile {
-        use crate::profile::{ProfileDefinition, ProfileName, ProfileSelection, resolve_profile};
-        resolve_profile(
-            &ProfileSelection::release_alias(),
-            &BTreeMap::<ProfileName, ProfileDefinition>::new(),
-        )
-        .expect("built-in release resolves")
-    }
-
-    #[test]
-    fn fingerprint_differs_when_profile_changes() {
-        let dev_cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let release_cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: release(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        // Built-in dev and release differ in opt-level, debug,
-        // assertions, and name - every field participates in
-        // the fingerprint, so the digest must move.
-        assert_ne!(dev_cfg.fingerprint, release_cfg.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_toolchain_summary_changes() {
-        let mut tc_a = ToolchainSummary::default();
-        tc_a.tools.insert("cxx".to_owned(), "g++".to_owned());
-        let mut tc_b = ToolchainSummary::default();
-        tc_b.tools.insert("cxx".to_owned(), "clang++".to_owned());
-        let cfg_a = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: tc_a,
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let cfg_b = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: tc_b,
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        assert_ne!(cfg_a.fingerprint, cfg_b.fingerprint);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_compiler_wrapper_changes() {
-        let no_wrapper = ToolchainSummary::default();
-        let with_wrapper = ToolchainSummary {
-            compiler_wrapper: Some(CompilerWrapperSummary {
-                kind: crate::CompilerWrapperKind::from_spec(&crate::ToolSpec::parse("ccache")),
-                spec: "ccache".into(),
-                source: crate::CompilerWrapperSource::Cli,
-                version: Some("4.8.0".into()),
+    fn fingerprint_covers_each_list_of_flags_by_itself() {
+        type Set = fn(&mut ResolvedProfileFlags, Vec<String>);
+        let lists: [(&str, Set); 9] = [
+            ("defines", |flags, list| flags.defines = list),
+            ("include-dirs", |flags, list| {
+                flags.include_dirs = list.into_iter().map(Utf8PathBuf::from).collect();
             }),
-            ..ToolchainSummary::default()
-        };
-        let cfg_a = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: no_wrapper,
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        let cfg_b = BuildConfiguration::resolve(BuildConfigurationInput {
-            dependencies: &[],
-            targets: &[],
-            package: "demo",
-            features: &Features::default(),
-            request: &SelectionRequest::default(),
-            profile: dev(),
-            toolchain: with_wrapper,
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        assert_ne!(cfg_a.fingerprint, cfg_b.fingerprint);
+            ("extra_compile_args", |flags, list| {
+                flags.extra_compile_args = list;
+            }),
+            ("cflags", |flags, list| flags.cflags = list),
+            ("cxxflags", |flags, list| flags.cxxflags = list),
+            ("ldflags", |flags, list| flags.ldflags = list),
+            ("link-libs", |flags, list| flags.link_libs = list),
+            ("frameworks", |flags, list| flags.frameworks = list),
+            ("weak-frameworks", |flags, list| {
+                flags.weak_frameworks = list;
+            }),
+        ];
+        let mut cases = vec![("no flags".to_owned(), fingerprint(defaults()))];
+        for (name, set) in lists {
+            // Where a value ends counts, and one that is the label of another
+            // list is a value.
+            for list in [
+                &["-DA=1"][..],
+                &["-DA=1", "-DB"],
+                &["-DB", "-DA=1"],
+                &["-DA=1\n-DB"],
+                &["-DA=1\n-DB", "c"],
+                &["-DA=1", "-DB\nc"],
+                &["ab", "c"],
+                &["c", "ab"],
+                &["a", "bc"],
+                &["include-dirs"],
+                &["-Wall"],
+                &["-Wl,--as-needed"],
+                &["-std=c99"],
+            ] {
+                let mut input = defaults();
+                set(
+                    &mut input.build_flags,
+                    list.iter().map(|&s| s.to_owned()).collect(),
+                );
+                cases.push((format!("{name} = {list:?}"), fingerprint(input)));
+            }
+        }
+        assert_distinct(cases);
+    }
+
+    /// Each case is what a target declares in addition to `base`, alone and
+    /// between two other targets.
+    fn assert_targets_distinct(base: &str, cases: &[&str]) {
+        for others in [vec![], vec![target(base, r#"{ "name": "other" }"#)]] {
+            assert_distinct(cases.iter().map(|&fields| {
+                let targets = [&others[..], &[target(base, fields)], &others].concat();
+                let name = format!("{fields} in {} targets", targets.len());
+                let input = BuildConfigurationInput {
+                    targets: &targets,
+                    ..defaults()
+                };
+                (name, fingerprint(input))
+            }));
+        }
     }
 
     #[test]
-    fn fingerprint_differs_when_target_changes() {
-        let fingerprint = |target: Option<&str>| {
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                targets: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary {
-                    target: target.map(str::to_owned),
-                    ..ToolchainSummary::default()
-                },
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-            })
-            .unwrap()
-            .fingerprint
-        };
-        assert_ne!(fingerprint(None), fingerprint(Some("x86_64-apple-macos13")));
-        assert_ne!(
-            fingerprint(Some("x86_64-apple-macos13")),
-            fingerprint(Some("aarch64-apple-macos13"))
+    fn fingerprint_covers_the_sources_and_dependencies_of_a_target() {
+        assert_targets_distinct(
+            r#"{ "kind": "library" }"#,
+            &[
+                "{}",
+                r#"{ "kind": "header-only" }"#,
+                r#"{ "sources": ["a.c"] }"#,
+                r#"{ "sources": ["a.c", "b.c"] }"#,
+                r#"{ "sources": ["b.c", "a.c"] }"#,
+                r#"{ "conditional_sources": [{ "condition": "os = \"linux\"", "sources": ["a.c"] }] }"#,
+                r#"{ "conditional_sources": [{ "condition": "os = \"macos\"", "sources": ["a.c"] }] }"#,
+                r#"{ "conditional_sources": [{ "condition": "os = \"linux\"", "sources": ["a.c", "b.c"] }] }"#,
+                r#"{ "deps": ["zlib"] }"#,
+                r#"{ "deps": [{ "name": "zlib", "public": true }] }"#,
+                r#"{ "deps": ["zlib", "png"] }"#,
+                r#"{ "deps": ["png", "zlib"] }"#,
+                r#"{ "required_features": ["zlib"] }"#,
+            ],
         );
     }
 
     #[test]
-    fn fingerprint_and_json_follow_the_chosen_sysroot() {
-        let configuration = |sysroot: &str| {
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                targets: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary {
-                    sysroot: Some(sysroot.to_owned()),
-                    ..ToolchainSummary::default()
-                },
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-            })
-            .unwrap()
-        };
-        let (a, b) = (configuration("sdks/A.sdk"), configuration("sdks/B.sdk"));
-        assert_ne!(a.fingerprint, b.fingerprint);
-        assert_eq!(a.as_json()["toolchain"]["sysroot"], "sdks/A.sdk");
+    fn fingerprint_covers_the_compile_settings_of_a_target() {
+        assert_targets_distinct(
+            r#"{ "kind": "library", "sources": ["src/a.c"] }"#,
+            &[
+                "{}",
+                r#"{ "name": "lib" }"#,
+                r#"{ "kind": "shared-library" }"#,
+                r#"{ "kind": "executable" }"#,
+                r#"{ "defines": ["A=1"] }"#,
+                r#"{ "defines": ["A=2"] }"#,
+                r#"{ "defines": ["A=1", "B"] }"#,
+                r#"{ "defines": ["B", "A=1"] }"#,
+                r#"{ "defines": ["A=1"], "name": "lib" }"#,
+                r#"{ "include_dirs": ["include"] }"#,
+                r#"{ "include_dirs": ["include", "vendor"] }"#,
+                r#"{ "include_dirs": ["vendor", "include"] }"#,
+                r#"{ "include_dirs": ["include"], "name": "lib" }"#,
+                r#"{ "instruction_sets": { "src/a.c": [] } }"#,
+                r#"{ "instruction_sets": { "src/a.c": ["sse4.1"] } }"#,
+                r#"{ "instruction_sets": { "src/a.c": ["avx2"] } }"#,
+                r#"{ "fp_contract": "off" }"#,
+                r#"{ "fp_contract": "off", "name": "lib" }"#,
+                r#"{ "fp_contract": "off", "float_store": true }"#,
+                r#"{ "float_store": true }"#,
+                r#"{ "float_store": true, "name": "lib" }"#,
+                r#"{ "strict_aliasing": false }"#,
+                r#"{ "wrapv": true }"#,
+                r#"{ "objc_arc": true }"#,
+            ],
+        );
     }
 
     #[test]
-    fn as_json_renders_compiler_wrapper_summary() {
-        let wrapper_json = |compiler_wrapper| {
-            let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
-                dependencies: &[],
-                targets: &[],
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary {
-                    compiler_wrapper,
-                    ..ToolchainSummary::default()
-                },
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-            })
-            .unwrap();
-            serde_json::to_string(&cfg.as_json()["toolchain"]["compiler_wrapper"]).unwrap()
+    fn fingerprint_covers_the_interface_defines_of_a_target() {
+        assert_targets_distinct(
+            r#"{ "kind": "header-only" }"#,
+            &[
+                "{}",
+                r#"{ "interface_defines": ["API"] }"#,
+                r#"{ "interface_defines": ["API=1"] }"#,
+                r#"{ "interface_defines": ["WIN32", "API"] }"#,
+                r#"{ "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["API"] }] }"#,
+                r#"{ "interface_defines": ["API"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["WIN32"] }] }"#,
+                r#"{ "interface_defines": ["API=1"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["WIN32"] }] }"#,
+                r#"{ "interface_defines": ["API"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["WIN32=1"] }] }"#,
+                r#"{ "interface_defines": ["API"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["LEVEL=1"] }] }"#,
+                r#"{ "interface_defines": ["API"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": ["LEVEL=2"] }] }"#,
+                r#"{ "interface_defines": ["API"], "conditional_interface_defines": [{ "condition": "os = \"linux\"", "defines": ["WIN32"] }] }"#,
+                r#"{ "interface_defines": ["API", "WIN32"], "conditional_interface_defines": [{ "condition": "os = \"windows\"", "defines": [] }] }"#,
+            ],
+        );
+    }
+
+    #[test]
+    fn fingerprint_covers_which_source_a_setting_of_a_target_names() {
+        assert_targets_distinct(
+            r#"{ "kind": "executable", "sources": ["src/a.cc", "src/b.cc"] }"#,
+            &[
+                "{}",
+                r#"{ "instruction_sets": { "src/a.cc": ["avx2"] } }"#,
+                r#"{ "instruction_sets": { "src/b.cc": ["avx2"] } }"#,
+                r#"{ "header_units": { "src/a.cc": ["a.h", "b.h"] } }"#,
+                r#"{ "header_units": { "src/a.cc": ["b.h", "a.h"] } }"#,
+                r#"{ "header_units": { "src/a.cc": ["a.h,b.h"] } }"#,
+                r#"{ "header_units": { "src/b.cc": ["a.h", "b.h"] } }"#,
+                r#"{ "header_units": { "src/a.cc": ["a.h", "b.h"], "a.h": ["c.h"] } }"#,
+                r#"{ "header_units": { "src/a.cc": ["a.h", "b.h"], "b.h": ["c.h"] } }"#,
+                r#"{ "pch": { "c": "pch.h" } }"#,
+                r#"{ "pch": { "cxx": "pch.h" } }"#,
+                r#"{ "pch": { "cxx": "other.h" } }"#,
+                r#"{ "pch": { "cxx": "pch.h", "exclude": ["src/a.cc"] } }"#,
+                r#"{ "pch": { "cxx": "pch.h", "exclude": ["src/b.cc"] } }"#,
+                r#"{ "pch": { "cxx": "pch.h", "exclude": ["src/a.cc", "src/b.cc"] } }"#,
+            ],
+        );
+    }
+
+    /// Each case is what the package declares of its dependencies beside
+    /// their `source`.
+    #[test]
+    fn fingerprint_covers_the_declarations_of_dependencies() {
+        let cases = [
+            "[]",
+            r#"[{ "name": "zlib" }]"#,
+            r#"[{ "name": "png" }]"#,
+            r#"[{ "name": "zlib", "kind": "dev" }]"#,
+            r#"[{ "name": "zlib", "kind": "build" }]"#,
+            r#"[{ "name": "zlib", "kind": "build", "targets": ["z"] }]"#,
+            r#"[{ "name": "zlib", "condition": "os = \"macos\"" }]"#,
+            r#"[{ "name": "zlib", "condition": "os = \"linux\"" }]"#,
+            r#"[{ "name": "zlib", "optional": true }]"#,
+            r#"[{ "name": "zlib", "ignore_interface_standard": true }]"#,
+            r#"[{ "name": "png", "ignore_interface_standard": true }]"#,
+            r#"[{ "name": "zlib", "kind": "dev", "ignore_interface_standard": true }]"#,
+            r#"[{ "name": "zlib", "condition": "os = \"macos\"", "ignore_interface_standard": true }]"#,
+            r#"[{ "name": "zlib", "optional": true, "ignore_interface_standard": true }]"#,
+            // A test takes the entry of `[dependencies]` over the other.
+            r#"[{ "name": "zlib" }, { "name": "zlib", "kind": "dev", "ignore_interface_standard": true }]"#,
+        ];
+        let dependencies = |declared: &str| -> Vec<crate::Dependency> {
+            let mut list: Vec<serde_json::Value> = serde_json::from_str(declared).unwrap();
+            for dependency in &mut list {
+                dependency["source"] = serde_json::json!({ "version": "*" });
+            }
+            serde_json::from_value(list.into())
+                .unwrap_or_else(|error| panic!("{declared}: {error}"))
         };
-        let summary = |source, version: Option<&str>| CompilerWrapperSummary {
-            kind: crate::CompilerWrapperKind::from_spec(&crate::ToolSpec::parse("ccache")),
-            spec: "ccache".into(),
+        assert_distinct(cases.map(|declared| {
+            let input = BuildConfigurationInput {
+                dependencies: &dependencies(declared),
+                ..defaults()
+            };
+            (declared, fingerprint(input))
+        }));
+    }
+
+    #[test]
+    fn fingerprint_covers_each_setting_of_the_profile() {
+        let fingerprint = |profile| {
+            fingerprint(BuildConfigurationInput {
+                profile,
+                ..defaults()
+            })
+        };
+        let name = ProfileName::new("fast").unwrap();
+        let release = resolve_profile(&ProfileSelection::release_alias(), &BTreeMap::new());
+        assert_distinct([
+            ("dev", fingerprint(dev())),
+            ("release", fingerprint(release.unwrap())),
+            ("name", fingerprint(ResolvedProfile { name, ..dev() })),
+            (
+                "debug",
+                fingerprint(ResolvedProfile {
+                    debug: false,
+                    ..dev()
+                }),
+            ),
+            (
+                "opt-level",
+                fingerprint(ResolvedProfile {
+                    opt_level: OptLevel::O1,
+                    ..dev()
+                }),
+            ),
+            (
+                "assertions",
+                fingerprint(ResolvedProfile {
+                    assertions: false,
+                    ..dev()
+                }),
+            ),
+        ]);
+    }
+
+    /// The configuration of a package built with `tools`, each a kind and
+    /// how the user named it.
+    fn with_tools(tools: &[(&str, &str)]) -> BuildConfigurationInput<'static> {
+        let mut input = defaults();
+        for &(kind, spec) in tools {
+            input.toolchain.tools.insert(kind.into(), spec.into());
+        }
+        input
+    }
+
+    fn with_sysroot(sysroot: &str) -> BuildConfigurationInput<'static> {
+        let mut input = defaults();
+        input.toolchain.sysroot = Some(sysroot.into());
+        input
+    }
+
+    fn with_wrapper(
+        spec: &str,
+        source: crate::CompilerWrapperSource,
+        version: Option<&str>,
+    ) -> BuildConfigurationInput<'static> {
+        let mut input = defaults();
+        input.toolchain.compiler_wrapper = Some(CompilerWrapperSummary {
+            kind: crate::CompilerWrapperKind::from_spec(&crate::ToolSpec::parse(spec)),
+            spec: spec.into(),
             source,
             version: version.map(Into::into),
+        });
+        input
+    }
+
+    #[test]
+    fn fingerprint_covers_the_tools_without_their_provenance() {
+        use crate::CompilerWrapperSource::{Cli, Env};
+        let with_target = |target: &str| {
+            let mut input = defaults();
+            input.toolchain.target = Some(target.into());
+            input
         };
-        assert_eq!(wrapper_json(None), "null");
+        assert_distinct(
+            [
+                ("nothing", defaults()),
+                ("C++ compiler", with_tools(&[("cxx", "clang++")])),
+                ("another C++ compiler", with_tools(&[("cxx", "g++")])),
+                ("C compiler", with_tools(&[("cc", "clang")])),
+                ("another C compiler", with_tools(&[("cc", "gcc")])),
+                ("clang-cl for C++", with_tools(&[("cxx", "clang-cl")])),
+                ("clang-cl for C", with_tools(&[("cc", "clang-cl")])),
+                ("both", with_tools(&[("cc", "clang"), ("cxx", "g++")])),
+                ("wrapper", with_wrapper("ccache", Cli, None)),
+                ("its version", with_wrapper("ccache", Cli, Some("4.8.0"))),
+                (
+                    "another version",
+                    with_wrapper("ccache", Cli, Some("4.9.0")),
+                ),
+                ("its path", with_wrapper("/opt/ccache", Cli, None)),
+                ("another wrapper", with_wrapper("sccache", Cli, None)),
+                ("target", with_target("x86_64-apple-macos13")),
+                ("another target", with_target("aarch64-apple-macos13")),
+                ("sysroot", with_sysroot("sdks/A.sdk")),
+                ("another sysroot", with_sysroot("sdks/B.sdk")),
+            ]
+            .map(|(name, input)| (name, fingerprint(input))),
+        );
+        let mut sourced = with_tools(&[("cxx", "clang++")]);
+        sourced.toolchain.sources.insert("cxx".into(), "env".into());
         assert_eq!(
-            wrapper_json(Some(summary(
+            fingerprint(sourced),
+            fingerprint(with_tools(&[("cxx", "clang++")]))
+        );
+        assert_eq!(
+            fingerprint(with_wrapper("ccache", Cli, None)),
+            fingerprint(with_wrapper("ccache", Env, None))
+        );
+    }
+
+    #[test]
+    fn as_json_renders_the_wrapper_and_the_sysroot() {
+        let toolchain = |input| {
+            let configuration = BuildConfiguration::resolve(input).unwrap();
+            configuration.as_json()["toolchain"].take()
+        };
+        let wrapper = |input| toolchain(input)["compiler_wrapper"].to_string();
+        assert_eq!(wrapper(defaults()), "null");
+        assert_eq!(
+            wrapper(with_wrapper(
+                "ccache",
                 crate::CompilerWrapperSource::Cli,
                 Some("4.8.0")
-            ))),
+            )),
             r#"{"kind":"ccache","spec":"ccache","source":"cli","version":"4.8.0"}"#
         );
         assert_eq!(
-            wrapper_json(Some(summary(
+            wrapper(with_wrapper(
+                "ccache",
                 crate::CompilerWrapperSource::WorkspaceConfig,
                 None
-            ))),
+            )),
             r#"{"kind":"ccache","spec":"ccache","source":"workspace-config"}"#
+        );
+        assert_eq!(
+            toolchain(with_sysroot("sdks/A.sdk"))["sysroot"],
+            "sdks/A.sdk"
         );
     }
 }
