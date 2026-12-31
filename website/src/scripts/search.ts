@@ -1,7 +1,7 @@
+import { joinClasses } from "../lib/classes";
 import {
     DEFAULT_SEARCH_PAGE,
     DEFAULT_SEARCH_PER_PAGE,
-    SEARCH_PATH,
     SITE_NAME,
 } from "../lib/constants";
 import { debounce } from "../lib/debounce";
@@ -123,12 +123,8 @@ function handlePaginationClick(event: MouseEvent) {
     if (!(anchor instanceof HTMLAnchorElement)) {
         return;
     }
-    const url = new URL(anchor.href, window.location.origin);
-    if (url.origin !== window.location.origin || url.pathname !== SEARCH_PATH) {
-        return;
-    }
     event.preventDefault();
-    applyState(parseSearchParams(url.searchParams));
+    applyState(parseSearchParams(new URL(anchor.href).searchParams));
     title?.focus();
 }
 
@@ -237,9 +233,10 @@ function createPaginationControl(item: PaginationItem) {
     }
 
     const link = document.createElement("a");
-    link.className = ["page-link", item.current ? "page-link-current" : ""]
-        .filter(Boolean)
-        .join(" ");
+    link.className = joinClasses(
+        "page-link",
+        item.current && "page-link-current",
+    );
     link.textContent = item.label;
     link.href = item.href;
 

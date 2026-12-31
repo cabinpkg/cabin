@@ -17,19 +17,19 @@ setupCodeCopyButtons();
 setupSearchHighlight();
 
 function setupHeadingAnchors(): void {
+    if (!navigator.clipboard) {
+        return; // The anchors stay plain links.
+    }
     const anchors =
         document.querySelectorAll<HTMLAnchorElement>("a.heading-anchor");
     for (const anchor of anchors) {
-        // The build labels anchors as plain section links (they also render
-        // on pages without this script); claim the copy affordance only
-        // where the handler below actually provides it.
-        if (navigator.clipboard) {
-            anchor.setAttribute("aria-label", "Copy link to this section");
-        }
+        // The build labels anchors as plain section links, which they are
+        // on pages without this script.
+        anchor.setAttribute("aria-label", "Copy link to this section");
         anchor.addEventListener("click", (event) => {
             const href = anchor.getAttribute("href");
-            if (!href || !navigator.clipboard) {
-                return; // Fall back to normal in-page navigation.
+            if (!href) {
+                return;
             }
             event.preventDefault();
             const url = new URL(href, window.location.href).href;
@@ -200,11 +200,6 @@ function setupCodeCopyButtons(): void {
         button.setAttribute("aria-label", "Copy code");
         wrapper.append(button);
 
-        const lines = code.querySelectorAll(".line");
-        const text =
-            lines.length > 0
-                ? Array.from(lines, (line) => line.textContent).join("\n")
-                : (code.textContent ?? "");
-        enableCopyButton(button, code, text, "Code");
+        enableCopyButton(button, code, code.textContent ?? "", "Code");
     }
 }
