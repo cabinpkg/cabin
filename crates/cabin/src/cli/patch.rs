@@ -95,16 +95,15 @@ pub(crate) fn apply_source_replacement(
     no_patches: bool,
     reporter: Reporter,
 ) -> Result<SourceReplacementResolution> {
-    let initial = super::config::index_source_kind_to_locator(&source.kind);
     let replacements = &effective_config.source_replacements;
     let resolution = if no_patches {
         SourceReplacementResolution {
-            resolved: initial,
+            resolved: source.locator.clone(),
             hops: Vec::new(),
         }
     } else {
         let resolution = replacements
-            .resolve(&initial)
+            .resolve(&source.locator)
             .map_err(|err| anyhow!(err.to_string()))?;
         warn_unmatched_keys(source, replacements, &resolution, reporter);
         resolution

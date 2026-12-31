@@ -10,7 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 
 use anyhow::{Context, Result, bail};
 use cabin_config::{
@@ -19,7 +19,8 @@ use cabin_config::{
     WorkspaceLayout, discover_config_files, merge_loaded_files,
 };
 use cabin_core::{
-    CompilerWrapperSource, ConfigValueSource, ProfileName, ProfileSelection, ToolSource,
+    CompilerWrapperSource, ConfigValueSource, ProfileName, ProfileSelection, SourceLocator,
+    ToolSource,
 };
 use cabin_toolchain::{ConfigToolEntry, ConfigToolchainLayer, ConfigWrapperLayer};
 use cabin_workspace::PackageGraph;
@@ -162,7 +163,7 @@ pub(crate) fn index_origin_user_chosen(
 /// Resolved index source that consumes CLI arguments first and
 /// falls back to the merged config.
 pub(crate) struct ResolvedIndexSource {
-    pub kind: IndexSourceKind,
+    pub locator: SourceLocator,
     /// Whether the *user* picked this source: a CLI flag, the
     /// user-level config file, or the one `CABIN_CONFIG` names (see
     /// [`config_is_user_chosen`]).  A source from the checked-out
@@ -176,20 +177,6 @@ pub(crate) struct ResolvedIndexSource {
     /// inside the project (see
     /// [`apply_source_replacement`](crate::cli::patch::apply_source_replacement)).
     pub from_project: bool,
-}
-
-pub(crate) enum IndexSourceKind {
-    Path(Utf8PathBuf),
-    Url(String),
-}
-
-/// Convert a resolved index source's kind into the core
-/// [`cabin_core::SourceLocator`] the artifact pipeline consumes.
-pub(crate) fn index_source_kind_to_locator(kind: &IndexSourceKind) -> cabin_core::SourceLocator {
-    match kind {
-        IndexSourceKind::Path(p) => cabin_core::SourceLocator::IndexPath { path: p.clone() },
-        IndexSourceKind::Url(u) => cabin_core::SourceLocator::IndexUrl { url: u.clone() },
-    }
 }
 
 /// Apply the documented index-source precedence:
@@ -215,7 +202,9 @@ pub(crate) fn resolve_index_source(
             anyhow::anyhow!("`--index-path` is not valid UTF-8: {}", path.display())
         })?;
         return Ok(Some(ResolvedIndexSource {
-            kind: IndexSourceKind::Path(path.to_path_buf()),
+            locator: SourceLocator::IndexPath {
+                path: path.to_path_buf(),
+            },
             user_chosen: true,
             from_project: false,
         }));
@@ -228,19 +217,25 @@ pub(crate) fn resolve_index_source(
             );
         }
         return Ok(Some(ResolvedIndexSource {
-            kind: IndexSourceKind::Url(url.to_owned()),
+            locator: SourceLocator::IndexUrl {
+                url: url.to_owned(),
+            },
             user_chosen: true,
             from_project: false,
         }));
     }
     Ok(config.registry.source.as_ref().map(|src| match src {
         EffectiveRegistrySource::Path(value) => ResolvedIndexSource {
-            kind: IndexSourceKind::Path(value.value.clone()),
+            locator: SourceLocator::IndexPath {
+                path: value.value.clone(),
+            },
             user_chosen: config_is_user_chosen(value.source),
             from_project: !config_is_user_chosen(value.source),
         },
         EffectiveRegistrySource::Url(value) => ResolvedIndexSource {
-            kind: IndexSourceKind::Url(value.value.clone()),
+            locator: SourceLocator::IndexUrl {
+                url: value.value.clone(),
+            },
             user_chosen: config_is_user_chosen(value.source),
             from_project: !config_is_user_chosen(value.source),
         },
@@ -252,29 +247,14 @@ pub(crate) fn resolve_index_source(
 /// index and neither the CLI nor the config supplies one, so
 /// commands (and selections) without versioned dependencies never
 /// observe it, and `--offline` / `--frozen` do not reject them.
-pub(crate) fn default_index_source() -> ResolvedIndexSource {
+fn default_index_source() -> ResolvedIndexSource {
     ResolvedIndexSource {
-        kind: IndexSourceKind::Url(cabin_core::registry::DEFAULT_INDEX_URL.to_owned()),
+        locator: SourceLocator::IndexUrl {
+            url: cabin_core::registry::DEFAULT_INDEX_URL.to_owned(),
+        },
         user_chosen: false,
         from_project: false,
     }
-}
-
-/// Materialize the default hosted-registry index source for a
-/// resolve / fetch pipeline, with `[source-replacement]` applied as to
-/// a config-supplied URL.
-pub(crate) fn default_index_locator(
-    effective_config: &EffectiveConfig,
-    no_patches: bool,
-    reporter: Reporter,
-) -> Result<cabin_core::SourceLocator> {
-    let resolution = crate::cli::patch::apply_source_replacement(
-        &default_index_source(),
-        effective_config,
-        no_patches,
-        reporter,
-    )?;
-    Ok(resolution.resolved)
 }
 
 /// Apply Cabin's CLI-vs-env precedence for the `--offline`
@@ -305,22 +285,29 @@ pub(crate) fn effective_offline(cli: bool) -> Result<bool> {
     Ok(false)
 }
 
-/// Locate a resolved index source after source-replacement, and report
-/// whether the final origin is [user-chosen](index_origin_user_chosen).
+/// Locate `source`, or the default hosted registry if there is none,
+/// after source-replacement, and report whether the final origin is
+/// [user-chosen](index_origin_user_chosen).
+///
+/// The default registry never is: it passes the `CABIN_REGISTRY_TOKEN`
+/// gate on origin equality, and a replacement that rewrites it onto
+/// loopback must not pass.
 pub(crate) fn resolve_index_locator(
-    source: &ResolvedIndexSource,
+    source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
     no_patches: bool,
     reporter: Reporter,
-) -> Result<(cabin_core::SourceReplacementResolution, bool)> {
-    let resolved = crate::cli::patch::apply_source_replacement(
+) -> Result<(SourceLocator, bool)> {
+    let default = default_index_source();
+    let source = source.unwrap_or(&default);
+    let resolution = crate::cli::patch::apply_source_replacement(
         source,
         effective_config,
         no_patches,
         reporter,
     )?;
-    let user_chosen = index_origin_user_chosen(source, &resolved);
-    Ok((resolved, user_chosen))
+    let user_chosen = index_origin_user_chosen(source, &resolution);
+    Ok((resolution.resolved, user_chosen))
 }
 
 /// The inputs the artifact pipeline consumes once a command has a
@@ -330,7 +317,7 @@ pub(crate) fn resolve_index_locator(
 pub(crate) struct PipelineInputs {
     pub policy: crate::cli::LockPolicy,
     pub cache: cabin_artifact::ArtifactCache,
-    pub index_source: cabin_core::SourceLocator,
+    pub index_source: SourceLocator,
     /// See [`index_origin_user_chosen`].  Gates the
     /// `CABIN_REGISTRY_TOKEN` override at the HTTP index.
     pub index_user_chosen: bool,
@@ -340,10 +327,8 @@ pub(crate) struct PipelineInputs {
 /// band that `build` / `run` / `test` / `fetch` / `vendor` all run
 /// once versioned dependencies force an index: derive the lock
 /// policy, open the cache ([`artifact_cache`] for the workspace at
-/// `workspace_root`), convert the source to a
-/// [`cabin_core::SourceLocator`], and apply source-replacement.  A
-/// `None` source falls back to the default hosted registry via
-/// [`default_index_locator`].
+/// `workspace_root`), and locate the source
+/// ([`resolve_index_locator`]).
 ///
 /// Callers keep their own `resolve_index_source` / `resolve_cache_dir`
 /// preamble (which runs unconditionally, before the has-versioned gate).
@@ -357,20 +342,8 @@ pub(crate) fn resolve_pipeline_inputs(
     reporter: Reporter,
 ) -> Result<PipelineInputs> {
     let cache = artifact_cache(effective_config, resolved_cache_dir, Some(workspace_root))?;
-    let (index_source, index_user_chosen) = match index_source {
-        Some(source) => {
-            let (resolved_locator, user_chosen) =
-                resolve_index_locator(source, effective_config, no_patches, reporter)?;
-            (resolved_locator.resolved, user_chosen)
-        }
-        // The default hosted registry passes the override gate on
-        // origin equality, so it needs no provenance of its own - and
-        // a replacement that rewrites it onto loopback must not.
-        None => (
-            default_index_locator(effective_config, no_patches, reporter)?,
-            false,
-        ),
-    };
+    let (index_source, index_user_chosen) =
+        resolve_index_locator(index_source, effective_config, no_patches, reporter)?;
     Ok(PipelineInputs {
         policy,
         cache,
@@ -878,7 +851,8 @@ fn path_setting_view(s: &EffectivePathSetting) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cabin_core::{SourceLocator, SourceReplacementResolution};
+    use cabin_core::SourceReplacementResolution;
+    use camino::Utf8PathBuf;
 
     #[test]
     fn resolve_index_source_rejects_cli_url_with_credentials() {
@@ -1032,7 +1006,9 @@ mod tests {
     #[test]
     fn a_replacement_hop_disqualifies_even_a_user_chosen_source() {
         let source = ResolvedIndexSource {
-            kind: IndexSourceKind::Url("https://mirror.example.com".to_owned()),
+            locator: SourceLocator::IndexUrl {
+                url: "https://mirror.example.com".to_owned(),
+            },
             user_chosen: true,
             from_project: false,
         };
