@@ -1,82 +1,25 @@
+use super::loopback::{Loopback, file};
 use super::*;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
-/// Tiny static HTTP server backed by `tiny_http`.  Serves files
-/// from a directory; missing files yield 404.
-pub(crate) struct TestServer {
-    server: Arc<tiny_http::Server>,
-    thread: Option<JoinHandle<()>>,
-    url: String,
-    requests: Arc<Mutex<Vec<String>>>,
-}
+/// Serves the files below a directory.
+pub(crate) struct TestServer(Loopback);
 
 impl TestServer {
     pub(crate) fn serve(root: PathBuf) -> Self {
-        let server =
-            Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"));
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let server_for_thread = Arc::clone(&server);
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&requests);
-        let thread = std::thread::spawn(move || {
-            loop {
-                let Ok(req) = server_for_thread.recv() else {
-                    break;
-                };
-                let raw_url = req.url().to_string();
-                seen.lock().unwrap().push(raw_url.clone());
-                let path = raw_url
-                    .split('?')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start_matches('/')
-                    .to_owned();
-                if path.contains("..") {
-                    let _ = req.respond(tiny_http::Response::empty(400));
-                    continue;
-                }
-                let file_path = root.join(&path);
-                if file_path.is_file() {
-                    match fs::read(&file_path) {
-                        Ok(bytes) => {
-                            let _ = req.respond(tiny_http::Response::from_data(bytes));
-                        }
-                        Err(_) => {
-                            let _ = req.respond(tiny_http::Response::empty(500));
-                        }
-                    }
-                } else {
-                    let _ = req.respond(tiny_http::Response::empty(404));
-                }
-            }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
-            requests,
-        }
+        Self(Loopback::start(move |_, request| {
+            file(&root, request.path.split('?').next().unwrap_or(""))
+        }))
     }
 
     pub(crate) fn url(&self) -> &str {
-        &self.url
+        &self.0.url
     }
 
     /// The URL of every request so far, in order.
     pub(crate) fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
+        let requests = self.0.requests().into_iter();
+        requests.map(|request| request.path).collect()
     }
 }
 
@@ -372,7 +315,7 @@ fn fetch_downloads_archives_from_dl_without_the_index_credential() {
         ),
     )
     .unwrap();
-    let index = super::remote_registry::AuthRegistryServer::serve(registry, TOKEN);
+    let index = super::remote_registry::auth_registry(registry, TOKEN);
 
     let run = |args: &[&str]| {
         cabin()
@@ -380,7 +323,7 @@ fn fetch_downloads_archives_from_dl_without_the_index_credential() {
             .arg("--manifest-path")
             .arg(dir.path().join("app/cabin.toml"))
             .arg("--index-url")
-            .arg(index.url())
+            .arg(&index.url)
             .env("CABIN_CACHE_DIR", dir.path().join("cache"))
             .env("CABIN_REGISTRY_TOKEN", TOKEN)
             .assert()

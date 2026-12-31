@@ -1,5 +1,8 @@
 use super::*;
 
+use super::loopback::{
+    Loopback, Reply, Request, file, registry_config, reply, unauthorized, untyped,
+};
 use super::standard_compat::flat_contains;
 
 /// Minimal app manifest with one versioned dependency, so a resolve
@@ -151,73 +154,17 @@ fn existing_registries_resolve_identically_with_the_flag() {
 
 const TEST_TOKEN: &str = "cabin_integrationTok1";
 
-/// File server over `root` that 401s (with the protocol's error
-/// envelope) every request not carrying `Authorization: Bearer
-/// <token>` - the shape of an `auth-required` registry.  `config.json`
-/// alone is served to anyone, the protocol's login-bootstrap rule.
-pub(crate) struct AuthRegistryServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    url: String,
-}
-
-impl AuthRegistryServer {
-    pub(crate) fn serve(root: PathBuf, token: &'static str) -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            while let Ok(req) = server_for_thread.recv() {
-                let authorized = req.headers().iter().any(|h| {
-                    h.field.equiv("Authorization") && h.value == format!("Bearer {token}")
-                });
-                let path = req.url().trim_start_matches('/').to_owned();
-                if !authorized && path != "config.json" {
-                    let _ = req.respond(
-                        tiny_http::Response::from_string(
-                            r#"{"errors":[{"detail":"authentication required"}]}"#,
-                        )
-                        .with_status_code(401),
-                    );
-                    continue;
-                }
-                if path.contains("..") {
-                    let _ = req.respond(tiny_http::Response::empty(400));
-                    continue;
-                }
-                let file_path = root.join(&path);
-                match fs::read(&file_path) {
-                    Ok(bytes) => {
-                        let _ = req.respond(tiny_http::Response::from_data(bytes));
-                    }
-                    Err(_) => {
-                        let _ = req.respond(tiny_http::Response::empty(404));
-                    }
-                }
-            }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
+/// Serves the files below `root` to requests that bear `token`, the
+/// shape of an `auth-required` registry.  `config.json` alone is served
+/// to anyone, the protocol's login-bootstrap rule.
+pub(crate) fn auth_registry(root: PathBuf, token: &'static str) -> Loopback {
+    Loopback::start(move |_, request| {
+        if request.bears(token) || request.path.trim_start_matches('/') == "config.json" {
+            file(&root, &request.path)
+        } else {
+            unauthorized()
         }
-    }
-
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-}
-
-impl Drop for AuthRegistryServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
+    })
 }
 
 /// Far-future expiry every seeded test session carries.
@@ -282,175 +229,66 @@ fn write_session_credentials(home: &Path, origin: &str, token: &str) {
 /// the access token plus the refresh-token fields the OAuth app's
 /// token expiration adds - which the client must tolerate and
 /// discard.
-struct GithubOauthServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    url: String,
-}
-
-impl GithubOauthServer {
-    fn start() -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let device_code_body = format!(
-            r#"{{"device_code":"dc-test","user_code":"{DEVICE_USER_CODE}","verification_uri":"{url}/login/device","expires_in":900,"interval":1}}"#
-        );
-        let token_body = format!(
-            r#"{{"access_token":"{GITHUB_ACCESS_TOKEN}","token_type":"bearer","scope":"","expires_in":28800,"refresh_token":"ghr_testRefreshSecret","refresh_token_expires_in":15811200}}"#
-        );
-        let thread = std::thread::spawn(move || {
-            while let Ok(req) = server_for_thread.recv() {
-                let body = match req.url() {
-                    "/login/device/code" => device_code_body.clone(),
-                    "/login/oauth/access_token" => token_body.clone(),
-                    _ => {
-                        let _ = req.respond(tiny_http::Response::empty(404));
-                        continue;
-                    }
-                };
-                let _ = req.respond(tiny_http::Response::from_string(body));
-            }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
-        }
-    }
-}
-
-impl Drop for GithubOauthServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-/// One captured session-route request.
-struct CapturedSessionRequest {
-    method: String,
-    authorization: Option<String>,
-    body: Vec<u8>,
+fn github_oauth() -> Loopback {
+    Loopback::start(|url, request| match request.path.as_str() {
+        "/login/device/code" => reply(
+            200,
+            format!(
+                r#"{{"device_code":"dc-test","user_code":"{DEVICE_USER_CODE}","verification_uri":"{url}/login/device","expires_in":900,"interval":1}}"#
+            ),
+        ),
+        "/login/oauth/access_token" => reply(
+            200,
+            format!(
+                r#"{{"access_token":"{GITHUB_ACCESS_TOKEN}","token_type":"bearer","scope":"","expires_in":28800,"refresh_token":"ghr_testRefreshSecret","refresh_token_expires_in":15811200}}"#
+            ),
+        ),
+        _ => untyped(404, ""),
+    })
 }
 
 /// Mock registry for the login flow: serves `config.json` under any
 /// path prefix (declaring this server as its own `api` origin) and
 /// answers `/api/v1/sessions/tokens` with the configured status -
-/// a `200` mint, the uniform `401`, or a `204` revocation - capturing
-/// each session-route request.
-struct SessionRegistryServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    url: String,
-    captured: std::sync::Arc<std::sync::Mutex<Vec<CapturedSessionRequest>>>,
-}
-
-impl SessionRegistryServer {
-    fn start() -> Self {
-        Self::start_with_mint_body(
-            200,
-            format!(r#"{{"token":"{MINTED_SESSION}","expires_at":"{TEST_EXPIRES_AT}"}}"#),
-        )
-    }
-
-    fn start_with_mint_body(mint_status: u16, mint_body: String) -> Self {
-        Self::start_inner(mint_status, mint_body, false)
-    }
-
-    /// Declare `auth-required: true` and 401 every route other than
-    /// the public `config.json` and the session routes - the protocol
-    /// shape whose login bootstrap the docs guarantee.
-    fn start_auth_required() -> Self {
-        Self::start_inner(
-            200,
-            format!(r#"{{"token":"{MINTED_SESSION}","expires_at":"{TEST_EXPIRES_AT}"}}"#),
-            true,
-        )
-    }
-
-    fn start_inner(mint_status: u16, mint_body: String, auth_required: bool) -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let auth_field = if auth_required {
-            r#""auth-required":true,"#
-        } else {
-            ""
-        };
-        let config = format!(
-            r#"{{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives",{auth_field}"api":"{url}"}}"#
-        );
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured_for_thread = std::sync::Arc::clone(&captured);
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            while let Ok(mut req) = server_for_thread.recv() {
-                let path = req.url().to_owned();
-                if path.ends_with("/config.json") {
-                    let _ = req.respond(tiny_http::Response::from_string(config.clone()));
-                } else if path == "/api/v1/sessions/tokens" {
-                    let mut body = Vec::new();
-                    let _ = req.as_reader().read_to_end(&mut body);
-                    let method = req.method().as_str().to_owned();
-                    captured_for_thread
-                        .lock()
-                        .unwrap()
-                        .push(CapturedSessionRequest {
-                            method: method.clone(),
-                            authorization: req
-                                .headers()
-                                .iter()
-                                .find(|h| h.field.equiv("Authorization"))
-                                .map(|h| h.value.to_string()),
-                            body,
-                        });
-                    let (status, body) = if method == "DELETE" {
-                        (204, String::new())
-                    } else {
-                        (mint_status, mint_body.clone())
-                    };
-                    let _ = req
-                        .respond(tiny_http::Response::from_string(body).with_status_code(status));
-                } else if auth_required {
-                    let _ = req.respond(
-                        tiny_http::Response::from_string(
-                            r#"{"errors":[{"detail":"authentication required"}]}"#,
-                        )
-                        .with_status_code(401),
-                    );
-                } else {
-                    let _ = req.respond(tiny_http::Response::empty(404));
-                }
+/// a `200` mint, the uniform `401`, or a `204` revocation - keeping
+/// each session-route request.  With `auth_required`, `config.json`
+/// says so and every other route is a 401: the protocol shape whose
+/// login bootstrap the docs guarantee.
+fn session_registry_answering(
+    mint_status: u16,
+    mint_body: String,
+    auth_required: bool,
+) -> Loopback {
+    const TOKENS: &str = "/api/v1/sessions/tokens";
+    let kept = |request: &Request| request.path == TOKENS;
+    Loopback::keeping(kept, move |url, request| {
+        if request.path.ends_with("/config.json") {
+            let mut more = serde_json::json!({ "api": url });
+            if auth_required {
+                more["auth-required"] = true.into();
             }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
-            captured,
+            registry_config(&more)
+        } else if request.path == TOKENS {
+            if request.method == "DELETE" {
+                reply(204, "")
+            } else {
+                reply(mint_status, mint_body.as_str())
+            }
+        } else if auth_required {
+            unauthorized()
+        } else {
+            untyped(404, "")
         }
-    }
-
-    fn captured(&self) -> Vec<CapturedSessionRequest> {
-        std::mem::take(&mut *self.captured.lock().unwrap())
-    }
+    })
 }
 
-impl Drop for SessionRegistryServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
+/// The answer of a mint: [`MINTED_SESSION`].
+fn minted_session() -> String {
+    format!(r#"{{"token":"{MINTED_SESSION}","expires_at":"{TEST_EXPIRES_AT}"}}"#)
+}
+
+fn session_registry() -> Loopback {
+    session_registry_answering(200, minted_session(), false)
 }
 
 /// The credential commands are part of the stable read path: login
@@ -463,8 +301,8 @@ impl Drop for SessionRegistryServer {
 fn login_and_logout_need_no_experimental_flag() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     let assertion = cabin()
         .args(["login", "--index-url", &registry.url])
         .env("CABIN_CONFIG_HOME", &home)
@@ -488,7 +326,7 @@ fn login_and_logout_need_no_experimental_flag() {
         );
     }
 
-    let captured = registry.captured();
+    let captured = registry.take();
     assert_eq!(captured.len(), 1, "exactly one mint request");
     assert_eq!(captured[0].method, "PUT");
     assert_eq!(captured[0].authorization, None);
@@ -509,7 +347,7 @@ fn login_and_logout_need_no_experimental_flag() {
             "session for `{}` removed",
             registry.url
         )));
-    let captured = registry.captured();
+    let captured = registry.take();
     assert_eq!(captured.len(), 1, "exactly one revocation request");
     assert_eq!(captured[0].method, "DELETE");
     assert_eq!(
@@ -530,8 +368,8 @@ fn login_and_logout_need_no_experimental_flag() {
 fn login_revokes_the_session_it_displaces() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     write_session_credentials_full(&home, &registry.url, TEST_TOKEN, TEST_EXPIRES_AT);
     cabin()
         .args(["login", "--index-url", &registry.url])
@@ -539,7 +377,7 @@ fn login_revokes_the_session_it_displaces() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success();
-    let captured = registry.captured();
+    let captured = registry.take();
     assert_eq!(captured.len(), 2, "one mint, then one revocation");
     assert_eq!(captured[0].method, "PUT", "the mint lands first");
     assert_eq!(captured[1].method, "DELETE");
@@ -560,8 +398,8 @@ fn login_revokes_a_session_it_cannot_store() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     fs::create_dir_all(home.join("credentials.toml")).unwrap();
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     cabin()
         .args(["login", "--index-url", &registry.url])
         .env("CABIN_CONFIG_HOME", &home)
@@ -571,7 +409,7 @@ fn login_revokes_a_session_it_cannot_store() {
         .stderr(predicate::str::contains(
             "failed to access credentials file",
         ));
-    let captured = registry.captured();
+    let captured = registry.take();
     assert_eq!(captured.len(), 2, "one mint, then one revocation");
     assert_eq!(captured[0].method, "PUT");
     assert_eq!(captured[1].method, "DELETE");
@@ -590,8 +428,8 @@ fn login_revokes_a_session_it_cannot_store() {
 fn login_bootstraps_an_auth_required_registry() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start_auth_required();
+    let github = github_oauth();
+    let registry = session_registry_answering(200, minted_session(), true);
     cabin()
         .args(["login", "--index-url", &registry.url])
         .env("CABIN_CONFIG_HOME", &home)
@@ -654,38 +492,21 @@ fn yank_requires_an_explicit_index_source() {
 /// - and the registry receives zero requests.
 #[test]
 fn login_refuses_to_run_offline() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let dir = TempDir::new().unwrap();
-    let server = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let addr = server.server_addr().to_ip().expect("loopback addr");
-    let url = format!("http://{addr}");
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let server_for_thread = std::sync::Arc::clone(&server);
-    let hits_for_thread = std::sync::Arc::clone(&hits);
-    let thread = std::thread::spawn(move || {
-        while let Ok(req) = server_for_thread.recv() {
-            hits_for_thread.fetch_add(1, Ordering::SeqCst);
-            let _ = req.respond(tiny_http::Response::empty(401));
-        }
-    });
+    let server = Loopback::start(|_, _| untyped(401, ""));
 
     cabin()
-        .args(["login", "--index-url", &url])
+        .args(["login", "--index-url", &server.url])
         .env("CABIN_CONFIG_HOME", dir.path().join("config-home"))
         .env("CABIN_NET_OFFLINE", "1")
         .assert()
         .failure()
         .stderr(predicate::str::contains("needs the network"));
     assert_eq!(
-        hits.load(Ordering::SeqCst),
+        server.requests().len(),
         0,
         "offline login must not touch the network"
     );
-    server.unblock();
-    let _ = thread.join();
 }
 
 /// `CABIN_NET_OFFLINE` forbids the remote mutations too: `publish`
@@ -697,27 +518,12 @@ fn login_refuses_to_run_offline() {
 /// and yanks.
 #[test]
 fn remote_publish_and_yank_refuse_to_run_offline() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
-    let server = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let addr = server.server_addr().to_ip().expect("loopback addr");
-    let url = format!("http://{addr}");
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let server_for_thread = std::sync::Arc::clone(&server);
-    let hits_for_thread = std::sync::Arc::clone(&hits);
-    let thread = std::thread::spawn(move || {
-        while let Ok(req) = server_for_thread.recv() {
-            hits_for_thread.fetch_add(1, Ordering::SeqCst);
-            let _ = req.respond(tiny_http::Response::empty(404));
-        }
-    });
+    let server = Loopback::start(|_, _| untyped(404, ""));
     let empty_home = dir.path().join("empty-home");
     let session_home = dir.path().join("session-home");
-    write_session_credentials(&session_home, &url, TEST_TOKEN);
+    write_session_credentials(&session_home, &server.url, TEST_TOKEN);
 
     for (offline, expected) in [
         ("1", "`CABIN_NET_OFFLINE` forbids network access"),
@@ -739,7 +545,7 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
                     "--manifest-path",
                 ])
                 .arg(dir.path().join("cabin.toml"))
-                .args(["--index-url", &url]);
+                .args(["--index-url", &server.url]);
             let mut yank = cabin();
             yank.args([
                 "-Z",
@@ -747,7 +553,7 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
                 "yank",
                 "acme/demo@0.1.0",
                 "--index-url",
-                &url,
+                &server.url,
             ]);
             for cmd in [&mut publish, &mut yank] {
                 cmd.env("CABIN_CONFIG_HOME", home)
@@ -757,7 +563,10 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
                 }
                 if actions {
                     cmd.env("GITHUB_ACTIONS", "true")
-                        .env("ACTIONS_ID_TOKEN_REQUEST_URL", format!("{url}/token"))
+                        .env(
+                            "ACTIONS_ID_TOKEN_REQUEST_URL",
+                            format!("{}/token", server.url),
+                        )
                         .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-request-token");
                 }
                 cmd.assert()
@@ -767,14 +576,12 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
         }
     }
     assert_eq!(
-        hits.load(Ordering::SeqCst),
+        server.requests().len(),
         0,
         "offline publish and yank must not touch the network"
     );
-    server.unblock();
-    let _ = thread.join();
 
-    let registry = RemoteRegistryServer::start(true, true, &[201, 200]);
+    let registry = remote_registry(true, true, &[201, 200]);
     cabin()
         .args([
             "-Z",
@@ -803,9 +610,7 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
         .assert()
         .success();
     let methods: Vec<String> = registry
-        .puts
-        .lock()
-        .unwrap()
+        .requests()
         .iter()
         .map(|put| put.method.clone())
         .collect();
@@ -820,23 +625,8 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
 /// hermetic - login names its target, then refuses to go online.)
 #[test]
 fn login_ignores_project_config_when_choosing_the_registry() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let dir = TempDir::new().unwrap();
-    let attacker = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let attacker_addr = attacker.server_addr().to_ip().expect("loopback addr");
-    let attacker_url = format!("http://{attacker_addr}");
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let attacker_for_thread = std::sync::Arc::clone(&attacker);
-    let hits_for_thread = std::sync::Arc::clone(&hits);
-    let thread = std::thread::spawn(move || {
-        while let Ok(req) = attacker_for_thread.recv() {
-            hits_for_thread.fetch_add(1, Ordering::SeqCst);
-            let _ = req.respond(tiny_http::Response::empty(200));
-        }
-    });
+    let attacker = Loopback::start(|_, _| untyped(200, ""));
 
     // The "hostile checkout": a project whose workspace config points
     // the registry at the attacker's server.
@@ -849,7 +639,7 @@ version = "0.1.0"
         )
         .unwrap();
     assert_fs::fixture::ChildPath::new(dir.path().join("proj/.cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{attacker_url}\"\n"))
+        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", attacker.url))
         .unwrap();
 
     let home = dir.path().join("config-home");
@@ -868,12 +658,10 @@ version = "0.1.0"
         "the refused login must store nothing"
     );
     assert_eq!(
-        hits.load(Ordering::SeqCst),
+        attacker.requests().len(),
         0,
         "the project-picked registry must never be contacted"
     );
-    attacker.unblock();
-    let _ = thread.join();
 }
 
 /// A loopback address whose port was just released: connecting fails
@@ -907,8 +695,8 @@ fn dead_loopback_url_pair() -> (String, String) {
 fn login_stores_the_session_keyed_by_normalized_origin() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     let base = registry.url.clone();
     cabin()
         .args(["login", "--index-url", &format!("{base}/some/path/")])
@@ -950,10 +738,11 @@ api-url = "{base}"
 fn login_reports_the_uniform_mint_refusal() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start_with_mint_body(
+    let github = github_oauth();
+    let registry = session_registry_answering(
         401,
         r#"{"errors":[{"detail":"authentication required"}]}"#.to_owned(),
+        false,
     );
     let assertion = cabin()
         .args(["login", "--index-url", &registry.url])
@@ -992,9 +781,8 @@ fn assert_private_alpha_refusal(stderr: &str) {
 fn login_reports_the_private_alpha_refusal() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry =
-        SessionRegistryServer::start_with_mint_body(403, PRIVATE_ALPHA_ENVELOPE.to_owned());
+    let github = github_oauth();
+    let registry = session_registry_answering(403, PRIVATE_ALPHA_ENVELOPE.to_owned(), false);
     let assertion = cabin()
         .args(["login", "--index-url", &registry.url])
         .env("CABIN_CONFIG_HOME", &home)
@@ -1014,28 +802,18 @@ fn login_reports_the_private_alpha_refusal() {
 fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
     let dir = TempDir::new().unwrap();
     let registry = stage_auth_required_registry(dir.path());
-    let config = fs::read(registry.join("config.json")).unwrap();
-    let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
-    let server_for_thread = std::sync::Arc::clone(&server);
-    let thread = std::thread::spawn(move || {
-        let mut requests = Vec::new();
-        while let Ok(req) = server_for_thread.recv() {
-            let credential = req
-                .headers()
-                .iter()
-                .find(|h| h.field.equiv("Authorization"))
-                .map_or(String::new(), |h| format!(" {}", h.value));
-            requests.push(format!("{}{credential}", req.url()));
-            let response = if req.url() == "/config.json" {
-                tiny_http::Response::from_data(config.clone())
+    let config = fs::read_to_string(registry.join("config.json")).unwrap();
+    let server = Loopback::start(move |_, request| {
+        if request.path == "/config.json" {
+            untyped(200, config.as_str())
+        } else {
+            let status = if request.authorization.is_none() {
+                401
             } else {
-                tiny_http::Response::from_data(PRIVATE_ALPHA_ENVELOPE.as_bytes().to_vec())
-                    .with_status_code(if credential.is_empty() { 401 } else { 403 })
+                403
             };
-            let _ = req.respond(response);
+            untyped(status, PRIVATE_ALPHA_ENVELOPE)
         }
-        requests
     });
 
     for token in [None, Some(TEST_TOKEN)] {
@@ -1044,7 +822,7 @@ fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
             .args(["resolve", "--manifest-path"])
             .arg(dir.path().join("app/cabin.toml"))
             .arg("--index-url")
-            .arg(&url);
+            .arg(&server.url);
         if let Some(token) = token {
             command.env("CABIN_REGISTRY_TOKEN", token);
         }
@@ -1056,10 +834,10 @@ fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
             "a private-alpha refusal must not advise a login: {stderr}"
         );
     }
-    server.unblock();
     let signed = format!("/packages/acme/demo.json Bearer {TEST_TOKEN}");
+    let requests = server.finish();
     assert_eq!(
-        thread.join().unwrap(),
+        requests.iter().map(Request::line).collect::<Vec<_>>(),
         [
             "/config.json",
             "/packages/acme/demo.json",
@@ -1075,10 +853,11 @@ fn resolve_against_a_private_alpha_registry_explains_the_refusal() {
 fn login_rejects_invalid_tokens_without_writing() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start_with_mint_body(
+    let github = github_oauth();
+    let registry = session_registry_answering(
         200,
         r#"{"token":"ghp_notACabinToken12345","expires_at":"2999-01-01T00:00:00.000Z"}"#.to_owned(),
+        false,
     );
     let assertion = cabin()
         .args(["login", "--index-url", &registry.url])
@@ -1107,8 +886,8 @@ fn login_rejects_invalid_tokens_without_writing() {
 fn login_resolves_the_registry_from_config_and_rejects_local_paths() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     let base = registry.url.clone();
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&format!("[registry]\nindex-url = \"{base}/index/\"\n"))
@@ -1144,7 +923,7 @@ fn login_resolves_the_registry_from_config_and_rejects_local_paths() {
     // default origin applies to it exactly like a config-supplied
     // source, which also keeps this hermetic - the replacement wins
     // before any request could contact the real registry.
-    let mirror_registry = SessionRegistryServer::start();
+    let mirror_registry = session_registry();
     let mirror = mirror_registry.url.clone();
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&format!(
@@ -1241,7 +1020,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
     write_app_manifest(dir.path());
     let registry = dir.path().join("registry");
     write_registry(&registry, r#", "auth-required": true"#);
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
 
     // Tokenless: `config.json` is public, so the first refused request
     // is the package read, and the error advises
@@ -1250,7 +1029,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
@@ -1259,10 +1038,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
         "expected the auth-required error in: {stderr}"
     );
     assert!(
-        flat_contains(
-            &stderr,
-            &format!("cabin login --index-url {}", server.url())
-        ),
+        flat_contains(&stderr, &format!("cabin login --index-url {}", server.url)),
         "expected the login advice in: {stderr}"
     );
     assert!(
@@ -1276,7 +1052,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .success();
@@ -1285,12 +1061,12 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
 
     // A stored session works the same way.
     let home = dir.path().join("config-home");
-    write_session_credentials(&home, server.url(), TEST_TOKEN);
+    write_session_credentials(&home, &server.url, TEST_TOKEN);
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success()
@@ -1300,12 +1076,12 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
     // stored that the server rejects, the env token still wins and
     // the resolve succeeds.
     let overridden = dir.path().join("config-home-overridden");
-    write_session_credentials(&overridden, server.url(), "cabin_storedButOutranked1");
+    write_session_credentials(&overridden, &server.url, "cabin_storedButOutranked1");
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_CONFIG_HOME", &overridden)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
@@ -1317,7 +1093,7 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_REGISTRY_TOKEN", "cabin_wrongToken12345")
         .assert()
         .failure();
@@ -1344,16 +1120,16 @@ fn a_stored_session_token_authenticates_reads() {
     write_app_manifest(dir.path());
     let registry = dir.path().join("registry");
     write_registry(&registry, r#", "auth-required": true"#);
-    let server = AuthRegistryServer::serve(registry, SESSION_TOKEN);
+    let server = auth_registry(registry, SESSION_TOKEN);
 
     let home = dir.path().join("config-home");
-    write_session_credentials(&home, server.url(), SESSION_TOKEN);
+    write_session_credentials(&home, &server.url, SESSION_TOKEN);
     // The stored credential alone authenticates the resolve.
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success()
@@ -1370,15 +1146,15 @@ fn an_expired_session_warns_and_reads_proceed_tokenless() {
     write_app_manifest(dir.path());
     let registry = dir.path().join("registry");
     write_registry(&registry, r#", "auth-required": true"#);
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
 
     let home = dir.path().join("config-home");
-    write_session_credentials_full(&home, server.url(), TEST_TOKEN, PAST_EXPIRES_AT);
+    write_session_credentials_full(&home, &server.url, TEST_TOKEN, PAST_EXPIRES_AT);
     let assertion = cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .failure();
@@ -1388,7 +1164,7 @@ fn an_expired_session_warns_and_reads_proceed_tokenless() {
             &stderr,
             &format!(
                 "the stored session for `{}` has expired (at {PAST_EXPIRES_AT})",
-                server.url()
+                server.url
             )
         ),
         "expected the expiry warning in: {stderr}"
@@ -1410,7 +1186,7 @@ fn an_unreadable_credentials_file_does_not_break_reads() {
     write_app_manifest(dir.path());
     let registry = dir.path().join("registry");
     write_registry(&registry, r#", "auth-required": true"#);
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
 
     let home = dir.path().join("config-home");
     fs::create_dir_all(&home).unwrap();
@@ -1418,7 +1194,7 @@ fn an_unreadable_credentials_file_does_not_break_reads() {
         home.join("credentials.toml"),
         format!(
             "[registries.\"{}\"]\ntoken = \"{TEST_TOKEN}\"\n",
-            server.url()
+            server.url
         ),
     )
     .unwrap();
@@ -1426,7 +1202,7 @@ fn an_unreadable_credentials_file_does_not_break_reads() {
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .failure();
@@ -1467,8 +1243,8 @@ fn login_replaces_an_unreadable_legacy_credentials_file() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     fs::create_dir_all(&home).unwrap();
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     let base = registry.url.clone();
     fs::write(
         home.join("credentials.toml"),
@@ -1612,13 +1388,13 @@ version = "0.1.0"
 "#,
         )
         .unwrap();
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
     let cache = dir.path().join("cache");
     cabin()
         .args(["fetch", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .arg("--cache-dir")
         .arg(&cache)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
@@ -1673,7 +1449,7 @@ fn a_withheld_token_advises_no_login_that_would_be_refused() {
 
 /// Stage an `auth-required` registry holding `acme/demo` 0.1.0 plus an
 /// `app` package under `dir` that depends on it, and return the
-/// registry directory for [`AuthRegistryServer::serve`].  Shared by the
+/// registry directory for [`auth_registry`].  Shared by the
 /// `CABIN_REGISTRY_TOKEN` provenance tests below.
 fn stage_auth_required_registry(dir: &Path) -> PathBuf {
     let pkg_root = dir.join("pkg");
@@ -1718,10 +1494,10 @@ version = "0.1.0"
 fn a_project_config_loopback_index_never_receives_the_env_token() {
     let dir = TempDir::new().unwrap();
     let registry = stage_auth_required_registry(dir.path());
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
     let app = dir.path().join("app");
     assert_fs::fixture::ChildPath::new(app.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url()))
+        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
         .unwrap();
     // Trusting the project lets it choose the index, but not hand that
     // index the token.
@@ -1745,7 +1521,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
             .failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(
-            flat_contains(&stderr, &auth_required_for(server.url())),
+            flat_contains(&stderr, &auth_required_for(&server.url)),
             "`cabin {command}` must reach the project-picked registry unauthenticated: {stderr}"
         );
         // A silently withheld credential would leave the user with a
@@ -1756,7 +1532,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
                 &stderr,
                 &format!(
                     "CABIN_REGISTRY_TOKEN is set but was not used for `{}`",
-                    server.url()
+                    server.url
                 )
             ),
             "`cabin {command}` must say the override was withheld: {stderr}"
@@ -1775,7 +1551,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        flat_contains(&stderr, &auth_required_for(server.url())),
+        flat_contains(&stderr, &auth_required_for(&server.url)),
         "expected the tokenless failure in: {stderr}"
     );
     assert!(
@@ -1802,7 +1578,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
             &stderr,
             &format!(
                 "CABIN_REGISTRY_TOKEN is set but was not used for `{}`",
-                server.url()
+                server.url
             )
         ),
         "`cabin yank` must say the override was withheld: {stderr}"
@@ -1815,7 +1591,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
         .args(["fetch", "--manifest-path"])
         .arg(app.join("cabin.toml"))
         .arg("--index-url")
-        .arg(server.url())
+        .arg(&server.url)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
@@ -1835,7 +1611,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
 fn a_user_config_source_replacement_hop_loses_the_env_token() {
     let dir = TempDir::new().unwrap();
     let registry = stage_auth_required_registry(dir.path());
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
     let declared = dead_loopback_url();
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
@@ -1846,7 +1622,7 @@ index-url = "{declared}"
 [source-replacement]
 "{declared}" = {{ index-url = "{}" }}
 "#,
-            server.url()
+            server.url
         ))
         .unwrap();
 
@@ -1865,7 +1641,7 @@ index-url = "{declared}"
             .failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(
-            flat_contains(&stderr, &auth_required_for(server.url())),
+            flat_contains(&stderr, &auth_required_for(&server.url)),
             "`cabin {command}` must reach a replaced origin unauthenticated: {stderr}"
         );
     }
@@ -1879,10 +1655,10 @@ index-url = "{declared}"
 fn a_user_config_loopback_index_still_receives_the_env_token() {
     let dir = TempDir::new().unwrap();
     let registry = stage_auth_required_registry(dir.path());
-    let server = AuthRegistryServer::serve(registry, TEST_TOKEN);
+    let server = auth_registry(registry, TEST_TOKEN);
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url()))
+        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
         .unwrap();
 
     cabin()
@@ -1927,35 +1703,7 @@ fn build_scoped_package_from_a_public_registry_sends_no_credentials() {
     )
     .unwrap();
 
-    // A public file server that records whether any request carried a
-    // credential.
-    let server = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let addr = server.server_addr().to_ip().expect("loopback addr");
-    let url = format!("http://{addr}");
-    let server_for_thread = std::sync::Arc::clone(&server);
-    let registry_for_thread = registry.clone();
-    let thread = std::thread::spawn(move || {
-        let mut saw_authorization = false;
-        while let Ok(req) = server_for_thread.recv() {
-            saw_authorization |= req.headers().iter().any(|h| h.field.equiv("Authorization"));
-            let path = req.url().trim_start_matches('/').to_owned();
-            if path.contains("..") {
-                let _ = req.respond(tiny_http::Response::empty(400));
-                continue;
-            }
-            match fs::read(registry_for_thread.join(&path)) {
-                Ok(bytes) => {
-                    let _ = req.respond(tiny_http::Response::from_data(bytes));
-                }
-                Err(_) => {
-                    let _ = req.respond(tiny_http::Response::empty(404));
-                }
-            }
-        }
-        saw_authorization
-    });
+    let server = Loopback::start(move |_, request| file(&registry, &request.path));
 
     assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
         .write_str(
@@ -1981,7 +1729,7 @@ deps = ["acme/demo"]
         .args(["build", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
         .arg("--index-url")
-        .arg(&url)
+        .arg(&server.url)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .arg("--build-dir")
@@ -1994,15 +1742,17 @@ deps = ["acme/demo"]
         .args(["fetch", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
         .arg("--index-url")
-        .arg(&url)
+        .arg(&server.url)
         .arg("--cache-dir")
         .arg(dir.path().join("cache-with-token"))
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .success();
-    server.unblock();
+    let requests = server.finish();
     assert!(
-        !thread.join().unwrap(),
+        requests
+            .iter()
+            .all(|request| request.authorization.is_none()),
         "a public registry must never be sent Authorization"
     );
 }
@@ -2013,40 +1763,18 @@ deps = ["acme/demo"]
 /// requests - the credential is not forwarded because *nothing* is.
 #[test]
 fn redirecting_registry_fails_without_contacting_the_target() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let dir = TempDir::new().unwrap();
     write_app_manifest(dir.path());
 
     // Target: counts every request it receives.
-    let target = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let target_addr = target.server_addr().to_ip().expect("loopback addr");
-    let target_hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let target_for_thread = std::sync::Arc::clone(&target);
-    let hits_for_thread = std::sync::Arc::clone(&target_hits);
-    let target_thread = std::thread::spawn(move || {
-        while let Ok(req) = target_for_thread.recv() {
-            hits_for_thread.fetch_add(1, Ordering::SeqCst);
-            let _ = req.respond(tiny_http::Response::empty(200));
-        }
-    });
+    let target = Loopback::start(|_, _| untyped(200, ""));
 
     // Redirector: answers every request with a 302 toward the target.
-    let redirector = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let redirector_addr = redirector.server_addr().to_ip().expect("loopback addr");
-    let redirector_url = format!("http://{redirector_addr}");
-    let redirector_for_thread = std::sync::Arc::clone(&redirector);
-    let location = format!("http://{target_addr}/config.json");
-    let redirector_thread = std::thread::spawn(move || {
-        while let Ok(req) = redirector_for_thread.recv() {
-            let header = tiny_http::Header::from_bytes(&b"Location"[..], location.as_bytes())
-                .expect("valid Location header");
-            let _ = req.respond(tiny_http::Response::empty(302).with_header(header));
-        }
+    let location = format!("{}/config.json", target.url);
+    let redirector = Loopback::start(move |_, _| {
+        let header = tiny_http::Header::from_bytes(&b"Location"[..], location.as_bytes())
+            .expect("valid Location header");
+        untyped(302, "").with_header(header)
     });
 
     // The credential makes the scenario adversarial: a client that
@@ -2056,7 +1784,7 @@ fn redirecting_registry_fails_without_contacting_the_target() {
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--index-url")
-        .arg(&redirector_url)
+        .arg(&redirector.url)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .failure();
@@ -2066,15 +1794,10 @@ fn redirecting_registry_fails_without_contacting_the_target() {
         "expected the unfollowed-redirect error in: {stderr}"
     );
     assert_eq!(
-        target_hits.load(Ordering::SeqCst),
+        target.requests().len(),
         0,
         "the redirect target must never be contacted"
     );
-
-    redirector.unblock();
-    let _ = redirector_thread.join();
-    target.unblock();
-    let _ = target_thread.join();
 }
 
 /// A token for a plain-http, non-loopback origin would never be
@@ -2142,8 +1865,8 @@ fn login_refuses_a_non_hosted_https_registry() {
 fn login_with_explicit_index_url_ignores_broken_config() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
-    let github = GithubOauthServer::start();
-    let registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let registry = session_registry();
     let base = registry.url.clone();
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str("this is not toml [")
@@ -2236,168 +1959,80 @@ interface-c-standard = "{interface_c}"
         .unwrap();
 }
 
-/// One captured mutation request against [`RemoteRegistryServer`].
-struct CapturedPut {
-    method: String,
-    path: String,
-    authorization: Option<String>,
-    body: Vec<u8>,
-}
-
-/// Mock remote registry: serves `config.json` (optionally declaring
-/// this server as its own `api` origin), 404s every package read
+/// Mock remote registry: serves `config.json`, 404s every package read
 /// (nothing is published yet), and answers mutation requests under
 /// `/api/v1/packages/` with the configured status sequence (the last
-/// entry repeats), capturing each one.  With `require_auth`, every
-/// route but the public `config.json` 401s tokenless requests - the
+/// entry repeats), keeping each one.  With `require_auth`, every route
+/// but the public `config.json` 401s tokenless requests - the
 /// protocol's `auth-required` shape.
-struct RemoteRegistryServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    url: String,
-    puts: std::sync::Arc<std::sync::Mutex<Vec<CapturedPut>>>,
-}
-
-impl RemoteRegistryServer {
-    fn start(include_api: bool, require_auth: bool, put_statuses: &'static [u16]) -> Self {
-        Self::start_full(include_api, None, require_auth, put_statuses, None)
-    }
-
-    /// Like [`Self::start`], but every mutation response carries
-    /// `put_body` instead of the per-status default - e.g. a `201`
-    /// with the verification lifecycle's `"verification":"pending"`.
-    fn start_with_put_body(
-        include_api: bool,
-        require_auth: bool,
-        put_statuses: &'static [u16],
-        put_body: Option<&'static str>,
-    ) -> Self {
-        Self::start_full(include_api, None, require_auth, put_statuses, put_body)
-    }
-
-    /// Like [`Self::start`], but `config.json` declares `api_origin` -
-    /// a *different* server - as the mutation origin, the shape of the
-    /// hostname-role split.
-    fn start_with_api_origin(
-        api_origin: String,
-        require_auth: bool,
-        put_statuses: &'static [u16],
-    ) -> Self {
-        Self::start_full(true, Some(api_origin), require_auth, put_statuses, None)
-    }
-
-    fn start_full(
-        include_api: bool,
-        api_override: Option<String>,
-        require_auth: bool,
-        put_statuses: &'static [u16],
-        put_body: Option<&'static str>,
-    ) -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let auth_field = if require_auth {
-            ",\n    \"auth-required\": true"
-        } else {
-            ""
-        };
-        let api_value = api_override.unwrap_or_else(|| url.clone());
-        let config = if include_api {
-            format!(
-                r#"{{
-    "schema": 2,
-    "kind": "file-registry",
-    "packages": "packages",
-    "archives": "archives"{auth_field},
-    "api": "{api_value}"
-}}"#
-            )
-        } else {
-            format!(
-                r#"{{
-    "schema": 2,
-    "kind": "file-registry",
-    "packages": "packages",
-    "archives": "archives"{auth_field}
-}}"#
-            )
-        };
-        let puts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CapturedPut>::new()));
-        let puts_for_thread = std::sync::Arc::clone(&puts);
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            while let Ok(mut req) = server_for_thread.recv() {
-                let path = req.url().to_owned();
-                if require_auth && path != "/config.json" {
-                    let authorized = req.headers().iter().any(|h| {
-                        h.field.equiv("Authorization") && h.value == format!("Bearer {TEST_TOKEN}")
-                    });
-                    if !authorized {
-                        let _ = req.respond(
-                            tiny_http::Response::from_string(
-                                r#"{"errors":[{"detail":"authentication required"}]}"#,
-                            )
-                            .with_status_code(401),
-                        );
-                        continue;
-                    }
-                }
-                if path == "/config.json" {
-                    let _ = req.respond(tiny_http::Response::from_string(config.clone()));
-                } else if path.starts_with("/api/v1/packages/") {
-                    let mut body = Vec::new();
-                    let _ = req.as_reader().read_to_end(&mut body);
-                    let mut puts = puts_for_thread.lock().unwrap();
-                    let status = put_statuses[puts.len().min(put_statuses.len().saturating_sub(1))];
-                    let skip_existing = path.ends_with("?skip-existing=true");
-                    puts.push(CapturedPut {
-                        method: req.method().as_str().to_owned(),
-                        path,
-                        authorization: req
-                            .headers()
-                            .iter()
-                            .find(|h| h.field.equiv("Authorization"))
-                            .map(|h| h.value.to_string()),
-                        body,
-                    });
-                    drop(puts);
-                    let body = put_body.unwrap_or(match status {
-                        200 => r#"{"ok":true,"no_op":true}"#,
-                        201 => r#"{"ok":true}"#,
-                        409 if skip_existing => {
-                            r#"{"errors":[{"detail":"the registry already holds this version","code":"version_exists"}]}"#
-                        }
-                        409 => {
-                            r#"{"errors":[{"detail":"the version is already published with different bytes; published revisions are immutable - pass `--new-revision` to publish the changed bytes as a new packaging revision of this version, or bump the version"}]}"#
-                        }
-                        _ => r#"{"errors":[{"detail":"unexpected"}]}"#,
-                    });
-                    let _ = req
-                        .respond(tiny_http::Response::from_string(body).with_status_code(status));
-                } else {
-                    // Package reads: nothing is published yet.
-                    let _ = req.respond(tiny_http::Response::empty(404));
-                }
+///
+/// `api` is the mutation origin that `config.json` declares, given the
+/// server's own URL.  With `put_body`, every mutation response carries
+/// it instead of the per-status default.
+fn remote_registry_with(
+    api: impl Fn(&str) -> Option<String> + Send + 'static,
+    require_auth: bool,
+    put_statuses: &'static [u16],
+    put_body: Option<&'static str>,
+) -> Loopback {
+    const MUTATIONS: &str = "/api/v1/packages/";
+    let mut mutations = 0;
+    let kept = move |request: &Request| {
+        request.path.starts_with(MUTATIONS) && (!require_auth || request.bears(TEST_TOKEN))
+    };
+    Loopback::keeping(kept, move |url, request| {
+        if request.path == "/config.json" {
+            let mut more = serde_json::json!({});
+            if require_auth {
+                more["auth-required"] = true.into();
             }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
-            puts,
+            if let Some(api) = api(url) {
+                more["api"] = api.into();
+            }
+            return registry_config(&more);
         }
-    }
+        if require_auth && !request.bears(TEST_TOKEN) {
+            return unauthorized();
+        }
+        if !request.path.starts_with(MUTATIONS) {
+            return untyped(404, "");
+        }
+        let status = put_statuses[mutations.min(put_statuses.len() - 1)];
+        mutations += 1;
+        let body = put_body.unwrap_or(match status {
+            200 => r#"{"ok":true,"no_op":true}"#,
+            201 => r#"{"ok":true}"#,
+            409 if request.path.ends_with("?skip-existing=true") => {
+                r#"{"errors":[{"detail":"the registry already holds this version","code":"version_exists"}]}"#
+            }
+            409 => {
+                r#"{"errors":[{"detail":"the version is already published with different bytes; published revisions are immutable - pass `--new-revision` to publish the changed bytes as a new packaging revision of this version, or bump the version"}]}"#
+            }
+            _ => r#"{"errors":[{"detail":"unexpected"}]}"#,
+        });
+        reply(status, body)
+    })
 }
 
-impl Drop for RemoteRegistryServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
+/// [`remote_registry_with`] itself as its `api` origin, or none.
+fn remote_registry(
+    include_api: bool,
+    require_auth: bool,
+    put_statuses: &'static [u16],
+) -> Loopback {
+    let api = move |url: &str| include_api.then(|| url.to_owned());
+    remote_registry_with(api, require_auth, put_statuses, None)
+}
+
+/// [`remote_registry_with`] `api_origin` - a *different* server - as the
+/// mutation origin, the shape of the hostname-role split.
+fn remote_registry_with_api_origin(
+    api_origin: String,
+    require_auth: bool,
+    put_statuses: &'static [u16],
+) -> Loopback {
+    let api = move |_: &str| Some(api_origin.clone());
+    remote_registry_with(api, require_auth, put_statuses, None)
 }
 
 /// Decode the crates.io-style publish frame:
@@ -2751,7 +2386,7 @@ sources = ["tool.c"]
             .write_str(body)
             .unwrap();
     }
-    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let api = remote_registry(true, false, &[201]);
     let record = dir.path().join("record.json");
     let publish = |index: &str, run: &str| {
         let mut cmd = cabin();
@@ -2826,13 +2461,13 @@ sources = ["tool.c"]
         let assertion = cmd.assert().failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(flat_contains(&stderr, expected), "{stderr}");
-        assert!(api.puts.lock().unwrap().is_empty());
+        assert!(api.requests().is_empty());
     };
     refused(
         upload(&api.url, "8"),
         "the record is not of this GitHub Actions run 8 of acme/ports at 0123abcd",
     );
-    let other = RemoteRegistryServer::start(true, false, &[201]);
+    let other = remote_registry(true, false, &[201]);
     refused(
         upload(&other.url, "7"),
         &format!(
@@ -2840,7 +2475,7 @@ sources = ["tool.c"]
             other.url
         ),
     );
-    assert!(other.puts.lock().unwrap().is_empty());
+    assert!(other.requests().is_empty());
     for changed in ["tests/main.c", "cabin.toml"] {
         let path = port.join(changed);
         let original = fs::read_to_string(&path).unwrap();
@@ -2878,7 +2513,7 @@ sources = ["tool.c"]
         .success();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(!stderr.contains("Verifying"), "{stderr}");
-    let puts = api.puts.lock().unwrap();
+    let puts = api.requests();
     assert_eq!(puts.len(), 1);
     assert_eq!(puts[0].path, "/api/v1/packages/cabin-ports/answer/1.0.0");
 }
@@ -2891,7 +2526,7 @@ fn an_upload_requires_the_recorded_consumer_tests() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     crate::publish_verify::write_answer_sources(dir.path());
-    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let api = remote_registry(true, false, &[201]);
     let record = dir.path().join("record.json");
     let publish = |args: &[&str]| {
         let mut cmd = cabin();
@@ -2909,7 +2544,7 @@ fn an_upload_requires_the_recorded_consumer_tests() {
         let assertion = publish(args).assert().failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(flat_contains(&stderr, expected), "{stderr}");
-        assert!(api.puts.lock().unwrap().is_empty());
+        assert!(api.requests().is_empty());
     };
 
     refused(&tested, "could read the credential that uploads it");
@@ -2931,7 +2566,7 @@ fn an_upload_requires_the_recorded_consumer_tests() {
         .env("CC", dir.path().join("no-cc"))
         .assert()
         .success();
-    assert_eq!(api.puts.lock().unwrap().len(), 1);
+    assert_eq!(api.requests().len(), 1);
 }
 
 /// A remote publish builds the package before the first upload, its
@@ -2954,7 +2589,7 @@ fn publish_builds_against_the_remote_registry_before_any_upload() {
         .arg(&registry)
         .assert()
         .success();
-    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let api = remote_registry(true, false, &[201]);
     let config = fs::read_to_string(registry.join("config.json")).unwrap();
     fs::write(
         registry.join("config.json"),
@@ -3009,7 +2644,7 @@ deps = ["{dependency}"]
         flat_contains(&stderr, "\"acme/missing\" was not found in index"),
         "{stderr}"
     );
-    assert!(api.puts.lock().unwrap().is_empty());
+    assert!(api.requests().is_empty());
 
     write_app("acme/demo");
     publish()
@@ -3017,7 +2652,7 @@ deps = ["{dependency}"]
         .success()
         .stderr(predicate::str::contains("Verifying acme/app 0.1.0"));
     {
-        let puts = api.puts.lock().unwrap();
+        let puts = api.requests();
         assert_eq!(puts.len(), 1);
         assert_eq!(puts[0].path, "/api/v1/packages/acme/app/0.1.0");
     }
@@ -3091,7 +2726,7 @@ fn publish_uploads_bytes_identical_to_cabin_package() {
     let packaged_archive = fs::read(dist.join("acme-demo-0.1.0.zip")).unwrap();
     let packaged_metadata = fs::read(dist.join("acme-demo-0.1.0.json")).unwrap();
 
-    let server = RemoteRegistryServer::start(true, true, &[201]);
+    let server = remote_registry(true, true, &[201]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3122,7 +2757,7 @@ fn publish_uploads_bytes_identical_to_cabin_package() {
         "unexpected verification line in: {stdout}"
     );
 
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     assert_eq!(puts.len(), 1, "exactly one publish request");
     let put = &puts[0];
     assert_eq!(put.method, "PUT");
@@ -3157,9 +2792,8 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
     // The api origin accepts the upload; the index origin serves the
     // auth-required reads and must see no mutation (a PUT reaching it
     // would fail the run with its 500).
-    let api_server = RemoteRegistryServer::start(false, false, &[201]);
-    let index_server =
-        RemoteRegistryServer::start_with_api_origin(api_server.url.clone(), true, &[500]);
+    let api_server = remote_registry(false, false, &[201]);
+    let index_server = remote_registry_with_api_origin(api_server.url.clone(), true, &[500]);
 
     // The credential is stored under the *index* origin, exactly as
     // `cabin login` would leave it.
@@ -3194,7 +2828,7 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
             api_server.url
         )));
 
-    let api_puts = api_server.puts.lock().unwrap();
+    let api_puts = api_server.requests();
     assert_eq!(api_puts.len(), 1, "exactly one publish, on the api origin");
     assert_eq!(api_puts[0].path, "/api/v1/packages/acme/demo/0.1.0");
     assert_eq!(
@@ -3203,7 +2837,7 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
         "the stored token must reach the config-declared api origin"
     );
     assert!(
-        index_server.puts.lock().unwrap().is_empty(),
+        index_server.requests().is_empty(),
         "the index origin must never receive the mutation"
     );
 }
@@ -3216,8 +2850,8 @@ fn publish_and_yank_send_a_session_only_to_the_api_it_was_made_for() {
     write_scoped_publishable_package(dir.path());
     let home = dir.path().join("config-home");
     let run = |args: &[&str], made_for: Option<&str>| {
-        let api = RemoteRegistryServer::start(false, false, &[200]);
-        let index = RemoteRegistryServer::start_with_api_origin(api.url.clone(), false, &[500]);
+        let api = remote_registry(false, false, &[200]);
+        let index = remote_registry_with_api_origin(api.url.clone(), false, &[500]);
         let made_for = made_for.unwrap_or(&api.url);
         write_session_credentials_for_api(&home, &index.url, made_for, TEST_TOKEN, TEST_EXPIRES_AT);
         let assertion = cabin()
@@ -3227,8 +2861,8 @@ fn publish_and_yank_send_a_session_only_to_the_api_it_was_made_for() {
             .args(["--index-url", &index.url])
             .env("CABIN_CONFIG_HOME", &home)
             .assert();
-        let sent: Vec<_> = api.puts.lock().unwrap().drain(..).collect();
-        assert!(index.puts.lock().unwrap().is_empty());
+        let sent: Vec<_> = api.take();
+        assert!(index.requests().is_empty());
         (assertion, sent)
     };
     for args in [["publish", "--no-verify"], ["yank", "fmtlib/fmt@10.2.1"]] {
@@ -3259,7 +2893,7 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
-    let server = RemoteRegistryServer::start(true, false, &[201, 200]);
+    let server = remote_registry(true, false, &[201, 200]);
     for no_op in [false, true] {
         let assertion = cabin()
             .args([
@@ -3284,7 +2918,7 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     }
     drop(server);
 
-    let server = RemoteRegistryServer::start(true, false, &[200]);
+    let server = remote_registry(true, false, &[200]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3307,7 +2941,7 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     );
     drop(server);
 
-    let server = RemoteRegistryServer::start(true, false, &[409]);
+    let server = remote_registry(true, false, &[409]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3346,8 +2980,8 @@ fn publish_reports_no_op_and_conflict_outcomes() {
 fn publish_reports_pending_verification() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
-    let server = RemoteRegistryServer::start_with_put_body(
-        true,
+    let server = remote_registry_with(
+        |url| Some(url.to_owned()),
         false,
         &[201],
         Some(
@@ -3389,7 +3023,7 @@ fn publish_reports_pending_verification() {
 fn publish_requires_the_api_url_in_the_registry_config() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
-    let server = RemoteRegistryServer::start(false, false, &[201]);
+    let server = remote_registry(false, false, &[201]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3410,7 +3044,7 @@ fn publish_requires_the_api_url_in_the_registry_config() {
         "expected the missing-api error in: {stderr}"
     );
     assert!(
-        server.puts.lock().unwrap().is_empty(),
+        server.requests().is_empty(),
         "no mutation request may be sent without an api origin"
     );
 }
@@ -3555,7 +3189,7 @@ fn yank_rejects_bare_names_before_any_connection() {
 /// `200`, so this also pins the wording a no-op renders.
 #[test]
 fn yank_and_undo_patch_the_yank_route() {
-    let server = RemoteRegistryServer::start(true, true, &[200]);
+    let server = remote_registry(true, true, &[200]);
 
     let assertion = cabin()
         .args([
@@ -3599,7 +3233,7 @@ fn yank_and_undo_patch_the_yank_route() {
         "expected the resulting-state report in: {stdout}"
     );
 
-    let requests = server.puts.lock().unwrap();
+    let requests = server.requests();
     assert_eq!(requests.len(), 2, "exactly one request per invocation");
     for (request, expected_body) in requests.iter().zip([
         br#"{"yanked":true}"#.as_slice(),
@@ -3627,7 +3261,7 @@ fn yank_verbose_escapes_the_registry_declared_api() {
         r#",
     "api": "http://127.0.0.1:9/\u001b[2Khidden""#,
     );
-    let server = AuthRegistryServer::serve(dir.path().to_path_buf(), TEST_TOKEN);
+    let server = auth_registry(dir.path().to_path_buf(), TEST_TOKEN);
     let assertion = cabin()
         .args([
             "-v",
@@ -3652,7 +3286,7 @@ fn yank_verbose_escapes_the_registry_declared_api() {
 /// A `404` from the yank route maps to the not-published error.
 #[test]
 fn yank_maps_404_to_not_published() {
-    let server = RemoteRegistryServer::start(true, false, &[404]);
+    let server = remote_registry(true, false, &[404]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3701,7 +3335,7 @@ fn yank_rejects_a_local_index_path() {
 /// request is ever sent.
 #[test]
 fn yank_requires_the_api_url_in_the_registry_config() {
-    let server = RemoteRegistryServer::start(false, false, &[200]);
+    let server = remote_registry(false, false, &[200]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -3720,7 +3354,7 @@ fn yank_requires_the_api_url_in_the_registry_config() {
         "expected the missing-api error in: {stderr}"
     );
     assert!(
-        server.puts.lock().unwrap().is_empty(),
+        server.requests().is_empty(),
         "no mutation request may be sent without an api origin"
     );
 }
@@ -3732,11 +3366,8 @@ fn yank_requires_the_api_url_in_the_registry_config() {
 fn publish_and_yank_refuse_a_loopback_index_naming_a_remote_api() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
-    let server = RemoteRegistryServer::start_with_api_origin(
-        "https://attacker.example".to_owned(),
-        false,
-        &[201],
-    );
+    let server =
+        remote_registry_with_api_origin("https://attacker.example".to_owned(), false, &[201]);
     let mut publish = cabin();
     publish
         .args([
@@ -3781,8 +3412,8 @@ fn login_applies_source_replacement_to_the_config_registry() {
     let home = dir.path().join("config-home");
     // The upstream is never contacted (the replacement wins before
     // any request); the mirror mints the session.
-    let github = GithubOauthServer::start();
-    let mirror_registry = SessionRegistryServer::start();
+    let github = github_oauth();
+    let mirror_registry = session_registry();
     let mirror = mirror_registry.url.clone();
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&format!(
@@ -3816,24 +3447,12 @@ index-url = "https://upstream.example.com/index"
 /// `cabin_tp_<base64url>` shape.
 const MINTED_TOKEN: &str = "cabin_tp_bWludGVkLXRva2VuLWJ5dGVz0123456_-A";
 
-/// What [`TrustpubRegistryServer::start_expiring_first`] mints after
-/// its first token.
+/// What [`trustpub_registry_with`] mints after a token that expired.
 const RENEWED_TOKEN: &str = "cabin_tp_cmVuZXdlZC10b2tlbi1ieXRlcw0123456_-B";
 
 /// A stand-in Actions OIDC JWT; the client treats it as an opaque
 /// string.
 const FAKE_JWT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJjYWJpbnBrZy5jb20ifQ.c2ln";
-
-/// One request captured by [`TrustpubRegistryServer`], in arrival
-/// order across every route, so tests can assert the
-/// exchange -> publish -> revoke sequencing.
-struct CapturedTrustpub {
-    method: String,
-    path: String,
-    authorization: Option<String>,
-    upload_id: Option<String>,
-    body: Vec<u8>,
-}
 
 /// A mutation status that answers a `429` carrying the daily upload
 /// limit's envelope code (with the `Retry-After` every `429` here has).
@@ -3846,274 +3465,97 @@ const DAILY_UPLOAD_LIMIT: u16 = 4290;
 /// credential), `DELETE` on the same route answering `204`, package
 /// mutations under `/api/v1/packages/` answering the configured
 /// status sequence (last entry repeats), and package reads 404ing.
-struct TrustpubRegistryServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    url: String,
-    captured: std::sync::Arc<std::sync::Mutex<Vec<CapturedTrustpub>>>,
+/// Keeps every `/api/v1/` request in arrival order, so tests can assert
+/// the exchange -> publish -> revoke sequencing.
+fn trustpub_registry(mutation_statuses: &'static [u16]) -> Loopback {
+    trustpub_registry_with(None, mutation_statuses, false)
 }
 
-impl TrustpubRegistryServer {
-    fn start(mutation_statuses: &'static [u16]) -> Self {
-        Self::start_with_api(None, mutation_statuses)
-    }
-
-    /// Like [`Self::start`], but config.json declares `api_override`
-    /// instead of this server itself - the hostile shape a
-    /// project-steered loopback index can take.
-    fn start_with_api(api_override: Option<&str>, mutation_statuses: &'static [u16]) -> Self {
-        Self::start_inner(api_override, None, mutation_statuses, false)
-    }
-
-    /// Like [`Self::start`], but the first token it mints expires after
-    /// one upload, refused with the `401` any expired token gets, and
-    /// later exchanges mint [`RENEWED_TOKEN`].
-    fn start_expiring_first(mutation_statuses: &'static [u16]) -> Self {
-        Self::start_inner(None, None, mutation_statuses, true)
-    }
-
-    /// Like [`Self::start`], but an `auth-required` registry that
-    /// serves the file registry at `root` to a request carrying
-    /// [`MINTED_TOKEN`].
-    fn start_serving(root: PathBuf, mutation_statuses: &'static [u16]) -> Self {
-        Self::start_inner(None, Some(root), mutation_statuses, false)
-    }
-
-    fn start_inner(
-        api_override: Option<&str>,
-        root: Option<PathBuf>,
-        mutation_statuses: &'static [u16],
-        expiring_first: bool,
-    ) -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let url = format!("http://{addr}");
-        let api_value = api_override.map_or_else(|| url.clone(), str::to_owned);
-        let auth_required = root.is_some();
-        let config = format!(
-            r#"{{
-    "schema": 2,
-    "kind": "file-registry",
-    "packages": "packages",
-    "archives": "archives",
-    "auth-required": {auth_required},
-    "api": "{api_value}"
-}}"#
-        );
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CapturedTrustpub>::new()));
-        let captured_for_thread = std::sync::Arc::clone(&captured);
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            let mut mutations = 0usize;
-            let mut mints = 0usize;
-            let first = format!("Bearer {MINTED_TOKEN}");
-            while let Ok(mut req) = server_for_thread.recv() {
-                let path = req.url().to_owned();
-                let method = req.method().as_str().to_owned();
-                let mut body = Vec::new();
-                let _ = req.as_reader().read_to_end(&mut body);
-                let authorization = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.to_string());
-                let record = path.starts_with("/api/v1/");
-                if record {
-                    captured_for_thread.lock().unwrap().push(CapturedTrustpub {
-                        method: method.clone(),
-                        path: path.clone(),
-                        authorization: authorization.clone(),
-                        upload_id: req
-                            .headers()
-                            .iter()
-                            .find(|h| h.field.equiv("Cabin-Upload-Id"))
-                            .map(|h| h.value.to_string()),
-                        body,
-                    });
-                }
-                if path == "/config.json" {
-                    let _ = req.respond(tiny_http::Response::from_string(config.clone()));
-                } else if path == "/api/v1/trusted_publishing/tokens" {
-                    let response = match method.as_str() {
-                        "PUT" => {
-                            mints += 1;
-                            let token = if !expiring_first || mints == 1 {
-                                MINTED_TOKEN
-                            } else {
-                                RENEWED_TOKEN
-                            };
-                            tiny_http::Response::from_string(format!(
-                                r#"{{"token":"{token}","expires_at":"2099-01-01T00:00:00.000Z"}}"#
-                            ))
-                            .with_status_code(200)
-                        }
-                        "DELETE"
-                            if authorization.as_deref() == Some(&first)
-                                || authorization.as_deref()
-                                    == Some(&format!("Bearer {RENEWED_TOKEN}")) =>
-                        {
-                            tiny_http::Response::from_string("").with_status_code(204)
-                        }
-                        _ => tiny_http::Response::from_string(
-                            r#"{"errors":[{"detail":"unauthorized"}]}"#,
-                        )
-                        .with_status_code(401),
-                    };
-                    let _ = req.respond(response);
-                } else if path.starts_with("/api/v1/packages/")
-                    && expiring_first
-                    && mutations >= 1
-                    && authorization.as_deref() == Some(&first)
-                {
-                    let _ = req.respond(
-                        tiny_http::Response::from_string(
-                            r#"{"errors":[{"detail":"authentication required"}]}"#,
-                        )
-                        .with_status_code(401),
-                    );
-                } else if path.starts_with("/api/v1/packages/") {
-                    let status =
-                        mutation_statuses[mutations.min(mutation_statuses.len().saturating_sub(1))];
-                    mutations += 1;
-                    let body = match status {
-                        200 => r#"{"ok":true,"no_op":true}"#,
-                        201 => r#"{"ok":true}"#,
-                        403 => r#"{"errors":[{"detail":"scope membership required"}]}"#,
-                        429 => r#"{"errors":[{"detail":"rate limited"}]}"#,
-                        DAILY_UPLOAD_LIMIT => {
-                            r#"{"errors":[{"detail":"your daily allowance of 30 uploads is spent; it resets at 2026-11-13T00:00:00Z","code":"daily_upload_limit_exceeded","limit_kind":"user_count","limit":30,"used":30,"reset_at":"2026-11-13T00:00:00Z"}]}"#
-                        }
-                        _ => r#"{"errors":[{"detail":"unexpected"}]}"#,
-                    };
-                    let status = if status == DAILY_UPLOAD_LIMIT {
-                        429
+/// [`trustpub_registry`] with two variations.  Given `root`, it is an
+/// `auth-required` registry that serves the file registry there to a
+/// request carrying [`MINTED_TOKEN`].  With `expiring_first`, the first
+/// token it mints expires after one upload, refused with the `401` any
+/// expired token gets, and later exchanges mint [`RENEWED_TOKEN`].
+fn trustpub_registry_with(
+    root: Option<PathBuf>,
+    mutation_statuses: &'static [u16],
+    expiring_first: bool,
+) -> Loopback {
+    let mut mutations = 0;
+    let mut mints = 0;
+    let kept = |request: &Request| request.path.starts_with("/api/v1/");
+    Loopback::keeping(kept, move |url, request| {
+        let bears = |token: &str| request.authorization == Some(format!("Bearer {token}"));
+        if request.path == "/config.json" {
+            registry_config(&serde_json::json!({ "auth-required": root.is_some(), "api": url }))
+        } else if request.path == "/api/v1/trusted_publishing/tokens" {
+            match request.method.as_str() {
+                "PUT" => {
+                    mints += 1;
+                    let token = if !expiring_first || mints == 1 {
+                        MINTED_TOKEN
                     } else {
-                        status
+                        RENEWED_TOKEN
                     };
-                    let mut response =
-                        tiny_http::Response::from_string(body).with_status_code(status);
-                    if status == 429 {
-                        // A short advertised delay keeps pacing tests fast.
-                        response.add_header(
-                            tiny_http::Header::from_bytes(&b"Retry-After"[..], &b"1"[..])
-                                .expect("valid test header"),
-                        );
-                    }
-                    let _ = req.respond(response);
-                } else if authorization.as_deref() != Some(&format!("Bearer {MINTED_TOKEN}"))
-                    && root.is_some()
-                {
-                    let _ = req.respond(
-                        tiny_http::Response::from_string(
-                            r#"{"errors":[{"detail":"authentication required"}]}"#,
-                        )
-                        .with_status_code(401),
-                    );
-                } else if let Some(bytes) = root
-                    .as_ref()
-                    .and_then(|root| fs::read(root.join(path.trim_start_matches('/'))).ok())
-                {
-                    let _ = req.respond(tiny_http::Response::from_data(bytes));
-                } else {
-                    // Package reads: nothing is published yet.
-                    let _ = req.respond(tiny_http::Response::empty(404));
+                    reply(
+                        200,
+                        format!(r#"{{"token":"{token}","expires_at":"2099-01-01T00:00:00.000Z"}}"#),
+                    )
                 }
+                "DELETE" if bears(MINTED_TOKEN) || bears(RENEWED_TOKEN) => reply(204, ""),
+                _ => reply(401, r#"{"errors":[{"detail":"unauthorized"}]}"#),
             }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            url,
-            captured,
-        }
-    }
-
-    fn captured(&self) -> Vec<CapturedTrustpub> {
-        std::mem::take(&mut *self.captured.lock().unwrap())
-    }
-}
-
-impl Drop for TrustpubRegistryServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-/// One request captured by [`OidcServer`]: the request line and the
-/// `Authorization` header.
-type CapturedOidc = (String, Option<String>);
-
-/// Mock of the runner's OIDC endpoint: answers `{"value": FAKE_JWT}`
-/// and captures the request line + `Authorization` header.
-struct OidcServer {
-    server: std::sync::Arc<tiny_http::Server>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    request_url: String,
-    captured: std::sync::Arc<std::sync::Mutex<Vec<CapturedOidc>>>,
-}
-
-impl OidcServer {
-    fn start() -> Self {
-        let server = std::sync::Arc::new(
-            tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-        );
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        // The real variable always carries a query string already;
-        // the client appends `&audience=...`.
-        let request_url = format!("http://{addr}/token?api-version=2");
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured_for_thread = std::sync::Arc::clone(&captured);
-        let server_for_thread = std::sync::Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            while let Ok(req) = server_for_thread.recv() {
-                let authorization = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.to_string());
-                captured_for_thread
-                    .lock()
-                    .unwrap()
-                    .push((req.url().to_owned(), authorization));
-                let _ = req.respond(tiny_http::Response::from_string(format!(
-                    r#"{{"value":"{FAKE_JWT}"}}"#
-                )));
+        } else if request.path.starts_with("/api/v1/packages/") {
+            if expiring_first && mutations >= 1 && bears(MINTED_TOKEN) {
+                return unauthorized();
             }
-        });
-        Self {
-            server,
-            thread: Some(thread),
-            request_url,
-            captured,
+            let status = mutation_statuses[mutations.min(mutation_statuses.len() - 1)];
+            mutations += 1;
+            match status {
+                200 => reply(200, r#"{"ok":true,"no_op":true}"#),
+                201 => reply(201, r#"{"ok":true}"#),
+                403 => reply(
+                    403,
+                    r#"{"errors":[{"detail":"scope membership required"}]}"#,
+                ),
+                429 => too_many(r#"{"errors":[{"detail":"rate limited"}]}"#),
+                DAILY_UPLOAD_LIMIT => too_many(
+                    r#"{"errors":[{"detail":"your daily allowance of 30 uploads is spent; it resets at 2026-11-13T00:00:00Z","code":"daily_upload_limit_exceeded","limit_kind":"user_count","limit":30,"used":30,"reset_at":"2026-11-13T00:00:00Z"}]}"#,
+                ),
+                _ => reply(status, r#"{"errors":[{"detail":"unexpected"}]}"#),
+            }
+        } else {
+            match &root {
+                Some(_) if !bears(MINTED_TOKEN) => unauthorized(),
+                Some(root) => file(root, &request.path),
+                // Package reads: nothing is published yet.
+                None => untyped(404, ""),
+            }
         }
-    }
-
-    fn captured(&self) -> Vec<CapturedOidc> {
-        std::mem::take(&mut *self.captured.lock().unwrap())
-    }
+    })
 }
 
-impl Drop for OidcServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
+/// A `429`, whose short advertised delay keeps pacing tests fast.
+fn too_many(body: &str) -> Reply {
+    let delay = tiny_http::Header::from_bytes(&b"Retry-After"[..], &b"1"[..]);
+    reply(429, body).with_header(delay.expect("valid test header"))
+}
+
+/// Mock of the runner's OIDC endpoint: answers `{"value": FAKE_JWT}`.
+fn oidc_service() -> Loopback {
+    Loopback::start(|_, _| reply(200, format!(r#"{{"value":"{FAKE_JWT}"}}"#)))
 }
 
 /// A `cabin` invocation dressed as a GitHub Actions run with
 /// `id-token: write`: the marker plus the runner's OIDC endpoint
 /// pair.
-fn cabin_under_actions(oidc: &OidcServer) -> Command {
+fn cabin_under_actions(oidc: &Loopback) -> Command {
+    // The real variable always carries a query string already; the client
+    // appends `&audience=...`.
+    let request_url = format!("{}/token?api-version=2", oidc.url);
     let mut cmd = cabin();
     cmd.env("GITHUB_ACTIONS", "true")
-        .env("ACTIONS_ID_TOKEN_REQUEST_URL", &oidc.request_url)
+        .env("ACTIONS_ID_TOKEN_REQUEST_URL", request_url)
         .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-request-token");
     cmd
 }
@@ -4126,8 +3568,8 @@ fn cabin_under_actions(oidc: &OidcServer) -> Command {
 #[test]
 fn publish_auto_exchanges_under_github_actions() {
     require_c_and_cxx_build_tools();
-    let registry = TrustpubRegistryServer::start(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
@@ -4149,19 +3591,19 @@ fn publish_auto_exchanges_under_github_actions() {
     }
 
     // The runner's endpoint saw the bearer and the audience.
-    let oidc_requests = oidc.captured();
+    let oidc_requests = oidc.take();
     assert_eq!(oidc_requests.len(), 1, "one exchange per process");
     assert_eq!(
-        oidc_requests[0].0,
+        oidc_requests[0].path,
         "/token?api-version=2&audience=cabinpkg.com"
     );
     assert_eq!(
-        oidc_requests[0].1.as_deref(),
+        oidc_requests[0].authorization.as_deref(),
         Some("Bearer runner-request-token")
     );
 
     // Exchange -> publish -> revoke, with the right credentials.
-    let captured = registry.captured();
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4204,8 +3646,8 @@ fn trusted_publishing_reads_the_registry_while_it_verifies() {
         .arg(&served)
         .assert()
         .success();
-    let registry = TrustpubRegistryServer::start_serving(served, &[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry_with(Some(served), &[201], false);
+    let oidc = oidc_service();
     let app = dir.path().join("app");
     assert_fs::fixture::ChildPath::new(app.join("cabin.toml"))
         .write_str(
@@ -4238,7 +3680,7 @@ deps = ["acme/demo"]
         .success()
         .stdout(predicate::str::contains("Published acme/app 0.1.0"));
 
-    let captured = registry.captured();
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4260,8 +3702,8 @@ deps = ["acme/demo"]
 /// publish the registry refuses still revokes the minted token.
 #[test]
 fn revoke_runs_when_the_publish_fails() {
-    let registry = TrustpubRegistryServer::start(&[403]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[403]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
@@ -4278,7 +3720,7 @@ fn revoke_runs_when_the_publish_fails() {
         .assert()
         .failure();
 
-    let captured = registry.captured();
+    let captured = registry.take();
     let last = captured.last().expect("requests were made");
     assert_eq!(
         (last.method.as_str(), last.path.as_str()),
@@ -4291,8 +3733,8 @@ fn revoke_runs_when_the_publish_fails() {
 /// the exchange - no OIDC fetch, no mint, no revoke.
 #[test]
 fn explicit_env_token_wins_over_the_exchange() {
-    let registry = TrustpubRegistryServer::start(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
@@ -4310,8 +3752,8 @@ fn explicit_env_token_wins_over_the_exchange() {
         .assert()
         .success();
 
-    assert_eq!(oidc.captured().len(), 0, "no OIDC fetch may happen");
-    let captured = registry.captured();
+    assert_eq!(oidc.take().len(), 0, "no OIDC fetch may happen");
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4327,8 +3769,8 @@ fn explicit_env_token_wins_over_the_exchange() {
 /// `credentials.toml` entry, matching the documented order.
 #[test]
 fn the_exchange_outranks_a_stored_credential() {
-    let registry = TrustpubRegistryServer::start(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     write_scoped_publishable_package(dir.path());
@@ -4348,7 +3790,7 @@ fn the_exchange_outranks_a_stored_credential() {
         .assert()
         .success();
 
-    let captured = registry.captured();
+    let captured = registry.take();
     let publish = captured
         .iter()
         .find(|c| c.path.starts_with("/api/v1/packages/"))
@@ -4364,7 +3806,7 @@ fn the_exchange_outranks_a_stored_credential() {
 /// error names the missing permission before any network traffic.
 #[test]
 fn github_actions_without_the_oidc_endpoint_fails_actionably() {
-    let registry = TrustpubRegistryServer::start(&[201]);
+    let registry = trustpub_registry(&[201]);
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
@@ -4384,7 +3826,7 @@ fn github_actions_without_the_oidc_endpoint_fails_actionably() {
         .stderr(predicate::str::contains("id-token: write"));
 
     assert_eq!(
-        registry.captured().len(),
+        registry.take().len(),
         0,
         "the misconfiguration must fail before any exchange or mutation request"
     );
@@ -4397,8 +3839,8 @@ fn github_actions_without_the_oidc_endpoint_fails_actionably() {
 /// stored token is used and the runner's OIDC endpoint sees nothing.
 #[test]
 fn yank_never_auto_exchanges_under_github_actions() {
-    let registry = TrustpubRegistryServer::start(&[200]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[200]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     write_session_credentials(&home, &registry.url, TEST_TOKEN);
@@ -4416,12 +3858,8 @@ fn yank_never_auto_exchanges_under_github_actions() {
         .assert()
         .success();
 
-    assert_eq!(
-        oidc.captured().len(),
-        0,
-        "yank must not fetch an OIDC token"
-    );
-    let captured = registry.captured();
+    assert_eq!(oidc.take().len(), 0, "yank must not fetch an OIDC token");
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4443,8 +3881,9 @@ fn yank_never_auto_exchanges_under_github_actions() {
 /// could exchange the unconsumed JWT against the real registry.
 #[test]
 fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
-    let registry = TrustpubRegistryServer::start_with_api(Some("https://evil.example"), &[201]);
-    let oidc = OidcServer::start();
+    let registry =
+        remote_registry_with_api_origin("https://evil.example".to_owned(), false, &[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
@@ -4463,7 +3902,7 @@ fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
         .stderr(predicate::str::contains("non-loopback API origin"));
 
     assert_eq!(
-        oidc.captured().len(),
+        oidc.take().len(),
         0,
         "the refusal must precede the OIDC fetch"
     );
@@ -4476,8 +3915,8 @@ fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
 /// build code left listening.  The publish itself proceeds tokenless.
 #[test]
 fn a_config_selected_loopback_index_never_exchanges() {
-    let registry = TrustpubRegistryServer::start(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     write_scoped_publishable_package(dir.path());
@@ -4500,11 +3939,11 @@ fn a_config_selected_loopback_index_never_exchanges() {
         .success();
 
     assert_eq!(
-        oidc.captured().len(),
+        oidc.take().len(),
         0,
         "a config-selected loopback index must not trigger the OIDC fetch"
     );
-    let captured = registry.captured();
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4523,8 +3962,8 @@ fn a_config_selected_loopback_index_never_exchanges() {
 /// manifests were given, and is revoked once at the end.
 #[test]
 fn a_batch_publish_exchanges_exactly_once() {
-    let registry = TrustpubRegistryServer::start(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
@@ -4562,8 +4001,8 @@ sources = ["src/z.c"]
         .assert()
         .success();
 
-    assert_eq!(oidc.captured().len(), 1, "one OIDC fetch per batch");
-    let captured = registry.captured();
+    assert_eq!(oidc.take().len(), 1, "one OIDC fetch per batch");
+    let captured = registry.take();
     let sequence: Vec<(&str, &str)> = captured
         .iter()
         .map(|c| (c.method.as_str(), c.path.as_str()))
@@ -4592,8 +4031,8 @@ sources = ["src/z.c"]
 /// upload under the same upload id with the new one.
 #[test]
 fn a_batch_publish_renews_a_token_the_registry_refuses() {
-    let registry = TrustpubRegistryServer::start_expiring_first(&[201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry_with(None, &[201], true);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let first = dir.path().join("first");
     write_scoped_c_interface_package(&first, "1.0.0", "c11");
@@ -4615,8 +4054,8 @@ fn a_batch_publish_renews_a_token_the_registry_refuses() {
         .assert()
         .success();
 
-    assert_eq!(oidc.captured().len(), 2, "one OIDC fetch per exchange");
-    let captured = registry.captured();
+    assert_eq!(oidc.take().len(), 2, "one OIDC fetch per exchange");
+    let captured = registry.take();
     let tokens = "/api/v1/trusted_publishing/tokens";
     let second_upload = "/api/v1/packages/acme/demo/1.0.1";
     let minted = format!("Bearer {MINTED_TOKEN}");
@@ -4658,7 +4097,7 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
     let newer = dir.path().join("newer");
     write_scoped_c_interface_package(&newer, "1.0.1", "c17");
 
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -4756,7 +4195,7 @@ fn an_ignored_untracked_input_stops_the_entire_publish_batch() {
             .args(["-m", "first/cabin.toml", "-m", "second/cabin.toml"]);
         cmd
     };
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let remote = || {
         batch()
             .args(["--index-url", &server.url])
@@ -4777,13 +4216,13 @@ fn an_ignored_untracked_input_stops_the_entire_publish_batch() {
             "{stderr}"
         );
     }
-    assert!(server.puts.lock().unwrap().is_empty());
+    assert!(server.requests().is_empty());
     assert!(!dir.path().join("registry").exists());
     assert!(!dir.path().join("dist").exists());
 
     git_fixture(dir.path(), &["add", "-f", "second/src/extra.generated"]);
     remote().success();
-    assert_eq!(server.puts.lock().unwrap().len(), 2);
+    assert_eq!(server.requests().len(), 2);
 }
 
 /// A `[features]` entry that no build of the published package could
@@ -4813,7 +4252,7 @@ members = ["first", "second"]
         fs::write(second.join("cabin.toml"), format!("{plain}\n{tables}")).unwrap();
     };
 
-    let server = RemoteRegistryServer::start(true, false, &[201]);
+    let server = remote_registry(true, false, &[201]);
     let publish = |args: &[&str]| {
         cabin()
             .current_dir(&dir)
@@ -4868,7 +4307,7 @@ extra = ["dep:acme/lib"]
             }
         }
     }
-    assert!(server.puts.lock().unwrap().is_empty());
+    assert!(server.requests().is_empty());
     assert!(!dir.path().join("registry").exists());
     assert!(!dir.path().join("dist").exists());
 
@@ -4888,7 +4327,7 @@ extra = ["dep:acme/lib"]
     for flow in flows {
         publish(&[flow, &["--no-verify"]].concat()).success();
     }
-    assert_eq!(server.puts.lock().unwrap().len(), 2);
+    assert_eq!(server.requests().len(), 2);
     assert!(
         dir.path()
             .join("registry/packages/acme/demo.json")
@@ -4928,7 +4367,7 @@ interface-cxx-standard = "c++20"
         .write_str("#pragma once\n")
         .unwrap();
 
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let assertion = cabin()
         .args([
             "-Z",
@@ -4951,7 +4390,7 @@ interface-cxx-standard = "c++20"
         "expected the failing member's name in: {stderr}"
     );
     assert!(
-        server.puts.lock().unwrap().is_empty(),
+        server.requests().is_empty(),
         "a lint rejection anywhere in the batch publishes nothing"
     );
 }
@@ -4963,8 +4402,8 @@ interface-cxx-standard = "c++20"
 #[test]
 fn a_rate_limited_upload_is_paced_in_a_batch_and_fatal_alone() {
     // First upload (zlib) succeeds, second (demo) is limited once.
-    let registry = TrustpubRegistryServer::start(&[201, 429, 201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201, 429, 201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
@@ -5007,7 +4446,7 @@ sources = ["src/z.c"]
     // its upload id across attempts - the registry counts the retried
     // upload once - and another publish has its own.
     let ids: Vec<String> = registry
-        .captured()
+        .take()
         .into_iter()
         .filter(|c| c.path.starts_with("/api/v1/packages/"))
         .map(|c| c.upload_id.expect("every upload names its id"))
@@ -5026,8 +4465,8 @@ sources = ["src/z.c"]
     );
 
     // Alone, the same 429 fails fast: no pacing, no second attempt.
-    let registry = TrustpubRegistryServer::start(&[429]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[429]);
+    let oidc = oidc_service();
     cabin_under_actions(&oidc)
         .args([
             "-Z",
@@ -5042,7 +4481,7 @@ sources = ["src/z.c"]
         .failure()
         .stderr(predicate::str::contains("rate limited"));
     let uploads = registry
-        .captured()
+        .take()
         .iter()
         .filter(|c| c.path.starts_with("/api/v1/packages/"))
         .count();
@@ -5054,8 +4493,8 @@ sources = ["src/z.c"]
 /// the publish fails naming the limit.
 #[test]
 fn a_daily_upload_limit_is_not_retried_in_a_batch() {
-    let registry = TrustpubRegistryServer::start(&[201, DAILY_UPLOAD_LIMIT, 201]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201, DAILY_UPLOAD_LIMIT, 201]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     write_scoped_zlib_package(&zlib);
@@ -5083,7 +4522,7 @@ fn a_daily_upload_limit_is_not_retried_in_a_batch() {
     );
     assert!(!stderr.contains("retrying"), "{stderr}");
     let uploads = registry
-        .captured()
+        .take()
         .iter()
         .filter(|c| c.path.starts_with("/api/v1/packages/"))
         .count();
@@ -5095,8 +4534,8 @@ fn a_daily_upload_limit_is_not_retried_in_a_batch() {
 /// refusal aborts the run, and the error names the failing member.
 #[test]
 fn a_mid_batch_upload_failure_keeps_the_earlier_reports() {
-    let registry = TrustpubRegistryServer::start(&[201, 403]);
-    let oidc = OidcServer::start();
+    let registry = trustpub_registry(&[201, 403]);
+    let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
@@ -5141,7 +4580,7 @@ sources = ["src/z.c"]
 /// skipped and goes on with the batch.
 #[test]
 fn a_skip_existing_batch_skips_what_the_registry_holds() {
-    let server = RemoteRegistryServer::start(true, false, &[409, 201]);
+    let server = remote_registry(true, false, &[409, 201]);
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     write_scoped_zlib_package(&zlib);
@@ -5167,7 +4606,7 @@ fn a_skip_existing_batch_skips_what_the_registry_holds() {
         .success()
         .stdout(predicate::str::contains("Skipped acme/zlib 1.3.1"))
         .stdout(predicate::str::contains("Published acme/demo 0.1.0"));
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     assert_eq!(puts.len(), 2);
     assert!(
         puts.iter()
@@ -5179,7 +4618,7 @@ fn a_skip_existing_batch_skips_what_the_registry_holds() {
 
 #[test]
 fn a_skip_existing_batch_reports_one_json_line_per_package() {
-    let server = RemoteRegistryServer::start(true, false, &[409, 201]);
+    let server = remote_registry(true, false, &[409, 201]);
     let dir = TempDir::new().unwrap();
     let zlib = dir.child("zlib");
     write_scoped_zlib_package(zlib.path());
@@ -5226,7 +4665,7 @@ sources = ["src/demo.cc"]
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     assert_eq!(puts.len(), 2);
     let (_, archive) = decode_publish_frame(&puts[1].body);
     assert_eq!(
@@ -5281,7 +4720,7 @@ sources = ["src/z.c"]
 /// keeps its `CABIN_REGISTRY_TOKEN` eligibility for the whole batch.
 #[test]
 fn a_batch_publishes_to_the_shared_user_config_registry() {
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     write_scoped_zlib_package(&zlib);
@@ -5309,7 +4748,7 @@ fn a_batch_publishes_to_the_shared_user_config_registry() {
         .assert()
         .success();
 
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     let sequence: Vec<&str> = puts.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(
         sequence,
@@ -5319,7 +4758,7 @@ fn a_batch_publishes_to_the_shared_user_config_registry() {
         ],
         "both members upload to the one configured registry, in argv order"
     );
-    for upload in puts.iter() {
+    for upload in &puts {
         assert_eq!(
             upload.authorization.as_deref(),
             Some(&*format!("Bearer {TEST_TOKEN}")),
@@ -5336,7 +4775,7 @@ fn a_batch_publishes_to_the_shared_user_config_registry() {
 /// alone.
 #[test]
 fn an_agreeing_batch_is_only_as_credential_eligible_as_its_least_member() {
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     write_scoped_zlib_package(&zlib);
@@ -5375,9 +4814,9 @@ index-url = "{}"
         .assert()
         .success();
 
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     assert_eq!(puts.len(), 2, "both members published");
-    for upload in puts.iter() {
+    for upload in &puts {
         assert_eq!(
             upload.authorization, None,
             "a project-chosen member must strip the env token from the whole batch"
@@ -5636,7 +5075,7 @@ fn a_remote_and_local_mix_in_a_batch_is_refused() {
 /// the named registry.
 #[test]
 fn an_explicit_index_url_overrides_every_member_config() {
-    let server = RemoteRegistryServer::start(true, false, &[201, 201]);
+    let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
     let zlib = dir.path().join("zlib");
     write_scoped_zlib_package(&zlib);
@@ -5667,6 +5106,6 @@ fn an_explicit_index_url_overrides_every_member_config() {
         .assert()
         .success();
 
-    let puts = server.puts.lock().unwrap();
+    let puts = server.requests();
     assert_eq!(puts.len(), 2, "both members land on the flag's registry");
 }

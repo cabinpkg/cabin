@@ -1,6 +1,7 @@
 //! `cabin search` against a loopback registry with fixed replies; the
 //! registry's own tests cover what matches.
 
+use super::loopback::{Loopback, Request, registry_config, reply};
 use super::standard_compat::flat_contains;
 use super::*;
 
@@ -12,53 +13,29 @@ const FOUND: &str = r#"{"schema":1,"total":5,"packages":[
 /// A registry below a path, which answers the search route with one
 /// reply, and everything but `config.json` with 404.
 struct Registry {
-    server: std::sync::Arc<tiny_http::Server>,
+    server: Loopback,
     url: String,
-    /// The target of each request, then its credential.
-    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Registry {
     /// `fields` is what `config.json` says beyond the required fields,
     /// given the server's URL.
     fn start(
-        fields: impl FnOnce(&str) -> serde_json::Value,
+        fields: impl Fn(&str) -> serde_json::Value + Send + 'static,
         status: u16,
-        reply: impl Into<String>,
+        body: impl Into<String>,
     ) -> Self {
-        let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = format!("http://{}/base", server.server_addr().to_ip().unwrap());
-        let requests = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
-        let mut config = serde_json::json!({
-            "schema": 2, "kind": "file-registry", "packages": "packages", "archives": "archives",
-        });
-        for (key, value) in fields(&url).as_object().unwrap() {
-            config[key] = value.clone();
-        }
-        let (listener, log, reply) = (server.clone(), requests.clone(), reply.into());
-        std::thread::spawn(move || {
-            while let Ok(request) = listener.recv() {
-                let token = request
-                    .headers()
-                    .iter()
-                    .find(|header| header.field.equiv("Authorization"))
-                    .map_or(String::new(), |header| format!(" {}", header.value));
-                let target = request.url().to_owned();
-                log.lock().unwrap().push(format!("{target}{token}"));
-                let (status, body) = match target.split('?').next().unwrap() {
-                    "/base/config.json" => (200, config.to_string()),
-                    "/base/api/v1/packages" => (status, reply.clone()),
-                    _ => (404, String::new()),
-                };
-                let _ = request
-                    .respond(tiny_http::Response::from_string(body).with_status_code(status));
-            }
-        });
-        Self {
-            server,
-            url,
-            requests,
-        }
+        let body = body.into();
+        let server =
+            Loopback::start(
+                move |url, request| match request.path.split('?').next().unwrap() {
+                    "/base/config.json" => registry_config(&fields(&format!("{url}/base"))),
+                    "/base/api/v1/packages" => reply(status, body.as_str()),
+                    _ => reply(404, ""),
+                },
+            );
+        let url = format!("{}/base", server.url);
+        Self { server, url }
     }
 
     /// The index and the API on one origin.
@@ -80,13 +57,8 @@ impl Registry {
     }
 
     fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-impl Drop for Registry {
-    fn drop(&mut self) {
-        self.server.unblock();
+        let requests = self.server.requests();
+        requests.iter().map(Request::line).collect()
     }
 }
 
@@ -143,11 +115,8 @@ fn search_sends_the_index_token_to_the_api_origin_only() {
                 FOUND
             },
         );
-        let index = Registry::start(
-            |_| serde_json::json!({ "api": api.url, "auth-required": auth_required }),
-            404,
-            "",
-        );
+        let fields = serde_json::json!({ "api": api.url, "auth-required": auth_required });
+        let index = Registry::start(move |_| fields.clone(), 404, "");
         let cwd = TempDir::new().unwrap();
         let mut command = cabin();
         command
@@ -193,7 +162,8 @@ fn search_sends_the_index_token_to_the_api_origin_only() {
 #[test]
 fn search_sends_a_session_only_to_the_api_it_was_made_for() {
     let api = Registry::answering(200, FOUND);
-    let index = Registry::start(|_| serde_json::json!({ "api": api.url }), 404, "");
+    let fields = serde_json::json!({ "api": api.url });
+    let index = Registry::start(move |_| fields.clone(), 404, "");
     let origin = index.url.strip_suffix("/base").unwrap();
     let home = TempDir::new().unwrap();
     let search = |minted_for: &str| {

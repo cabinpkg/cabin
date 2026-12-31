@@ -2630,6 +2630,8 @@ mod header_units;
 
 #[path = "cli/links.rs"]
 mod links;
+#[path = "cli/loopback.rs"]
+mod loopback;
 #[path = "cli/plugins.rs"]
 mod plugins;
 #[path = "cli/precompiled_headers.rs"]
