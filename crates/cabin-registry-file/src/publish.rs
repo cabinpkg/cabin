@@ -66,15 +66,8 @@ pub struct RegistryPublishOutcome {
 pub fn publish_to_registry(
     request: &RegistryPublishRequest<'_>,
 ) -> Result<RegistryPublishOutcome, RegistryError> {
-    let registry_dir = request.registry_dir;
-    fs::create_dir_all(registry_dir).map_err(|source| RegistryError::Io {
-        path: registry_dir.to_path_buf(),
-        source,
-    })?;
-    let lock = RegistryLock::acquire(registry_dir)?;
-    let result = publish_locked(request);
-    drop(lock);
-    result
+    let _lock = RegistryLock::acquire(request.registry_dir)?;
+    publish_locked(request)
 }
 
 /// Read-only counterpart to [`publish_to_registry`]: validate every
@@ -92,13 +85,9 @@ pub fn publish_to_registry(
 pub fn validate_publish(
     request: &RegistryPublishRequest<'_>,
 ) -> Result<RegistryPublishOutcome, RegistryError> {
-    let registry_dir = request.registry_dir;
-    let registry = FileRegistry::inspect(registry_dir)?;
+    let registry = FileRegistry::inspect(request.registry_dir)?;
     let metadata = staged_metadata_for_registry(&registry, request.staged);
-    plan_publish(&registry, request, &metadata).map(|mut plan| {
-        plan.outcome.registry_modified = false;
-        plan.outcome
-    })
+    plan_publish(&registry, request, &metadata).map(|plan| plan.outcome)
 }
 
 fn publish_locked(
@@ -270,30 +259,8 @@ fn staged_metadata_for_registry(
 /// the one wall-clock read in the crate; everything else in the
 /// written registry stays a pure function of its inputs.
 fn publish_stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let (days, tod) = (secs / 86_400, secs % 86_400);
-    // Civil-from-days (Howard Hinnant's algorithm), valid for every
-    // date this code will ever stamp.
-    let (year, month, day) = {
-        let z = i64::try_from(days).unwrap_or(0) + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = era * 400 + yoe + i64::from(m <= 2);
-        (y, m, d)
-    };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        tod / 3600,
-        (tod % 3600) / 60,
-        tod % 60
-    )
+    let now = std::time::SystemTime::now().max(std::time::UNIX_EPOCH);
+    humantime::format_rfc3339_seconds(now).to_string()
 }
 
 #[cfg(test)]
@@ -389,6 +356,15 @@ mod tests {
                 "../../archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{}.zip",
                 rev_of(&staged)
             )
+        );
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(&outcome.package_index_path).unwrap()).unwrap();
+        let revision = &index["versions"]["10.2.1"]["revisions"][&outcome.revision];
+        let stamp = revision["published-at"].as_str().unwrap();
+        assert_eq!(
+            stamp.replace(|c: char| c.is_ascii_digit(), "0"),
+            "0000-00-00T00:00:00Z",
+            "{stamp}"
         );
     }
 

@@ -471,7 +471,13 @@ deps = ["fmt"]
         .failure()
         .stderr(predicate::str::contains("not cached"));
     vendor("cold").arg("--locked").assert().success();
-    vendor("cold").arg("--frozen").assert().success();
+    vendor("cold")
+        .args(["--frozen", "-v"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "cabin: --frozen: lockfile and artifact cache were not modified",
+        ));
     assert_eq!(fs::metadata(&lock).unwrap().modified().unwrap(), stamp);
 }
 

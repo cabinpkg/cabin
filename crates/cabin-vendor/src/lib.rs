@@ -44,7 +44,8 @@ use std::path::{Component, Path, PathBuf};
 use atomic_write_file::AtomicWriteFile;
 use cabin_core::PackageName;
 use cabin_fs::write_atomic;
-use cabin_registry_file::{FileRegistry, REGISTRY_CONFIG_FILENAME, RegistryConfig};
+use cabin_registry_file::index::RESOLUTION_FIELDS;
+use cabin_registry_file::{FileRegistry, REGISTRY_CONFIG_FILENAME};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vstd::prelude::*;
@@ -131,20 +132,6 @@ impl VendorEntry {
     }
 }
 
-/// The fields of a version's index entry that resolution reads, which a
-/// revision's own `resolution` replaces.  Honest indexes agree on them
-/// for one archive.  They may differ in the others, which describe the
-/// current revision, are not in every registry, or, like the publish
-/// time and a yank, are the registry's own.
-const RESOLUTION_FIELDS: [&str; 6] = [
-    "dependencies",
-    "build-dependencies",
-    "build-script",
-    "features",
-    "standards",
-    "links",
-];
-
 /// A recipe's upstream archive to copy into the vendor directory.
 #[derive(Debug, Clone)]
 pub struct VendorUpstream {
@@ -206,6 +193,10 @@ impl VendorPlan {
                     second: entry.checksum,
                 });
             }
+            // Honest indexes agree on these fields for one archive.  They
+            // may differ in the others, which describe the current
+            // revision, are not in every registry, or, like the publish
+            // time and a yank, are the registry's own.
             let (first, second) = (kept.vendored_metadata("")?, entry.vendored_metadata("")?);
             if let Some(field) = RESOLUTION_FIELDS
                 .into_iter()
@@ -257,12 +248,6 @@ impl VendorPlan {
 /// Caller-controlled options for [`materialize`].
 #[derive(Debug, Clone, Default)]
 pub struct VendorOptions {
-    /// `--frozen`: a frozen vendor invocation still writes the
-    /// vendor directory (that is the explicit user-requested
-    /// output); [`materialize`] only echoes this flag in
-    /// [`VendorReport::frozen`].  The orchestration layer applies
-    /// it to the lockfile policy.
-    pub frozen: bool,
     /// The caller named the vendor directory explicitly
     /// (`cabin vendor <path>`), so a symlink at its root is the user's choice
     /// and is followed.  Otherwise the directory is the default inside
@@ -279,10 +264,6 @@ pub struct VendorReport {
     /// Per-package metadata for each entry written this invocation,
     /// in deterministic order.
     pub written: Vec<VendorOutcomeEntry>,
-    /// Whether the invocation ran in `--frozen` mode.  Recorded
-    /// so the orchestration layer can render the same flag in
-    /// its summary message.
-    pub frozen: bool,
 }
 
 /// Per-entry outcome of a vendor invocation.
@@ -354,11 +335,6 @@ pub fn materialize(
     // Ensure / re-use the file-registry skeleton (writes
     // `config.json` if missing).
     let registry = FileRegistry::open_or_initialize(&vendor_dir).map_err(VendorError::Registry)?;
-    debug_assert_eq!(
-        registry.config().schema,
-        RegistryConfig::fresh().schema,
-        "file-registry config schema must stay aligned with the writer"
-    );
 
     fs::create_dir_all(registry.packages_dir()).map_err(|source| VendorError::Io {
         path: registry.packages_dir(),
@@ -451,7 +427,6 @@ pub fn materialize(
     Ok(VendorReport {
         vendor_dir,
         written: outcomes,
-        frozen: options.frozen,
     })
 }
 
@@ -900,7 +875,6 @@ mod tests {
     use cabin_core::hash::hex_digest;
     use sha2::{Digest, Sha256};
     use std::assert_matches;
-    use std::collections::BTreeMap as BTreeMapStd;
 
     fn pkg(name: &str) -> PackageName {
         PackageName::new(name.to_owned()).expect("test package name is valid")
@@ -913,9 +887,7 @@ mod tests {
     fn write_archive(dir: &TempDir, name: &str, version: &str, body: &[u8]) -> (PathBuf, String) {
         let file = dir.child(format!("{name}-{version}.zip"));
         file.write_binary(body).unwrap();
-        let mut hasher = Sha256::new();
-        hasher.update(body);
-        let hex = hex_digest(&hasher.finalize());
+        let hex = hex_digest(&Sha256::digest(body));
         (file.to_path_buf(), format!("sha256:{hex}"))
     }
 
@@ -1205,7 +1177,7 @@ mod tests {
         .unwrap();
 
         let report = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
-        let written: BTreeMapStd<String, bool> = report
+        let written: BTreeMap<String, bool> = report
             .written
             .iter()
             .map(|e| {
@@ -1616,7 +1588,6 @@ mod tests {
 
         let explicit = VendorOptions {
             explicit_vendor_dir: true,
-            ..VendorOptions::default()
         };
         materialize(&VendorPlan::default(), link.path(), &explicit).unwrap();
         assert!(other.path().join(VENDOR_SUMMARY_FILENAME).is_file());

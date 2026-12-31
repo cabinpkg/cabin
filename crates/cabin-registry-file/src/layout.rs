@@ -171,8 +171,7 @@ impl FileRegistry {
             source,
         })?;
         let config = RegistryConfig::fresh();
-        let body = serde_json::to_string_pretty(&config)?;
-        let mut body = body;
+        let mut body = serde_json::to_string_pretty(&config)?;
         body.push('\n');
         atomically_write(&config_path, body.as_bytes())?;
         fs::create_dir_all(root.join(&config.packages)).map_err(|source| RegistryError::Io {
@@ -224,10 +223,6 @@ impl FileRegistry {
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    pub fn config(&self) -> &RegistryConfig {
-        &self.config
     }
 
     /// Whether the most recent open call had to create `config.json`

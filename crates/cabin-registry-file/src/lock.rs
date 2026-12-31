@@ -70,11 +70,6 @@ impl RegistryLock {
             }
         }
     }
-
-    /// Release the lock immediately.  Dropping the guard has the
-    /// same effect; exposed so callers can release on a deliberate
-    /// success path before any later code runs.
-    pub fn release(self) {}
 }
 
 #[cfg(test)]
@@ -99,6 +94,9 @@ mod tests {
         let err = RegistryLock::acquire(dir.path()).unwrap_err();
         assert_matches!(err, RegistryError::Locked);
         drop(lock);
+        // The file must survive release: unlinking it would race a
+        // concurrent acquirer that already opened the same path.
+        dir.child(LOCK_FILENAME).assert(predicate::path::is_file());
         let _again = RegistryLock::acquire(dir.path()).unwrap();
     }
 
@@ -141,16 +139,5 @@ mod tests {
         std::os::unix::fs::symlink(target.path(), dir.path().join(LOCK_FILENAME)).unwrap();
         let err = RegistryLock::acquire(dir.path()).unwrap_err();
         assert_matches!(err, RegistryError::Io { .. });
-    }
-
-    #[test]
-    fn explicit_release_unlocks() {
-        let dir = TempDir::new().unwrap();
-        let lock = RegistryLock::acquire(dir.path()).unwrap();
-        lock.release();
-        // The file must survive release: unlinking it would race a
-        // concurrent acquirer that already opened the same path.
-        dir.child(LOCK_FILENAME).assert(predicate::path::is_file());
-        let _again = RegistryLock::acquire(dir.path()).unwrap();
     }
 }
