@@ -2294,20 +2294,8 @@ mod tests {
     /// Build a graph that renders for the MSVC dialect.
     fn msvc_graph_with(actions: Vec<BuildAction>) -> BuildGraph {
         BuildGraph {
-            actions,
             dialect: Dialect::Msvc,
-            default_outputs: vec![],
-            target_outputs: std::collections::BTreeMap::new(),
-            shared_libraries: std::collections::BTreeMap::new(),
-            exports: std::collections::BTreeMap::new(),
-            plugins: std::collections::BTreeMap::new(),
-            compile_commands: Vec::<CompileCommand>::new(),
-            standard_violations: Vec::new(),
-            standard_compat_violations: Vec::new(),
-            pch_notes: Vec::new(),
-            flag_stamps: std::collections::BTreeMap::new(),
-            planned_packages: BTreeSet::default(),
-            build_context_packages: BTreeSet::default(),
+            ..graph_with(actions, vec![])
         }
     }
 
