@@ -7,8 +7,8 @@ use crate::argv_model::{
 };
 #[cfg(verus_only)]
 use crate::gnu_model::{
-    esc, escaped, gnu_line, lemma_line_splits, lemma_spelled_reads_back, separators, spelled,
-    spelled_chars, spelling_reads_back, split,
+    esc, escaped, lemma_line_splits, lemma_spelled_reads_back, separators, spelled, spelled_chars,
+    spelling_reads_back, split,
 };
 use cabin_core::{AssemblySyntax, CompilerKind, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -638,9 +638,6 @@ pub fn join_args(windows: bool, args: &[String]) -> (out: String)
         if windows {
             lemma_joined_splits(all);
         } else {
-            assert(rsp_line(false, all) == gnu_line(all)) by {
-                lemma_rsp_line_is_gnu(all);
-            }
             assert forall|sep: Set<char>, drop_nl: bool, drop_empty: bool|
                 separators(sep) && (drop_nl ==> forall|i: int|
                     0 <= i < args@.len() ==> !(#[trigger] args@[i]@).contains('\n')) && (
@@ -684,16 +681,6 @@ proof fn lemma_joined_splits(args: Seq<Seq<char>>)
             assert((q + rest).skip((q.len() + 1) as int) =~= rsp_line(true, args.skip(1)));
             lemma_joined_splits(args.skip(1));
         }
-    }
-}
-
-proof fn lemma_rsp_line_is_gnu(args: Seq<Seq<char>>)
-    ensures
-        rsp_line(false, args) == gnu_line(args),
-    decreases args.len(),
-{
-    if args.len() > 1 {
-        lemma_rsp_line_is_gnu(args.skip(1));
     }
 }
 

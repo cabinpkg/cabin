@@ -29,6 +29,8 @@
 //! split: both readers go on to read an argument that begins with `@`
 //! as another response file, and the spelling leaves `@` as it is.
 
+#[cfg(verus_only)]
+use crate::dialect::rsp_line;
 use vstd::prelude::*;
 
 verus! {
@@ -284,20 +286,6 @@ pub proof fn lemma_spelled_reads_back(a: Seq<char>)
     }
 }
 
-/// Several arguments, each spelled, with one space between them and
-/// nothing after the last.
-pub open spec fn gnu_line(args: Seq<Seq<char>>) -> Seq<char>
-    decreases args.len(),
-{
-    if args.len() == 0 {
-        seq![]
-    } else if args.len() == 1 {
-        spelled(args[0])
-    } else {
-        spelled(args[0]) + seq![' '] + gnu_line(args.skip(1))
-    }
-}
-
 /// The arguments split back out of their line, for every set of
 /// separators, for every list of arguments without a newline when the
 /// reader drops a newline after a backslash, and without an empty
@@ -313,7 +301,7 @@ pub proof fn lemma_line_splits(
         forall|i: int| 0 <= i < args.len() ==> (drop_nl ==> !(#[trigger] args[i]).contains('\n')),
         forall|i: int| 0 <= i < args.len() ==> (drop_empty ==> (#[trigger] args[i]).len() > 0),
     ensures
-        split(sep, drop_nl, drop_empty, gnu_line(args)) == args,
+        split(sep, drop_nl, drop_empty, rsp_line(false, args)) == args,
     decreases args.len(),
 {
     if args.len() > 0 {
@@ -324,9 +312,9 @@ pub proof fn lemma_line_splits(
         let rest = if args.len() == 1 {
             Seq::<char>::empty()
         } else {
-            seq![' '] + gnu_line(tail)
+            seq![' '] + rsp_line(false, tail)
         };
-        assert(gnu_line(args) =~= sp + rest);
+        assert(rsp_line(false, args) =~= sp + rest);
         assert(rest.len() == 0 || sep.contains(rest[0]));
         assert(sep.contains(sp[0]) == false) by {
             lemma_spelled_head(sep, a);
@@ -334,7 +322,7 @@ pub proof fn lemma_line_splits(
         assert((sp + rest).skip(sp.len() as int) =~= rest);
         assert(read(sep, drop_nl, sp + rest, None) == (a, sp.len()));
         if args.len() > 1 {
-            assert(rest.skip(1) =~= gnu_line(tail));
+            assert(rest.skip(1) =~= rsp_line(false, tail));
             assert forall|i: int| 0 <= i < tail.len() implies !drop_nl || !(
             #[trigger] tail[i]).contains('\n') by {
                 assert(tail[i] == args[i + 1]);
@@ -348,7 +336,7 @@ pub proof fn lemma_line_splits(
                 sep,
                 drop_nl,
                 drop_empty,
-                gnu_line(tail),
+                rsp_line(false, tail),
             ));
             assert(args =~= seq![a] + tail);
         } else {
@@ -382,12 +370,8 @@ proof fn lemma_examples()
         spelled(seq!['a', ' ', 'b']) == seq!['a', '\\', ' ', 'b'],
         spelled(seq!['\'', '"', '\\']) == seq!['\\', '\'', '\\', '"', '\\', '\\'],
         spelled(seq!['\n', '\x0b']) == seq!['\\', '\n', '\\', '\x0b'],
-        gnu_line(seq![seq!['a'], seq![], seq!['b', ' ']]) == seq![
-            'a', ' ', '\'', '\'', ' ', 'b', '\\', ' ',
-        ],
 {
     reveal_with_fuel(spelled_chars, 4);
-    reveal_with_fuel(gnu_line, 4);
 }
 
 } // verus!
