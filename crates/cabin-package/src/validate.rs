@@ -31,29 +31,15 @@ pub struct ValidatedPackage {
 /// have already been resolved by `cabin-workspace`; standalone
 /// invocations leave it `None` and trigger the workspace-dep error
 /// path so a workspace-rooted dep is never silently dropped from
-/// the package metadata.
+/// the package metadata.  With `Some`, the on-disk manifest is still
+/// parsed, to detect the `{ workspace = true }` markers archive
+/// staging must rewrite, but the override drives validation and
+/// metadata generation.
 ///
-/// The manifest must contain a `[package]` table (workspace-only
-/// roots are rejected), and the package must pass
+/// Without an override the manifest must contain a `[package]` table
+/// (workspace-only roots are rejected).  The package must pass
 /// [`validate_publishable`].  Include directories that escape the
 /// package root are refused earlier, at manifest load.
-///
-/// # Errors
-/// Propagates every error from [`load_and_validate_with_project`],
-/// which it calls with `project_override` set to `None`; notably,
-/// a workspace-only root surfaces as
-/// [`PackageError::WorkspaceRootHasNoProject`].
-pub fn load_and_validate(manifest_path: &Path) -> Result<ValidatedPackage, PackageError> {
-    load_and_validate_with_project(manifest_path, None)
-}
-
-/// Variant of [`load_and_validate`] that accepts a pre-resolved
-/// `Package`.  The CLI uses it to inject a `Package` whose
-/// `workspace = true` deps have been substituted by
-/// `cabin-workspace::load_workspace`.  If `project_override` is
-/// `Some`, the on-disk manifest is still parsed, to detect the
-/// `{ workspace = true }` markers archive staging must rewrite, but
-/// the override drives validation and metadata generation.
 ///
 /// # Errors
 /// Returns a [`PackageError`]: [`PackageError::Manifest`] if the
@@ -245,6 +231,10 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use std::assert_matches;
+
+    fn load_and_validate(manifest_path: &Path) -> Result<ValidatedPackage, PackageError> {
+        load_and_validate_with_project(manifest_path, None)
+    }
 
     #[test]
     fn accepts_simple_package() {

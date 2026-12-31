@@ -162,7 +162,7 @@ pub struct ParsedManifest {
     pub package: Option<Package>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceTable>,
-    #[serde(default, skip_serializing_if = "RootSettings::is_empty")]
+    #[serde(skip_serializing_if = "RootSettings::is_empty")]
     pub root_settings: RootSettings,
 }
 
@@ -170,23 +170,17 @@ pub struct ParsedManifest {
 /// manifest is a pure `[workspace]` manifest with no `[package]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RootSettings {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<cabin_core::ProfileName, cabin_core::ProfileDefinition>,
-    #[serde(
-        default,
-        skip_serializing_if = "cabin_core::ToolchainSettings::is_empty"
-    )]
+    #[serde(skip_serializing_if = "cabin_core::ToolchainSettings::is_empty")]
     pub toolchain: cabin_core::ToolchainSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compiler_wrapper: Option<cabin_core::CompilerWrapperRequest>,
-    #[serde(
-        default,
-        skip_serializing_if = "cabin_core::PatchManifestSettings::is_empty"
-    )]
+    #[serde(skip_serializing_if = "cabin_core::PatchManifestSettings::is_empty")]
     pub patches: cabin_core::PatchManifestSettings,
     /// `[standard-header-shadowing] allow`: registry packages whose
     /// include dirs may hold files named like standard headers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow_standard_header_shadowing: Vec<PackageName>,
 }
 
@@ -209,22 +203,18 @@ pub struct WorkspaceTable {
     /// Paths or globs that are *not* workspace
     /// members even when `members` would otherwise match them.
     /// Filesystem resolution lives in `cabin-workspace`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     /// Subset of `members` operated on by default when the
     /// user passes no package-selection flags at the workspace root.
     /// Each entry must match a member after `members`/`exclude`
     /// expansion - `cabin-workspace` enforces this.
-    #[serde(
-        default,
-        rename = "default-members",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(rename = "default-members", skip_serializing_if = "Vec::is_empty")]
     pub default_members: Vec<String>,
     /// Shared `[workspace.dependencies]` entries that members may opt
     /// into via `dep = { workspace = true }`; the section the member
     /// writes that in decides the dependency kind.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: cabin_core::WorkspaceDependencies,
     /// Shared `[workspace]`-level language-standard defaults that
     /// members opt into per field with

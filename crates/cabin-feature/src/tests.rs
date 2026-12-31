@@ -769,6 +769,10 @@ fn unknown_local_feature_in_chain_errors_clearly() {
     )
     .unwrap_err();
     assert_matches!(err, FeatureResolverError::UnknownFeature { .. });
+    assert_eq!(
+        err.to_string(),
+        r#"unknown feature "nope" for package "root" (requested by feature "a")"#
+    );
 }
 
 /// `a` asks for a feature nothing declares, which fails when its turn
