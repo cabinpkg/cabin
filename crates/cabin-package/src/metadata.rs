@@ -113,7 +113,7 @@ pub struct PackageMetadata {
     ///
     /// Omitted when the manifest declares none, which only local
     /// staging (`cabin package`) allows: every publish workflow
-    /// refuses a package without one (`cabin_publish::require_license`).
+    /// refuses a package without one (`cabin_publish::stage_for_publish`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<cabin_core::LicenseExpression>,
     #[serde(flatten)]

@@ -5,21 +5,6 @@ use cabin_package::write_staged;
 
 use crate::error::PublishError;
 
-/// Inputs to [`dry_run`].
-#[derive(Debug, Clone)]
-pub struct DryRunRequest<'a> {
-    pub manifest_path: &'a Path,
-    pub output_dir: &'a Path,
-    /// Pre-resolved `Package` from the workspace
-    /// loader.  See the corresponding field on
-    /// `RegistryPublishWorkflow`.  Standalone callers leave it
-    /// `None`.
-    pub resolved_project: Option<cabin_core::Package>,
-    /// The `[workspace.dependencies]` entries, for archive
-    /// normalization.  Standalone callers pass the empty default.
-    pub workspace_dependencies: cabin_core::WorkspaceDependencies,
-}
-
 /// Result of a publish dry run.
 ///
 /// `registry_modified` is always `false`; it exists so the JSON report
@@ -44,47 +29,14 @@ pub struct DryRunReport {
     pub standards_check_skipped: bool,
 }
 
-/// Run the publish dry-run pipeline: validate the package,
-/// build a deterministic source archive, generate canonical
-/// per-version metadata, write both into the output directory, and
-/// return a [`DryRunReport`].
+/// Run the PL1/PL2 lints on a package that [`crate::stage_for_publish`]
+/// staged with the same `output_dir`, and write its archive and
+/// canonical metadata there.
 ///
-/// PL1/PL2 run here too (they need only the resolved manifest); a PL1
-/// error rejects the dry-run before any staging output is written.
-/// PL3 is registry-backed, so a staging-only dry-run has no baseline
-/// to compare against and skips it, flagging the skip in the report.
-///
-/// # Errors
-/// Returns [`PublishError::BarePackageName`] or
-/// [`PublishError::InvalidDependencyName`] for an unscoped package
-/// name or registry dependency key,
-/// [`PublishError::MissingLicense`] when the manifest declares no
-/// license, [`PublishError::UpstreamOutsidePorts`] when a package
-/// outside the `cabin-ports` scope declares `[package.upstream]`,
-/// [`PublishError::UnusableFeatureEntry`] for a `[features]` entry that
-/// names no usable dependency,
-/// [`PublishError::StandardCompatibility`] when a PL1 lint
-/// rejects the package, and [`PublishError::Package`] when staging,
-/// archiving, or writing the artifacts fails - it propagates every
-/// `cabin_package::PackageError` raised by `stage_with_project` /
-/// `write_staged` (manifest validation, unresolved workspace
-/// dependencies, I/O, or a conflicting non-identical file already
-/// present in `output_dir`).
-pub fn dry_run(request: DryRunRequest<'_>) -> Result<DryRunReport, PublishError> {
-    // A dry-run rehearses a publish, so the publish gates fire here
-    // too.
-    let staged = crate::registry::stage_for_publish(
-        request.manifest_path,
-        request.resolved_project,
-        Some(request.output_dir),
-        &request.workspace_dependencies,
-    )?;
-    write_dry_run(&staged, request.output_dir)
-}
-
-/// The second half of [`dry_run`], for a package
-/// [`crate::stage_for_publish`] staged with the same `output_dir`:
-/// run the PL1/PL2 lints and write the archive and metadata.
+/// The lints need only the resolved manifest; a PL1 error rejects the
+/// dry-run before any output is written.  PL3 is registry-backed, so a
+/// staging-only dry-run has no baseline to compare against and skips it,
+/// flagging the skip in the report.
 ///
 /// # Errors
 /// Returns [`PublishError::StandardCompatibility`] when a PL1 lint
@@ -118,6 +70,14 @@ mod tests {
     use assert_fs::prelude::*;
     use std::assert_matches;
 
+    /// Stage the package and write the result, as `cabin publish
+    /// --dry-run` does.
+    fn dry_run(manifest: &Path, output_dir: &Path) -> Result<DryRunReport, PublishError> {
+        let workspace = cabin_core::WorkspaceDependencies::new();
+        let staged = crate::stage_for_publish(manifest, None, Some(output_dir), &workspace)?;
+        write_dry_run(&staged, output_dir)
+    }
+
     #[test]
     fn dry_run_produces_archive_and_metadata() {
         let dir = TempDir::new().unwrap();
@@ -132,13 +92,7 @@ license = "MIT"
             )
             .unwrap();
         let out = dir.child("dist");
-        let report = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap();
+        let report = dry_run(manifest.path(), out.path()).unwrap();
         assert_eq!(report.name.as_str(), "fmtlib/fmt");
         assert_eq!(report.version.to_string(), "10.2.1");
         assert!(report.archive_path.is_file());
@@ -161,20 +115,8 @@ license = "MIT"
             )
             .unwrap();
         let out = dir.child("dist");
-        let first = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap();
-        let second = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap();
+        let first = dry_run(manifest.path(), out.path()).unwrap();
+        let second = dry_run(manifest.path(), out.path()).unwrap();
         assert_eq!(first.checksum, second.checksum);
     }
 
@@ -194,13 +136,7 @@ version = "10.2.1"
             )
             .unwrap();
         let out = dir.child("dist");
-        let err = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap_err();
+        let err = dry_run(manifest.path(), out.path()).unwrap_err();
         match &err {
             PublishError::BarePackageName { name, .. } => assert_eq!(name, "fmt"),
             other => panic!("expected BarePackageName, got {other:?}"),
@@ -230,13 +166,7 @@ license-file = "LICENSE"
             )
             .unwrap();
         let out = dir.child("dist");
-        let err = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap_err();
+        let err = dry_run(manifest.path(), out.path()).unwrap_err();
         assert_matches!(
             err,
             PublishError::MissingLicense { .. },
@@ -267,13 +197,8 @@ license = "MIT"
 {upstream}"#
                 ))
                 .unwrap();
-            dry_run(DryRunRequest {
-                manifest_path: manifest.path(),
-                output_dir: dir.child("dist").path(),
-                resolved_project: None,
-                workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-            })
-            .map(|report| report.name.as_str().to_owned())
+            dry_run(manifest.path(), dir.child("dist").path())
+                .map(|report| report.name.as_str().to_owned())
         };
         assert_eq!(run("cabin-ports/lib", upstream).unwrap(), "cabin-ports/lib");
         for name in ["cabin-ports/lib", "fmtlib/lib"] {
@@ -306,13 +231,7 @@ zlib = "^1.3"
             )
             .unwrap();
         let out = dir.child("dist");
-        let err = dry_run(DryRunRequest {
-            manifest_path: manifest.path(),
-            output_dir: out.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        })
-        .unwrap_err();
+        let err = dry_run(manifest.path(), out.path()).unwrap_err();
         match &err {
             PublishError::InvalidDependencyName { table, name, .. } => {
                 assert_eq!(*table, "dependencies");

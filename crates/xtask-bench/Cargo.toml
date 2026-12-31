@@ -16,7 +16,6 @@ verify = true
 [dependencies]
 anyhow = { workspace = true }
 cabin-build = { workspace = true }
-cabin-core = { workspace = true }
 cabin-env = { workspace = true }
 cabin-publish = { workspace = true }
 camino = { workspace = true }
@@ -29,6 +28,7 @@ vstd = { workspace = true }
 [dev-dependencies]
 assert_fs = { workspace = true }
 cabin-artifact = { workspace = true }
+cabin-core = { workspace = true }
 cabin-feature = { workspace = true }
 cabin-index = { workspace = true }
 cabin-manifest = { workspace = true }

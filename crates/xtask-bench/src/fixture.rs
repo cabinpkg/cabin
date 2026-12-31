@@ -351,14 +351,8 @@ pub fn write_registry(registry: &Path, staging: &Path) -> Result<()> {
             for minor in 0..family.versions {
                 let dir = staging.join(format!("{}{index:03}-{minor}", family.prefix));
                 write_registry_package(&dir, &family, index, minor)?;
-                cabin_publish::publish_to_file_registry(cabin_publish::RegistryPublishWorkflow {
-                    manifest_path: &dir.join("cabin.toml"),
-                    registry_dir: registry,
-                    resolved_project: None,
-                    workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-                    new_revision: false,
-                })
-                .with_context(|| format!("publishing {} 1.{minor}.0", family.name(index)))?;
+                cabin_publish::publish_to_file_registry(&dir.join("cabin.toml"), registry)
+                    .with_context(|| format!("publishing {} 1.{minor}.0", family.name(index)))?;
             }
         }
     }

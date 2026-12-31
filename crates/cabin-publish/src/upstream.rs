@@ -20,7 +20,7 @@ use std::time::Instant;
 use cabin_core::{PackageName, UpstreamFormat, UpstreamProvenance};
 use thiserror::Error;
 
-use crate::{PublishError, RegistryPublishReport, RegistryPublishWorkflow};
+use crate::{PublishError, RegistryPublishReport};
 
 /// A package and the upstream archive its manifest pins.
 #[derive(Debug, Clone, Copy)]
@@ -195,19 +195,13 @@ pub fn stage_committed_package(
         upstream,
     };
     let archive = resolve_archive(&package, archive_cache, fetch)?;
-    let report = crate::publish_to_file_registry(RegistryPublishWorkflow {
-        manifest_path: &manifest_path,
-        registry_dir,
-        resolved_project: None,
-        workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        // Every caller stages into a fresh registry, so every publish
-        // is a first revision.
-        new_revision: false,
-    })
-    .map_err(|source| UpstreamStageError::Publish {
-        package: package.label(),
-        source,
-    })?;
+    let report =
+        crate::publish_to_file_registry(&manifest_path, registry_dir).map_err(|source| {
+            UpstreamStageError::Publish {
+                package: package.label(),
+                source,
+            }
+        })?;
     let carried = registry_dir.join(cabin_artifact::cache::upstream_archive_path(upstream));
     if let Some(parent) = carried.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error("creating", parent, source))?;
