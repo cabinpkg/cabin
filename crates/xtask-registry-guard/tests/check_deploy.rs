@@ -414,6 +414,33 @@ fn a_bundle_without_the_class_export_is_caught() {
     ));
 }
 
+/// The bundle is read as text, so the spellings the guard reads as an
+/// export, and near misses, are pinned.
+#[test]
+fn the_export_spellings_are_read_exactly() {
+    let config = real_config();
+    for bundle in [
+        "export {Governor}",
+        "export\n{ Tb\n as\tGovernor,}",
+        "export\n\tclass  Governor{}",
+        "reexport{Governor}",
+    ] {
+        assert!(guard_accepts(&config, Some(bundle), true), "{bundle:?}");
+    }
+    for bundle in [
+        "export{Governor2}",
+        "export{Governor as Tb}",
+        "export{Governor",
+        "exportclass Governor{}",
+        "export classGovernor{}",
+        "export class Governor2{}",
+        "export class Governor${}",
+        "export default class Governor{}",
+    ] {
+        assert!(!guard_accepts(&config, Some(bundle), true), "{bundle:?}");
+    }
+}
+
 /// The missing-bundle refusal is its own diagnostic, not a config
 /// failure: it tells CI the build step did not run.
 #[test]

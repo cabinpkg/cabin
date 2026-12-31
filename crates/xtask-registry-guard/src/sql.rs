@@ -35,7 +35,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::lexical::blank_comments_and_strings;
-use crate::source::{is_space, is_word, line_of, matching_lines, rust_sources};
+use crate::source::{
+    is_space, line_of, matching_lines, name_at, opens_call, rust_sources, skip_space,
+};
 
 /// The two forbidden literal patterns, matched on the source as
 /// written (comments and strings included) rather than on the blanked
@@ -47,27 +49,8 @@ const LITERAL_PATTERNS: [&[u8]; 2] = [b"prepare(\"", b"prepare(&format!"];
 const ARGUMENT_LOOKAHEAD: usize = 400;
 const ARGUMENT_REPORTED: usize = 40;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Method {
-    Prepare,
-    Exec,
-}
-
-impl Method {
-    fn name(self) -> &'static [u8] {
-        match self {
-            Self::Prepare => b"prepare",
-            Self::Exec => b"exec",
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Prepare => "prepare",
-            Self::Exec => "exec",
-        }
-    }
-}
+/// The D1 methods that execute SQL.
+const METHODS: [&str; 2] = ["prepare", "exec"];
 
 /// Every violation under `registry_dir`, as the diagnostic lines the
 /// guard prints.  An empty result means the guard accepted the tree.
@@ -107,14 +90,11 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
 
     for call in calls(source) {
         let argument = &call.argument;
-        let sanctioned = match call.method {
-            Method::Prepare => {
-                sql_const_argument(argument) || (is_governor && bare_sql_argument(argument))
-            }
-            Method::Exec => {
-                (is_governor && screaming_first_argument(argument))
-                    || (is_governor_do && passthrough_first_argument(argument))
-            }
+        let sanctioned = if call.method == "prepare" {
+            sql_const_argument(argument) || (is_governor && bare_sql_argument(argument))
+        } else {
+            (is_governor && screaming_first_argument(argument))
+                || (is_governor_do && passthrough_first_argument(argument))
         };
         if sanctioned {
             continue;
@@ -123,7 +103,7 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
         violations.push(format!(
             "{file}:{}: {}{}",
             line_of(source, call.offset),
-            call.method.as_str(),
+            call.method,
             String::from_utf8_lossy(echo),
         ));
     }
@@ -136,7 +116,7 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
             "{file}:{}: {} method alias (path form without a call); \
              call it directly instead",
             line_of(source, offset),
-            method.as_str(),
+            method,
         ));
     }
     violations
@@ -144,7 +124,7 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
 
 struct Call {
     offset: usize,
-    method: Method,
+    method: &'static str,
     /// The whitespace-normalized argument list, read through a bounded
     /// lookahead so an accepted call never consumes the one behind it
     /// and wrapping the call (or commenting its argument) stays
@@ -158,92 +138,38 @@ struct Call {
 /// `execute` out, and requiring a following `(` keeps plain field access
 /// (`config.exec`) out.
 fn calls(source: &[u8]) -> Vec<Call> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < source.len() {
-        let Some(call) = call_at(source, at) else {
-            at += 1;
-            continue;
-        };
-        at = call.0;
-        found.push(call.1);
-    }
-    found
+    (0..source.len())
+        .filter_map(|at| call_at(source, at))
+        .collect()
 }
 
-/// The call starting at `at`, paired with the offset scanning resumes
-/// from (just past the method name: the argument is a lookahead).
-fn call_at(source: &[u8], at: usize) -> Option<(usize, Call)> {
+/// The call whose `.` or `:` is at `at`.
+fn call_at(source: &[u8], at: usize) -> Option<Call> {
     if source[at] != b'.' && source[at] != b':' {
         return None;
     }
-    let mut cursor = skip_space(source, at + 1);
-    if source[cursor..].starts_with(b"r#") {
-        cursor += 2;
-    }
-    let method = [Method::Prepare, Method::Exec]
-        .into_iter()
-        .find(|method| source[cursor..].starts_with(method.name()))?;
-    let after = cursor + method.name().len();
-    if source.get(after).is_some_and(|&byte| is_word(byte)) {
+    let (method, after) = name_at(source, skip_space(source, at + 1), &METHODS)?;
+    if !opens_call(source, after) {
         return None;
     }
     let paren = skip_space(source, after);
-    if source.get(paren) != Some(&b'(') {
-        return None;
-    }
     let end = source.len().min(paren + ARGUMENT_LOOKAHEAD);
-    Some((
-        after,
-        Call {
-            offset: at,
-            method,
-            argument: normalize_space(&source[paren..end]),
-        },
-    ))
+    Some(Call {
+        offset: at,
+        method,
+        argument: normalize_space(&source[paren..end]),
+    })
 }
 
 /// Every path-form method item: `::` and the name, with no call parens.
-fn aliases(source: &[u8]) -> Vec<(usize, Method)> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at + 1 < source.len() {
-        if &source[at..at + 2] != b"::" {
-            at += 1;
-            continue;
-        }
-        let mut cursor = skip_space(source, at + 2);
-        if source[cursor..].starts_with(b"r#") {
-            cursor += 2;
-        }
-        let Some(method) = [Method::Prepare, Method::Exec]
-            .into_iter()
-            .find(|method| source[cursor..].starts_with(method.name()))
-        else {
-            at += 1;
-            continue;
-        };
-        let after = cursor + method.name().len();
-        if source.get(after).is_some_and(|&byte| is_word(byte)) {
-            at += 1;
-            continue;
-        }
-        let paren = skip_space(source, after);
-        if source.get(paren) == Some(&b'(') {
-            at += 1;
-            continue;
-        }
-        found.push((at, method));
-        at = after;
-    }
-    found
-}
-
-fn skip_space(source: &[u8], mut at: usize) -> usize {
-    while source.get(at).is_some_and(|&byte| is_space(byte)) {
-        at += 1;
-    }
-    at
+fn aliases(source: &[u8]) -> Vec<(usize, &'static str)> {
+    (0..source.len())
+        .filter(|&at| source[at..].starts_with(b"::"))
+        .filter_map(|at| {
+            let (method, after) = name_at(source, skip_space(source, at + 2), &METHODS)?;
+            (!opens_call(source, after)).then_some((at, method))
+        })
+        .collect()
 }
 
 /// Every run of whitespace collapsed to one space, so a call wrapped

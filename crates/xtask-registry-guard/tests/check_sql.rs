@@ -53,6 +53,8 @@ fn the_canonical_call_site_passes() {
         "/* was: /* older */ db.prepare(dynamic_sql) */\n",
         // A raw string body is not code either.
         "let ok = r#\"{\"call\":\"db.prepare(x)\"}\"#;\n",
+        // A longer name behind a path is neither a call nor an alias.
+        "let f = D1Database::prepare_statement; let g = Runner::r#execute;\n",
         // Field access is not a call, and a lifetime is not a
         // character literal.
         "if config.prepare && config.exec { return; }\n",
@@ -150,6 +152,13 @@ prepare(dynamic_sql)
             "method_item_alias",
             "let p = D1Database::prepare; p(&db, dynamic_sql).run().await?;",
         ),
+        ("exec_item_alias", "let e = D1Database::exec; e(&db, x);"),
+        ("raw_prepare_alias", "let p = D1Database::r#prepare;"),
+        ("raw_exec_alias", "let e = D1Database::r#exec;"),
+        ("alias_across_lines", "let e = D1Database::\n    r#exec\n;"),
+        ("alias_at_the_end_of_the_file", "use D1Database::exec"),
+        ("spaced_ufcs", "D1Database ::\n exec\t(&db, x);"),
+        ("spaced_raw_exec", "db .\n\tr#exec\r\n (x);"),
     ];
     let escaped: Vec<&str> = cases
         .iter()

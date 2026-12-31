@@ -24,7 +24,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::lexical::blank_comments_and_strings;
-use crate::source::{is_space, is_word, line_of, rust_sources};
+use crate::source::{is_word, line_of, name_at, opens_call, rust_sources, skip_space};
 
 /// Where this guard's pins live, for the diagnostics that tell a
 /// reviewer to update them.
@@ -94,9 +94,9 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
 
     // Any spelling that can reach `Env::bucket` - `.bucket(`,
     // `::bucket(`, `r#bucket`, split across lines or comments. The word
-    // boundary keeps `bucket_from_columns` out; requiring a following
-    // `(` keeps field access (`auth.bucket`) out.
-    for offset in method_calls(source, b"bucket", true) {
+    // boundary keeps names like `bucket_from_columns` out; requiring a
+    // following `(` keeps field access (`auth.bucket`) out.
+    for offset in calls(source) {
         // A closure inside a function attributes to that function; good
         // enough for a pin whose job is to force review, not to prove
         // admission.
@@ -127,7 +127,7 @@ fn scan(source: &[u8], file: &str) -> Vec<String> {
     // above, so creating one is itself a violation. The dotted form
     // needs no twin check: `env.bucket` without parens is not valid Rust
     // for a method value, and plain field access is another name.
-    for offset in path_items(source, b"bucket") {
+    for offset in path_items(source) {
         violations.push(format!(
             "{file}:{}: R2 bucket method alias (path form without a call); \
              call it directly in a pinned function instead",
@@ -180,12 +180,8 @@ fn functions(source: &[u8]) -> Vec<(usize, String)> {
         if at > 0 && is_word(source[at - 1]) {
             continue;
         }
-        let mut cursor = at + 2;
-        let space = cursor;
-        while source.get(cursor).is_some_and(|&byte| is_space(byte)) {
-            cursor += 1;
-        }
-        if cursor == space {
+        let mut cursor = skip_space(source, at + 2);
+        if cursor == at + 2 {
             continue;
         }
         if source[cursor..].starts_with(b"r#") {
@@ -206,74 +202,29 @@ fn functions(source: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
-/// Offsets of `.name(` / `::name(` spellings (`with_call`), or of the
-/// path-form `::name` with no call parens.
-fn method_calls(source: &[u8], name: &[u8], with_call: bool) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < source.len() {
-        let Some(after) = method_at(source, at, name, 1, with_call) else {
-            at += 1;
-            continue;
-        };
-        found.push(at);
-        at = after;
-    }
-    found
+/// Offsets of the `.bucket(` and `::bucket(` calls.
+fn calls(source: &[u8]) -> Vec<usize> {
+    (0..source.len())
+        .filter(|&at| {
+            (source[at] == b'.' || source[at] == b':')
+                && bucket_at(source, at + 1).is_some_and(|after| opens_call(source, after))
+        })
+        .collect()
 }
 
-fn path_items(source: &[u8], name: &[u8]) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at + 1 < source.len() {
-        if &source[at..at + 2] != b"::" {
-            at += 1;
-            continue;
-        }
-        let Some(after) = method_at(source, at, name, 2, false) else {
-            at += 1;
-            continue;
-        };
-        found.push(at);
-        at = after;
-    }
-    found
+/// Offsets of the path-form `::bucket` with no call parens.
+fn path_items(source: &[u8]) -> Vec<usize> {
+    (0..source.len())
+        .filter(|&at| {
+            source[at..].starts_with(b"::")
+                && bucket_at(source, at + 2).is_some_and(|after| !opens_call(source, after))
+        })
+        .collect()
 }
 
-/// One past `name` when it follows `source[at..at + separator]`
-/// (optionally through `r#`) and is or is not followed by a call paren.
-fn method_at(
-    source: &[u8],
-    at: usize,
-    name: &[u8],
-    separator: usize,
-    with_call: bool,
-) -> Option<usize> {
-    if separator == 1 && source[at] != b'.' && source[at] != b':' {
-        return None;
-    }
-    let mut cursor = at + separator;
-    while source.get(cursor).is_some_and(|&byte| is_space(byte)) {
-        cursor += 1;
-    }
-    if source[cursor..].starts_with(b"r#") {
-        cursor += 2;
-    }
-    if !source[cursor..].starts_with(name) {
-        return None;
-    }
-    let after = cursor + name.len();
-    if source.get(after).is_some_and(|&byte| is_word(byte)) {
-        return None;
-    }
-    let mut paren = after;
-    while source.get(paren).is_some_and(|&byte| is_space(byte)) {
-        paren += 1;
-    }
-    if (source.get(paren) == Some(&b'(')) != with_call {
-        return None;
-    }
-    Some(after)
+/// One past the `bucket` name that follows the separator ending at `at`.
+fn bucket_at(source: &[u8], at: usize) -> Option<usize> {
+    name_at(source, skip_space(source, at), &["bucket"]).map(|(_, after)| after)
 }
 
 /// Every banned accessor, in source order, with or without a receiver.
@@ -285,28 +236,18 @@ fn banned_accessors(source: &[u8]) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < source.len() {
-        let mut cursor = at;
-        if source[cursor] == b'.' || source[cursor] == b':' {
-            cursor += 1;
-            while source.get(cursor).is_some_and(|&byte| is_space(byte)) {
-                cursor += 1;
-            }
-        }
-        if source[cursor..].starts_with(b"r#") {
-            cursor += 2;
-        }
-        let matched = BANNED_ACCESSORS.into_iter().find(|accessor| {
-            source[cursor..].starts_with(accessor.as_bytes())
-                && !source
-                    .get(cursor + accessor.len())
-                    .is_some_and(|&byte| is_word(byte))
-        });
-        let Some(accessor) = matched else {
+        let cursor = if source[at] == b'.' || source[at] == b':' {
+            skip_space(source, at + 1)
+        } else {
+            at
+        };
+        let matched = name_at(source, cursor, &BANNED_ACCESSORS);
+        let Some((accessor, after)) = matched else {
             at += 1;
             continue;
         };
         found.push((at, accessor));
-        at = cursor + accessor.len();
+        at = after;
     }
     found
 }
