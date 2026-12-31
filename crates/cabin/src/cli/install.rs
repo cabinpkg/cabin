@@ -15,10 +15,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use camino::Utf8PathBuf;
 use clap::Args;
 use clap_complete::Shell;
 
-use cabin_build::{BuildAction, ManifestTargetSelector};
+use cabin_build::{BuildAction, BuildGraph, ManifestTargetSelector};
 use cabin_core::{BuiltinProfile, TargetKind};
 use cabin_install::{Dependency, Root, Source, Toolchain};
 use cabin_manifest::edit::{self, DepTable, NewDependency};
@@ -233,7 +234,13 @@ pub(crate) fn install(
     };
     let package = &prepared.graph.packages[index];
     let name = package.package.name.as_str();
-    let libraries = libraries(&package.package, &args.lib)?;
+    let libraries = named_targets(
+        &package.package,
+        "--lib",
+        &args.lib,
+        TargetKind::is_library_like,
+        "a `library`, `shared-library`, or `header-only` target installs with its headers",
+    )?;
     let targets = if libraries.is_empty() || !args.bin.is_empty() {
         executables(&prepared, index, &args.bin)?
     } else {
@@ -297,37 +304,8 @@ pub(crate) fn install(
         shared.extend(&export.shared_libraries);
         include_dirs.extend_from_slice(&export.include_dirs);
     }
-    // The shared libraries those load when they run that are not such
-    // targets, so that nothing copies them.
-    let mut runtime_libraries = BTreeSet::new();
     let build_dir = cabin_fs::canonicalize_or_input(&prepared.build_root);
-    for action in &plan_graph.actions {
-        let BuildAction::Link(link) = action else {
-            continue;
-        };
-        if !programs.contains(&&link.output) && !shared.contains(&&link.output) {
-            continue;
-        }
-        for library in &link.inputs {
-            if !cabin_build_script::loads_at_run_time(library.as_std_path()) {
-                continue;
-            }
-            // A `shared-library` target's, in a directory of its own:
-            // on Windows the link takes the import library beside it.
-            if shared.iter().any(|file| file.parent() == library.parent()) {
-                continue;
-            }
-            if cabin_fs::canonicalize_or_input(library.as_std_path()).starts_with(&build_dir) {
-                let linked = link.output.file_name().expect("a link writes a file");
-                bail!(
-                    "`{linked}` links the shared library {library}, which its build made: \
-                     once installed it would look for it in the build directory, which does \
-                     not outlast the installation"
-                );
-            }
-            runtime_libraries.insert(library.clone());
-        }
-    }
+    let runtime_libraries = runtime_libraries(&plan_graph, &programs, &shared, &build_dir)?;
     let mut installed = cabin_install::library::files(&built_libraries, &include_dirs)?;
     let roots = prepared
         .graph
@@ -374,7 +352,7 @@ pub(crate) fn install(
             version: identity.version.as_ref().map(|version| version.raw.clone()),
         },
         dependencies,
-        runtime_libraries: runtime_libraries.into_iter().collect(),
+        runtime_libraries,
         files: Vec::new(),
     };
     let shown = format!("{name} v{} ({})", record.version, shown(&record.source));
@@ -528,46 +506,87 @@ fn wait_message(reporter: Reporter, root: &Root) -> impl FnOnce() {
     }
 }
 
-/// The targets `--lib` names, sorted.
-fn libraries(package: &cabin_core::Package, libs: &[String]) -> Result<Vec<String>> {
-    let name = package.name.as_str();
-    for lib in libs {
-        match package.targets.iter().find(|t| t.name.as_str() == lib) {
-            Some(target) if target.kind.is_library_like() => {}
-            Some(target) => bail!(
-                "--lib `{lib}` is a `{}` target of package `{name}`; only a `library`, \
-                 `shared-library`, or `header-only` target installs with its headers",
-                target.kind.as_str()
-            ),
-            None => bail!("--lib `{lib}` was not found in package `{name}`"),
+/// The shared libraries that `programs` and `shared`, the libraries of
+/// `shared-library` targets, load when they run that are not such
+/// targets, so that nothing copies them.
+fn runtime_libraries(
+    plan: &BuildGraph,
+    programs: &[&Utf8PathBuf],
+    shared: &[&Utf8PathBuf],
+    build_dir: &Path,
+) -> Result<Vec<Utf8PathBuf>> {
+    let mut found = BTreeSet::new();
+    for action in &plan.actions {
+        let BuildAction::Link(link) = action else {
+            continue;
+        };
+        if !programs.contains(&&link.output) && !shared.contains(&&link.output) {
+            continue;
+        }
+        for library in &link.inputs {
+            if !cabin_build_script::loads_at_run_time(library.as_std_path()) {
+                continue;
+            }
+            // A `shared-library` target's, in a directory of its own:
+            // on Windows the link takes the import library beside it.
+            if shared.iter().any(|file| file.parent() == library.parent()) {
+                continue;
+            }
+            if cabin_fs::canonicalize_or_input(library.as_std_path()).starts_with(build_dir) {
+                let linked = link.output.file_name().expect("a link writes a file");
+                bail!(
+                    "`{linked}` links the shared library {library}, which its build made: \
+                     once installed it would look for it in the build directory, which does \
+                     not outlast the installation"
+                );
+            }
+            found.insert(library.clone());
         }
     }
-    let mut libs = libs.to_vec();
-    libs.sort();
-    libs.dedup();
-    Ok(libs)
+    Ok(found.into_iter().collect())
+}
+
+/// The targets that `flag` names, sorted: each must be one of the
+/// package's, of a kind that `accepts` takes, which `only` names.
+///
+/// Outside Verus, which has no model of [`cabin_core::Package`];
+/// `bin_selects_the_executables_to_install` covers it.
+fn named_targets(
+    package: &cabin_core::Package,
+    flag: &str,
+    names: &[String],
+    accepts: fn(TargetKind) -> bool,
+    only: &str,
+) -> Result<Vec<String>> {
+    let package_name = package.name.as_str();
+    for name in names {
+        match package.targets.iter().find(|t| t.name.as_str() == name) {
+            Some(target) if accepts(target.kind) => {}
+            Some(target) => bail!(
+                "{flag} `{name}` is a `{}` target of package `{package_name}`; only {only}",
+                target.kind.as_str()
+            ),
+            None => bail!("{flag} `{name}` was not found in package `{package_name}`"),
+        }
+    }
+    let mut names = names.to_vec();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// The targets to install: those `--bin` names, else every
 /// `executable` of the package its enabled features allow.
 fn executables(prepared: &PreparedWorkspace, index: usize, bins: &[String]) -> Result<Vec<String>> {
     let package = &prepared.graph.packages[index].package;
-    let name = package.name.as_str();
     if !bins.is_empty() {
-        for bin in bins {
-            match package.targets.iter().find(|t| t.name.as_str() == bin) {
-                Some(target) if target.kind == TargetKind::Executable => {}
-                Some(target) => bail!(
-                    "--bin `{bin}` is a `{}` target of package `{name}`; only an `executable` installs",
-                    target.kind.as_str()
-                ),
-                None => bail!("--bin `{bin}` was not found in package `{name}`"),
-            }
-        }
-        let mut bins = bins.to_vec();
-        bins.sort();
-        bins.dedup();
-        return Ok(bins);
+        return named_targets(
+            package,
+            "--bin",
+            bins,
+            |kind| kind == TargetKind::Executable,
+            "an `executable` installs",
+        );
     }
     let none = std::collections::BTreeSet::new();
     let enabled = prepared.enabled_features.get(&index).unwrap_or(&none);
@@ -580,7 +599,10 @@ fn executables(prepared: &PreparedWorkspace, index: usize, bins: &[String]) -> R
     // features to enable.
     let chosen = if ready.is_empty() { gated } else { ready };
     if chosen.is_empty() {
-        bail!("package `{name}` has no `executable` target to install");
+        bail!(
+            "package `{}` has no `executable` target to install",
+            package.name.as_str()
+        );
     }
     Ok(chosen
         .into_iter()
