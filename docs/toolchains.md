@@ -499,6 +499,11 @@ Prompt with `VSLANG=1033` set, as Cabin does for the Ninja that it starts.  With
 MSVC in another language than English makes Ninja miss changed headers.  With `-save-temps`, you may
 need [`-j1`](environment-variables.md#the-compiler-flag--save-temps).
 
+Do not run `ninja` and a `cabin` command in the same build directory at the same time.  [Cabin's
+locks](profiles.md#concurrent-commands) do not cover `ninja`, and later builds can keep an old
+result.  If the two overlapped, repeat your `cabin build` command with a new `--build-dir`, or first
+run `cabin clean` with the same manifest and build directory as your build.
+
 `cabin build` rebuilds everything when a compiler or the archiver reports another version, even at
 the same path, or when one of these variables changes: `INCLUDE`, `EXTERNAL_INCLUDE`, `LIB`, `CL`,
 `_CL_`, `LINK` or `_LINK_`, which MSVC's tools read, or `CPATH`, `C_INCLUDE_PATH`,
