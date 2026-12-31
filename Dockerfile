@@ -19,7 +19,7 @@ WORKDIR /app
 
 COPY . .
 
-RUN cargo build --workspace --release \
+RUN cargo build --workspace --bin cabin --release \
  && install -Dm755 target/release/cabin /usr/local/bin/cabin
 
 FROM ${runtime_image} AS runtime
