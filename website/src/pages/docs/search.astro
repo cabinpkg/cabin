@@ -10,9 +10,9 @@ import {
     getDocsEmptySearchMessage,
     getDocsSearchCountLabel,
 } from "../../lib/docsSearch";
-import { getCatalog } from "../../lib/packages";
+import { hasCatalog } from "../../lib/packages";
 
-const hasCatalog = getCatalog().provenance.state === "available";
+const showPackages = hasCatalog();
 // Server-render the full docs list (a no-JS "browse all" fallback and first
 // paint); scripts/docs-search.ts reorders and filters these nodes in place.
 const items = buildDocsSearchItems(await getCollection("docs"));
@@ -28,7 +28,7 @@ const items = buildDocsSearchItems(await getCollection("docs"));
     <SearchStatus
         title="Docs"
         countId="docs-result-count"
-        other={hasCatalog ? { href: SEARCH_PATH, label: "Search packages" } : undefined}
+        other={showPackages ? { href: SEARCH_PATH, label: "Search packages" } : undefined}
     >
         {getDocsSearchCountLabel(items.length, items.length, "")}
     </SearchStatus>

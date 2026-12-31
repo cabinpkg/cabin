@@ -3,9 +3,9 @@ import PackageDetailView from "../../../components/package/PackageDetailView.ast
 import {
     getPackageHref,
     getPackageStaticPaths,
-    type PackageRecord,
     type PackageVersionListItem,
 } from "../../../lib/packages";
+import type { PackageRecord } from "../../../lib/types";
 
 interface Props {
     pack: PackageRecord;

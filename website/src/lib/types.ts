@@ -39,5 +39,3 @@ export interface PackageListItem {
     description: string | null;
     keywords: string[];
 }
-
-export type PackageSearchIndexItem = PackageListItem;

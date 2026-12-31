@@ -13,8 +13,8 @@ import {
 import {
     getCatalog,
     getPackageHref,
-    type PackageRecord,
 } from "../../lib/packages";
+import type { PackageRecord } from "../../lib/types";
 import Badge from "../ui/Badge.astro";
 
 interface Props {
@@ -24,16 +24,10 @@ interface Props {
 const { package: pack } = Astro.props;
 const groups = groupDependencies(pack.manifest.dependencies);
 const knownPackages = new Set(getCatalog().packages.map((entry) => entry.name));
-const hrefFor = (dependency: DependencyInfo): string | null => {
-    if (!knownPackages.has(dependency.name)) {
-        return null;
-    }
-    try {
-        return getPackageHref(dependency.name);
-    } catch {
-        return null;
-    }
-};
+const hrefFor = (dependency: DependencyInfo): string | null =>
+    knownPackages.has(dependency.name)
+        ? getPackageHref(dependency.name)
+        : null;
 const badgeLabels = (dependency: DependencyInfo): string[] =>
     [
         dependency.kind === "dev" && "dev",

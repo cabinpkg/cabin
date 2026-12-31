@@ -4,9 +4,10 @@ import { test } from "node:test";
 import {
     buildVersionList,
     getPackageArchiveUrl,
+    getPackageHref,
     getPackageSourceHref,
-    type PackageRecord,
 } from "./packages.ts";
+import type { PackageRecord } from "./types.ts";
 
 function record(version: string): PackageRecord {
     return {
@@ -59,4 +60,14 @@ test("a version's viewer page reads the archive the registry published", () => {
         getPackageArchiveUrl(record("2.1.0-rc.1")),
         "https://static.cabinpkg.com/archives/cabin-ports/zlib/cabin-ports-zlib-2.1.0-rc.1-0a1b2c3d4e5f6a7b.zip",
     );
+});
+
+test("a name without exactly one slash has no page", () => {
+    for (const name of ["zlib", "a/b/zlib", "/zlib", "cabin-ports/"]) {
+        assert.throws(() => getPackageHref(name), /cannot be represented/);
+        assert.throws(
+            () => getPackageSourceHref(name, "1.3.1"),
+            /cannot be represented/,
+        );
+    }
 });

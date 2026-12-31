@@ -3,8 +3,8 @@ import { getPackageSearchIndex } from "../lib/packages";
 
 export const prerender = true;
 
-export const GET: APIRoute = async () => {
-    const packages = await getPackageSearchIndex();
+export const GET: APIRoute = () => {
+    const packages = getPackageSearchIndex();
 
     return new Response(JSON.stringify(packages), {
         headers: {
