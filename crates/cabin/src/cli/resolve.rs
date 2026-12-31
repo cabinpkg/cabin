@@ -1443,6 +1443,7 @@ pub(crate) fn run_artifact_pipeline(
             FetchOptions {
                 frozen: true,
                 upstream_archives: false,
+                beside_others: super::ninja::shares_the_cpus(),
             },
         );
         let miss = matches!(
@@ -1513,6 +1514,7 @@ pub(crate) fn run_artifact_pipeline(
             FetchOptions {
                 frozen: request.policy.frozen(),
                 upstream_archives: request.purpose.vendor(),
+                beside_others: super::ninja::shares_the_cpus(),
             },
         )?;
         (output, resolution, result)
