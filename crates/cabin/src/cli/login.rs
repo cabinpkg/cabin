@@ -60,6 +60,7 @@ pub(crate) fn login(args: &LoginArgs, reporter: Reporter) -> Result<()> {
         "cabin login",
         "sessions only apply to `--index-url` registries",
         true,
+        reporter,
     )?
     .url;
     let origin = cabin_credentials::normalize_origin(&index_url)?;
@@ -75,7 +76,7 @@ pub(crate) fn login(args: &LoginArgs, reporter: Reporter) -> Result<()> {
 }
 
 pub(crate) fn logout(args: &LogoutArgs, reporter: Reporter) -> Result<()> {
-    let origin = effective_registry_origin(args.index_url.as_deref(), "cabin logout")?;
+    let origin = effective_registry_origin(args.index_url.as_deref(), "cabin logout", reporter)?;
     let storage = SessionStorage::from_env();
     let load = storage.load(&origin)?;
     surface_warning(reporter, load.warning);
@@ -491,12 +492,17 @@ pub(crate) fn env_token_eligible(origin: &str, user_chosen: bool) -> Result<bool
 /// operate on: apply the documented index-source precedence
 /// (`--index-url`, else config, else the default registry), and
 /// reject index sources that cannot carry a token (a local path).
-fn effective_registry_origin(cli_index_url: Option<&str>, command: &str) -> Result<String> {
+fn effective_registry_origin(
+    cli_index_url: Option<&str>,
+    command: &str,
+    reporter: Reporter,
+) -> Result<String> {
     let url = effective_registry_index_url(
         cli_index_url,
         command,
         "sessions only apply to `--index-url` registries",
         true,
+        reporter,
     )?
     .url;
     Ok(cabin_credentials::normalize_origin(&url)?)
@@ -524,6 +530,7 @@ pub(crate) fn effective_registry_index_url(
     command: &str,
     local_path_reason: &str,
     credential_command: bool,
+    reporter: Reporter,
 ) -> Result<EffectiveRegistryIndex> {
     // An explicit `--index-url` needs no config fallback: skip
     // discovery entirely so an unrelated broken config file or
@@ -547,10 +554,8 @@ pub(crate) fn effective_registry_index_url(
     // registry source is subject to `[source-replacement]`, so the
     // session must be keyed on the origin the later fetch will
     // actually contact.
-    let locator = crate::cli::config::index_source_kind_to_locator(&source.kind);
-    let resolution =
-        crate::cli::patch::apply_source_replacement(locator, source.from_project, &config, false)?;
-    let user_chosen = crate::cli::config::index_origin_user_chosen(&source, &resolution);
+    let (resolution, user_chosen) =
+        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
     match resolution.resolved {
         cabin_core::SourceLocator::IndexPath { path } => bail!(
             "`{command}` requires an HTTP registry, but the effective index source is the local \
@@ -642,9 +647,15 @@ mod tests {
     /// discovery, no default substitution.
     #[test]
     fn explicit_index_url_resolves_to_its_own_origin() {
-        let origin =
-            effective_registry_origin(Some("https://registry.example.com/idx"), "cabin login")
-                .unwrap();
+        let origin = effective_registry_origin(
+            Some("https://registry.example.com/idx"),
+            "cabin login",
+            Reporter::with_color(
+                cabin_core::Verbosity::Normal,
+                cabin_core::ColorChoice::Never,
+            ),
+        )
+        .unwrap();
         assert_eq!(origin, "https://registry.example.com");
     }
 

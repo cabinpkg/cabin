@@ -24,6 +24,7 @@
 //! another's.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -365,6 +366,23 @@ impl Reporter {
     /// rather than ordinary progress.
     pub(crate) fn warning(self, args: fmt::Arguments<'_>) {
         write_warning(&mut self.err(), args);
+    }
+
+    /// [`Self::warning`], unless this process already gave the same one:
+    /// a command can read the same config or manifest several times.  Line
+    /// breaks from there are escaped.
+    ///
+    /// Verus has no specification of `Mutex`; the CLI tests
+    /// `a_batch_warns_about_a_key_once` and
+    /// `keys_that_match_no_source_are_warned_about` cover both.
+    pub(crate) fn warning_once(self, warning: &str) {
+        static GIVEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let warning = cabin_core::escape_control_chars(warning);
+        let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if !given.contains(&warning) {
+            self.warning(format_args!("{warning}"));
+            given.insert(warning);
+        }
     }
 
     /// Forward captured subprocess stderr to the user's stderr

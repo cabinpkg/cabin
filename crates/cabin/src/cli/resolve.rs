@@ -509,9 +509,9 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         &effective_config,
         resolved_cache_dir.as_ref(),
         &initial_graph.root_dir,
-        args.locked,
-        args.frozen,
+        LockPolicy::from_flags(args.locked, args.frozen),
         args.no_patches,
+        reporter,
     )?;
 
     let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {
@@ -603,6 +603,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
                     source,
                     effective_config,
                     request.no_patches,
+                    reporter,
                 )?;
                 (Some(resolved.resolved), user_chosen)
             }
@@ -730,7 +731,11 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // observe it.
     let effective_index_source = match effective_index_source {
         Some(locator) => locator,
-        None => crate::cli::config::default_index_locator(effective_config, request.no_patches)?,
+        None => crate::cli::config::default_index_locator(
+            effective_config,
+            request.no_patches,
+            reporter,
+        )?,
     };
     let mut input = resolve_input(
         graph,
@@ -1666,10 +1671,14 @@ pub(crate) fn read_index_entry(
     let source = config::resolve_index_source(index_path, index_url, config)?;
     let (index, user_chosen) = match &source {
         Some(source) => {
-            let (resolved, user_chosen) = config::resolve_index_locator(source, config, false)?;
+            let (resolved, user_chosen) =
+                config::resolve_index_locator(source, config, false, reporter)?;
             (resolved.resolved, user_chosen)
         }
-        None => (config::default_index_locator(config, false)?, false),
+        None => (
+            config::default_index_locator(config, false, reporter)?,
+            false,
+        ),
     };
     let metadata = open_metadata(
         &index,

@@ -58,7 +58,7 @@ pub(crate) fn search(args: &SearchArgs, reporter: Reporter) -> Result<()> {
         crate::cli::config::resolve_index_source(None, args.index_url.as_deref(), &config)?;
     let source = source.unwrap_or_else(crate::cli::config::default_index_source);
     let (resolution, user_chosen) =
-        crate::cli::config::resolve_index_locator(&source, &config, false)?;
+        crate::cli::config::resolve_index_locator(&source, &config, false, reporter)?;
     let url = match resolution.resolved {
         SourceLocator::IndexUrl { url } => url,
         SourceLocator::IndexPath { path } => {

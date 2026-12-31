@@ -756,9 +756,9 @@ pub(super) fn resolve_workspace(
             &effective_config,
             resolved_cache_dir.as_ref(),
             &probe_graph.root_dir,
-            args.locked,
-            args.frozen,
+            super::LockPolicy::from_flags(args.locked, args.frozen),
             args.no_patches,
+            reporter,
         )?;
         let mut request = super::ArtifactPipelineRequest {
             manifest_path: &manifest_path,

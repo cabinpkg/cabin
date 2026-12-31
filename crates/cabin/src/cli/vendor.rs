@@ -245,9 +245,9 @@ fn vendor_entries(
         &effective_config,
         resolved_cache_dir.as_ref(),
         &initial_graph.root_dir,
-        args.locked,
-        args.frozen,
+        LockPolicy::from_flags(args.locked, args.frozen),
         args.no_patches,
+        reporter,
     )?;
 
     let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {

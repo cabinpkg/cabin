@@ -19,12 +19,16 @@ use std::collections::BTreeMap;
 use anyhow::{Result, anyhow, bail};
 use cabin_config::EffectiveConfig;
 use cabin_core::{
-    ConfigValueSource, PackageName, PatchProvenance, SourceLocator, SourceReplacementResolution,
-    SourceReplacementSettings,
+    ConfigValueSource, PackageName, PatchProvenance, SourceLocator, SourceReplacementEntry,
+    SourceReplacementResolution, SourceReplacementSettings,
 };
 use cabin_lockfile::{LockedPatch, LockedSourceLocatorKind, LockedSourceReplacement};
 use cabin_workspace::patch::load_patch_manifests;
 use cabin_workspace::{ActivePatchSet, ConfigPatchInput, PackageGraph, PatchResolutionInputs};
+use vstd::prelude::*;
+
+use super::config::ResolvedIndexSource;
+use super::term_verbosity::Reporter;
 
 /// Load manifest and config patches. `--no-patches` yields an empty set.
 pub(crate) fn load_active_patches(
@@ -73,42 +77,41 @@ pub(crate) fn validate_patch_versions<'a>(
     Ok(())
 }
 
-/// Apply the source-replacement chain to `initial`.  Returns the
+/// Apply the source-replacement chain to `source`, and warn about keys
+/// that look like mistakes ([`warn_unmatched_keys`]).  Returns the
 /// terminal source plus the hops walked to reach it.
 /// `--no-patches` disables the entire local-policy layer, including
 /// source replacement.
 ///
 /// The checked-out project's own config chose the terminal source when
-/// it named `initial` (`initial_from_project`) or declared any hop
-/// walked.  Cabin then uses that source only if
-/// [`EffectiveConfig::project_may_use_index`] allows it, so a project
-/// cannot silently point resolution, or a publish, at a registry the
-/// user never chose, including by replacing an origin the user did.
+/// it named `source` or declared any hop walked.  Cabin then uses that
+/// source only if [`EffectiveConfig::project_may_use_index`] allows it,
+/// so a project cannot silently point resolution, or a publish, at a
+/// registry the user never chose, including by replacing an origin the
+/// user did.
 pub(crate) fn apply_source_replacement(
-    initial: SourceLocator,
-    initial_from_project: bool,
+    source: &ResolvedIndexSource,
     effective_config: &EffectiveConfig,
     no_patches: bool,
+    reporter: Reporter,
 ) -> Result<SourceReplacementResolution> {
+    let initial = super::config::index_source_kind_to_locator(&source.kind);
+    let replacements = &effective_config.source_replacements;
     let resolution = if no_patches {
         SourceReplacementResolution {
             resolved: initial,
             hops: Vec::new(),
         }
     } else {
-        effective_config
-            .source_replacements
+        let resolution = replacements
             .resolve(&initial)
-            .map_err(|err| anyhow!(err.to_string()))?
+            .map_err(|err| anyhow!(err.to_string()))?;
+        warn_unmatched_keys(source, replacements, &resolution, reporter);
+        resolution
     };
-    let replacements = &effective_config.source_replacements.entries;
-    let from_project = initial_from_project
-        || resolution.hops.iter().any(|hop| {
-            matches!(
-                replacements[hop].provenance,
-                ConfigValueSource::WorkspaceConfig | ConfigValueSource::PackageConfig
-            )
-        });
+    let mut hops = resolution.hops.iter();
+    let from_project = source.from_project
+        || hops.any(|hop| is_from_project(replacements.entries[hop].provenance));
     if from_project
         && let Some(root) = effective_config.project_root()
         && !effective_config.project_may_use_index(root.as_std_path(), &resolution.resolved)
@@ -122,6 +125,121 @@ pub(crate) fn apply_source_replacement(
         );
     }
     Ok(resolution)
+}
+
+verus! {
+
+/// Whether to warn that nothing replaces the index although the project
+/// has keys, all for `elsewhere`.  They are no mistake if the user chose
+/// this index.
+fn keys_miss_the_index(elsewhere: bool, user_chosen: bool, hops: usize) -> (warn: bool)
+    ensures warn == (elsewhere && !user_chosen && hops == 0),
+{
+    elsewhere && !user_chosen && hops == 0
+}
+
+/// Whether a config file of this level belongs to the project.
+fn is_from_project(level: ConfigValueSource) -> (project: bool)
+    ensures project == (level is WorkspaceConfig || level is PackageConfig),
+{
+    matches!(level, ConfigValueSource::WorkspaceConfig | ConfigValueSource::PackageConfig)
+}
+
+} // verus!
+
+/// Warn about each key that names a source of the chain in another
+/// spelling, or that none of the project's matches the index in use
+/// ([`keys_miss_the_index`]).  The user's config is shared, so its keys may
+/// be for other projects.
+///
+/// Verus has no specification of the messages or of the order of the
+/// map's keys;
+/// `keys_that_match_no_source_are_warned_about` covers both.
+fn warn_unmatched_keys(
+    source: &ResolvedIndexSource,
+    replacements: &SourceReplacementSettings,
+    found: &SourceReplacementResolution,
+    reporter: Reporter,
+) {
+    let spelling = |source: &SourceLocator, shown: &str, replaced| {
+        if replaced {
+            "as in the replacement that leads there"
+        } else if shown == source.display() {
+            "exactly like that"
+        } else {
+            "exactly as the command line or the config file gives it"
+        }
+    };
+    for key in replacements.misspelled(found) {
+        let original = without_private_parts(&key.entry.original);
+        let (Some(original), Some(index)) = (original, without_private_parts(&key.source)) else {
+            continue;
+        };
+        let compare = match key.source {
+            SourceLocator::IndexUrl { .. } => {
+                "; compare the scheme, the letter case, the port and a `/` at the end"
+            }
+            SourceLocator::IndexPath { .. } => "",
+        };
+        reporter.warning_once(&format!(
+            "the `[source-replacement]` key `{original}` of the config file in `{}` does not apply: \
+                 it names the index `{index}` but is not written {}{compare}",
+            key.entry.base,
+            spelling(&key.source, &index, key.replaced),
+        ));
+    }
+    // A key that leads to the index in use has no mistake to correct.
+    let leads_there = |entry: &SourceReplacementEntry| {
+        let end = replacements.resolve(&entry.original);
+        end.is_ok_and(|end| end.resolved == found.resolved)
+    };
+    let entries = replacements.entries.values();
+    let project: Vec<_> = entries
+        .filter(|entry| is_from_project(entry.provenance) && !leads_there(entry))
+        .collect();
+    let elsewhere = !project.is_empty() && !project.iter().any(|entry| found.is_named_by(entry));
+    if keys_miss_the_index(elsewhere, source.user_chosen, found.hops.len())
+        && let Some(index) = without_private_parts(&found.resolved)
+    {
+        reporter.warning_once(&format!(
+            "no `[source-replacement]` key of the config file in `{}` matches the index `{index}`, \
+                 so nothing replaces it; a key must be written {}",
+            project[0].base,
+            spelling(&found.resolved, &index, false),
+        ));
+    }
+}
+
+/// `locator` for a message: of a URL only the scheme, host and port, since
+/// the rest can hold a secret, so two keys of one host can share a warning.
+/// `None` for a URL that is invalid or has no host, and for one that was
+/// given as a path, which the `:` of its scheme or port tells: that is the
+/// mistake, whatever the keys are.  A real path with a `:` gets no warning
+/// either.  Any other path appears whole, as in the errors about it.
+///
+/// Verus has no model of `Url` and of searches in a string;
+/// `a_url_given_as_a_path_is_not_shown` covers paths, and
+/// `keys_that_match_no_source_are_warned_about` the rest.
+fn without_private_parts(locator: &SourceLocator) -> Option<String> {
+    let url = match locator {
+        SourceLocator::IndexPath { path } => {
+            let path = path.as_str();
+            // Only the `:` of a Windows drive comes as early as that.
+            let is_url = path.contains("://") || path.rfind(':') > Some(1);
+            return (!is_url).then(|| path.to_owned());
+        }
+        SourceLocator::IndexUrl { url } => url,
+    };
+    let parsed = url::Url::parse(url).ok()?;
+    parsed.host()?;
+    let host = &parsed[url::Position::BeforeHost..url::Position::BeforePath];
+    let shown = format!("{}://{host}", parsed.scheme());
+    // Compared as written: parsing drops what `..` cancels.
+    Some(if url.trim_end_matches('/').eq_ignore_ascii_case(&shown) {
+        url.clone()
+    } else {
+        shown + "/..."
+    })
 }
 
 pub(crate) fn lockfile_patches(set: &ActivePatchSet) -> Vec<LockedPatch> {
@@ -212,4 +330,27 @@ pub(crate) fn source_replacement_view_json(
         })
         .collect();
     serde_json::Value::Array(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_given_as_a_path_is_not_shown() {
+        let shown =
+            |path: &str| without_private_parts(&SourceLocator::IndexPath { path: path.into() });
+        for path in ["/srv/index", "../index", "C:/index", r"C:\index"] {
+            assert_eq!(shown(path).as_deref(), Some(path));
+        }
+        for path in [
+            "/app/.cabin/https://example.com/s3cret",
+            "/app/https:example.com/s3cret",
+            r"C:\app\https:example.com/s3cret",
+            "x://example.com/s3cret",
+            "//example.com:8443/s3cret",
+        ] {
+            assert_eq!(shown(path), None, "{path}");
+        }
+    }
 }
