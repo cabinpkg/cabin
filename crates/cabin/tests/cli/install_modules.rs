@@ -698,7 +698,10 @@ fn an_unrebuildable_interface_does_not_replace_an_installation() {
             .arg("--force")
             .assert()
             .failure()
-            .stderr(predicate::str::contains("CPPFLAGS"));
+            .stderr(predicate::str::contains(
+                "`: compile it without a precompiled header, instruction sets or extra \
+                 compiler flags (including CPPFLAGS and CXXFLAGS)",
+            ));
         unchanged();
 
         // Rebuilding the interface would expose an implementation partition.

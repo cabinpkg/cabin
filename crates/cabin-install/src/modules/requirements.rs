@@ -581,7 +581,7 @@ pub(super) fn select<'a>(
         }
         let scan = entry.scan;
         let Some((standard, compiler)) = settings(scan) else {
-            return Err((name, "use GCC or LLVM Clang without a precompiled header, instruction sets or \
+            return Err((name, "compile it without a precompiled header, instruction sets or \
                 extra compiler flags (including CPPFLAGS and CXXFLAGS)".to_owned()));
         };
         if !can_define(&scan.arguments.defines) {
