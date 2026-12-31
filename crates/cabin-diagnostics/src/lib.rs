@@ -18,14 +18,11 @@
 //!
 //! Crate boundaries:
 //!
-//! - rendering routes through one of two entry points:
-//!   `render_to_string` always emits the no-color theme (used
-//!   by tests so output stays byte-stable across terminals);
-//!   [`render`] picks the colored or no-color theme from the
-//!   writer's own [`WriteColor::supports_color`] report, hides
-//!   credentials, and escapes terminal control characters quoted
-//!   from untrusted text (manifests, config files, registry
-//!   responses).
+//! - rendering routes through [`render`].  It picks the colored or
+//!   no-color theme from the writer's own
+//!   [`WriteColor::supports_color`] report, hides credentials, and
+//!   escapes terminal control characters quoted from untrusted text
+//!   (manifests, config files, registry responses).
 
 use std::io;
 
@@ -135,6 +132,8 @@ pub mod code {
 /// This is useful at the CLI boundary, where an area-level coded
 /// domain error may still depend on outer `anyhow` context for
 /// user-visible details such as the operation being attempted.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct CodedMessage<'a> {
     message: &'a str,
     code: &'static str,
@@ -148,40 +147,10 @@ impl<'a> CodedMessage<'a> {
     }
 }
 
-impl std::fmt::Debug for CodedMessage<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CodedMessage")
-            .field("message", &self.message)
-            .field("code", &self.code)
-            .finish()
-    }
-}
-
-impl std::fmt::Display for CodedMessage<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message)
-    }
-}
-
-impl std::error::Error for CodedMessage<'_> {}
-
 impl miette::Diagnostic for CodedMessage<'_> {
     fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
         Some(Box::new(self.code))
     }
-}
-
-/// Render a [`miette::Diagnostic`] to a `String`, no color.
-///
-/// Used by tests so output stays byte-stable across runs and
-/// terminals; production callers use [`render`] so the color
-/// choice is honored.
-#[cfg(test)]
-pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
-    let handler = build_handler(GraphicalTheme::unicode_nocolor());
-    let mut out = String::new();
-    let _ = handler.render_report(&mut out, diagnostic);
-    out
 }
 
 /// A diagnostic as [`render`] shows it.
@@ -376,11 +345,26 @@ mod tests {
     )]
     struct NotFound;
 
+    /// As written to `NoColor`, which reports that it does not support
+    /// color.
+    fn render_plain(diagnostic: &dyn Diagnostic) -> String {
+        let mut sink = termcolor::NoColor::new(Vec::new());
+        render(diagnostic, &mut sink).expect("render should not fail");
+        String::from_utf8(sink.into_inner()).unwrap()
+    }
+
+    /// As written to `Ansi`, which reports that it supports color.
+    fn render_colored(diagnostic: &dyn Diagnostic) -> String {
+        let mut sink = termcolor::Ansi::new(Vec::new());
+        render(diagnostic, &mut sink).expect("render should not fail");
+        String::from_utf8(sink.into_inner()).unwrap()
+    }
+
     /// Checks content only: glyphs and padding are miette's and
     /// may change across its releases.
     #[test]
     fn render_includes_message_code_and_help() {
-        let rendered = render_to_string(&NotFound);
+        let rendered = render_plain(&NotFound);
         assert!(
             rendered.contains("could not find a Cabin workspace"),
             "missing message in: {rendered:?}"
@@ -397,11 +381,7 @@ mod tests {
 
     #[test]
     fn render_emits_ansi_when_writer_supports_color() {
-        // `Ansi` always reports `supports_color() == true`.
-        let mut sink: termcolor::Ansi<Vec<u8>> = termcolor::Ansi::new(Vec::new());
-        render(&NotFound, &mut sink).expect("render should not fail");
-        let bytes = sink.into_inner();
-        let s = std::str::from_utf8(&bytes).unwrap();
+        let s = render_colored(&NotFound);
         assert!(
             s.contains('\x1b'),
             "expected ANSI escape for a color-capable writer, got: {s:?}"
@@ -416,12 +396,6 @@ mod tests {
         src: String,
         #[label("here")]
         span: miette::SourceSpan,
-    }
-
-    fn render_colored(diagnostic: &dyn Diagnostic) -> String {
-        let mut sink = termcolor::Ansi::new(Vec::new());
-        render(diagnostic, &mut sink).expect("render should not fail");
-        String::from_utf8(sink.into_inner()).unwrap()
     }
 
     #[test]
@@ -463,9 +437,7 @@ mod tests {
                 span: (line.len(), 5).into(),
                 src: format!("{line}wrong, rest\nlast = 1\n"),
             };
-            let mut sink = termcolor::NoColor::new(Vec::new());
-            render(&far, &mut sink).expect("render should not fail");
-            let rendered = String::from_utf8(sink.into_inner()).unwrap();
+            let rendered = render_plain(&far);
             assert!(rendered.contains("[2:"), "{filler:?}: {rendered}");
             for shown in [" 2 │ ", " wrong, rest", "here", " 3 │ last = 1"] {
                 assert!(rendered.contains(shown), "{filler:?}: {rendered}");
@@ -476,11 +448,7 @@ mod tests {
 
     #[test]
     fn render_skips_color_when_writer_does_not_support_it() {
-        // `NoColor` reports `supports_color() == false`.
-        let mut sink: termcolor::NoColor<Vec<u8>> = termcolor::NoColor::new(Vec::new());
-        render(&NotFound, &mut sink).expect("render should not fail");
-        let bytes = sink.into_inner();
-        let s = std::str::from_utf8(&bytes).unwrap();
+        let s = render_plain(&NotFound);
         assert!(
             !s.contains('\x1b'),
             "writer reports no color support, expected plain bytes: {s:?}"
