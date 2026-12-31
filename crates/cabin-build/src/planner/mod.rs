@@ -2027,14 +2027,26 @@ pub(crate) type TargetId = (usize, String);
 /// `public` classification feeds the standard-compatibility
 /// pass, which propagates interface requirements along public edges
 /// (D5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[derive(Debug, PartialEq, Eq)]
+#[verus_verify]
 pub(crate) struct TargetDepEdge {
     pub(crate) to: TargetId,
     pub(crate) public: bool,
     /// The language whose compiles do not see the dependency
     /// ([`crate::standard_compat::left_out`]).
     pub(crate) left_out: Option<SourceLanguage>,
+}
+
+// Verus supports no derived `Clone` for the pair in `to`.
+#[verus_verify]
+impl Clone for TargetDepEdge {
+    #[verus_spec(cloned => ensures cloned == *self)]
+    fn clone(&self) -> Self {
+        Self {
+            to: (self.to.0, self.to.1.clone()),
+            ..*self
+        }
+    }
 }
 
 /// Find a target by name within a package's manifest.  Target

@@ -17,7 +17,7 @@ use std::fmt;
 
 use camino::Utf8PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use vstd::prelude::verus_verify;
 
@@ -25,13 +25,9 @@ use crate::compiler::CompilerVersion;
 use crate::toolchain::ToolSpec;
 
 /// Executable-family label reported in metadata and fingerprints.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
-#[verus_verify(
-    external_derive(Hash),
-    external_derive(Serialize),
-    external_derive(Deserialize)
-)]
+#[verus_verify(external_derive(Serialize))]
 pub struct CompilerWrapperKind(String);
 
 impl CompilerWrapperKind {
@@ -63,7 +59,7 @@ impl fmt::Display for CompilerWrapperKind {
 /// explicit opt-out that a lower-precedence layer cannot turn back
 /// on.  A layer with no preference is `Option::None` at the call
 /// site, not a variant here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum CompilerWrapperRequest {
     /// "No wrapper at all".  Equivalent to the manifest value
@@ -116,13 +112,9 @@ pub enum CompilerWrapperParseError {
 /// Where a resolved wrapper selection ultimately came from.
 /// Recorded alongside the resolved wrapper so `cabin metadata` can
 /// show the precedence without re-deriving it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
-#[verus_verify(
-    external_derive(Hash),
-    external_derive(Serialize),
-    external_derive(Deserialize)
-)]
+#[verus_verify(external_derive(Serialize))]
 pub enum CompilerWrapperSource {
     /// Set by the `--compiler-wrapper` / `--no-compiler-wrapper`
     /// CLI flag.
@@ -168,13 +160,12 @@ impl fmt::Display for CompilerWrapperSource {
 /// Identity captured from a wrapper executable's `--version`
 /// output.  Populated by `cabin-toolchain`'s `resolve_compiler_wrapper`
 /// and surfaced through metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompilerWrapperIdentity {
     pub kind: CompilerWrapperKind,
     /// Parsed numeric version (`Some` when the wrapper printed a
     /// recognizable version string).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<CompilerVersion>,
     /// First non-empty line of the captured `--version` output,
     /// preserved verbatim so users can see exactly what the
@@ -201,8 +192,8 @@ impl CompilerWrapperIdentity {
 /// `spec` records the original spelling so metadata can show the
 /// requested executable without leaking the resolved machine-specific
 /// path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedCompilerWrapper {
     pub kind: CompilerWrapperKind,
     pub path: Utf8PathBuf,
@@ -213,7 +204,6 @@ pub struct ResolvedCompilerWrapper {
     /// [`ResolvedCompilerWrapper::as_json`] renders `None` as null
     /// `version` and `raw_version_line`, so both keys are always
     /// present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<CompilerWrapperIdentity>,
 }
 
@@ -248,7 +238,7 @@ impl ResolvedCompilerWrapper {
 /// Carried inside [`crate::ToolchainSummary`] so the build
 /// configuration fingerprint reflects "which wrapper did this build
 /// use" without pinning the local absolute path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CompilerWrapperSummary {
     /// Executable-family kind derived from the selected spec.
     pub kind: CompilerWrapperKind,
@@ -260,7 +250,7 @@ pub struct CompilerWrapperSummary {
     /// Detected version, when probing succeeded.  Stored as a
     /// display string so the summary stays portable across
     /// `CompilerVersion` schema changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
 

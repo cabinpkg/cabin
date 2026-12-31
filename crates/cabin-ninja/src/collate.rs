@@ -281,7 +281,7 @@ struct Named {
 /// kind of its include search.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[verus_verify(external_derive(Default), external_derive(Deserialize))]
+#[verus_verify(external_derive(Deserialize))]
 enum Lookup {
     #[default]
     ByName,

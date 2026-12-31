@@ -46,7 +46,7 @@ use crate::error::BuildError;
 /// value is needed *before* planning (the MSVC `/external:I`
 /// fallback decision).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Default))]
+#[verus_verify]
 pub struct RequestedStandards {
     pub c: BTreeSet<CStandard>,
     pub cxx: BTreeSet<CxxStandard>,

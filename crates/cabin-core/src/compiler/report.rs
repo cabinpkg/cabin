@@ -1,21 +1,17 @@
 //! Whole-toolchain detection report and its deterministic JSON view.
 
-use serde::{Deserialize, Serialize};
-
 use super::capabilities::{ArchiverCapabilities, Capability, CompilerCapabilities};
 use super::identity::{ArchiverIdentity, CompilerIdentity};
 
 /// Whole-toolchain detection report for one
 /// [`crate::ResolvedToolchain`].  The CLI threads it into the planner
 /// and the metadata view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub struct ToolchainDetectionReport {
     /// Optional because `ResolvedToolchain.cxx` is itself optional.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cxx: Option<ToolDetection<CompilerIdentity, CompilerCapabilities>>,
     /// Optional because `ResolvedToolchain.cc` is itself optional.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cc: Option<ToolDetection<CompilerIdentity, CompilerCapabilities>>,
     pub ar: ToolDetection<ArchiverIdentity, ArchiverCapabilities>,
 }
@@ -87,8 +83,8 @@ impl ToolchainDetectionReport {
 /// `path` is the resolved absolute path from
 /// [`crate::ResolvedToolchain`]; it is preserved here so error
 /// messages can mention the exact executable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub struct ToolDetection<I, C> {
     pub path: camino::Utf8PathBuf,
     pub identity: I,

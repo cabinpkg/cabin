@@ -417,7 +417,7 @@ pub struct SelectionRequest {
 /// - which toolchain compiled it;
 /// - which semantic build flags applied;
 /// - the deterministic build-configuration fingerprint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildConfiguration {
     pub enabled_features: BTreeSet<String>,
     /// Resolved profile (e.g. `dev`, `release`, or a custom
@@ -437,7 +437,6 @@ pub struct BuildConfiguration {
     /// Per-package effective language standards (package level plus
     /// every target).  Values are folded into the fingerprint;
     /// provenance labels are reporting-only.
-    #[serde(default)]
     pub language: LanguageStandardsSummary,
     pub fingerprint: String,
 }
@@ -446,7 +445,7 @@ pub struct BuildConfiguration {
 /// toolchain.  Stored on every [`BuildConfiguration`] so the
 /// fingerprint reflects "which compiler did this build use" without
 /// pinning the local absolute path.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolchainSummary {
     /// `(kind -> "<spec>") `, sorted alphabetically by tool key.
     /// Each entry records the user-visible spelling (`clang++`,
@@ -462,15 +461,12 @@ pub struct ToolchainSummary {
     /// applied to C and C++ compile commands.  `None` when no
     /// wrapper is selected; otherwise the kind/spec/version are
     /// folded into the configuration fingerprint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiler_wrapper: Option<CompilerWrapperSummary>,
     /// The `--target` triple; `None` for a build-machine build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// The sysroot the user chose, as written (`--sysroot` or a
     /// `[sysroot]` entry); `None` for none or a detected Apple SDK,
     /// which stays out of the fingerprint like a resolved tool path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sysroot: Option<String>,
 }
 

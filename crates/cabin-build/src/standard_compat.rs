@@ -70,7 +70,8 @@ pub enum DeclScope {
 
 /// A manifest declaration a violation cites: file, table, and field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
+#[verus_verify]
 pub struct DeclSite {
     /// Manifest that carries the declaration.  The root manifest
     /// of the package's workspace for [`DeclScope::Workspace`], the
@@ -109,7 +110,8 @@ pub enum RequirementOrigin {
 /// `Forbidden`, and the lower-bound side for `EmptyIntersection`,
 /// whose upper side travels in the variant).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
+#[verus_verify]
 pub enum EdgeRequirement {
     /// `[m, ∞)` - the consumer is below the minimum.
     Min(&'static str),
@@ -141,7 +143,8 @@ pub enum EdgeRequirement {
 /// flat `origin_target` / `origin` / `chain` fields (which cite the
 /// lower-bound side).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
+#[verus_verify]
 pub struct ClashingBound {
     pub value: &'static str,
     /// `package:target` whose own `ReqOf` originates the upper
@@ -158,7 +161,8 @@ pub struct ClashingBound {
 /// consumer language.  A mixed-language consumer failing both
 /// languages on the same edge yields two records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[verus_verify(external_derive(Clone))]
+#[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
+#[verus_verify]
 pub struct StandardCompatViolation {
     /// `package:target` of the consuming side of the edge.
     pub consumer: String,
