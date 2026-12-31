@@ -2,24 +2,18 @@
 import {
     ChevronDown,
     Contrast,
-    Code,
     Download,
     ExternalLink,
-    Heart,
     Search,
-    Tag,
     User,
 } from "@lucide/astro";
 
 const icons = {
     "chevron-down": ChevronDown,
     contrast: Contrast,
-    code: Code,
     download: Download,
     external: ExternalLink,
-    heart: Heart,
     search: Search,
-    tag: Tag,
     user: User,
 };
 
@@ -27,16 +21,11 @@ export type IconName = keyof typeof icons;
 
 interface Props {
     name: IconName;
-    class?: string;
-    ariaLabel?: string;
+    class: string;
 }
 
-const { name, class: className = "h-5 w-5", ariaLabel } = Astro.props;
+const { name, class: className } = Astro.props;
 const Component = icons[name];
 ---
 
-<Component
-    class={className}
-    aria-hidden={ariaLabel ? undefined : "true"}
-    aria-label={ariaLabel}
-/>
+<Component class={className} aria-hidden="true" />

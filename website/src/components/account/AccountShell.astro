@@ -6,7 +6,7 @@
 // (src/lib/accountShell.ts). The website holds no session knowledge, so
 // an unauthenticated visit renders the signed-out state right here -
 // never a server-side redirect.
-import BrandIcon from "../BrandIcon.astro";
+import GitHubIcon from "../GitHubIcon.astro";
 import {
     ACCOUNT_URLS,
     SCOPES_DOC_URL,
@@ -65,7 +65,7 @@ const linkClass = "text-link underline underline-offset-4 hover:text-ink";
             class="mt-3"
             data-astro-prefetch="false"
         >
-            <BrandIcon name="github" class="h-4 w-4 shrink-0" />
+            <GitHubIcon class="h-4 w-4 shrink-0" />
             Sign in with GitHub
         </Button>
     </div>

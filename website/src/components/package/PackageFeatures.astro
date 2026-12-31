@@ -12,30 +12,46 @@ interface Props {
 const { package: pack } = Astro.props;
 const features = pack.manifest.features;
 
-const referenceLabel = (reference: FeatureReference): string => {
+interface Enabled {
+    label: string;
+    title?: string;
+}
+
+const enabled = (reference: FeatureReference): Enabled => {
     switch (reference.kind) {
         case "feature":
-            return reference.feature;
+            return { label: reference.feature };
         case "optional-dependency":
-            return `dep:${reference.dependency}`;
+            return {
+                label: `dep:${reference.dependency}`,
+                title: `Enables the optional dependency ${reference.dependency}`,
+            };
         case "dependency-feature":
-            return `${reference.dependency}/${reference.feature}`;
+            return {
+                label: `${reference.dependency}/${reference.feature}`,
+                title: `Enables feature ${reference.feature} of the dependency ${reference.dependency}`,
+            };
     }
 };
-const referenceTitle = (reference: FeatureReference): string | undefined => {
-    switch (reference.kind) {
-        case "feature":
-            return undefined;
-        case "optional-dependency":
-            return `Enables the optional dependency ${reference.dependency}`;
-        case "dependency-feature":
-            return `Enables feature ${reference.feature} of the dependency ${reference.dependency}`;
-    }
-};
+const rows =
+    features === null
+        ? []
+        : [
+              {
+                  name: "default",
+                  none: "no features enabled by default",
+                  enables: features.default.map((label): Enabled => ({ label })),
+              },
+              ...features.entries.map((feature) => ({
+                  name: feature.name,
+                  none: "enables no other features",
+                  enables: feature.enables.map(enabled),
+              })),
+          ];
 ---
 
 {
-    features !== null && (
+    rows.length > 0 && (
         <section class="border-t border-line pt-6">
             <h2 class="mb-2 text-subheading">Features</h2>
             <p class="mb-2 text-ui text-ink-muted">
@@ -43,46 +59,22 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                 targets are built and with which flags.
             </p>
             <dl>
-                <div class="grid gap-x-6 gap-y-1 border-b border-line py-3 last:border-b-0 wrap-anywhere sm:grid-cols-[12rem_minmax(0,1fr)]">
-                    <dt class="font-mono text-ui font-semibold text-ink">
-                        default
-                    </dt>{" "}
-                    <dd class="flex flex-wrap items-center gap-1.5">
-                        {features.default.length === 0 ? (
-                            <span class="text-ui text-ink-muted">
-                                no features enabled by default
-                            </span>
-                        ) : (
-                            features.default.map((name) => (
-                                <>
-                                    <Badge tone="muted">
-                                        <span class="font-mono">{name}</span>
-                                    </Badge>
-                                    {" "}
-                                </>
-                            ))
-                        )}
-                    </dd>
-                </div>
-                {features.entries.map((feature) => (
+                {rows.map(({ name, none, enables }) => (
                     <div class="grid gap-x-6 gap-y-1 border-b border-line py-3 last:border-b-0 wrap-anywhere sm:grid-cols-[12rem_minmax(0,1fr)]">
                         <dt class="font-mono text-ui font-semibold text-ink">
-                            {feature.name}
+                            {name}
                         </dt>{" "}
                         <dd class="flex flex-wrap items-center gap-1.5">
-                            {feature.enables.length === 0 ? (
+                            {enables.length === 0 ? (
                                 <span class="text-ui text-ink-muted">
-                                    enables no other features
+                                    {none}
                                 </span>
                             ) : (
-                                feature.enables.map((reference) => (
+                                enables.map(({ label, title }) => (
                                     <>
-                                        <Badge
-                                            tone="muted"
-                                            title={referenceTitle(reference)}
-                                        >
+                                        <Badge tone="muted" title={title}>
                                             <span class="font-mono">
-                                                {referenceLabel(reference)}
+                                                {label}
                                             </span>
                                         </Badge>
                                         {" "}

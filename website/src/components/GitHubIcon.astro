@@ -1,0 +1,11 @@
+---
+import GitHubMark from "@primer/octicons/build/svg/mark-github-24.svg";
+
+interface Props {
+    class: string;
+}
+
+const { class: className } = Astro.props;
+---
+
+<GitHubMark fill="currentColor" class={className} aria-hidden="true" />
