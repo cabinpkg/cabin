@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use cabin_core::PackageName;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use xtask_bench::fixture::{self, Lang, ProjectShape};
+use xtask_bench::fixture::{self, Lang};
 
 /// Fixtures live in Cargo's per-target scratch directory, shared by
 /// every benchmark process and kept until the benchmarks are rebuilt.
@@ -24,20 +24,14 @@ fn fixtures() -> &'static Path {
 
 fn registry() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        fixture::cached(&fixtures().join("registry"), |dir| {
-            fixture::write_registry(&dir.join("registry"), &dir.join("staging"))
-        })
-        .unwrap()
-        .join("registry")
-    })
+    DIR.get_or_init(|| fixture::registry(fixtures()).unwrap())
 }
 
 fn workspace() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         fixture::cached(&fixtures().join("workspace"), |dir| {
-            fixture::write_workspace(dir, 40)
+            fixture::write_workspace(dir, fixture::WORKSPACE_MEMBERS)
         })
         .unwrap()
     })
@@ -68,17 +62,7 @@ fn manifest(c: &mut Criterion) {
         group.bench_function(format!("parse-{}", lang.suffix()), |b| {
             let dir = fixture::cached(
                 &fixtures().join(format!("project-{}", lang.suffix())),
-                |dir| {
-                    fixture::write_project(
-                        dir,
-                        "bench",
-                        ProjectShape {
-                            lang,
-                            sources: 24,
-                            tests: 12,
-                        },
-                    )
-                },
+                |dir| fixture::write_project(dir, "bench", fixture::project(lang)),
             )
             .unwrap();
             let text = std::fs::read_to_string(dir.join("cabin.toml")).unwrap();

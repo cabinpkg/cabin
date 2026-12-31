@@ -146,9 +146,6 @@ pub struct Stats {
     pub median: f64,
     pub q1: f64,
     pub q3: f64,
-    pub mean: f64,
-    pub min: f64,
-    pub max: f64,
 }
 
 impl Stats {
@@ -158,15 +155,10 @@ impl Stats {
         }
         let mut sorted = values.to_vec();
         sorted.sort_by(f64::total_cmp);
-        #[allow(clippy::cast_precision_loss)]
-        let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
         Some(Self {
             median: quantile(&sorted, 0.5),
             q1: quantile(&sorted, 0.25),
             q3: quantile(&sorted, 0.75),
-            mean,
-            min: sorted[0],
-            max: sorted[sorted.len() - 1],
         })
     }
 
@@ -425,6 +417,15 @@ pub fn compare(baseline: &Results, candidate: &Results) -> Vec<Comparison> {
         let base = baseline.scenarios.iter().find(|s| &s.name == scenario);
         let cand = candidate.scenarios.iter().find(|s| &s.name == scenario);
         for (name, min_effect, floor) in METRICS {
+            let row = |verdict| Comparison {
+                scenario: scenario.clone(),
+                metric: name.to_owned(),
+                baseline_median: None,
+                candidate_median: None,
+                change: None,
+                noise: None,
+                verdict,
+            };
             let sides = base.zip(cand).map(|(b, c)| {
                 let (bs, cs) = (metric(&b.samples, name), metric(&c.samples, name));
                 (bs, &b.blocks, cs, &c.blocks)
@@ -437,15 +438,7 @@ pub fn compare(baseline: &Results, candidate: &Results) -> Vec<Comparison> {
                     Verdict::Invalid
                 };
                 if name == "wall" {
-                    out.push(Comparison {
-                        scenario: scenario.clone(),
-                        metric: name.to_owned(),
-                        baseline_median: None,
-                        candidate_median: None,
-                        change: None,
-                        noise: None,
-                        verdict,
-                    });
+                    out.push(row(verdict));
                 }
                 continue;
             };
@@ -454,13 +447,9 @@ pub fn compare(baseline: &Results, candidate: &Results) -> Vec<Comparison> {
                 (None, None) => continue,
                 (b, c) => {
                     out.push(Comparison {
-                        scenario: scenario.clone(),
-                        metric: name.to_owned(),
                         baseline_median: b.map(|b| b.median),
                         candidate_median: c.map(|c| c.median),
-                        change: None,
-                        noise: None,
-                        verdict: Verdict::Incomparable,
+                        ..row(Verdict::Incomparable)
                     });
                     continue;
                 }
@@ -490,13 +479,11 @@ pub fn compare(baseline: &Results, candidate: &Results) -> Vec<Comparison> {
                 Verdict::Improved
             };
             out.push(Comparison {
-                scenario: scenario.clone(),
-                metric: name.to_owned(),
                 baseline_median: Some(b.median),
                 candidate_median: Some(c.median),
                 change: Some(change),
                 noise: Some(noise),
-                verdict,
+                ..row(verdict)
             });
         }
     }
