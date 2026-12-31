@@ -150,7 +150,7 @@ pub struct PackageDependencyTable {
     pub version: String,
     /// Whether this dependency is optional (only included when
     /// enabled by a feature).  Omitted when `false`.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     /// Per-edge feature requests.  Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -168,13 +168,8 @@ pub struct PackageDependencyTable {
 }
 
 // `serde(skip_serializing_if = "...")` calls the predicate with a
-// reference to the field, so these must take `&bool` even though a
+// reference to the field, so it must take `&bool` even though a
 // `bool` is cheap to copy.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_true(value: &bool) -> bool {
     *value

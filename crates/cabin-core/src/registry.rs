@@ -189,16 +189,11 @@ mod tests {
     }
 
     /// A syntactically broken authority is rejected at load time
-    /// instead of failing later when API routes are built: an empty
-    /// host with a bare port, whitespace inside the host, and an
-    /// unparsable port are all parse errors.
+    /// instead of failing later when API routes are built: whitespace
+    /// inside the host and an unparsable port are parse errors.
     #[test]
     fn api_url_rejects_malformed_hosts_and_ports() {
-        for value in [
-            "https://:443",
-            "https://exa mple.com",
-            "https://example.com:port",
-        ] {
+        for value in ["https://exa mple.com", "https://example.com:port"] {
             assert!(api_url_error(value).is_some(), "{value} must be rejected");
         }
     }

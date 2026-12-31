@@ -485,24 +485,6 @@ pub fn is_valid_package_base_name(name: &str) -> (valid: bool)
 
 } // verus!
 
-fn validate_path_safe_name(
-    value: String,
-    empty: ValidationError,
-    whitespace: impl FnOnce(String) -> ValidationError,
-    unsafe_name: impl FnOnce(String) -> ValidationError,
-) -> Result<String, ValidationError> {
-    if value.is_empty() {
-        return Err(empty);
-    }
-    if value.chars().any(char::is_whitespace) {
-        return Err(whitespace(value));
-    }
-    if !is_path_safe_name(&value) {
-        return Err(unsafe_name(value));
-    }
-    Ok(value)
-}
-
 /// Whether `raw` is a valid `interface-defines` entry: `NAME` or
 /// `NAME=value` with a C identifier for `NAME` and no control or
 /// bidirectional-formatting characters anywhere, since a failed build
@@ -510,12 +492,16 @@ fn validate_path_safe_name(
 /// the compiler as one quoted argument.
 pub fn is_valid_interface_define(raw: &str) -> bool {
     let name = raw.split_once('=').map_or(raw, |(name, _)| name);
+    is_c_identifier(name) && crate::escape_control_chars(raw) == raw
+}
+
+/// Whether `name` matches `[A-Za-z_][A-Za-z0-9_]*`.
+pub(crate) fn is_c_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && crate::escape_control_chars(raw) == raw
 }
 
 /// Grammar for a `links` native-library identity: non-empty ASCII
@@ -755,12 +741,16 @@ impl TargetName {
     /// it as another name or a device
     /// ([`cabin_fs::path::component_portability`]).
     pub fn new(value: impl Into<String>) -> Result<Self, ValidationError> {
-        let name = validate_path_safe_name(
-            value.into(),
-            ValidationError::EmptyTargetName,
-            ValidationError::TargetNameContainsWhitespace,
-            ValidationError::UnsafeTargetName,
-        )?;
+        let name = value.into();
+        if name.is_empty() {
+            return Err(ValidationError::EmptyTargetName);
+        }
+        if name.chars().any(char::is_whitespace) {
+            return Err(ValidationError::TargetNameContainsWhitespace(name));
+        }
+        if !is_path_safe_name(&name) {
+            return Err(ValidationError::UnsafeTargetName(name));
+        }
         let reason = match cabin_fs::path::component_portability(&name) {
             None => return Ok(Self(name)),
             Some(PortabilityViolation::TrailingDot) => {
@@ -1230,7 +1220,7 @@ pub struct Target {
     /// variables in memory, so none carries the excess precision of a
     /// register wider than its type.  Never reaches a consumer's
     /// compiles.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub float_store: bool,
     /// Whether the target's own compiles, Objective-C and
     /// Objective-C++ included, may assume that no two pointers of
@@ -1242,11 +1232,11 @@ pub struct Target {
     /// target's own C and Objective-C compiles, instead of leaving the
     /// behavior undefined.  Refused beside C++ sources, and never
     /// reaches a consumer's compiles.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrapv: bool,
     /// Whether the target's own Objective-C and Objective-C++ compiles
     /// use automatic reference counting.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objc_arc: bool,
     /// Direct C++ header imports by source or importing header.
     /// See [`header_path`] for package, generated and system names.
@@ -1866,7 +1856,7 @@ pub struct Dependency {
     /// only enter ordinary resolution / fetch / build when a
     /// feature enables them via `dep:<name>` or
     /// `<name>/<feature>`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     /// Features requested on the dependency package by this edge.
     /// Stored as the raw manifest strings; the feature resolver
@@ -1892,7 +1882,7 @@ pub struct Dependency {
     /// check still reports the edge as unchecked; the field is
     /// deliberately per-edge only (no package-wide or global
     /// variant).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignore_interface_standard: bool,
     /// A build dependency's `targets`: the targets the build machine
     /// builds instead of the dependency's default targets.  Empty
@@ -1903,18 +1893,10 @@ pub struct Dependency {
 
 crate::impl_serde!(Serialize, Deserialize for Dependency);
 
-fn is_false<T>(value: &T) -> bool
-where
-    T: PartialEq + Default,
-{
-    *value == T::default()
-}
-
-fn is_true<T>(value: &T) -> bool
-where
-    T: PartialEq + Default + std::ops::Not<Output = T>,
-{
-    *value == !T::default()
+// serde passes `skip_serializing_if` a reference to the field.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Dependency {
@@ -1985,17 +1967,6 @@ impl DependencyKind {
             }
             None => section.to_owned(),
         }
-    }
-
-    /// All kinds in canonical order. `cabin metadata` and the
-    /// canonical package metadata both iterate kinds in this order
-    /// so output stays deterministic.
-    pub const fn all() -> &'static [DependencyKind] {
-        &[
-            DependencyKind::Normal,
-            DependencyKind::Dev,
-            DependencyKind::Build,
-        ]
     }
 
     /// Whether this kind is included in the resolver / fetch /
