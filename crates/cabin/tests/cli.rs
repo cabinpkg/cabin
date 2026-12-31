@@ -221,6 +221,18 @@ fn write_executable(path: &Path, body: &str) {
         .success();
 }
 
+/// `cabin <args>` on the package or workspace at `dir`, building into
+/// `dir/build`.
+fn cabin_in(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = cabin();
+    cmd.args(args)
+        .arg("--manifest-path")
+        .arg(dir.join("cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.join("build"));
+    cmd
+}
+
 /// Run `cmd`, assert it exits successfully, and parse its stdout as
 /// JSON.  For the common case of a test that only needs the parsed
 /// value; tests that also inspect the raw stdout (for example to embed
