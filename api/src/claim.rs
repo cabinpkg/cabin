@@ -29,12 +29,13 @@ pub fn is_self_claim(scope: &str, login: &str) -> bool {
 struct OrgMembership {
     state: String,
     role: String,
-    user: AccountRef,
-    organization: AccountRef,
+    user: Account,
+    organization: Account,
 }
 
+/// A GitHub account as the claim reads it: its numeric id.
 #[derive(Deserialize)]
-struct AccountRef {
+struct Account {
     id: i64,
 }
 
@@ -52,17 +53,10 @@ pub fn org_membership_grant(body: &[u8], claimant_id: i64) -> Option<i64> {
         .then_some(membership.organization.id)
 }
 
-/// The one `GET /users/<scope>` field the claim records: the numeric
-/// account id the scope string is frozen to. The caller must bind it -
+/// The numeric account id in a `GET /users/<scope>` response body, if it
+/// parses: the id the scope string is frozen to. The caller must bind it -
 /// to the claimant's own id for a self-claim, to the membership's
 /// organization id for an org claim - before recording it.
-#[derive(Deserialize)]
-struct Account {
-    id: i64,
-}
-
-/// The numeric account id in a `GET /users/<scope>` response body, if it
-/// parses.
 pub fn account_id(body: &[u8]) -> Option<i64> {
     serde_json::from_slice::<Account>(body)
         .ok()

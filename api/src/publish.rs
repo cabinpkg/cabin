@@ -615,13 +615,7 @@ pub fn validate_metadata(
             return Err(TOO_MANY_DEPENDENCIES);
         }
         for key in map.keys() {
-            let scoped = key.split_once('/').is_some_and(|(scope, name)| {
-                crate::routes::is_valid_scope(scope)
-                    && crate::routes::is_valid_name(name)
-                    && !crate::names::is_device_stem(scope)
-                    && !crate::names::is_device_stem(name)
-            });
-            if !scoped {
+            if !crate::names::is_canonical_package_name(key) {
                 return Err(INVALID_DEPENDENCY_NAME);
             }
         }

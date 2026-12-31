@@ -137,12 +137,7 @@ pub fn packages(catalog: &[u8]) -> Result<Vec<Package>, String> {
     }
     let mut packages = Vec::with_capacity(catalog.packages.len());
     for Object(package) in catalog.packages {
-        if !package.name.split_once('/').is_some_and(|(scope, name)| {
-            routes::is_valid_scope(scope)
-                && routes::is_valid_name(name)
-                && !crate::names::is_device_stem(scope)
-                && !crate::names::is_device_stem(name)
-        }) {
+        if !crate::names::is_canonical_package_name(&package.name) {
             return Err("invalid catalog package name".to_owned());
         }
         let versions = package.versions;

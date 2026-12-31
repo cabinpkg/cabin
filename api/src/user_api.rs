@@ -347,19 +347,11 @@ pub fn package_detail_json(
     let Some(newest) = rows.first() else {
         return Err(format!("no verified rows to compose for {scope}/{name}"));
     };
-    let metadata: serde_json::Value =
-        serde_json::from_str(&newest.metadata_json).map_err(|err| {
-            format!(
-                "stored metadata for {scope}/{name}@{} is not valid JSON: {err}",
-                newest.version
-            )
-        })?;
-    if !metadata.is_object() {
-        return Err(format!(
-            "stored metadata for {scope}/{name}@{} is not a JSON object",
-            newest.version
-        ));
-    }
+    let metadata = crate::documents::stored_entry(
+        &format!("{scope}/{name}"),
+        &newest.version,
+        &newest.metadata_json,
+    )?;
     let mut dependencies: Vec<(&String, &serde_json::Value)> = metadata
         .get("dependencies")
         .and_then(serde_json::Value::as_object)
@@ -531,9 +523,12 @@ pub fn history_json(rows: &[HistoryRow]) -> String {
     serde_json::json!({ "events": events }).to_string()
 }
 
-/// `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` success
-/// body; removing a non-member is the idempotent `"changed": false`.
-pub fn member_removed_json(github_id: i64, changed: bool) -> String {
+/// The success body of
+/// `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` and
+/// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`;
+/// removing a non-member or revoking no open invitation is the
+/// idempotent `"changed": false`.
+pub fn member_change_json(github_id: i64, changed: bool) -> String {
     serde_json::json!({
         "ok": true,
         "github_id": github_id,
@@ -542,25 +537,12 @@ pub fn member_removed_json(github_id: i64, changed: bool) -> String {
     .to_string()
 }
 
-/// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`
-/// success body; revoking no open invitation is the idempotent
-/// `"changed": false`.
-pub fn invitation_revoked_json(github_id: i64, changed: bool) -> String {
-    member_removed_json(github_id, changed)
-}
-
 pub const INVALID_INVITATION_BODY: &str =
     r#"the body must be {"github_id": <number>, "role": "owner" | "member"}"#;
 
-#[derive(Deserialize)]
+/// An invitation request; [`parse_invite`] validates it.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InviteBody {
-    github_id: i64,
-    role: String,
-}
-
-/// A validated invitation request.
-#[derive(Debug, PartialEq, Eq)]
 pub struct Invite {
     pub github_id: i64,
     pub role: String,
@@ -578,16 +560,10 @@ fn is_member_role(role: &str) -> bool {
 /// [`INVALID_INVITATION_BODY`], a fixed string that never echoes request
 /// bytes.
 pub fn parse_invite(body: &[u8]) -> Result<Invite, &'static str> {
-    let Ok(parsed) = serde_json::from_slice::<InviteBody>(body) else {
-        return Err(INVALID_INVITATION_BODY);
-    };
-    if parsed.github_id <= 0 || !is_member_role(&parsed.role) {
-        return Err(INVALID_INVITATION_BODY);
-    }
-    Ok(Invite {
-        github_id: parsed.github_id,
-        role: parsed.role,
-    })
+    serde_json::from_slice::<Invite>(body)
+        .ok()
+        .filter(|invite| invite.github_id > 0 && is_member_role(&invite.role))
+        .ok_or(INVALID_INVITATION_BODY)
 }
 
 pub const INVALID_ACCEPT_BODY: &str = r#"the body must be {"role": "owner" | "member"}"#;
@@ -1058,7 +1034,7 @@ mod tests {
             r#"{"ok":true,"github_id":583231,"role":"owner","changed":false}"#
         );
         assert_eq!(
-            member_removed_json(583_231, false),
+            member_change_json(583_231, false),
             r#"{"ok":true,"github_id":583231,"changed":false}"#
         );
     }

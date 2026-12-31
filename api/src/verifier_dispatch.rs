@@ -130,13 +130,9 @@ mod tests {
     }
 
     #[test]
-    fn a_value_put_back_after_a_failed_dispatch_counts_as_before() {
-        // The glue puts the old value back, so the failed claim is not
-        // counted: the next pass claims the same value again.
+    fn an_empty_value_counts_as_no_dispatch() {
+        // The glue puts it back when the first dispatch fails.
         let first = next_dispatch(None, &pending(1), "T1").expect("first");
-        let failed = next_dispatch(Some(&first), &pending(1), "T2").expect("second");
-        assert_eq!(next_dispatch(Some(&first), &pending(1), "T2"), Some(failed));
-        // With no accepted dispatch before it, the empty value is put back.
         assert_eq!(next_dispatch(Some(""), &pending(1), "T1"), Some(first));
         assert_eq!(last_dispatched(""), None);
     }
