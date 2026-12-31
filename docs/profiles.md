@@ -381,6 +381,7 @@ Each profile has its own output tree, so `dev` and `release` builds never overwr
 
 ```text
 <build-dir>/<profile>/build.ninja
+<build-dir>/<profile>/.cabin-build-scripts/<n>/build.ninja
 <build-dir>/<profile>/compile_commands.json
 <build-dir>/<profile>/.cabin-build.lock
 <build-dir>/<profile>/cabin-toolchain.json
@@ -393,9 +394,11 @@ Each profile has its own output tree, so `dev` and `release` builds never overwr
 ```
 
 The `build-machine` tree holds [build dependencies](dependency-kinds.md#build-dependencies), built
-for the build machine.  A [`--target <triple>`](toolchains.md#building-for-another-platform) build
-writes the same profile trees under `.targets/<triple>/`; profile names cannot start with `.`, so a
-profile named like a triple keeps a tree of its own.  `.cabin-gc` and `.cabin-build.lock` serve
+for the build machine.  Each `.cabin-build-scripts/<n>` is a step that builds
+[build scripts](build-scripts.md) before the rest.  A
+[`--target <triple>`](toolchains.md#building-for-another-platform) build writes the same profile
+trees under `.targets/<triple>/`; profile names cannot start with `.`, so a profile named like a
+triple keeps a tree of its own.  `.cabin-gc` and `.cabin-build.lock` serve
 [unused-output collection](#unused-build-outputs); `.cabin-workspace` names the
 [workspace the directory serves](#build-directory-ownership).
 
@@ -511,7 +514,7 @@ warns when those alone exceed the budget.  Sizes are file lengths, not allocated
 even if something else has replaced the file since, never through a symlink or junction below the
 build directory, and then the directories it emptied.  The build directory itself may be a link, to
 another disk for example; a build directory `cabin clean` refuses for holding the workspace, a
-package, or sources is never collected.  It never removes `build.ninja`, `compile_commands.json`,
+package, or sources is never collected.  It never removes a `build.ninja`, `compile_commands.json`,
 Ninja's logs, files other tools write beside outputs (such as the `.pdb` and `.ilk` an MSVC link
 writes for a user-supplied `/DEBUG`), outputs from before Cabin recorded usage, or anything outside
 the build directory: the source-archive cache, vendored sources, and compiler-cache data are not

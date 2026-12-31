@@ -84,6 +84,7 @@ pub(crate) fn printed(assert: &assert_cmd::assert::Assert) -> (String, String) {
 /// defines `LOUD` as 1, and "hello" otherwise.  `app` links `lib`
 /// without the feature, and its own build script links `lib` with it,
 /// as a build dependency, to generate the greeting it prints second.
+/// A build with nothing to do leaves the Ninja file of each step alone.
 #[test]
 fn each_context_runs_a_script_of_its_own_with_its_features() {
     require_c_and_cxx_build_tools();
@@ -186,6 +187,33 @@ int main(void) { printf("%s %s\n", greeting(), VALUE); return 0; }
             "{run}"
         );
     }
+
+    // The step of `lib`'s script for the build machine, the one of the
+    // scripts for the target, and the rest.
+    let manifests = [
+        ".cabin-build-scripts/0/build.ninja",
+        ".cabin-build-scripts/1/build.ninja",
+        "build.ninja",
+    ]
+    .map(|file| profile.join(file));
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for manifest in &manifests {
+        let file = fs::File::options().write(true).open(manifest).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    cabin_in(&app, &["build"]).assert().success();
+    for manifest in &manifests {
+        let modified = fs::metadata(manifest).unwrap().modified().unwrap();
+        assert_eq!(modified, old, "{}", manifest.display());
+    }
+
+    let steps = profile.join(".cabin-build-scripts");
+    fs::remove_dir_all(&steps).unwrap();
+    fs::write(&steps, "").unwrap();
+    cabin_in(&app, &["build"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cabin::ninja::error"));
 }
 
 /// `lib`, declared once at the workspace root, is a library of the
@@ -1017,7 +1045,7 @@ fn a_build_script_rejects_an_unknown_c_compiler_before_ninja() {
                 .failure()
                 .stderr(predicate::str::contains("selected C compiler"))
                 .stderr(predicate::str::contains("could not be identified"));
-            assert!(!dir.path().join("build/dev/build.ninja").exists());
+            assert_no_ninja_file(&dir.path().join("build/dev"));
         }
     }
 
@@ -1071,7 +1099,7 @@ hdr = {{ path = "hdr", ignore-interface-standard = {ignore} }}
                     "1 standard compatibility violation",
                 ));
             }
-            assert!(!c_target.path().join("build/dev/build.ninja").exists());
+            assert_no_ninja_file(&c_target.path().join("build/dev"));
         }
     }
 }
@@ -1094,7 +1122,7 @@ fn a_standard_without_a_flag_is_refused_before_a_build_script_is_built() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("no stable MSVC"));
-    assert!(!dir.path().join("build/dev/build.ninja").exists());
+    assert_no_ninja_file(&dir.path().join("build/dev"));
 }
 
 /// A script reads its package but for what an archive of it leaves

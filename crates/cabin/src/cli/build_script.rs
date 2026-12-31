@@ -94,7 +94,7 @@ pub(crate) fn run(
         .chunks(1)
         .chain([target])
         .filter(|step| !step.is_empty());
-    for step in steps {
+    for (index, step) in steps.enumerate() {
         let context_graph = plan_build_context(prepared, context, scripts, &outputs[1])?;
         // The step compiles nothing outside this graph, and a script can
         // still change the target's: with a module it generates, GCC
@@ -172,7 +172,7 @@ pub(crate) fn run(
             })
             .map(Utf8PathBuf::as_path)
             .collect();
-        ninja::build_targets(&request, &targets).with_context(|| {
+        ninja::build_targets(&request, index, &targets).with_context(|| {
             let scripts: Vec<String> = (step.iter())
                 .map(|script| {
                     let package = &prepared.graph.packages[script.package].package;

@@ -9,6 +9,7 @@
 //! <build-dir>/.cabin-workspace               owner record (crate::owner)
 //!
 //! <profile-dir>/build.ninja, compile_commands.json, cabin-toolchain.json
+//! <profile-dir>/.cabin-build-scripts/<n>/    the `build.ninja` of a step ([`script_step_manifest`])
 //! <profile-dir>/.cabin-build.lock            the tree's lock (crate::gc::BuildDirLock)
 //! <profile-dir>/.cabin-<digest>              what a flag or a search leads to (crate::graph)
 //! <profile-dir>/packages/<pkg>/              the target context's units
@@ -194,6 +195,14 @@ pub fn packages_dir(profile_dir: &Path, build_context: bool) -> PathBuf {
     profile_dir
         .join(context_dir(build_context))
         .join("packages")
+}
+
+/// The Ninja file, below a profile directory, of the `step`th run that
+/// builds build scripts.  An archive of a package leaves out every file
+/// of this name, and [`previous_target_tree`] looks for one only one
+/// level into the directory.
+pub fn script_step_manifest(step: usize) -> String {
+    format!(".cabin-build-scripts/{step}/build.ninja")
 }
 
 /// A directory below `profile_dir` holding a `build.ninja` of its own,

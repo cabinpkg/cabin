@@ -125,6 +125,13 @@ fn claim_build_dir(build_dir: &Path, workspace: &Path) {
     cabin_build::owner::claim(build_dir, workspace).unwrap();
 }
 
+/// No Ninja file is in `profile`, a profile's output directory: neither
+/// the one of a build script step nor the one of the rest.
+fn assert_no_ninja_file(profile: &Path) {
+    assert!(!profile.join("build.ninja").exists());
+    assert!(!profile.join(".cabin-build-scripts").exists());
+}
+
 /// Like [`write_hello_project`] but with a trivial `src/main.cc`
 /// body.  Used by the fmt / tidy tests, which assert on the exact
 /// on-disk source bytes rather than the program's behavior.
