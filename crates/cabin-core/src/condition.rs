@@ -205,6 +205,40 @@ pub open spec fn mentions(condition: Condition, feature: bool) -> bool
     }
 }
 
+/// Whether `condition` tests `key` for `value`, however deep.
+pub open spec fn tests_platform(condition: Condition, key: ConditionKey, value: Seq<char>) -> bool
+    decreases condition,
+{
+    match condition {
+        Condition::KeyValue { key: tested, value: wanted } => tested == key && wanted@ == value,
+        Condition::Not(inner) => tests_platform(*inner, key, value),
+        Condition::All(items) => exists|i: int|
+            0 <= i < items@.len() && tests_platform(#[trigger] items@[i], key, value),
+        Condition::Any(items) => exists|i: int|
+            0 <= i < items@.len() && tests_platform(#[trigger] items@[i], key, value),
+        _ => false,
+    }
+}
+
+pub open spec fn lists(tests: Seq<(ConditionKey, &str)>, key: ConditionKey, value: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < tests.len() && (#[trigger] tests[i]).0 == key && tests[i].1@ == value
+}
+
+proof fn lists_in_either(
+    first: Seq<(ConditionKey, &str)>, second: Seq<(ConditionKey, &str)>, key: ConditionKey, value: Seq<char>,
+)
+    ensures
+        lists(first + second, key, value) == (lists(first, key, value) || lists(second, key, value)),
+{
+    let both = first + second;
+    assert forall|i: int| 0 <= i < first.len() implies #[trigger] first[i] == both[i] by {}
+    assert forall|i: int| 0 <= i < second.len() implies #[trigger] second[i] == both[first.len() + i] by {}
+    if lists(both, key, value) {
+        let i = choose|i: int| 0 <= i < both.len() && (#[trigger] both[i]).0 == key && both[i].1@ == value;
+        assert(if i < first.len() { both[i] == first[i] } else { both[i] == second[i - first.len()] });
+    }
+}
+
 /// `listed` accepts the name of every feature `condition` tests, apart
 /// from `default`, which every package has.
 #[verifier::prophetic]
@@ -562,6 +596,57 @@ impl Condition {
             }
             Condition::Not(inner) => inner.references_feature(),
         }
+    }
+
+    /// Every `<key> = "<value>"` test of this condition, however deep.
+    #[verifier::loop_isolation(false)]
+    pub fn platform_tests(&self) -> (tests: Vec<(ConditionKey, &str)>)
+        ensures
+            forall|key: ConditionKey, value: Seq<char>|
+                #[trigger] lists(tests@, key, value) <==> tests_platform(*self, key, value),
+        decreases self,
+    {
+        let mut tests = Vec::new();
+        match self {
+            Condition::KeyValue { key, value } => {
+                tests.push((*key, value.as_str()));
+                proof {
+                    assert forall|k: ConditionKey, v: Seq<char>|
+                        #[trigger] lists(tests@, k, v) <==> tests_platform(*self, k, v) by {
+                        if k == *key && v == value@ {
+                            assert(tests@[0].0 == k && tests@[0].1@ == v);
+                        }
+                    }
+                };
+            }
+            Condition::Feature(_)
+            | Condition::CompilerFamily { .. }
+            | Condition::CompilerVersionReq { .. } => {}
+            Condition::All(items) | Condition::Any(items) => {
+                for item in iter: items
+                    invariant
+                        forall|key: ConditionKey, value: Seq<char>|
+                            lists(tests@, key, value) <==> exists|j: int|
+                                0 <= j < iter.index() && tests_platform(#[trigger] items@[j], key, value),
+                {
+                    let ghost before = tests@;
+                    let mut more = item.platform_tests();
+                    let ghost added = more@;
+                    tests.append(&mut more);
+                    proof {
+                        assert forall|key: ConditionKey, value: Seq<char>|
+                            lists(tests@, key, value) <==> exists|j: int|
+                                0 <= j < iter.index() + 1 && tests_platform(#[trigger] items@[j], key, value) by {
+                            lists_in_either(before, added, key, value);
+                            assert(tests@ == before + added);
+                            assert(lists(added, key, value) == tests_platform(items@[iter.index()], key, value));
+                        }
+                    };
+                }
+            }
+            Condition::Not(inner) => tests = inner.platform_tests(),
+        }
+        tests
     }
 
     /// A feature this condition tests and the package does not declare,

@@ -281,10 +281,11 @@ fn find_source(
         });
     }
 
-    let mut workspace = super::workspace_prep::load_workspace_and_patches(&root_manifest, false)?;
+    let mut workspace =
+        super::workspace_prep::load_workspace_and_patches(&root_manifest, false, reporter)?;
     if workspace.graph.index_of(name.as_str()).is_none() {
         // An index may have another package under the name of a local one.
-        workspace.load_dev_paths(&root_manifest).map_err(|err| {
+        workspace.load_dev_paths(&root_manifest, reporter).map_err(|err| {
             anyhow::anyhow!(
                 "failed to tell whether `{0}` is a local package: {err:#}; `cabin add {0}@<REQ>` \
                  needs no lookup",

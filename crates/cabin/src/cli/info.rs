@@ -85,7 +85,8 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     // In a package its configuration decides which registry may learn
     // the name.
     let workspace = if args.manifest_path.is_some() || manifest.is_file() {
-        let mut workspace = super::workspace_prep::load_workspace_and_patches(&manifest, false)?;
+        let mut workspace =
+            super::workspace_prep::load_workspace_and_patches(&manifest, false, reporter)?;
         if workspace.graph.index_of(name.as_str()).is_none() {
             // The path dependencies of tests are local too.  That they do
             // not load is an error only for a name a package declares.
@@ -95,7 +96,7 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
                 .iter()
                 .flat_map(|loaded| &loaded.package.dependencies)
                 .any(|dep| dep.name == name && matches!(dep.source, DependencySource::Path(_)));
-            if let Err(err) = workspace.load_dev_paths(&manifest)
+            if let Err(err) = workspace.load_dev_paths(&manifest, reporter)
                 && declared
             {
                 return Err(err);

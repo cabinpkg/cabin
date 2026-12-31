@@ -169,8 +169,11 @@ pub(crate) fn tree(args: &TreeArgs, reporter: Reporter) -> Result<()> {
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let tree_selection = invocation.scope(build_workspace_selection(&args.workspace_selection))?;
     let manifest_path = invocation.manifest_path;
-    let workspace =
-        super::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    let workspace = super::workspace_prep::load_workspace_and_patches(
+        &manifest_path,
+        args.no_patches,
+        reporter,
+    )?;
     let graph = &workspace.graph;
 
     let lockfile_path = lockfile_path_for(&manifest_path);

@@ -636,9 +636,13 @@ pub(super) fn resolve_workspace(
         active_patches,
         graph: initial_graph,
     } = if args.install {
-        super::workspace_prep::load_workspace_for_install(&manifest_path)?
+        super::workspace_prep::load_workspace_for_install(&manifest_path, reporter)?
     } else {
-        super::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?
+        super::workspace_prep::load_workspace_and_patches(
+            &manifest_path,
+            args.no_patches,
+            reporter,
+        )?
     };
     let patched_names = active_patches.owned_patched_names();
     let configured_index_source;
@@ -661,6 +665,7 @@ pub(super) fn resolve_workspace(
         &workspace_selection,
         &patched_sources,
         include_dev,
+        reporter,
     )?;
     let initial_request =
         super::build_selection_request(args.features, args.all_features, args.no_default_features);

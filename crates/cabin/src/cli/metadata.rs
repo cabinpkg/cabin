@@ -544,7 +544,11 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         effective_config,
         active_patches,
         graph,
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(
+        &manifest_path,
+        args.no_patches,
+        reporter,
+    )?;
     // `cabin metadata` never reaches the network, but a malformed
     // `CABIN_NET_OFFLINE` is an error here as in every other command.
     crate::cli::config::effective_offline(args.offline)?;
