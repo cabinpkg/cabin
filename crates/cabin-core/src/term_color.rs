@@ -52,7 +52,6 @@ impl ColorChoice {
     /// `never`.
     pub fn from_env_value(raw: &str) -> Result<Self, ColorEnvError> {
         Self::from_str_inner(raw).ok_or_else(|| ColorEnvError {
-            variable: cabin_env::CABIN_TERM_COLOR,
             value: raw.to_owned(),
         })
     }
@@ -99,9 +98,6 @@ impl fmt::Display for ColorChoice {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColorEnvError {
-    /// Name of the environment variable whose value failed to
-    /// parse (`CABIN_TERM_COLOR`).
-    pub variable: &'static str,
     /// The raw, invalid value as the user provided it.
     pub value: String,
 }
@@ -111,7 +107,8 @@ impl fmt::Display for ColorEnvError {
         write!(
             f,
             "invalid {} value '{}'; expected one of: auto, always, never",
-            self.variable, self.value
+            cabin_env::CABIN_TERM_COLOR,
+            self.value
         )
     }
 }

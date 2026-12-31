@@ -162,15 +162,9 @@ pub fn derive_cxx_capabilities(identity: &CompilerIdentity) -> CompilerCapabilit
     } else {
         Capability::unsupported_from(CapabilitySource::AssumedDefault)
     };
-    let depfile_mmd_mf = if identity.kind.supports_gcc_style_command_line() {
-        Capability::supported_from(CapabilitySource::Version)
-    } else if identity.kind.speaks_msvc_dialect() {
-        // MSVC-dialect compilers discover headers with `/showIncludes`,
-        // not a make-style depfile.
-        Capability::unsupported_from(CapabilitySource::Unsupported)
-    } else {
-        Capability::unsupported_from(CapabilitySource::AssumedDefault)
-    };
+    // MSVC-dialect compilers discover headers with `/showIncludes`, not a
+    // make-style depfile.
+    let depfile_mmd_mf = gcc_style;
     let external_include_dirs = match identity.kind {
         CompilerKind::Clang | CompilerKind::AppleClang | CompilerKind::Gcc => {
             Capability::supported_from(CapabilitySource::Version)

@@ -56,7 +56,7 @@ pub fn parse_cxx_version_output(text: &str) -> CompilerIdentity {
         kind,
         version,
         target,
-        raw_version_line: truncate(&first_line, 256),
+        raw_version_line: first_line[..first_line.floor_char_boundary(256)].to_owned(),
     }
 }
 
@@ -137,17 +137,6 @@ pub fn parse_ar_version_output(text: &str) -> ArchiverIdentity {
     ArchiverIdentity {
         kind,
         version,
-        raw_version_line: truncate(&first_line, 256),
+        raw_version_line: first_line[..first_line.floor_char_boundary(256)].to_owned(),
     }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) && end > 0 {
-        end -= 1;
-    }
-    s[..end].to_owned()
 }

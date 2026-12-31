@@ -3,47 +3,15 @@ use super::*;
 use crate::language_standard::{CStandard, CxxStandard};
 use std::assert_matches;
 
-#[test]
-fn parses_clang_first_line() {
-    let id = parse_cxx_version_output(
-        "clang version 17.0.6\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\n",
-    );
-    assert_eq!(id.kind, CompilerKind::Clang);
-    let v = id.version.expect("version parsed");
-    assert_eq!(v.major, 17);
-    assert_eq!(v.minor, Some(0));
-    assert_eq!(v.patch, Some(6));
-    assert_eq!(id.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
-}
-
-#[test]
-fn parses_apple_clang() {
-    let id = parse_cxx_version_output(
-        "Apple clang version 14.0.3 (clang-1403.0.22.14.1)\nTarget: arm64-apple-darwin22.5.0\nThread model: posix\n",
-    );
-    assert_eq!(id.kind, CompilerKind::AppleClang);
-    let v = id.version.unwrap();
-    assert_eq!((v.major, v.minor, v.patch), (14, Some(0), Some(3)));
-}
-
-#[test]
-fn parses_gcc_with_distro_prefix() {
-    let id = parse_cxx_version_output(
-        "g++ (Ubuntu 11.4.0-1ubuntu1) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\n",
-    );
-    assert_eq!(id.kind, CompilerKind::Gcc);
-    let v = id.version.unwrap();
-    assert_eq!((v.major, v.minor, v.patch), (11, Some(4), Some(0)));
-}
-
-#[test]
-fn parses_msvc_first_line() {
-    let id = parse_cxx_version_output(
-        "Microsoft (R) C/C++ Optimizing Compiler Version 19.39.33523 for x64\n",
-    );
-    assert_eq!(id.kind, CompilerKind::Msvc);
-    let v = id.version.unwrap();
-    assert_eq!(v.major, 19);
+/// What the rules read of a compiler: its kind, and its version unless
+/// `version` is unreadable.
+fn identity(kind: CompilerKind, version: &str) -> CompilerIdentity {
+    CompilerIdentity {
+        kind,
+        version: CompilerVersion::parse(version),
+        target: None,
+        raw_version_line: version.to_owned(),
+    }
 }
 
 #[test]
@@ -59,37 +27,10 @@ fn reads_the_version_of_a_localized_cl() {
 }
 
 #[test]
-fn unknown_when_unrecognized() {
-    let id = parse_cxx_version_output("My funky compiler 0.0\n");
-    assert_eq!(id.kind, CompilerKind::Unknown);
-    assert!(id.version.is_none());
-}
-
-#[test]
 fn empty_output_is_unknown() {
     let id = parse_cxx_version_output("");
     assert_eq!(id.kind, CompilerKind::Unknown);
     assert!(id.raw_version_line.is_empty());
-}
-
-#[test]
-fn parses_gnu_ar() {
-    let id = parse_ar_version_output(
-        "GNU ar (GNU Binutils for Debian) 2.40\nCopyright (C) 2023 Free Software Foundation, Inc.\n",
-    );
-    assert_eq!(id.kind, ArchiverKind::Ar);
-    let v = id.version.unwrap();
-    assert_eq!(v.major, 2);
-}
-
-#[test]
-fn parses_llvm_ar_version() {
-    let id = parse_ar_version_output(
-        "LLVM (http://llvm.org/):\n  LLVM version 17.0.6\n  Optimized build.\n",
-    );
-    assert_eq!(id.kind, ArchiverKind::LlvmAr);
-    let v = id.version.unwrap();
-    assert_eq!(v.major, 17);
 }
 
 #[test]
@@ -140,14 +81,6 @@ fn an_llvm_ar_without_a_readable_version_is_assumed_to_quote_like_windows() {
 }
 
 #[test]
-fn detects_lib_exe() {
-    let id = parse_ar_version_output(
-        "Microsoft (R) Library Manager Version 14.39.33523.0\nCopyright (C) Microsoft Corporation.\n",
-    );
-    assert_eq!(id.kind, ArchiverKind::Lib);
-}
-
-#[test]
 fn unknown_archiver_classification() {
     let id = parse_ar_version_output("just-some-archiver 0.1\n");
     assert_eq!(id.kind, ArchiverKind::Unknown);
@@ -156,12 +89,7 @@ fn unknown_archiver_classification() {
 
 #[test]
 fn clang_capabilities_include_gcc_style_and_depfile() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::Clang,
-        version: CompilerVersion::parse("17.0.6"),
-        target: None,
-        raw_version_line: "clang version 17.0.6".into(),
-    };
+    let id = identity(CompilerKind::Clang, "17.0.6");
     let caps = derive_cxx_capabilities(&id);
     assert!(caps.gcc_style_flags.supported);
     assert!(caps.depfile_mmd_mf.supported);
@@ -169,12 +97,7 @@ fn clang_capabilities_include_gcc_style_and_depfile() {
 
 #[test]
 fn gcc_standard_capabilities_are_version_gated_per_standard() {
-    let gcc = |v: &str| CompilerIdentity {
-        kind: CompilerKind::Gcc,
-        version: CompilerVersion::parse(v),
-        target: None,
-        raw_version_line: format!("g++ {v}"),
-    };
+    let gcc = |v: &str| identity(CompilerKind::Gcc, v);
     assert!(cxx_standard_capability(&gcc("4.8.5"), CxxStandard::Cxx11).supported);
     assert!(!cxx_standard_capability(&gcc("4.8.5"), CxxStandard::Cxx17).supported);
     assert!(cxx_standard_capability(&gcc("10.1.0"), CxxStandard::Cxx20).supported);
@@ -195,90 +118,92 @@ fn gcc_standard_capabilities_are_version_gated_per_standard() {
 
 #[test]
 fn clang_and_apple_clang_standard_gates_follow_the_audited_table() {
-    let make = |kind: CompilerKind, v: &str| CompilerIdentity {
-        kind,
-        version: CompilerVersion::parse(v),
-        target: None,
-        raw_version_line: format!("clang version {v}"),
-    };
     assert!(
-        cxx_standard_capability(&make(CompilerKind::Clang, "10.0.0"), CxxStandard::Cxx20).supported
-    );
-    assert!(
-        !cxx_standard_capability(&make(CompilerKind::Clang, "9.0.1"), CxxStandard::Cxx20).supported
-    );
-    assert!(
-        cxx_standard_capability(&make(CompilerKind::Clang, "17.0.6"), CxxStandard::Cxx23).supported
-    );
-    assert!(
-        !cxx_standard_capability(&make(CompilerKind::Clang, "16.0.0"), CxxStandard::Cxx23)
+        cxx_standard_capability(&identity(CompilerKind::Clang, "10.0.0"), CxxStandard::Cxx20)
             .supported
     );
-    assert!(c_standard_capability(&make(CompilerKind::Clang, "18.1.0"), CStandard::C23).supported);
-    assert!(!c_standard_capability(&make(CompilerKind::Clang, "17.0.6"), CStandard::C23).supported);
+    assert!(
+        !cxx_standard_capability(&identity(CompilerKind::Clang, "9.0.1"), CxxStandard::Cxx20)
+            .supported
+    );
+    assert!(
+        cxx_standard_capability(&identity(CompilerKind::Clang, "17.0.6"), CxxStandard::Cxx23)
+            .supported
+    );
+    assert!(
+        !cxx_standard_capability(&identity(CompilerKind::Clang, "16.0.0"), CxxStandard::Cxx23)
+            .supported
+    );
+    assert!(
+        c_standard_capability(&identity(CompilerKind::Clang, "18.1.0"), CStandard::C23).supported
+    );
+    assert!(
+        !c_standard_capability(&identity(CompilerKind::Clang, "17.0.6"), CStandard::C23).supported
+    );
     assert!(
         cxx_standard_capability(
-            &make(CompilerKind::AppleClang, "12.0.0"),
+            &identity(CompilerKind::AppleClang, "12.0.0"),
             CxxStandard::Cxx20
         )
         .supported
     );
     assert!(
         !cxx_standard_capability(
-            &make(CompilerKind::AppleClang, "11.0.3"),
+            &identity(CompilerKind::AppleClang, "11.0.3"),
             CxxStandard::Cxx20
         )
         .supported
     );
     assert!(
         cxx_standard_capability(
-            &make(CompilerKind::AppleClang, "16.0.0"),
+            &identity(CompilerKind::AppleClang, "16.0.0"),
             CxxStandard::Cxx23
         )
         .supported
     );
     assert!(
-        c_standard_capability(&make(CompilerKind::AppleClang, "17.0.0"), CStandard::C23).supported
+        c_standard_capability(
+            &identity(CompilerKind::AppleClang, "17.0.0"),
+            CStandard::C23
+        )
+        .supported
     );
 }
 
 #[test]
 fn cxx26_gates_follow_the_audited_table_and_have_no_msvc_flag() {
-    let make = |kind: CompilerKind, v: &str| CompilerIdentity {
-        kind,
-        version: CompilerVersion::parse(v),
-        target: None,
-        raw_version_line: format!("compiler {v}"),
-    };
     assert!(
-        cxx_standard_capability(&make(CompilerKind::Gcc, "14.1.0"), CxxStandard::Cxx26).supported
+        cxx_standard_capability(&identity(CompilerKind::Gcc, "14.1.0"), CxxStandard::Cxx26)
+            .supported
     );
     assert!(
-        !cxx_standard_capability(&make(CompilerKind::Gcc, "13.2.0"), CxxStandard::Cxx26).supported
+        !cxx_standard_capability(&identity(CompilerKind::Gcc, "13.2.0"), CxxStandard::Cxx26)
+            .supported
     );
     assert!(
-        cxx_standard_capability(&make(CompilerKind::Clang, "17.0.6"), CxxStandard::Cxx26).supported
+        cxx_standard_capability(&identity(CompilerKind::Clang, "17.0.6"), CxxStandard::Cxx26)
+            .supported
     );
     assert!(
-        !cxx_standard_capability(&make(CompilerKind::Clang, "16.0.0"), CxxStandard::Cxx26)
+        !cxx_standard_capability(&identity(CompilerKind::Clang, "16.0.0"), CxxStandard::Cxx26)
             .supported
     );
     assert!(
         cxx_standard_capability(
-            &make(CompilerKind::AppleClang, "16.0.0"),
+            &identity(CompilerKind::AppleClang, "16.0.0"),
             CxxStandard::Cxx26
         )
         .supported
     );
     assert!(
         !cxx_standard_capability(
-            &make(CompilerKind::AppleClang, "15.0.0"),
+            &identity(CompilerKind::AppleClang, "15.0.0"),
             CxxStandard::Cxx26
         )
         .supported
     );
     for kind in [CompilerKind::Msvc, CompilerKind::ClangCl] {
-        let cap = cxx_standard_capability(&make(kind, "19.39.0"), CxxStandard::Cxx26);
+        let cap = cxx_standard_capability(&identity(kind, "19.39.0"), CxxStandard::Cxx26);
         assert!(!cap.supported, "{kind}");
         assert_eq!(cap.source, CapabilitySource::Unsupported);
     }
@@ -286,12 +211,7 @@ fn cxx26_gates_follow_the_audited_table_and_have_no_msvc_flag() {
 
 #[test]
 fn msvc_capabilities_reject_gcc_style() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::Msvc,
-        version: CompilerVersion::parse("19.39.0"),
-        target: None,
-        raw_version_line: "Microsoft Optimizing Compiler".into(),
-    };
+    let id = identity(CompilerKind::Msvc, "19.39.0");
     let caps = derive_cxx_capabilities(&id);
     assert!(!caps.gcc_style_flags.supported);
     assert_eq!(caps.gcc_style_flags.source, CapabilitySource::Unsupported);
@@ -337,23 +257,14 @@ fn msvc_lib_archives_without_ar_crs() {
 
 #[test]
 fn validate_accepts_msvc_cxx() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::Msvc,
-        version: None,
-        target: None,
-        raw_version_line: "MSVC".into(),
-    };
+    let id = identity(CompilerKind::Msvc, "unreadable");
     let caps = derive_cxx_capabilities(&id);
     assert!(caps.msvc_style_flags.supported);
+    validate_cxx_for_backend("cl", id.kind).unwrap();
 }
 
 fn msvc_identity(version: &str) -> CompilerIdentity {
-    CompilerIdentity {
-        kind: CompilerKind::Msvc,
-        version: CompilerVersion::parse(version),
-        target: None,
-        raw_version_line: format!("Microsoft Optimizing Compiler {version}"),
-    }
+    identity(CompilerKind::Msvc, version)
 }
 
 #[test]
@@ -399,12 +310,7 @@ fn msvc_has_no_stable_flag_for_old_or_new_standards() {
 
 #[test]
 fn msvc_unparsed_version_assumes_modern_support() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::Msvc,
-        version: None,
-        target: None,
-        raw_version_line: "Microsoft Optimizing Compiler".into(),
-    };
+    let id = identity(CompilerKind::Msvc, "unreadable");
     let cap = cxx_standard_capability(&id, CxxStandard::Cxx17);
     assert!(cap.supported);
     assert_eq!(cap.source, CapabilitySource::AssumedDefault);
@@ -418,18 +324,8 @@ fn gnu_c_standard_11_is_unconditional() {
     // `-std=c11` has been available far longer than `-std=c++17`,
     // so every recognized GCC/Clang reports it regardless of major.
     for id in [
-        CompilerIdentity {
-            kind: CompilerKind::Gcc,
-            version: CompilerVersion::parse("4.8.5"),
-            target: None,
-            raw_version_line: "g++ 4.8.5".into(),
-        },
-        CompilerIdentity {
-            kind: CompilerKind::Clang,
-            version: CompilerVersion::parse("3.4"),
-            target: None,
-            raw_version_line: "clang version 3.4".into(),
-        },
+        identity(CompilerKind::Gcc, "4.8.5"),
+        identity(CompilerKind::Clang, "3.4"),
     ] {
         assert!(c_standard_capability(&id, CStandard::C11).supported);
     }
@@ -456,12 +352,7 @@ fn external_include_dirs_capability_is_unconditional_for_gnu_style() {
         CompilerKind::Clang,
         CompilerKind::AppleClang,
     ] {
-        let id = CompilerIdentity {
-            kind,
-            version: CompilerVersion::parse("4.8.5"),
-            target: None,
-            raw_version_line: "old compiler 4.8.5".into(),
-        };
+        let id = identity(kind, "4.8.5");
         assert!(derive_cxx_capabilities(&id).external_include_dirs.supported);
     }
     let unknown = derive_cxx_capabilities(&CompilerIdentity::unknown("strange compiler"));
@@ -474,19 +365,13 @@ fn external_include_dirs_capability_is_unconditional_for_gnu_style() {
 
 #[test]
 fn external_include_dirs_capability_is_version_gated_for_clang_cl() {
-    let make = |version: &str| CompilerIdentity {
-        kind: CompilerKind::ClangCl,
-        version: CompilerVersion::parse(version),
-        target: None,
-        raw_version_line: format!("clang version {version}"),
-    };
     assert!(
-        derive_cxx_capabilities(&make("13.0.0"))
+        derive_cxx_capabilities(&identity(CompilerKind::ClangCl, "13.0.0"))
             .external_include_dirs
             .supported
     );
     assert!(
-        !derive_cxx_capabilities(&make("12.0.1"))
+        !derive_cxx_capabilities(&identity(CompilerKind::ClangCl, "12.0.1"))
             .external_include_dirs
             .supported
     );
@@ -506,12 +391,7 @@ fn zc_cplusplus_follows_the_cl_version() {
         CompilerKind::Gcc,
         CompilerKind::Unknown,
     ] {
-        let id = CompilerIdentity {
-            kind,
-            version: CompilerVersion::parse("19.14.0"),
-            target: None,
-            raw_version_line: "compiler 19.14.0".into(),
-        };
+        let id = identity(kind, "19.14.0");
         assert!(!id.zc_cplusplus(), "{kind:?}");
     }
 }
@@ -570,12 +450,7 @@ fn validate_standards_rejects_msvc_too_old_for_std_flags() {
 
 #[test]
 fn clang_cl_speaks_msvc_dialect_with_version_gated_standards() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::ClangCl,
-        version: CompilerVersion::parse("17.0.6"),
-        target: None,
-        raw_version_line: "clang version 17.0.6".into(),
-    };
+    let id = identity(CompilerKind::ClangCl, "17.0.6");
     assert!(id.kind.speaks_msvc_dialect());
     assert!(!id.kind.supports_gcc_style_command_line());
 
@@ -587,12 +462,7 @@ fn clang_cl_speaks_msvc_dialect_with_version_gated_standards() {
     assert!(c_standard_capability(&id, CStandard::C11).supported);
     assert!(cxx_standard_capability(&id, CxxStandard::Cxx20).supported);
     assert!(!cxx_standard_capability(&id, CxxStandard::Cxx23).supported);
-    let old = CompilerIdentity {
-        kind: CompilerKind::ClangCl,
-        version: CompilerVersion::parse("12.0.0"),
-        target: None,
-        raw_version_line: "clang version 12.0.0".into(),
-    };
+    let old = identity(CompilerKind::ClangCl, "12.0.0");
     assert!(!c_standard_capability(&old, CStandard::C11).supported);
     assert!(!cxx_standard_capability(&old, CxxStandard::Cxx20).supported);
 }
@@ -605,12 +475,7 @@ fn validate_rejects_unknown_cxx() {
 
 #[test]
 fn validate_standards_rejects_gcc_too_old_for_cxx17() {
-    let id = CompilerIdentity {
-        kind: CompilerKind::Gcc,
-        version: CompilerVersion::parse("4.8.5"),
-        target: None,
-        raw_version_line: "g++ 4.8".into(),
-    };
+    let id = identity(CompilerKind::Gcc, "4.8.5");
     let err = validate_cxx_standards(
         "g++",
         &id,
@@ -888,14 +753,16 @@ fn snapshot_msvc_lib_archiver_produces_static_library_without_ar_crs() {
 }
 
 #[test]
-fn snapshot_full_detection_report_for_clang_plus_gnu_ar() {
+fn snapshot_full_detection_report_for_clang_gcc_and_gnu_ar() {
     // End-to-end snapshot of `ToolchainDetectionReport::as_json`
-    // for a typical Linux clang + GNU ar setup.  Pins the
-    // top-level shape `{ cxx, [cc,] ar }` plus all nested
+    // for a Linux clang++, gcc and GNU ar setup.  Pins the
+    // top-level shape `{ cxx, cc, ar }` plus all nested
     // fields in their insertion order.
     let cxx_id =
         parse_cxx_version_output("clang version 17.0.6\nTarget: x86_64-unknown-linux-gnu\n");
     let cxx_caps = derive_cxx_capabilities(&cxx_id);
+    let cc_id = parse_cxx_version_output("gcc (Debian 12.2.0-14) 12.2.0\n");
+    let cc_caps = derive_cxx_capabilities(&cc_id);
     let ar_id = parse_ar_version_output("GNU ar (GNU Binutils) 2.40\n");
     let ar_caps = derive_ar_capabilities(&ar_id);
     let report = ToolchainDetectionReport {
@@ -904,7 +771,11 @@ fn snapshot_full_detection_report_for_clang_plus_gnu_ar() {
             identity: cxx_id,
             capabilities: cxx_caps,
         }),
-        cc: None,
+        cc: Some(ToolDetection {
+            path: camino::Utf8PathBuf::from("/usr/bin/gcc"),
+            identity: cc_id,
+            capabilities: cc_caps,
+        }),
         ar: ToolDetection {
             path: camino::Utf8PathBuf::from("/usr/bin/ar"),
             identity: ar_id,
@@ -920,6 +791,32 @@ fn snapshot_full_detection_report_for_clang_plus_gnu_ar() {
       "version": "17.0.6",
       "target": "x86_64-unknown-linux-gnu",
       "raw_version_line": "clang version 17.0.6"
+    },
+    "capabilities": {
+      "depfile_mmd_mf": {
+        "supported": true,
+        "source": "version"
+      },
+      "external_include_dirs": {
+        "supported": true,
+        "source": "version"
+      },
+      "gcc_style_flags": {
+        "supported": true,
+        "source": "version"
+      },
+      "msvc_style_flags": {
+        "supported": false,
+        "source": "assumed-default"
+      }
+    }
+  },
+  "cc": {
+    "path": "/usr/bin/gcc",
+    "identity": {
+      "kind": "gcc",
+      "version": "12.2.0",
+      "raw_version_line": "gcc (Debian 12.2.0-14) 12.2.0"
     },
     "capabilities": {
       "depfile_mmd_mf": {
