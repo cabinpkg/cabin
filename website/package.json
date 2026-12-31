@@ -51,6 +51,9 @@
         "@tailwindcss/typography": {
             "postcss-selector-parser": "^6.1.6"
         },
+        "miniflare": {
+            "ws@8.23.1": "^8.23.4"
+        },
         "svgo": {
             "css-select": "^7.0.0",
             "css-what": "^8.1.0"
