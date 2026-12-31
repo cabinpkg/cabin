@@ -2,7 +2,6 @@
 
 use cabin_core::{CompilerKind, parse_cxx_version_output};
 
-use super::build_gc::write;
 use super::clang_cl_modules::clang_tidy;
 use super::cxx_modules::{compile_commands, module_cabin, msvc_modules};
 use super::standard_compat::flat_contains;

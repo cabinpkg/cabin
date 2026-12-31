@@ -4,12 +4,6 @@
 
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 /// The arguments the compile database of the `triple` build in `build`
 /// gives the source whose path ends with `source`.
 fn database(build: &Path, triple: &str, source: &str) -> Vec<String> {

@@ -48,27 +48,30 @@ void say_hello() { std::cout << "hello from fmt\n"; }
 
 const APP_MAIN: &str = "#include \"fmt.h\"\nint main() { say_hello(); return 0; }\n";
 
-#[test]
-fn fetch_extracts_registry_package_into_cache() {
-    let dir = TempDir::new().unwrap();
-    write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
+/// Put `fmt` 10.2.1 with `entries` as its archive into the index beside
+/// the app, and return the archive's SHA-256.
+fn index_fmt(dir: &TempDir, entries: &[(&str, &str)]) -> String {
+    let index = dir.path().join("index");
+    let hex = make_archive(&index.join("archives/fmt-10.2.1.zip"), entries);
     write_index_entry(
-        &dir.path().join("index"),
+        &index,
         "fmt",
         "10.2.1",
         "{}",
         &hex,
         "archives/fmt-10.2.1.zip",
     );
+    hex
+}
+
+#[test]
+fn fetch_extracts_registry_package_into_cache() {
+    let dir = TempDir::new().unwrap();
+    write_app_using_fmt(dir.path(), Some(APP_MAIN));
+    let hex = index_fmt(&dir, &fmt_archive_entries());
 
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["-v", "fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["-v", "fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -93,23 +96,10 @@ fn fetch_extracts_registry_package_into_cache() {
 fn fetch_emits_json_when_requested() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    let hex = index_fmt(&dir, &fmt_archive_entries());
     let cache = dir.path().join("cache");
     let value = run_json(
-        cabin()
-            .args(["fetch", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(dir.path().join("index"))
+        cabin_on_app(&dir, &["fetch"])
             .arg("--cache-dir")
             .arg(&cache)
             .args(["--format", "json"]),
@@ -126,24 +116,11 @@ fn build_links_against_registry_package() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    index_fmt(&dir, &fmt_archive_entries());
 
     let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["build"])
         .arg("--cache-dir")
         .arg(&cache)
         .arg("--build-dir")
@@ -301,11 +278,7 @@ void log_hello() { say_hello(); }
 
     let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["build"])
         .arg("--cache-dir")
         .arg(&cache)
         .arg("--build-dir")
@@ -364,11 +337,7 @@ fn fetch_fails_on_checksum_mismatch() {
     );
 
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -393,11 +362,7 @@ fn fetch_refuses_a_source_path_outside_the_index_root() {
     let absolute = secret.path().to_str().unwrap().to_owned();
     for source_path in [absolute.as_str(), "../secret.txt", "../missing.txt"] {
         write_index_entry(&index, "fmt", "10.2.1", "{}", &"0".repeat(64), source_path);
-        cabin()
-            .args(["fetch", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(&index)
+        cabin_on_app(&dir, &["fetch"])
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
             .assert()
@@ -413,22 +378,9 @@ fn fetch_refuses_a_source_path_outside_the_index_root() {
 fn fetch_rejects_unsafe_archive() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &[("../escape.txt", "evil")]);
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    index_fmt(&dir, &[("../escape.txt", "evil")]);
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -456,11 +408,7 @@ fn fetch_fails_when_index_has_no_source() {
         .unwrap();
 
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -472,34 +420,17 @@ fn fetch_fails_when_index_has_no_source() {
 fn frozen_uses_cache_after_initial_fetch() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    index_fmt(&dir, &fmt_archive_entries());
 
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
         .success();
     // With the source archive gone, only a cache hit lets --frozen succeed.
-    fs::remove_file(&archive).unwrap();
-    cabin()
-        .args(["fetch", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    fs::remove_file(dir.path().join("index/archives/fmt-10.2.1.zip")).unwrap();
+    cabin_on_app(&dir, &["fetch", "--frozen"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -510,31 +441,12 @@ fn frozen_uses_cache_after_initial_fetch() {
 fn frozen_fails_on_cache_miss() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    index_fmt(&dir, &fmt_archive_entries());
     // Pre-populate a lockfile so --frozen can run resolution.
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     let empty_cache = dir.path().join("empty-cache");
-    cabin()
-        .args(["fetch", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch", "--frozen"])
         .arg("--cache-dir")
         .arg(&empty_cache)
         .assert()
@@ -547,24 +459,11 @@ fn frozen_fails_on_cache_miss() {
 fn frozen_does_not_write_lockfile_or_cache() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    let hex = index_fmt(&dir, &fmt_archive_entries());
 
     // No lockfile, no cache pre-populated. --frozen must refuse.
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch", "--frozen"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -586,22 +485,9 @@ fn fetch_fails_when_archive_manifest_disagrees() {
 name = "fmt"
 version = "10.1.0"
 "#;
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &entries);
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    index_fmt(&dir, &entries);
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -642,11 +528,7 @@ fn fetch_refuses_an_archive_whose_dependency_says_workspace_false() {
             "archives/fmt-10.2.1.zip",
         );
         let _ = fs::remove_file(dir.path().join("app/cabin.lock"));
-        cabin()
-            .args(["fetch", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(&index)
+        cabin_on_app(&dir, &["fetch"])
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
             .assert()
@@ -698,11 +580,7 @@ zlib = { version = "1", workspace = false }"#;
             "archives/fmt.zip",
         );
         let _ = fs::remove_file(dir.path().join("app/cabin.lock"));
-        let assertion = cabin()
-            .args(["fetch", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(&index)
+        let assertion = cabin_on_app(&dir, &["fetch"])
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
             .assert()
@@ -733,24 +611,11 @@ fn fetch_with_no_versioned_deps_succeeds() {
 fn build_uses_separate_cache_dir_when_specified() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
-    let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &fmt_archive_entries());
-    write_index_entry(
-        &dir.path().join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    let hex = index_fmt(&dir, &fmt_archive_entries());
 
     let cache = dir.path().join("alt-cache");
     let cache_home = dir.path().join("cache-home");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .env("CABIN_CACHE_HOME", &cache_home)
@@ -764,6 +629,74 @@ fn build_uses_separate_cache_dir_when_specified() {
     );
     // The default cache must not have been populated.
     assert!(!cache_home.exists());
+}
+
+/// Put `files` into the index beside the app as the upstream archive
+/// `answer-1.0`, and return its path and SHA-256.
+fn carry_upstream(dir: &TempDir, files: &[(&str, &str)]) -> (PathBuf, String) {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, body)| ((*path).to_owned(), (*body).to_owned()))
+        .collect();
+    let packed = dir.path().join("answer-1.0.tar.gz");
+    let pin = write_upstream_archive(&packed, "answer-1.0", &files);
+    let carried = dir
+        .path()
+        .join(format!("index/upstream/sha256/{pin}.tar.gz"));
+    fs::create_dir_all(carried.parent().unwrap()).unwrap();
+    fs::rename(packed, &carried).unwrap();
+    (carried, pin)
+}
+
+/// List the recipe `cabin-ports/answer` 1.0.0, an archive of `entries`,
+/// in the index beside the app, and write the C++ program `main` that
+/// depends on it.  Returns the SHA-256 of the recipe archive.
+fn index_answer(dir: &TempDir, entries: &[(&str, &str)], main: &str) -> String {
+    let index = dir.path().join("index");
+    let hex = make_archive(&index.join("archives/answer.zip"), entries);
+    write_index_entry_of(
+        &index,
+        "cabin-ports/answer",
+        "1.0.0",
+        "{}",
+        &hex,
+        "recipe",
+        "../archives/answer.zip",
+    );
+    write(
+        dir.path(),
+        "app/cabin.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["cabin-ports/answer"]
+"#,
+    );
+    write(dir.path(), "app/src/main.cc", main);
+    hex
+}
+
+/// Builds the app with `args`, and runs it: it exits with 0 only if
+/// the library it links is the one it expects.
+fn builds_and_runs(dir: &TempDir, args: &[&str], cache: &Path) {
+    let build_dir = dir.path().join("build");
+    cabin_on_app(dir, args)
+        .arg("--cache-dir")
+        .arg(cache)
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
 }
 
 /// A local index that lists the C library `cabin-ports/answer 1.0.0`
@@ -781,7 +714,6 @@ struct AnswerRecipe {
 }
 
 fn answer_recipe(dir: &TempDir) -> AnswerRecipe {
-    let index = dir.path().join("index");
     let files = [
         (
             "include/answer.h",
@@ -796,12 +728,8 @@ int answer(void);
         ),
         ("src/answer.c", "int answer(void) { return 1; }\n"),
         ("docs/guide.txt", "not part of the package\n"),
-    ]
-    .map(|(path, body)| (path.to_owned(), body.to_owned()));
-    let pin = write_upstream_archive(&dir.path().join("answer-1.0.tar.gz"), "answer-1.0", &files);
-    let carried = index.join(format!("upstream/sha256/{pin}.tar.gz"));
-    fs::create_dir_all(carried.parent().unwrap()).unwrap();
-    fs::rename(dir.path().join("answer-1.0.tar.gz"), &carried).unwrap();
+    ];
+    let (carried, pin) = carry_upstream(dir, &files);
 
     let recipe_manifest = format!(
         r#"[package]
@@ -830,46 +758,17 @@ include-dirs = ["include"]
 -int answer(void) { return 1; }
 +int answer(void) { return 42; }
 ";
-    let hex = make_archive(
-        &index.join("archives/answer.zip"),
+    let hex = index_answer(
+        dir,
         &[
             ("cabin.toml", &recipe_manifest),
             ("patches/answer.patch", patch),
         ],
+        "#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n",
     );
-    write_index_entry_of(
-        &index,
-        "cabin-ports/answer",
-        "1.0.0",
-        "{}",
-        &hex,
-        "recipe",
-        "../archives/answer.zip",
-    );
-    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
-    app.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-"cabin-ports/answer" = "=1.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["cabin-ports/answer"]
-"#,
-        )
-        .unwrap();
-    app.child("src/main.cc")
-        .write_str("#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n")
-        .unwrap();
     AnswerRecipe {
-        index,
-        app,
+        index: dir.path().join("index"),
+        app: dir.child("app"),
         carried,
         hex,
         pin,
@@ -895,21 +794,8 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         pin,
     } = answer_recipe(&dir);
 
-    let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(&cache)
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
-    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    builds_and_runs(&dir, &["build"], &cache);
 
     let lock = fs::read_to_string(app.path().join("cabin.lock")).unwrap();
     assert!(
@@ -926,11 +812,7 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
     );
 
     fs::remove_file(&carried).unwrap();
-    cabin()
-        .args(["fetch", "--offline", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["fetch", "--offline"])
         .arg("--cache-dir")
         .arg(dir.path().join("empty-cache"))
         .assert()
@@ -948,11 +830,7 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         "archive",
         "../archives/answer.zip",
     );
-    cabin()
-        .args(["fetch", "--locked", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["fetch", "--locked"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
@@ -967,7 +845,6 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
 fn a_recipe_builds_with_the_header_its_copy_step_fills() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
     let files = [
         (
             "include/answer_config.h.in",
@@ -984,12 +861,8 @@ fn a_recipe_builds_with_the_header_its_copy_step_fills() {
             "#include \"answer.h\"\n#if ANSWER_ON && !defined(ANSWER_OFF)\n\
              int answer(void) { return ANSWER_VALUE; }\n#endif\n",
         ),
-    ]
-    .map(|(path, body)| (path.to_owned(), body.to_owned()));
-    let pin = write_upstream_archive(&dir.path().join("answer-1.0.tar.gz"), "answer-1.0", &files);
-    let carried = index.join(format!("upstream/sha256/{pin}.tar.gz"));
-    fs::create_dir_all(carried.parent().unwrap()).unwrap();
-    fs::rename(dir.path().join("answer-1.0.tar.gz"), &carried).unwrap();
+    ];
+    let (_, pin) = carry_upstream(&dir, &files);
     let recipe_manifest = format!(
         r#"[package]
 name = "cabin-ports/answer"
@@ -1015,59 +888,15 @@ sources = ["src/answer.c"]
 include-dirs = ["include"]
 "#
     );
-    let hex = make_archive(
-        &index.join("archives/answer.zip"),
+    let hex = index_answer(
+        &dir,
         &[("cabin.toml", &recipe_manifest)],
-    );
-    write_index_entry_of(
-        &index,
-        "cabin-ports/answer",
-        "1.0.0",
-        "{}",
-        &hex,
-        "recipe",
-        "../archives/answer.zip",
-    );
-    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
-    app.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-"cabin-ports/answer" = "=1.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["cabin-ports/answer"]
-"#,
-        )
-        .unwrap();
-    app.child("src/main.cc")
-        .write_str(
-            "#include <cstring>\n#include \"answer.h\"\nint main() {\n  \
+        "#include <cstring>\n#include \"answer.h\"\nint main() {\n  \
              return answer() == 42 && std::strcmp(ANSWER_VERSION, \"1.0\") == 0 ? 0 : 1;\n}\n",
-        )
-        .unwrap();
+    );
 
-    let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(&cache)
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
-    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    builds_and_runs(&dir, &["build"], &cache);
     assert_eq!(
         fs::read_to_string(
             cache
@@ -1089,7 +918,6 @@ deps = ["cabin-ports/answer"]
 fn a_recipe_builds_a_source_that_includes_a_declared_empty_file() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
     let files = [
         (
             "include/answer.h",
@@ -1106,18 +934,8 @@ int answer(void);
             "src/answer.c",
             "#include <answer_config.h>\nint answer(void) { return ANSWER; }\n",
         ),
-    ]
-    .map(|(path, body)| (path.to_owned(), body.to_owned()));
-    let pin = write_upstream_archive(
-        &index.join("upstream/sha256/archive.tar.gz"),
-        "answer-1.0",
-        &files,
-    );
-    fs::rename(
-        index.join("upstream/sha256/archive.tar.gz"),
-        index.join(format!("upstream/sha256/{pin}.tar.gz")),
-    )
-    .unwrap();
+    ];
+    let (_, pin) = carry_upstream(&dir, &files);
     let recipe_manifest = format!(
         r#"[package]
 name = "cabin-ports/answer"
@@ -1139,56 +957,14 @@ include-dirs = ["include", "cabin"]
 defines = ["ANSWER=42"]
 "#
     );
-    let hex = make_archive(
-        &index.join("archives/answer.zip"),
+    let hex = index_answer(
+        &dir,
         &[("cabin.toml", &recipe_manifest)],
+        "#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n",
     );
-    write_index_entry_of(
-        &index,
-        "cabin-ports/answer",
-        "1.0.0",
-        "{}",
-        &hex,
-        "recipe",
-        "../archives/answer.zip",
-    );
-    let app = dir.child("app");
-    app.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
 
-[dependencies]
-"cabin-ports/answer" = "=1.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["cabin-ports/answer"]
-"#,
-        )
-        .unwrap();
-    app.child("src/main.cc")
-        .write_str("#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n")
-        .unwrap();
-
-    let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(&cache)
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
-    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    builds_and_runs(&dir, &["build"], &cache);
     let tree = cache.join("recipes/sha256").join(&hex);
     assert_eq!(fs::read(tree.join("cabin/answer_config.h")).unwrap(), b"");
 }
@@ -1199,21 +975,11 @@ deps = ["cabin-ports/answer"]
 #[test]
 fn an_upstream_archive_that_misses_its_pin_fails_under_its_own_code() {
     let dir = TempDir::new().unwrap();
-    let AnswerRecipe {
-        index,
-        app,
-        carried,
-        pin,
-        ..
-    } = answer_recipe(&dir);
+    let AnswerRecipe { carried, pin, .. } = answer_recipe(&dir);
     fs::write(&carried, b"not the pinned archive").unwrap();
 
     let cache = dir.path().join("cache");
-    let output = cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
+    let output = cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .output()
@@ -1236,15 +1002,9 @@ fn an_upstream_archive_that_misses_its_pin_fails_under_its_own_code() {
 fn a_vendored_recipe_builds_offline() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let AnswerRecipe {
-        index, app, pin, ..
-    } = answer_recipe(&dir);
+    let AnswerRecipe { app, pin, .. } = answer_recipe(&dir);
     let vendor = dir.path().join("vendor");
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(app.path().join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["vendor"])
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .arg(&vendor)
@@ -1363,12 +1123,7 @@ fn a_locked_past_recipe_revision_keeps_its_own_recipe_and_license() {
         pin,
         ..
     } = answer_recipe(&dir);
-    let manifest = app.path().join("cabin.toml");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .assert()
@@ -1378,20 +1133,11 @@ fn a_locked_past_recipe_revision_keeps_its_own_recipe_and_license() {
 
     // Fresh caches from here on, so every step reads the archive the
     // pinned revision names instead of a tree the first fetch cached.
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("build-cache"))
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
-    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    builds_and_runs(
+        &dir,
+        &["build", "--locked"],
+        &dir.path().join("build-cache"),
+    );
     let lock = fs::read_to_string(app.path().join("cabin.lock")).unwrap();
     assert!(
         lock.contains(&format!("checksum = \"sha256:{hex}\"")),
@@ -1399,11 +1145,7 @@ fn a_locked_past_recipe_revision_keeps_its_own_recipe_and_license() {
     );
 
     let vendor = dir.path().join("vendor");
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["vendor"])
         .arg("--cache-dir")
         .arg(dir.path().join("vendor-cache"))
         .arg(&vendor)
@@ -1509,20 +1251,12 @@ int main() { return answer() == 42 && two() == 2 ? 0 : 1; }
 
     let cache = dir.path().join("cache");
     let vendor = dir.path().join("vendor");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["fetch"])
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
         .success();
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["vendor"])
         .arg("--cache-dir")
         .arg(&cache)
         .arg(&vendor)

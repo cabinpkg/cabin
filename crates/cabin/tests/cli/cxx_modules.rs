@@ -84,12 +84,6 @@ pub(super) fn compile_commands(build: &Path) -> Vec<serde_json::Value> {
     serde_json::from_slice(&db).unwrap()
 }
 
-pub(super) fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 /// Package `base` with the module `base`, and package `greet` with a
 /// library of the module `greet`, a partition of it, a unit that
 /// implements it and imports `base`, and a source without modules,

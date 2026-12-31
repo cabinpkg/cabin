@@ -8,12 +8,6 @@
 
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 fn cabin_in(dir: &Path, build_dir: &str, args: &[&str]) -> assert_cmd::assert::Assert {
     cabin()
         .args(args)

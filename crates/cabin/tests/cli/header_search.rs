@@ -4,12 +4,6 @@
 use super::build_scripts::printed;
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 /// A C and a C++ source each print the value of a header that both take
 /// from `last/`.
 fn write_project(dir: &Path) {

@@ -9,12 +9,6 @@ use cabin_build::gc::BuildDirLock;
 
 use super::*;
 
-pub(super) fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 fn cabin_in(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
     cabin_with_config()
         .args(args)

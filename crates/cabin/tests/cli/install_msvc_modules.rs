@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::cxx_modules::{msvc_modules, native_msvc_required, write};
+use crate::cxx_modules::{msvc_modules, native_msvc_required};
 
 /// The compilers on `PATH` whose modules this CMake can scan. Cabin finds
 /// Visual Studio by itself, CMake only in a developer shell. `clang-cl`

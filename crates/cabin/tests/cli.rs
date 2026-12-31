@@ -105,17 +105,36 @@ int main() {
 }
 "#;
 
+/// Write `body` to `path` under `dir`, with the directories it needs.
+fn write(dir: &Path, path: &str, body: &str) {
+    assert_fs::fixture::ChildPath::new(dir.join(path))
+        .write_str(body)
+        .unwrap();
+}
+
 /// Write the canonical single-package hello fixture at `root`:
 /// `VALID_MANIFEST` plus the greeting `src/main.cc`.  The shared
 /// starting point for tests that need a loadable (and buildable)
 /// package on disk.
 fn write_hello_project(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(VALID_MANIFEST)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("src/main.cc"))
-        .write_str(HELLO_MAIN_CC)
-        .unwrap();
+    write(root, "cabin.toml", VALID_MANIFEST);
+    write(root, "src/main.cc", HELLO_MAIN_CC);
+}
+
+/// Write the project config of the workspace at `workspace_root`.
+fn write_workspace_config(workspace_root: &Path, body: &str) -> PathBuf {
+    write(workspace_root, ".cabin/config.toml", body);
+    workspace_root.join(".cabin").join("config.toml")
+}
+
+/// Dialect-appropriate standard flag for the host: `-std=<v>` on
+/// GCC/Clang, `/std:<v>` on MSVC (Windows CI is the MSVC leg).
+fn host_std_flag(value: &str) -> String {
+    if cfg!(windows) {
+        format!("/std:{value}")
+    } else {
+        format!("-std={value}")
+    }
 }
 
 /// Make `build_dir` the workspace at `workspace`'s, as its first build
@@ -129,12 +148,8 @@ fn claim_build_dir(build_dir: &Path, workspace: &Path) {
 /// body.  Used by the fmt / tidy tests, which assert on the exact
 /// on-disk source bytes rather than the program's behavior.
 fn write_minimal_project(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(VALID_MANIFEST)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+    write(root, "cabin.toml", VALID_MANIFEST);
+    write(root, "src/main.cc", "int main() { return 0; }\n");
 }
 
 /// A user config `[trust]` table trusting `dir`, for tests whose
@@ -222,12 +237,13 @@ fn write_executable(path: &Path, body: &str) {
 }
 
 /// Run `cmd`, assert it exits successfully, and parse its stdout as
-/// JSON.  For the common case of a test that only needs the parsed
-/// value; tests that also inspect the raw stdout (for example to embed
-/// it in a failure message) keep the explicit capture-and-parse form.
+/// JSON.
 fn run_json(cmd: &mut Command) -> serde_json::Value {
     let out = cmd.assert().success().get_output().clone();
-    serde_json::from_slice(&out.stdout).expect("command stdout should be valid JSON")
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|err| {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        panic!("expected valid JSON, got error {err} for: {stdout}")
+    })
 }
 
 /// The package names on each path of a `cabin explain package`
@@ -345,37 +361,7 @@ fn write_index_entry_of(
 /// Shared by the artifact-fetch, file-registry, and sparse-HTTP
 /// test modules.
 fn write_app_using_fmt(dir: &Path, app_main: Option<&str>) {
-    let manifest = if app_main.is_some() {
-        r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["fmt"]
-"#
-    } else {
-        r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#
-    };
-    assert_fs::fixture::ChildPath::new(dir.join("app/cabin.toml"))
-        .write_str(manifest)
-        .unwrap();
-    if let Some(body) = app_main {
-        assert_fs::fixture::ChildPath::new(dir.join("app/src/main.cc"))
-            .write_str(body)
-            .unwrap();
-    }
+    write_app_using(dir, "fmt", "fmt", app_main);
 }
 
 /// Like [`write_app_using_fmt`], but the consumer depends on the
@@ -385,37 +371,38 @@ fmt = ">=10.0.0 <11.0.0"
 /// and sparse-HTTP fixtures publish `fmtlib/fmt`; the bare-`fmt`
 /// helper above is kept for modules that hand-write their index.
 fn write_app_using_scoped_fmt(dir: &Path, app_main: Option<&str>) {
-    let manifest = if app_main.is_some() {
-        r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
+    write_app_using(dir, r#""fmtlib/fmt""#, "fmtlib/fmt", app_main);
+}
 
-[dependencies]
-"fmtlib/fmt" = ">=10.0.0 <11.0.0"
-
+/// `key` is `package` as a TOML key.
+fn write_app_using(dir: &Path, key: &str, package: &str, app_main: Option<&str>) {
+    let (standard, target) = if let Some(body) = app_main {
+        write(dir, "app/src/main.cc", body);
+        let target = format!(
+            r#"
 [target.app]
 type = "executable"
 sources = ["src/main.cc"]
-deps = ["fmtlib/fmt"]
+deps = ["{package}"]
 "#
+        );
+        ("cxx-standard = \"c++17\"\n", target)
     } else {
-        r#"[package]
+        ("", String::new())
+    };
+    write(
+        dir,
+        "app/cabin.toml",
+        &format!(
+            r#"[package]
 name = "app"
 version = "0.1.0"
-
+{standard}
 [dependencies]
-"fmtlib/fmt" = ">=10.0.0 <11.0.0"
-"#
-    };
-    assert_fs::fixture::ChildPath::new(dir.join("app/cabin.toml"))
-        .write_str(manifest)
-        .unwrap();
-    if let Some(body) = app_main {
-        assert_fs::fixture::ChildPath::new(dir.join("app/src/main.cc"))
-            .write_str(body)
-            .unwrap();
-    }
+{key} = ">=10.0.0 <11.0.0"
+{target}"#
+        ),
+    );
 }
 
 /// Like [`write_index_entry`] but with a source path no test ever
@@ -428,31 +415,7 @@ fn write_index_entry_no_source(
     version: &str,
     checksum: &str,
 ) {
-    let revision = &checksum[..16];
-    let body = format!(
-        r#"{{
-  "schema": 1,
-  "name": "{package}",
-  "versions": {{
-    "{version}": {{
-      "license": "MIT",
-      "dependencies": {{}},
-      "yanked": false,
-      "revision": "{revision}",
-      "revisions": {{
-        "{revision}": {{
-          "checksum": "sha256:{checksum}",
-          "published-at": "2026-01-01T00:00:00Z",
-          "source": {{ "type": "archive", "path": "unfetched.zip", "format": "zip" }}
-        }}
-      }}
-    }}
-  }}
-}}"#
-    );
-    assert_fs::fixture::ChildPath::new(index_dir.join(format!("{package}.json")))
-        .write_str(&body)
-        .unwrap();
+    write_index_entry(index_dir, package, version, "{}", checksum, "unfetched.zip");
 }
 
 #[path = "cli/external_tool_smoke.rs"]
@@ -460,16 +423,11 @@ mod external_tool_smoke;
 
 /// Read `metadata` JSON for a manifest path; returns the parsed JSON.
 fn run_metadata(manifest_path: &Path) -> serde_json::Value {
-    let output = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(manifest_path)
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).expect("stdout should be utf-8");
-    serde_json::from_str(&stdout)
-        .unwrap_or_else(|err| panic!("expected valid JSON, got error {err} for: {stdout}"))
+    run_json(
+        cabin()
+            .args(["metadata", "--manifest-path"])
+            .arg(manifest_path),
+    )
 }
 
 /// Find a package by name in a metadata JSON document.
@@ -1094,17 +1052,13 @@ type = "executable"
 sources = ["src/main.cc"]
 deps = ["greet"]
 "#;
-    let header = "#pragma once\nvoid greet();\n";
-    let lib_src = r#"#include <iostream>
-#include "greet.h"
-void greet() { std::cout << "hello from greet\n"; }
-"#;
-    let main_src = "#include \"greet.h\"\nint main() { greet(); return 0; }\n";
 
     dir.child("cabin.toml").write_str(manifest).unwrap();
-    dir.child("include/greet.h").write_str(header).unwrap();
-    dir.child("src/greet.cc").write_str(lib_src).unwrap();
-    dir.child("src/main.cc").write_str(main_src).unwrap();
+    dir.child("include/greet.h")
+        .write_str(GREET_HEADER)
+        .unwrap();
+    dir.child("src/greet.cc").write_str(GREET_SRC).unwrap();
+    dir.child("src/main.cc").write_str(APP_MAIN).unwrap();
 
     let build_dir = dir.path().join("build");
     cabin()
@@ -1204,9 +1158,10 @@ const APP_MAIN: &str = "#include \"greet.h\"\nint main() { greet(); return 0; }\
 
 /// Build the canonical app-depends-on-greet layout in `root`.
 fn write_path_dep_project(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("greet/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "greet/cabin.toml",
+        r#"[package]
 name = "greet"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -1216,18 +1171,13 @@ type = "library"
 sources = ["src/greet.cc"]
 include-dirs = ["include"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("greet/include/greet.h"))
-        .write_str(GREET_HEADER)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("greet/src/greet.cc"))
-        .write_str(GREET_SRC)
-        .unwrap();
-
-    assert_fs::fixture::ChildPath::new(root.join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
+    );
+    write(root, "greet/include/greet.h", GREET_HEADER);
+    write(root, "greet/src/greet.cc", GREET_SRC);
+    write(
+        root,
+        "app/cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -1240,11 +1190,8 @@ type = "executable"
 sources = ["src/main.cc"]
 deps = ["greet"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/src/main.cc"))
-        .write_str(APP_MAIN)
-        .unwrap();
+    );
+    write(root, "app/src/main.cc", APP_MAIN);
 }
 
 #[test]
@@ -1519,11 +1466,7 @@ fn resolve_succeeds_for_direct_dependency() {
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
     dir.child("index/fmt.json").write_str(FMT_INDEX).unwrap();
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    let output = cabin_on_app(&dir, &["resolve"])
         .assert()
         .success()
         .get_output()
@@ -1539,14 +1482,7 @@ fn resolve_emits_valid_json() {
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
     dir.child("index/fmt.json").write_str(FMT_INDEX).unwrap();
 
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(dir.path().join("index"))
-            .args(["--format", "json"]),
-    );
+    let value = run_json(cabin_on_app(&dir, &["resolve"]).args(["--format", "json"]));
     assert_eq!(value["root"]["name"], "app");
     assert_eq!(value["root"]["version"], "0.1.0");
     let packages = value["packages"].as_array().unwrap();
@@ -1565,14 +1501,7 @@ fn resolve_handles_transitive_dependency() {
         .write_str(SPDLOG_INDEX)
         .unwrap();
 
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(dir.path().join("index"))
-            .args(["--format", "json"]),
-    );
+    let value = run_json(cabin_on_app(&dir, &["resolve"]).args(["--format", "json"]));
     let names: Vec<&str> = value["packages"]
         .as_array()
         .unwrap()
@@ -1597,11 +1526,7 @@ fn resolve_skips_yanked_versions() {
     }"#;
     dir.child("index/fmt.json").write_str(yanked_index).unwrap();
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    let output = cabin_on_app(&dir, &["resolve"])
         .assert()
         .success()
         .get_output()
@@ -1645,11 +1570,7 @@ spdlog = "*"
         )
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["resolve"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("dependency resolution failed"));
@@ -1688,13 +1609,7 @@ fn resolve_frozen_without_index_source_does_not_ask_the_default_registry() {
             r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
         )
         .unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     let assertion = cabin()
         .args(["resolve", "--frozen", "--manifest-path"])
@@ -1740,11 +1655,7 @@ fn resolve_missing_package_fails_clearly() {
         .write_str(r#"{ "schema": 1, "name": "fmt", "versions": {} }"#)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["resolve"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("missing-pkg"));
@@ -1865,6 +1776,18 @@ version = "0.1.0"
         .unwrap();
 }
 
+/// `cabin <args>` on the package in `app/`, with the index in `index/`.
+fn cabin_on_app(dir: &TempDir, args: &[&str]) -> Command {
+    let mut command = cabin();
+    command
+        .args(args)
+        .arg("--manifest-path")
+        .arg(dir.path().join("app/cabin.toml"))
+        .arg("--index-path")
+        .arg(dir.path().join("index"));
+    command
+}
+
 #[test]
 fn resolve_writes_lockfile() {
     let dir = TempDir::new().unwrap();
@@ -1873,13 +1796,7 @@ fn resolve_writes_lockfile() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     let lock_path = dir.path().join("app/cabin.lock");
     assert!(lock_path.is_file(), "cabin.lock should exist");
@@ -1898,23 +1815,9 @@ fn resolve_is_deterministic_across_runs() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    let manifest = dir.path().join("app/cabin.toml");
-    let index = dir.path().join("index");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
     let first = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
     let second = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
     assert_eq!(first, second);
 }
@@ -1926,32 +1829,18 @@ fn resolve_prefers_existing_lockfile() {
     // again; the lockfile should keep 10.1.0.
     let dir = TempDir::new().unwrap();
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
-    let index_dir = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index_dir.join("fmt.json"))
+    dir.child("index/fmt.json")
         .write_str(FMT_INDEX_OLDER_ONLY)
         .unwrap();
 
-    let manifest = dir.path().join("app/cabin.toml");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index_dir)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     // Add 10.2.0 to the index.
-    assert_fs::fixture::ChildPath::new(index_dir.join("fmt.json"))
+    dir.child("index/fmt.json")
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index_dir)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     let body = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
     assert!(
@@ -1965,33 +1854,19 @@ fn resolve_prefers_existing_lockfile() {
 fn cabin_update_refreshes_lockfile() {
     let dir = TempDir::new().unwrap();
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
-    let index_dir = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index_dir.join("fmt.json"))
+    dir.child("index/fmt.json")
         .write_str(FMT_INDEX_OLDER_ONLY)
         .unwrap();
 
-    let manifest = dir.path().join("app/cabin.toml");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index_dir)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
     let before = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
     assert!(before.contains(r#"version = "10.1.0""#));
 
-    assert_fs::fixture::ChildPath::new(index_dir.join("fmt.json"))
+    dir.child("index/fmt.json")
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index_dir)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["update"]).assert().success();
     let after = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
     assert!(after.contains(r#"version = "10.2.0""#), "after: {after}");
 }
@@ -2004,11 +1879,7 @@ fn locked_fails_when_lockfile_missing() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--locked", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["resolve", "--locked"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("--locked"))
@@ -2107,61 +1978,14 @@ fn locked_succeeds_when_lockfile_is_current() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    let manifest = dir.path().join("app/cabin.toml");
-    let index = dir.path().join("index");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
     let snapshot = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
 
-    cabin()
-        .args(["resolve", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["resolve", "--locked"])
         .assert()
         .success();
     let after = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
     assert_eq!(snapshot, after);
-}
-
-#[test]
-fn locked_fails_when_lockfile_is_stale() {
-    let dir = TempDir::new().unwrap();
-    write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
-    dir.child("index/fmt.json")
-        .write_str(FMT_INDEX_OLDER_ONLY)
-        .unwrap();
-
-    let manifest = dir.path().join("app/cabin.toml");
-    let index = dir.path().join("index");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
-
-    // Tighten the constraint to require >=10.2.0; the locked 10.1.0
-    // can no longer satisfy it.
-    write_app_with_dep(dir.path(), r#"fmt = ">=10.2.0 <11.0.0""#);
-    dir.child("index/fmt.json")
-        .write_str(FMT_INDEX_TWO_VERSIONS)
-        .unwrap();
-
-    cabin()
-        .args(["resolve", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("does not satisfy"));
 }
 
 #[test]
@@ -2172,11 +1996,7 @@ fn frozen_does_not_write_lockfile() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["resolve", "--frozen"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("--frozen"))
@@ -2236,16 +2056,15 @@ b = "^1"
         )
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--color", "never", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    let failed = cabin_on_app(&dir, &["resolve", "--color", "never"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("cabin::resolver::error"))
-        .stderr(predicate::str::contains("a"))
-        .stderr(predicate::str::contains("b"));
+        .stderr(predicate::str::contains("cabin::resolver::error"));
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(
+        stderr.contains("b>=1.0.0,<2.0.0dependsona>=2.0.0,<3.0.0"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2259,11 +2078,7 @@ fn frozen_explains_how_to_add_a_missing_lockfile_entry() {
         .write_str("version = 1")
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["resolve", "--frozen"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("no entry for required package"))
@@ -2282,26 +2097,16 @@ fn locked_failure_diagnostic_keeps_targeted_message_and_code() {
         .write_str(FMT_INDEX_OLDER_ONLY)
         .unwrap();
 
-    let manifest = dir.path().join("app/cabin.toml");
-    let index = dir.path().join("index");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
+    // Tighten the constraint to require >=10.2.0; the locked 10.1.0
+    // can no longer satisfy it.
     write_app_with_dep(dir.path(), r#"fmt = ">=10.2.0 <11.0.0""#);
     dir.child("index/fmt.json")
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["resolve", "--locked", "--color", "never", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
+    cabin_on_app(&dir, &["resolve", "--locked", "--color", "never"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("cabin::resolver::error"))
@@ -2318,13 +2123,7 @@ fn metadata_includes_lockfile_when_present() {
         .unwrap();
 
     let manifest = dir.path().join("app/cabin.toml");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     let value = run_metadata(&manifest);
     let lockfile = &value["lockfile"];
@@ -2347,28 +2146,6 @@ fn metadata_lockfile_field_is_null_when_no_lockfile() {
 }
 
 #[test]
-fn resolve_json_format_still_emits_valid_json_with_lockfile() {
-    let dir = TempDir::new().unwrap();
-    write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
-    dir.child("index/fmt.json")
-        .write_str(FMT_INDEX_TWO_VERSIONS)
-        .unwrap();
-
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(dir.path().join("index"))
-            .args(["--format", "json"]),
-    );
-    assert_eq!(value["root"]["name"], "app");
-    let pkgs = value["packages"].as_array().unwrap();
-    assert_eq!(pkgs.len(), 1);
-    assert_eq!(pkgs[0]["name"], "fmt");
-}
-
-#[test]
 fn cabin_update_with_unknown_package_errors() {
     let dir = TempDir::new().unwrap();
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
@@ -2376,11 +2153,7 @@ fn cabin_update_with_unknown_package_errors() {
         .write_str(FMT_INDEX_TWO_VERSIONS)
         .unwrap();
 
-    cabin()
-        .args(["update", "--package", "nope", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
+    cabin_on_app(&dir, &["update", "--package", "nope"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("nope"));

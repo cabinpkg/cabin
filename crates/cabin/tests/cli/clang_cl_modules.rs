@@ -1,5 +1,5 @@
 //! The LLVM driver in cl mode produces PCMs and native objects.
-use super::cxx_modules::{compile_commands, module_cabin, msvc_at_least, write, write_packages};
+use super::cxx_modules::{compile_commands, module_cabin, msvc_at_least, write_packages};
 use super::*;
 
 #[cfg(unix)]

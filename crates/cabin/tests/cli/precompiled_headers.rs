@@ -40,12 +40,6 @@ fn gcc_compilers() -> Vec<[&'static str; 2]> {
     gcc
 }
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 const MANIFEST: &str = r#"[package]
 name = "words"
 version = "0.1.0"

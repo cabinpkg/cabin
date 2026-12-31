@@ -4,12 +4,6 @@ use super::build_scripts::printed;
 use super::cxx_modules::{module_cabin, module_compilers};
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 /// As [`write()`], but last modified `seconds` after 1970: before any build.
 fn write_old(dir: &Path, path: &str, body: &str, seconds: u64) {
     write(dir, path, body);

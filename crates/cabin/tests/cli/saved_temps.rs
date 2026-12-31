@@ -1,7 +1,7 @@
 //! Sources of one file name under `-save-temps`, whose kept files a
 //! compiler can name alike.
 
-use super::build_gc::{dir_files, write};
+use super::build_gc::dir_files;
 use super::cxx_modules::{module_cabin, module_compilers};
 use super::*;
 use cabin_core::{CompilerKind, parse_cxx_version_output};
