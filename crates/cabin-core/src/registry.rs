@@ -171,6 +171,7 @@ mod tests {
     #[test]
     fn retry_hints_degrade_and_pluralize() {
         assert_eq!(with_retry("x", None), "x; try again later");
+        assert_eq!(with_retry("x", Some(0)), "x; try again in 0 seconds");
         assert_eq!(with_retry("x", Some(1)), "x; try again in 1 second");
         assert_eq!(with_retry("x", Some(2)), "x; try again in 2 seconds");
     }

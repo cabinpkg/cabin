@@ -590,14 +590,14 @@ mod tests {
             "/archive" => (200, None, "the archive"),
             "/relative" => (302, location("archive".to_owned()), ""),
             "/elsewhere" => (302, location("ftp://example.com/archive".to_owned()), ""),
-            "/throttled" => (429, None, ""),
             "/later" => (429, Some(("Retry-After", "3600".to_owned())), ""),
-            "/broken" => (500, None, ""),
-            "/forbidden" => (403, None, ""),
-            // `/hops/<n>` is `n` redirects away from the archive.
-            _ => match path.strip_prefix("/hops/").map(str::parse::<usize>) {
-                Some(Ok(0)) => (200, None, "the archive"),
-                Some(Ok(left)) => (302, location(format!("{origin}/hops/{}", left - 1)), ""),
+            _ => match path.rsplit_once('/').map(|(dir, n)| (dir, n.parse())) {
+                // `/hops/<n>` is `n` redirects away from the archive.
+                Some(("/hops", Ok(0))) => (200, None, "the archive"),
+                Some(("/hops", Ok(left))) => {
+                    (302, location(format!("{origin}/hops/{}", left - 1)), "")
+                }
+                Some(("/status", Ok(status))) => (status, None, ""),
                 _ => (404, None, ""),
             },
         }
@@ -1079,6 +1079,66 @@ mod tests {
         server.unblock();
     }
 
+    /// A mirror and the archive's own URL are held to `https`: neither
+    /// is asked over `http`, and the mirror's failure is only a warning.
+    #[test]
+    fn a_mirrored_fetch_asks_nobody_over_cleartext() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (server, base) = serve({
+            let log = Arc::clone(&log);
+            move |_, path, _| {
+                log.lock().unwrap().push(path.to_owned());
+                (200, None, "the archive")
+            }
+        });
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (dest, sha256) = (dir.path().join("archive"), pin(b"the archive"));
+        let mirror = format!("{base}/mirror/{{sha256}}");
+        let upstream = format!("{base}/upstream");
+        let mut notices = Vec::new();
+        let result = fetch_mirrored(
+            &[mirror],
+            &sha256,
+            &upstream,
+            &dest,
+            soon(),
+            &mut |notice| notices.push(notice.to_string()),
+        );
+        assert_matches!(result, Err(UpstreamFetchError::NotHttps { url }) if url == upstream);
+        assert_matches!(notices.as_slice(), [only] if only.contains(&format!("{base}/mirror/{sha256}")));
+        assert_eq!(*log.lock().unwrap(), Vec::<String>::new());
+        server.unblock();
+    }
+
+    /// No other source can help when the archive cannot be written.
+    #[test]
+    fn a_destination_that_cannot_be_written_ends_the_fetch() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (server, base) = serve({
+            let log = Arc::clone(&log);
+            move |_, path, _| {
+                log.lock().unwrap().push(path.to_owned());
+                (200, None, "the archive")
+            }
+        });
+        let dir = assert_fs::TempDir::new().unwrap();
+        let mirrors = [format!("{base}/one"), format!("{base}/two")];
+        // A directory is not a file that a download can replace.
+        let (result, notices) = fetch_mirrored_noting(
+            &mirrors,
+            &pin(b"the archive"),
+            &format!("{base}/upstream"),
+            dir.path(),
+            soon(),
+        );
+        assert_matches!(result, Err(UpstreamFetchError::Io { path, .. }) if path == dir.path());
+        assert!(notices.is_empty(), "{notices:?}");
+        let asked = log.lock().unwrap();
+        assert!(asked.iter().all(|path| path == "/one"), "{asked:?}");
+        drop(asked);
+        server.unblock();
+    }
+
     /// A removed archive, a refused request and a host that asks for
     /// more than a minute fail at once; a throttled or failing host is
     /// asked [`ATTEMPTS`] times and its last answer is the error.
@@ -1087,23 +1147,30 @@ mod tests {
         let (server, base) = serve(routes);
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let fetched = |path: &str| fetch_noting(&format!("{base}{path}"), &dir.path().join("a"));
-        let (result, notices) = fetched("/gone");
-        assert_matches!(
-            result,
-            Err(UpstreamFetchError::NotFound { status: 404, .. })
-        );
-        assert!(notices.is_empty());
-        let (result, notices) = fetched("/forbidden");
-        assert_matches!(result, Err(UpstreamFetchError::Status { status: 403, .. }));
-        assert!(notices.is_empty());
+        for status in [404, 410] {
+            let (result, notices) = fetched(&format!("/status/{status}"));
+            assert_matches!(
+                result,
+                Err(UpstreamFetchError::NotFound { status: got, .. }) if got == status
+            );
+            assert!(notices.is_empty());
+        }
+        for status in [400, 403, 501] {
+            let (result, notices) = fetched(&format!("/status/{status}"));
+            assert_matches!(
+                result,
+                Err(UpstreamFetchError::Status { status: got, .. }) if got == status
+            );
+            assert!(notices.is_empty());
+        }
         let (result, notices) = fetched("/later");
         assert_matches!(
             result,
             Err(UpstreamFetchError::Unavailable { status: 429, .. })
         );
         assert!(notices.is_empty());
-        for (path, status) in [("/throttled", 429), ("/broken", 500)] {
-            let (result, notices) = fetched(path);
+        for status in [408, 429, 500, 502, 503, 504] {
+            let (result, notices) = fetched(&format!("/status/{status}"));
             assert_matches!(
                 result,
                 Err(UpstreamFetchError::Unavailable { status: got, .. }) if got == status
@@ -1160,7 +1227,7 @@ mod tests {
         let (server, base) = serve(routes);
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let result = fetch_with(
-            &format!("{base}/broken"),
+            &format!("{base}/status/500"),
             &dir.path().join("archive"),
             soon(),
             false,
@@ -1173,6 +1240,45 @@ mod tests {
             Err(UpstreamFetchError::Unavailable { status: 500, .. })
         );
         server.unblock();
+    }
+
+    /// Its error code says that the command can be run again later.
+    #[test]
+    fn a_timeout_may_pass() {
+        let url = String::from("https://example.com/a");
+        assert!(UpstreamFetchError::TimedOut { url }.is_transient());
+    }
+
+    #[test]
+    fn a_body_arrives_whole_through_small_reads() {
+        // Some of the chunks of 64 KiB that the thread reads ahead.
+        let body: Vec<u8> = (0..=250).cycle().take(200_000).collect();
+        let mut reader = pumped(std::io::Cursor::new(body.clone()), soon()).unwrap();
+        let (mut arrived, mut part) = (Vec::new(), [0; 7]);
+        loop {
+            match reader.read(&mut part).unwrap() {
+                0 => break,
+                read => arrived.extend_from_slice(&part[..read]),
+            }
+        }
+        assert!(arrived == body);
+    }
+
+    /// Only the empty chunk is the end of the body.
+    #[test]
+    fn a_body_whose_thread_is_gone_is_not_complete() {
+        let (sender, chunks) = std::sync::mpsc::sync_channel(2);
+        sender.send(Ok(b"part".to_vec())).unwrap();
+        let mut reader = Pumped {
+            chunks,
+            chunk: std::io::Cursor::new(Vec::new()),
+            deadline: soon(),
+        };
+        let mut part = [0; 8];
+        assert_eq!(reader.read(&mut part).unwrap(), 4);
+        drop(sender);
+        let err = reader.read(&mut part).unwrap_err();
+        assert_ne!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -1202,6 +1308,13 @@ mod tests {
     /// here are small stand-ins for [`MAX_BYTES`].
     #[test]
     fn the_copy_refuses_the_cap_and_the_deadline() {
+        struct Unread;
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("the body is read");
+            }
+        }
+
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let path = dir.path().join("archive");
         let copy = |reader: &mut dyn Read, declared, deadline, cap| {
@@ -1216,7 +1329,7 @@ mod tests {
         };
         // Declared over the cap: refused before a byte moves.
         assert_matches!(
-            copy(&mut std::io::empty(), Some(9), soon(), 8),
+            copy(&mut Unread, Some(9), soon(), 8),
             Err(UpstreamFetchError::TooLarge { .. })
         );
         // Understated declaration: the count catches what arrives, and

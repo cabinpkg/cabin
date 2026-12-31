@@ -938,11 +938,11 @@ mod tests {
 
     #[test]
     fn parse_base_url_rejects_credentials_in_url() {
-        let err = parse_base_url("https://user:pw@example.com/index/").unwrap_err();
+        let err = parse_base_url("https://user:sesame@example.com/index/").unwrap_err();
         match err {
             IndexHttpError::InvalidUrl { url, message } => {
                 assert!(
-                    !url.contains("user:pw") && !message.contains("user:pw"),
+                    !url.contains("sesame") && !message.contains("sesame"),
                     "credentials must be redacted; url={url:?}, message={message:?}"
                 );
                 assert!(
@@ -1010,15 +1010,42 @@ mod tests {
         }
     }
 
+    /// Host, scheme and port make the origin, and the default port is
+    /// the same written out.
     #[test]
     fn resolve_source_url_rejects_cross_origin_absolute_url() {
         let pkg = package_url("https://registry.example.com/registry/packages/fmt.json");
-        let err = resolve_source_url(&pkg, None, "http://127.0.0.1/archives/fmt.zip").unwrap_err();
-        let message = err.to_string();
-        assert!(
-            message.contains("same origin"),
-            "expected same-origin rejection, got {message:?}"
+        for origin in [
+            "http://127.0.0.1",
+            "http://registry.example.com",
+            "http://registry.example.com:443",
+            "https://registry.example.com:80",
+        ] {
+            let err =
+                resolve_source_url(&pkg, None, &format!("{origin}/archives/fmt.zip")).unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains("same origin"),
+                "expected same-origin rejection, got {message:?}"
+            );
+        }
+        assert_eq!(
+            resolve_source_url(&pkg, None, "https://registry.example.com:443/a.zip").unwrap(),
+            "https://registry.example.com/a.zip"
         );
+    }
+
+    #[test]
+    fn resolve_source_url_rejects_a_scheme_other_than_http() {
+        let pkg = package_url("https://registry.example.com/registry/packages/fmt.json");
+        for (raw, scheme) in [
+            ("ftp://registry.example.com/fmt.zip", "ftp"),
+            ("file:///archives/fmt.zip", "file"),
+        ] {
+            let message = resolve_source_url(&pkg, None, raw).unwrap_err().to_string();
+            assert!(message.contains("unsupported scheme"), "{message}");
+            assert!(message.contains(scheme), "{message}");
+        }
     }
 
     #[test]
@@ -1420,6 +1447,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn another_schema_and_another_kind_are_each_rejected() {
+        let error = |raw| {
+            HttpIndexConfig::from_raw(raw, &example_base())
+                .unwrap_err()
+                .to_string()
+        };
+        let mut raw = raw_config("");
+        raw.schema = 3;
+        let message = error(raw);
+        assert!(message.contains("schema"), "{message}");
+        assert!(message.contains('3'), "{message}");
+        let mut raw = raw_config("");
+        raw.kind = "git".to_owned();
+        let message = error(raw);
+        assert!(message.contains("kind"), "{message}");
+        assert!(message.contains("git"), "{message}");
+    }
+
     /// Schema 1 named the directory field `artifacts`; it has no alias.
     #[test]
     fn schema_1_config_is_rejected() {
@@ -1593,12 +1639,14 @@ mod tests {
     }
 
     /// Tiny static registry server: serves `config.json` and one
-    /// `packages/<name>.json`, so the sparse-HTTP read path can be
-    /// exercised end to end without external network access.
+    /// `packages/<name>.json`, or the given documents, so the sparse-HTTP
+    /// read path can be exercised end to end without external network
+    /// access.
     struct StaticRegistry {
         server: std::sync::Arc<tiny_http::Server>,
         thread: Option<std::thread::JoinHandle<()>>,
         url: String,
+        requested: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         /// Paths of the requests that carried `Authorization`.
         credentialed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -1609,13 +1657,25 @@ mod tests {
         }
 
         fn start_at(config: &'static str, package_path: &str, package: &'static str) -> Self {
+            Self::serving(|_| {
+                vec![
+                    ("/config.json".to_owned(), config.as_bytes().to_vec()),
+                    (package_path.to_owned(), package.as_bytes().to_vec()),
+                ]
+            })
+        }
+
+        /// Serves each of the `documents` for the server's URL at its path.
+        fn serving(documents: impl FnOnce(&str) -> Vec<(String, Vec<u8>)>) -> Self {
             let server = std::sync::Arc::new(
                 tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
             );
             let addr = server.server_addr().to_ip().expect("loopback addr");
             let url = format!("http://{addr}/");
             let server_for_thread = std::sync::Arc::clone(&server);
-            let package_path = package_path.to_owned();
+            let documents: std::collections::BTreeMap<_, _> = documents(&url).into_iter().collect();
+            let requested = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+            let requested_in_thread = std::sync::Arc::clone(&requested);
             let credentialed = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
             let credentialed_in_thread = std::sync::Arc::clone(&credentialed);
             let thread = std::thread::spawn(move || {
@@ -1624,10 +1684,10 @@ mod tests {
                     if req.headers().iter().any(|h| h.field.equiv("Authorization")) {
                         credentialed_in_thread.lock().unwrap().push(path.clone());
                     }
-                    if path == "/config.json" {
-                        let _ = req.respond(tiny_http::Response::from_string(config));
-                    } else if path == package_path {
-                        let _ = req.respond(tiny_http::Response::from_string(package));
+                    // Before the answer, after which a test can look.
+                    requested_in_thread.lock().unwrap().push(path.clone());
+                    if let Some(body) = documents.get(&path) {
+                        let _ = req.respond(tiny_http::Response::from_data(body.clone()));
                     } else {
                         let _ = req.respond(tiny_http::Response::empty(404));
                     }
@@ -1637,6 +1697,7 @@ mod tests {
                 server,
                 thread: Some(thread),
                 url,
+                requested,
                 credentialed,
             }
         }
@@ -1778,6 +1839,125 @@ mod tests {
         index
             .fetch_package(&PackageName::new("fmt").unwrap())
             .unwrap();
+        assert_eq!(
+            index.package_url("fmtlib/fmt").unwrap().as_str(),
+            format!("{}packages/fmtlib/fmt.json", server.url)
+        );
+    }
+
+    /// What the tests of whole registries below serve.
+    const MINIMAL_CONFIG: &str =
+        r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#;
+
+    /// The error names the registry as it is asked, and no package is.
+    #[test]
+    fn a_config_that_is_not_json_ends_the_run() {
+        let server =
+            StaticRegistry::serving(|_| vec![("/base/config.json".to_owned(), b"{".to_vec())]);
+        let base = format!("{}base", server.url);
+        let err = HttpIndex::open(&base, HttpClient::new()).unwrap_err();
+        assert_matches!(
+            err,
+            IndexHttpError::InvalidConfig { base_url, message }
+                if base_url == format!("{base}/") && message.contains("config.json")
+        );
+        assert_eq!(*server.requested.lock().unwrap(), ["/base/config.json"]);
+    }
+
+    #[test]
+    fn a_loaded_index_is_named_by_its_url() {
+        let server = StaticRegistry::serving(|_| {
+            let package = br#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
+            vec![
+                ("/base/config.json".to_owned(), MINIMAL_CONFIG.into()),
+                ("/base/packages/fmt.json".to_owned(), package.to_vec()),
+            ]
+        });
+        let base = format!("{}base", server.url);
+        let index = HttpIndex::open(&base, HttpClient::new()).unwrap();
+        let fmt = PackageName::new("fmt").unwrap();
+        for roots in [&[][..], std::slice::from_ref(&fmt)] {
+            let loaded = index.load_package_index(roots, &BTreeSet::new()).unwrap();
+            assert_eq!(loaded.root.as_os_str(), &*format!("{base}/"));
+            assert!(loaded.packages.keys().eq(roots));
+        }
+        assert_eq!(
+            *server.requested.lock().unwrap(),
+            ["/base/config.json", "/base/packages/fmt.json"]
+        );
+    }
+
+    /// The search goes to the API, but it is the index that a user names.
+    #[test]
+    fn an_unreadable_search_reply_names_the_index() {
+        let server = StaticRegistry::serving(|url| {
+            let config = MINIMAL_CONFIG.replace('}', &format!(r#","api":"{url}api"}}"#));
+            let reply = "/api/api/v1/packages?q=fmt&limit=1";
+            vec![
+                ("/base/config.json".to_owned(), config.into()),
+                (reply.to_owned(), b"<html>".to_vec()),
+            ]
+        });
+        let base = format!("{}base/", server.url);
+        let index = HttpIndex::open(&base, HttpClient::new()).unwrap();
+        let err = index.search(&HttpClient::new(), "fmt", 1).unwrap_err();
+        assert_matches!(
+            err,
+            IndexHttpError::InvalidSearchReply { origin, .. } if origin == base
+        );
+    }
+
+    /// The error names the package that was asked for.
+    #[test]
+    fn a_package_document_that_is_not_the_package_is_rejected() {
+        let other = br#"{ "schema": 1, "name": "other", "versions": {} }"#;
+        let server = StaticRegistry::serving(|_| {
+            vec![
+                ("/config.json".to_owned(), MINIMAL_CONFIG.into()),
+                ("/packages/bytes.json".to_owned(), b"\xff".to_vec()),
+                ("/packages/page.json".to_owned(), b"<html>".to_vec()),
+                ("/packages/fmt.json".to_owned(), other.to_vec()),
+            ]
+        });
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        for (package, reason) in [
+            ("bytes", Some("UTF-8")),
+            ("page", None),
+            ("fmt", Some("other")),
+        ] {
+            let err = index
+                .fetch_package(&PackageName::new(package).unwrap())
+                .unwrap_err();
+            let IndexHttpError::InvalidMetadata { name, message } = err else {
+                panic!("expected InvalidMetadata, got {err:?}");
+            };
+            assert_eq!(name, package);
+            if let Some(reason) = reason {
+                assert!(message.contains(reason), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_keeps_its_document_only_on_request() {
+        const PACKAGE: &str = "{\n  \"schema\": 1, \"name\":\"fmt\",\"versions\": {} }\n\n";
+        let cache = assert_fs::TempDir::new().unwrap();
+        let fmt = PackageName::new("fmt").unwrap();
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "fmt", PACKAGE);
+        let client = HttpClient::new;
+        for index in [
+            HttpIndex::open(&server.url, client()).unwrap(),
+            HttpIndex::open_saving(&server.url, client(), cache.path()).unwrap(),
+            HttpIndex::open_saved(&server.url, cache.path()).unwrap(),
+        ] {
+            assert_eq!(index.fetch_package(&fmt).unwrap().document, None);
+            assert_eq!(index.save_failure(), None);
+            let keeping = index.keep_documents(true);
+            let entry = keeping.fetch_package(&fmt).unwrap();
+            assert_eq!(entry.document.as_deref(), Some(PACKAGE));
+            let entry = keeping.keep_documents(false).fetch_package(&fmt).unwrap();
+            assert_eq!(entry.document, None);
+        }
     }
 
     #[test]
@@ -1936,10 +2116,17 @@ mod tests {
         };
         let server = StaticRegistry::start_at(CONFIG, "/p/fmt.json", PACKAGE);
         let url = server.url.clone();
-        assert!(matches!(
-            HttpIndex::open_saved(&url, cache.path()),
-            Err(IndexHttpError::NotSaved { .. })
-        ));
+        let not_saved = |result, wanted: &str| {
+            assert_matches!(
+                result,
+                Err(IndexHttpError::NotSaved { url: index, document })
+                    if index == url && document == wanted
+            );
+        };
+        not_saved(
+            HttpIndex::open_saved(&url, cache.path()).map(drop),
+            "config.json",
+        );
         let online = HttpIndex::open_saving(&url, HttpClient::new(), cache.path()).unwrap();
         let read = load(&online, "fmt").unwrap();
         drop(server);
@@ -1949,10 +2136,10 @@ mod tests {
         let saved = load(&offline, "fmt").unwrap();
         assert_eq!(saved.packages, read.packages);
         assert!(saved.packages[&name("ghost")].versions.is_empty());
-        assert!(matches!(
-            load(&offline, "never-read"),
-            Err(IndexHttpError::NotSaved { .. })
-        ));
+        not_saved(
+            load(&offline, "never-read").map(drop),
+            "packages/never-read.json",
+        );
 
         // Another index does not see them.
         assert!(HttpIndex::open_saved("https://example.com", cache.path()).is_err());
@@ -1964,16 +2151,17 @@ mod tests {
         std::fs::write(&ghost, "").unwrap();
         let saved = load(&offline, "fmt").unwrap();
         assert!(!saved.packages.contains_key(&name("ghost")));
-        assert!(matches!(
-            load(&offline, "ghost"),
-            Err(IndexHttpError::UnusableSave { .. })
-        ));
+        let unusable = |reason: &str| {
+            assert_matches!(
+                load(&offline, "ghost"),
+                Err(IndexHttpError::UnusableSave { path, message })
+                    if path == ghost && message.contains(reason)
+            );
+        };
+        unusable("invalid package metadata from HTTP index for `ghost`");
         std::fs::remove_file(&ghost).unwrap();
         std::fs::create_dir(&ghost).unwrap();
-        assert!(matches!(
-            load(&offline, "ghost"),
-            Err(IndexHttpError::UnusableSave { .. })
-        ));
+        unusable("not a regular file");
     }
 
     /// The cache may lie in a checkout, so a link below it is followed
@@ -2001,16 +2189,16 @@ mod tests {
             HttpIndex::open_saved(&server.url, &cache),
             Err(IndexHttpError::UnusableSave { .. })
         ));
-        let online = open(&cache).unwrap();
-        online.fetch_package(&fmt).unwrap();
-        assert!(
-            online
-                .save_failure()
-                .unwrap()
-                .contains("remove the symbolic link")
-        );
         let key = cabin_core::Checksum::of_bytes(server.url.as_bytes());
         let documents = |cache: &Path| cache.join("index").join(key.hex());
+        // The first document that could not be saved is the one reported.
+        let config = documents(&cache).join("config.json");
+        let online = open(&cache).unwrap();
+        let first = online.save_failure().unwrap();
+        assert!(first.contains(&config.display().to_string()), "{first}");
+        assert!(first.contains("remove the symbolic link"), "{first}");
+        online.fetch_package(&fmt).unwrap();
+        assert_eq!(online.save_failure().unwrap(), first);
         assert!(!documents(&elsewhere).join("packages").exists());
 
         // A document that is a link itself.
@@ -2049,6 +2237,122 @@ mod tests {
                 assert_eq!(read.unwrap(), body);
             }
         }
+    }
+
+    /// Otherwise a complete cache that cannot be written would warn that
+    /// a later offline run misses a document.
+    #[test]
+    fn a_saved_document_is_written_only_when_it_changed() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let saved = SavedIndex::new(cache.path(), &base);
+        saved.save("config.json", b"{}");
+        let key = cabin_core::Checksum::of_bytes(base.as_str().as_bytes());
+        let path = cache
+            .path()
+            .join(format!("index/{}/config.json", key.hex()));
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        saved.save("config.json", b"{}");
+        assert_eq!(modified(), old);
+        saved.save("config.json", b"[]");
+        assert_ne!(modified(), old);
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        assert_eq!(saved.failure(), None);
+    }
+
+    /// The saved copy of the largest document a registry may send is read,
+    /// and no larger file.
+    #[test]
+    fn a_saved_document_has_the_size_limit_of_a_download() {
+        const CAP: usize = 64 * 1024 * 1024;
+        let cache = assert_fs::TempDir::new().unwrap();
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let saved = SavedIndex::new(cache.path(), &base);
+        saved.save("packages/fmt.json", b"{}");
+        let key = cabin_core::Checksum::of_bytes(base.as_str().as_bytes());
+        let path = format!("index/{}/packages/fmt.json", key.hex());
+        let read = |size| {
+            let file = std::fs::File::create(cache.path().join(&path)).unwrap();
+            file.set_len(size).unwrap();
+            saved
+                .read("packages/fmt.json", "fmt")
+                .map(|body| body.len())
+        };
+        assert_eq!(read(CAP as u64).unwrap(), CAP);
+        assert_matches!(
+            read(CAP as u64 + 1),
+            Err(IndexHttpError::UnusableSave { message, .. }) if message.contains("larger")
+        );
+    }
+
+    #[test]
+    fn a_wave_of_no_names_asks_for_nothing() {
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "fmt", "{}");
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        assert!(index.fetch_wave(&[]).unwrap().is_empty());
+        assert_eq!(*server.requested.lock().unwrap(), ["/config.json"]);
+    }
+
+    /// The entries of a wave stand where their names do, whichever arrives
+    /// first and whichever is missing.
+    #[test]
+    fn a_wave_keeps_the_order_of_its_names() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const NAMES: [&str; 9] = ["p7", "p2", "p0", "p5", "p8", "p1", "p4", "p6", "p3"];
+        const MISSING: [&str; 2] = ["p2", "p8"];
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.server_addr().to_ip().unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        std::thread::spawn(move || {
+            // The first name waits for three others.  Two other threads ask, so
+            // one of them has its entry by then.
+            let (mut held, mut others) = (None, 0);
+            let answer = |req: tiny_http::Request| {
+                let name = req.url().rsplit('/').next().unwrap();
+                let name = name.strip_suffix(".json").unwrap();
+                let (status, body) = if name == "config" {
+                    (200, MINIMAL_CONFIG.to_owned())
+                } else if MISSING.contains(&name) {
+                    (404, String::new())
+                } else {
+                    let body = format!(r#"{{"schema":1,"name":"{name}","versions":{{}}}}"#);
+                    (200, body)
+                };
+                let response = tiny_http::Response::from_string(body);
+                let _ = req.respond(response.with_status_code(status));
+            };
+            while !stop.load(Ordering::SeqCst) {
+                match server.recv_timeout(std::time::Duration::from_secs(1)) {
+                    Ok(Some(req)) if req.url().ends_with("/p7.json") => held = Some(req),
+                    Ok(Some(req)) => {
+                        others += usize::from(req.url() != "/config.json");
+                        answer(req);
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+                if others >= 3 {
+                    held.take().into_iter().for_each(answer);
+                }
+            }
+        });
+        let index = HttpIndex::open(&url, HttpClient::new()).unwrap();
+        let found = index
+            .fetch_wave(&NAMES.map(|name| PackageName::new(name).unwrap()))
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        let found = found
+            .into_iter()
+            .map(|entry| entry.map(|entry| entry.name.to_string()));
+        let expected = NAMES.map(|name| (!MISSING.contains(&name)).then(|| name.to_owned()));
+        assert!(found.eq(expected));
     }
 
     /// A wave fails at the first error each of its threads meets: eight
