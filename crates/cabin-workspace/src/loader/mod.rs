@@ -2,7 +2,7 @@ use crate::error::WorkspaceError;
 use crate::graph::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
 use crate::reorder::reorder;
 use cabin_core::{DependencyKind, DependencySource, PackageName};
-use cabin_manifest::ParsedManifest;
+use cabin_manifest::{ParsedManifest, RootSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use vstd::prelude::*;
@@ -208,21 +208,32 @@ fn load_workspace_inner(
     let is_workspace_root = root_manifest.workspace.is_some();
     let has_root_package = root_manifest.package.is_some();
 
-    let mut loader = Loader::default();
-
+    // By canonical path, the manifests read before their package is
+    // loaded: neither its load nor another dependent reads one again.
+    let mut parsed = HashMap::new();
     let WorkspaceRootScan {
         primary_manifest_paths,
         excluded_member_paths,
         default_members: workspace_default_members,
-    } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path)?;
+    } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path, &mut parsed)?;
     // The root package, when present, precedes the sorted members even if
     // its manifest path sorts after theirs. Keep this order for the graph.
     let (root_package_path, member_paths) =
         primary_manifest_paths.split_at(usize::from(root_manifest.package.is_some()));
+    // `workspaces` holds the root's own table.
+    parsed.insert(
+        manifest_path.clone(),
+        ParsedManifest {
+            package: root_manifest.package.take(),
+            workspace: None,
+            root_settings: RootSettings::default(),
+        },
+    );
     let mut workspaces = Workspaces::new(&manifest_path, root_manifest.workspace.as_ref());
 
     let registry_lookup = build_registry_lookup(registry, patches)?;
 
+    let mut loader = Loader::default();
     let mut to_load = initial_load_queue(&primary_manifest_paths, registry, patches)?;
     let root_manifest_path = manifest_path.clone();
     let ctx = DepResolutionContext {
@@ -234,26 +245,19 @@ fn load_workspace_inner(
         if loader.manifest_index.contains_key(&manifest_path) {
             continue;
         }
-        // The root was already parsed for this load. The manifest index
-        // admits each canonical path once. Verus has no model of canonical
-        // paths or file I/O. See root_package_may_opt_into_its_own_workspace_standards.
-        let parsed;
-        let (package, workspace) = if manifest_path == root_manifest_path {
-            (
-                root_manifest.package.take(),
-                root_manifest.workspace.as_ref(),
-            )
-        } else {
-            parsed = parse_manifest(&manifest_path)?;
-            (parsed.package, parsed.workspace.as_ref())
+        let manifest = match parsed.remove(&manifest_path) {
+            Some(manifest) => manifest,
+            None => parse_manifest(&manifest_path)?,
         };
         // Members and path dependencies are checked for a [package]
         // before they are queued, so only a registry or patch
         // manifest can lack one here (`verify_dep_path_names` reports
         // the same error when another source reaches it first).
-        let package = package.ok_or_else(|| WorkspaceError::PackageSourceIsWorkspace {
-            path: manifest_path.clone(),
-        })?;
+        let package = manifest
+            .package
+            .ok_or_else(|| WorkspaceError::PackageSourceIsWorkspace {
+                path: manifest_path.clone(),
+            })?;
 
         reject_member_manifest_overrides(
             &package,
@@ -280,7 +284,7 @@ fn load_workspace_inner(
             ) {
                 workspaces.loaded(&package, &manifest_path)?
             } else {
-                workspaces.nearest(&package, &manifest_path, workspace)?
+                workspaces.nearest(&package, &manifest_path, manifest.workspace.as_ref())?
             };
             let package = resolve_workspace_dependencies(package, shared)?;
             let package = resolve_workspace_standards(package, shared, &manifest_path)?;
@@ -305,7 +309,7 @@ fn load_workspace_inner(
         }
 
         let dep_paths = resolve_dep_paths(&ctx, &package, &manifest_path, &manifest_dir)?;
-        verify_dep_path_names(&dep_paths, &registry_lookup)?;
+        verify_dep_path_names(&dep_paths, &registry_lookup, &loader, &mut parsed)?;
 
         let index = loader.packages.len();
         loader.manifest_index.insert(manifest_path.clone(), index);
@@ -320,6 +324,8 @@ fn load_workspace_inner(
             to_load.push(dep.path.clone());
         }
     }
+
+    drop(parsed);
 
     reject_duplicate_package_names(&loader.packages)?;
     let packages = link_workspace_packages(&loader, &registry_lookup);
@@ -368,11 +374,12 @@ struct WorkspaceRootScan {
 
 /// Seed the primary-package set from the root manifest and, when a
 /// `[workspace]` table is present, expand member globs (rejecting
-/// nested workspaces).
+/// nested workspaces).  Adds the members' manifests to `parsed`.
 fn scan_workspace_root(
     root_manifest: &ParsedManifest,
     root_dir: &Path,
     manifest_path: &Path,
+    parsed: &mut HashMap<PathBuf, ParsedManifest>,
 ) -> Result<WorkspaceRootScan, WorkspaceError> {
     let mut primary_manifest_paths: Vec<PathBuf> = Vec::new();
 
@@ -386,10 +393,11 @@ fn scan_workspace_root(
         let WorkspaceMembers { included, excluded } =
             expand_workspace_members(root_dir, &workspace.members, &workspace.exclude)?;
         for canonical in included {
-            let parsed = parse_manifest(&canonical)?;
-            if parsed.workspace.is_some() {
+            let member = parse_manifest(&canonical)?;
+            if member.workspace.is_some() {
                 return Err(WorkspaceError::NestedWorkspace { path: canonical });
             }
+            parsed.insert(canonical.clone(), member);
             primary_manifest_paths.push(canonical);
         }
         excluded_member_paths = excluded;
@@ -770,9 +778,17 @@ fn resolve_dep_manifest_path(
 /// Verify each dependency key matches the actual package name of
 /// the manifest it resolved to.  We peek at the dep's manifest
 /// before fully loading it.
+///
+/// The name comes from the loaded package, whose name no workspace
+/// table changes, or from `parsed`.  Verus has no model of file I/O or
+/// of maps keyed by paths.  This assumes that no manifest changes during
+/// a load; `every_dependent_names_a_shared_dependency_right` covers both
+/// places.
 fn verify_dep_path_names(
     dep_paths: &[DepPath],
     registry: &RegistryLookup<'_>,
+    loader: &Loader,
+    parsed: &mut HashMap<PathBuf, ParsedManifest>,
 ) -> Result<(), WorkspaceError> {
     for DepPath {
         name: dep_name,
@@ -780,8 +796,16 @@ fn verify_dep_path_names(
         ..
     } in dep_paths
     {
-        let dep_parsed = parse_manifest(dep_manifest_path)?;
-        let actual = dep_parsed.package.as_ref().ok_or_else(|| {
+        let package = if let Some(&index) = loader.manifest_index.get(dep_manifest_path) {
+            Some(&loader.packages[index].package)
+        } else {
+            if !parsed.contains_key(dep_manifest_path) {
+                let manifest = parse_manifest(dep_manifest_path)?;
+                parsed.insert(dep_manifest_path.clone(), manifest);
+            }
+            parsed[dep_manifest_path].package.as_ref()
+        };
+        let actual = package.ok_or_else(|| {
             if registry.entries.contains_key(dep_manifest_path) {
                 WorkspaceError::PackageSourceIsWorkspace {
                     path: dep_manifest_path.clone(),

@@ -393,6 +393,44 @@ greet = { path = "../greet" }
 }
 
 #[test]
+fn every_dependent_names_a_shared_dependency_right() {
+    // The loader takes the last dependency of `app` first: `second` is
+    // checked when `base` is only parsed, `first` when it is loaded.
+    for (names, wrong) in [
+        (["base", "common"], "second"),
+        (["common", "base"], "first"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let write = |name: &str, dependencies: &str| {
+            let manifest = format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\n{dependencies}"
+            );
+            dir.child(format!("{name}/cabin.toml"))
+                .write_str(&manifest)
+                .unwrap();
+        };
+        write("base", "");
+        for (package, name) in ["first", "second"].into_iter().zip(names) {
+            write(package, &format!("{name} = {{ path = \"../base\" }}\n"));
+        }
+        write(
+            "app",
+            r#"base = { path = "../base" }
+first = { path = "../first" }
+second = { path = "../second" }
+"#,
+        );
+        let err = load_workspace(dir.path().join("app/cabin.toml")).unwrap_err();
+        assert_matches!(
+            err,
+            WorkspaceError::DependencyNameMismatch { ref dep_name, ref actual_name, .. }
+                if dep_name == "common" && actual_name == "base",
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
 fn versioned_dependencies_are_preserved_but_not_traversed() {
     let dir = TempDir::new().unwrap();
     dir.child("app/cabin.toml")
