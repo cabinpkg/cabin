@@ -168,7 +168,7 @@ impl Captured {
         self.replay_to(&mut io::stderr().lock())
     }
 
-    fn replay_to(&self, stderr: &mut impl Write) -> Result<(), (Checked, io::Error)> {
+    pub(crate) fn replay_to(&self, stderr: &mut impl Write) -> Result<(), (Checked, io::Error)> {
         let chunks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut lost = None;
         for chunk in chunks.iter() {

@@ -71,7 +71,7 @@ fn traced_metadata_keeps_stdout_byte_identical() {
     if cfg!(unix) {
         assert!(timings["process"]["self_peak_rss_bytes"].as_u64().unwrap() > 0);
     } else {
-        assert!(timings["process"].is_null());
+        assert_eq!(timings.get("process"), Some(&serde_json::Value::Null));
     }
     let phases = timings["phases"].as_array().unwrap();
     assert!(
@@ -156,6 +156,38 @@ fn malformed_filter_refuses_to_run_the_command() {
         "the command must not run without the requested capture"
     );
     assert!(!traces.exists(), "the filter is checked before any file");
+}
+
+#[test]
+fn a_malformed_filter_does_not_matter_without_a_capture() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    for trace_dir in [None, Some("")] {
+        let mut metadata = cabin();
+        metadata.current_dir(dir.path()).arg("metadata");
+        metadata.envs(trace_dir.map(|dir| (cabin_env::CABIN_TRACE_DIR, dir)));
+        metadata.env(cabin_env::CABIN_TRACE_FILTER, "cabin=loud");
+        metadata.assert().success();
+    }
+}
+
+/// The default filter is not added to a given one.
+#[test]
+fn a_filter_of_one_target_leaves_out_every_other_span() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    let traces = dir.path().join("traces");
+    traced(dir.path(), &traces)
+        .env(cabin_env::CABIN_TRACE_FILTER, "cabin_workspace=info")
+        .arg("metadata")
+        .assert()
+        .success();
+    let (events, _) = only_capture(&traces);
+    let opened = events.iter().filter(|event| event["ph"] == "B");
+    let targets: Vec<_> = opened.map(|event| event["cat"].as_str().unwrap()).collect();
+    assert!(!targets.is_empty());
+    let wanted = |target: &&str| target.starts_with("cabin_workspace");
+    assert!(targets.iter().all(wanted), "{targets:?}");
 }
 
 #[test]
@@ -401,12 +433,21 @@ return 0;
     drop(parent);
 
     let (_, timings) = only_capture(&traces);
-    let process = &timings["process"];
+    let process = timings.get("process").unwrap();
     if cfg!(windows) {
         assert!(process.is_null());
         return;
     }
     let mib = |key: &str| process[key].as_u64().unwrap() >> 20;
     assert!(mib("children_largest_peak_rss_bytes") >= 64, "{process}");
+    // No lower bound: Linux can undercount a small process.
     assert!(mib("self_peak_rss_bytes") < 64, "{process}");
+    for time in [
+        "self_user_us",
+        "self_system_us",
+        "children_user_us",
+        "children_system_us",
+    ] {
+        assert!(process[time].is_u64(), "{time}: {process}");
+    }
 }
