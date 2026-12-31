@@ -28,8 +28,5 @@ xtask-registry-admin = { path = "../xtask-registry-admin" }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
-[dev-dependencies]
-assert_fs = { workspace = true }
-
 [lints]
 workspace = true

@@ -82,17 +82,14 @@ libc = { workspace = true }
 os_info = { version = "3", default-features = false }
 
 [dev-dependencies]
-assert_cmd = "2"
+assert_cmd = { workspace = true }
 assert_fs = { workspace = true }
-cabin-toolchain = { workspace = true }
 cabin-fmt = { workspace = true, features = ["test-fake-formatter"] }
 cabin-ninja = { workspace = true, features = ["test-fake-ninja"] }
 cabin-system-deps = { workspace = true, features = ["test-fake-pkg-config"] }
 cabin-tidy = { workspace = true, features = ["test-fake-tidy"] }
 flate2 = { workspace = true }
-predicates = "3"
-semver = { workspace = true }
-serde_json = { workspace = true }
+predicates = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 tiny_http = { workspace = true }
