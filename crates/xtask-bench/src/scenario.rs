@@ -8,10 +8,14 @@ use std::time::SystemTime;
 
 use cabin_build::gc;
 use camino::Utf8PathBuf;
+use xtask_bench::Groups;
 use xtask_bench::fixture::{self, Lang, ProjectShape};
 
 /// Where [`Mutation::Stale`] plants its outputs.
 const STALE_DIR: &str = "build/stale";
+/// Written whenever the build script of a [`Fixture::BuildScript`] or
+/// [`Fixture::ModuleScript`] runs.
+const SCRIPT_STAMP: &str = "build/dev/packages/app/.build-script/stamp";
 
 /// The input directory a scenario starts from.  Each run gets its own
 /// copy, so one binary's build state never leaks into another's.
@@ -22,6 +26,14 @@ pub enum Fixture {
     Workspace,
     Consumer(&'static str),
     PortsConsumer,
+    /// A program that includes what its build script generates.
+    BuildScript,
+    /// A program of this many C++20 modules and a source that imports
+    /// them.
+    Modules(usize),
+    /// As [`Fixture::BuildScript`], with a script that imports a module
+    /// of another package.
+    ModuleScript,
 }
 
 impl Fixture {
@@ -32,6 +44,9 @@ impl Fixture {
             Fixture::Workspace => "workspace".to_owned(),
             Fixture::Consumer(name) => format!("consumer-{name}"),
             Fixture::PortsConsumer => "consumer-ports".to_owned(),
+            Fixture::BuildScript => "build-script".to_owned(),
+            Fixture::Modules(count) => format!("modules-{count}"),
+            Fixture::ModuleScript => "module-script".to_owned(),
         }
     }
 
@@ -132,12 +147,28 @@ pub enum Expect {
     Success,
     /// Exit status 0 and Ninja ran no action.
     NoActions,
+    /// Exit status 0, Ninja ran no action, and the plan names exactly
+    /// this many compiles in `compile_commands.json`, whose objects exist.
+    Idle(usize),
+    /// Exit status 0, Ninja ran no action, and its log names exactly this
+    /// many syntax checks and nothing else.
+    Checked(usize),
     /// Exit status 0 and Ninja compiled exactly this many objects.
     Compiles(usize),
+    /// Exit status 0, the plan is as for `Idle`, and Ninja compiled
+    /// exactly this many objects and wrote exactly this many other files.
+    Rebuilds {
+        planned: usize,
+        compiles: usize,
+        others: usize,
+    },
     /// Exit status 0 and Ninja compiled at least one object.
     Builds,
     /// Exit status 0 and `cabin.lock` lists exactly this many packages.
     Locks(usize),
+    /// Exit status 0 and the command printed exactly this many resolved
+    /// packages, each on an indented line.
+    Prints(usize),
     /// Exit status 0 and this directory holds exactly this many entries,
     /// the lock files of a cache (a directory under `cache/`) aside.
     Entries(String, usize),
@@ -151,11 +182,7 @@ pub enum Expect {
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub name: String,
-    /// Part of the quick subset.
-    pub smoke: bool,
-    /// Needs the real foundation ports, staged from the network on
-    /// first use; selected only on request.
-    pub ports: bool,
+    pub groups: Groups,
     pub fixture: Fixture,
     /// Cabin invocations run once before timing (a first build).
     pub setup: Vec<Vec<String>>,
@@ -166,25 +193,37 @@ pub struct Scenario {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub expect: Expect,
+    /// A file that the run must not write.
+    pub keeps: Option<&'static str>,
 }
 
 impl Scenario {
     fn new(name: impl Into<String>, fixture: Fixture, args: &[&str]) -> Self {
         Self {
             name: name.into(),
-            smoke: false,
-            ports: false,
+            groups: Groups::default(),
             fixture,
             setup: Vec::new(),
             prepare: None,
             args: strings(args),
             env: Vec::new(),
             expect: Expect::Success,
+            keeps: None,
         }
     }
 
     fn smoke(mut self) -> Self {
-        self.smoke = true;
+        self.groups.smoke = true;
+        self
+    }
+
+    fn opt_in(mut self) -> Self {
+        self.groups.opt_in = true;
+        self
+    }
+
+    fn keeps(mut self, file: &'static str) -> Self {
+        self.keeps = Some(file);
         self
     }
 
@@ -255,8 +294,13 @@ fn strings(args: &[&str]) -> Vec<String> {
 }
 
 const BUILD: &[&str] = &["build", "--no-compiler-wrapper"];
+const BUILD_FIRST: &[&str] = &["build", "-p", "m000", "--no-compiler-wrapper"];
+const CHECK: &[&str] = &["check", "--no-compiler-wrapper"];
+const RUN: &[&str] = &["run", "--no-compiler-wrapper"];
+const CLEAN: &[&str] = &["clean"];
 const TEST: &[&str] = &["test", "--no-compiler-wrapper", "--junit", "junit.xml"];
 const RESOLVE: &[&str] = &["resolve", "--index-path", "{registry}"];
+const RESOLVE_LOCKED: &[&str] = &["resolve", "--locked", "--index-path", "{registry}"];
 const RESOLVE_HTTP: &[&str] = &["resolve", "--index-url", "{http}"];
 const RESOLVE_HTTP_RTT: &[&str] = &["resolve", "--index-url", "{http-rtt}"];
 const FETCH: &[&str] = &[
@@ -273,13 +317,15 @@ pub fn catalog() -> Vec<Scenario> {
     for lang in [Lang::C, Lang::Cxx] {
         all.extend(project_scenarios(fixture::project(lang)));
     }
+    all.extend(workspace_scenarios());
     all.extend(shared_scenarios());
+    all.extend(module_scenarios());
     all.extend(ports_scenarios());
     all
 }
 
 /// The single-package scenarios, once per language.
-fn project_scenarios(shape: ProjectShape) -> [Scenario; 8] {
+fn project_scenarios(shape: ProjectShape) -> [Scenario; 9] {
     let lang = shape.lang;
     let s = lang.suffix();
     let project = Fixture::Project(lang);
@@ -294,7 +340,10 @@ fn project_scenarios(shape: ProjectShape) -> [Scenario; 8] {
             .expect(Expect::NoActions)
             .smoke(),
         Scenario {
-            smoke: cxx,
+            groups: Groups {
+                smoke: cxx,
+                ..Groups::default()
+            },
             ..Scenario::new(format!("build/touch-source-{s}"), project, BUILD)
                 .setup(BUILD)
                 .prepare(Mutation::Touch(shape.leaf_source()))
@@ -304,6 +353,9 @@ fn project_scenarios(shape: ProjectShape) -> [Scenario; 8] {
             .setup(BUILD)
             .prepare(Mutation::Touch(shape.common_header()))
             .expect(Expect::Compiles(shape.common_includers())),
+        Scenario::new(format!("check/noop-{s}"), project, CHECK)
+            .setup(CHECK)
+            .expect(Expect::Checked(shape.sources + 1)),
         Scenario::new(format!("test/run-{s}"), project, TEST)
             .setup(TEST)
             .prepare(Mutation::Remove("junit.xml".to_owned()))
@@ -325,14 +377,71 @@ fn project_scenarios(shape: ProjectShape) -> [Scenario; 8] {
     ]
 }
 
-/// The workspace, registry, and capture-overhead scenarios.
-fn shared_scenarios() -> Vec<Scenario> {
+/// Scenarios of C++20 modules.  Many supported hosts have no compiler
+/// for them, so they run only on request.
+fn module_scenarios() -> [Scenario; 3] {
+    [
+        Scenario::new("modules/clean", Fixture::Modules(16), BUILD)
+            .prepare(Mutation::Remove("build".to_owned()))
+            .expect(Expect::Compiles(17))
+            .opt_in(),
+        // `run` fails unless the module's function returns what it should.
+        // What the check then looks at comes from `build` alone.
+        Scenario::new("modules/noop-single", Fixture::Modules(1), BUILD)
+            .setup(RUN)
+            .setup(CLEAN)
+            .setup(BUILD)
+            .expect(Expect::Idle(2))
+            .opt_in(),
+        Scenario::new("modules/noop-build-script", Fixture::ModuleScript, BUILD)
+            .setup(RUN)
+            .setup(CLEAN)
+            .setup(BUILD)
+            // The module, the script and the program.
+            .expect(Expect::Idle(3))
+            .keeps(SCRIPT_STAMP)
+            .opt_in(),
+    ]
+}
+
+/// The scenarios of a workspace, a build script, and a collection.
+fn workspace_scenarios() -> Vec<Scenario> {
+    let whole_workspace = fixture::WORKSPACE_MEMBERS * fixture::MEMBER_SOURCES;
     vec![
         Scenario::new("workspace/metadata", Fixture::Workspace, &["metadata"]),
         Scenario::new("workspace/tree", Fixture::Workspace, &["tree"]),
         Scenario::new("workspace/build-noop", Fixture::Workspace, BUILD)
             .setup(BUILD)
-            .expect(Expect::NoActions),
+            .expect(Expect::Idle(whole_workspace)),
+        // `run` fails unless the program saw what the script generates.
+        // What the check then looks at comes from `build` alone.
+        Scenario::new("build-script/noop", Fixture::BuildScript, BUILD)
+            .setup(RUN)
+            .setup(CLEAN)
+            .setup(BUILD)
+            // The script and the program.
+            .expect(Expect::Idle(2))
+            .keeps(SCRIPT_STAMP),
+        // The first member depends on no other one.
+        Scenario::new(
+            "workspace/build-noop-selected",
+            Fixture::Workspace,
+            BUILD_FIRST,
+        )
+        .setup(BUILD_FIRST)
+        .expect(Expect::Idle(fixture::MEMBER_SOURCES)),
+        // Only the second member includes a header of the first.  Both are
+        // archived again.
+        Scenario::new("workspace/touch-public-header", Fixture::Workspace, BUILD)
+            .setup(BUILD)
+            .prepare(Mutation::Touch(
+                "packages/m000/include/m000/api.h".to_owned(),
+            ))
+            .expect(Expect::Rebuilds {
+                planned: whole_workspace,
+                compiles: 2 * fixture::MEMBER_SOURCES,
+                others: 2,
+            }),
         Scenario::new(
             "gc/clean-10k",
             Fixture::Project(Lang::Cxx),
@@ -342,7 +451,21 @@ fn shared_scenarios() -> Vec<Scenario> {
         .setup(BUILD)
         .prepare(Mutation::Stale(10_000))
         .expect(collects(&format!("build/{}", gc::CATALOG_DIR))),
+    ]
+}
+
+/// The registry and capture-overhead scenarios.
+fn shared_scenarios() -> Vec<Scenario> {
+    vec![
         relock("resolve/wide", "wide", RESOLVE, fixture::WIDE).smoke(),
+        Scenario::new(
+            "resolve/locked-wide",
+            Fixture::Consumer("wide"),
+            RESOLVE_LOCKED,
+        )
+        .setup(RESOLVE)
+        .expect(Expect::Prints(fixture::WIDE.packages))
+        .keeps("cabin.lock"),
         relock("resolve/deep", "deep", RESOLVE, fixture::DEEP),
         relock(
             "resolve/update-wide",
@@ -439,7 +562,10 @@ fn ports_scenarios() -> Vec<Scenario> {
     ]
     .into_iter()
     .map(|scenario| Scenario {
-        ports: true,
+        groups: Groups {
+            ports: true,
+            ..scenario.groups
+        },
         ..scenario
     })
     .collect()
@@ -472,5 +598,8 @@ pub fn write_fixture(kind: Fixture, dir: &Path) -> anyhow::Result<()> {
             fixture::write_consumer(dir, Lang::Cxx, &deps)
         }
         Fixture::PortsConsumer => crate::ports::write_consumer(dir),
+        Fixture::BuildScript => fixture::write_build_script(dir),
+        Fixture::Modules(count) => fixture::write_modules(dir, count),
+        Fixture::ModuleScript => fixture::write_module_script(dir),
     }
 }

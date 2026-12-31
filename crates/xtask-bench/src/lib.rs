@@ -36,4 +36,33 @@ pub fn work_slots(count: usize) -> (plan: (Range<usize>, usize))
     (0..count, width)
 }
 
+/// The groups a scenario belongs to, or those a run asks for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Groups {
+    /// The quick subset.
+    pub smoke: bool,
+    /// Needs the real foundation ports, staged from the network on first
+    /// use.
+    pub ports: bool,
+    /// Needs a toolchain that a supported host may lack.  Without one the
+    /// scenario fails its check.
+    pub opt_in: bool,
+}
+
+impl Groups {
+    /// Whether a run for these groups takes a scenario of `scenario`: one
+    /// that needs more than a plain host only on request, and with
+    /// `smoke` nothing outside that group.
+    pub fn take(self, scenario: Groups) -> (taken: bool)
+        ensures
+            taken ==> (scenario.ports ==> self.ports) && (scenario.opt_in ==> self.opt_in),
+            taken ==> (self.smoke ==> scenario.smoke),
+            !taken ==> scenario.ports && !self.ports || scenario.opt_in && !self.opt_in
+                || self.smoke && !scenario.smoke,
+    {
+        (scenario.smoke || !self.smoke) && (self.ports || !scenario.ports)
+            && (self.opt_in || !scenario.opt_in)
+    }
+}
+
 }

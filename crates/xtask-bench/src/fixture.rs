@@ -203,6 +203,9 @@ int bench_f{i}(int x) {{ return {body} * {}; }}
     Ok(())
 }
 
+/// The sources of each member of [`write_workspace`].
+pub const MEMBER_SOURCES: usize = 2;
+
 /// A workspace of `members` packages under `packages/`, alternating C
 /// and C++, each linking the previous one through a path dependency.
 ///
@@ -662,6 +665,149 @@ fn finish_install<P, E>(
 }
 
 } // verus!
+
+/// A C program `app` that succeeds when `GENERATED`, from the header
+/// that its build script writes, is 0.
+///
+/// # Errors
+/// Returns the first file-system failure.
+pub fn write_build_script(dir: &Path) -> Result<()> {
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+"#,
+    )?;
+    write(dir, "src/main.c", GENERATED_MAIN)?;
+    write(
+        dir,
+        "build.c",
+        r##"#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+
+static int put(const char *path, const char *start, const char *end) {
+    FILE *file = fopen(path, "w");
+    if (!file) return 1;
+    fprintf(file, "%s%s\n", start, end);
+    return fclose(file);
+}
+
+int main(void) {
+    const char *out = getenv("CABIN_OUT_DIR");
+    char header[4096];
+    snprintf(header, sizeof header, "%s/generated.h", out);
+    return put(header, "#define GENERATED ", "0")
+        || put(getenv("CABIN_RESULT_FILE"), "include-dir app ", out);
+}
+"##,
+    )
+}
+
+/// As [`write_build_script`] in C++, and the build script takes the 0
+/// from a module of the package `gen`.
+///
+/// # Errors
+/// Returns the first file-system failure.
+pub fn write_module_script(dir: &Path) -> Result<()> {
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[build-dependencies]
+gen = { path = "gen" }
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+"#,
+    )?;
+    write(dir, "src/main.cc", GENERATED_MAIN)?;
+    write(
+        dir,
+        "build.cpp",
+        r##"#include <cstdlib>
+#include <fstream>
+#include <string>
+import gen;
+
+int main() {
+    const std::string out = std::getenv("CABIN_OUT_DIR");
+    std::ofstream(out + "/generated.h") << "#define GENERATED " << generated() << "\n";
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "include-dir app " << out << "\n";
+}
+"##,
+    )?;
+    write(
+        dir,
+        "gen/cabin.toml",
+        r#"[package]
+name = "gen"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.gen]
+type = "library"
+sources = ["src/gen.cppm"]
+"#,
+    )?;
+    write(
+        dir,
+        "gen/src/gen.cppm",
+        "export module gen;\nexport int generated() { return 0; }\n",
+    )
+}
+
+const GENERATED_MAIN: &str = "#include \"generated.h\"\n\nint main(void) { return GENERATED; }\n";
+
+/// A C++20 program of `modules` modules and the source that imports them,
+/// which succeeds when the sum of their functions is 0.
+///
+/// # Errors
+/// Returns the first file-system failure.
+pub fn write_modules(dir: &Path, modules: usize) -> Result<()> {
+    let mut sources = vec!["src/main.cc".to_owned()];
+    let (mut imports, mut sum) = (String::new(), "0".to_owned());
+    for i in 0..modules {
+        let source = format!("src/m{i}.cppm");
+        let body = format!("export module m{i};\nexport int f{i}() {{ return 0; }}\n");
+        write(dir, &source, &body)?;
+        sources.push(source);
+        writeln!(imports, "import m{i};")?;
+        write!(sum, " + f{i}()")?;
+    }
+    write(
+        dir,
+        "cabin.toml",
+        &format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.app]
+type = "executable"
+sources = {sources:?}
+"#
+        ),
+    )?;
+    write(
+        dir,
+        "src/main.cc",
+        &format!("{imports}\nint main() {{ return {sum}; }}\n"),
+    )
+}
 
 /// An include-guarded header with C linkage, so C and C++ sources can
 /// define and call each other's functions.

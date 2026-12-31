@@ -62,7 +62,7 @@ impl Harness {
             .transpose()?;
         let ports = scenarios
             .iter()
-            .any(|s| s.ports)
+            .any(|s| s.groups.ports)
             .then(|| {
                 let ports_dir =
                     ports_dir.context("the foundation-port scenarios need --ports <DIR>")?;
@@ -381,16 +381,27 @@ pub fn check(
     let build_dir = prepared.dir.join("build/dev");
     let log = build_dir.join(".ninja_log");
     let before = fs::read(&log).unwrap_or_default();
+    let written = |file| -> Result<_> {
+        let modified = fs::metadata(prepared.dir.join(file)).and_then(|file| file.modified());
+        modified.with_context(|| format!("reading `{file}`"))
+    };
+    let kept = scenario.keeps.map(written).transpose()?;
     let check_traces = prepared.traces.join("check");
     let output = cabin(ctx, binary, prepared, &prepared.args)
         .env(cabin_env::CABIN_TRACE_DIR, &check_traces)
         .output()?;
     ensure_success(&output, &prepared.args)?;
 
-    verify(&scenario.expect, &prepared.dir, || {
+    verify(&scenario.expect, &prepared.dir, &output.stdout, || {
         let after = fs::read(&log).with_context(|| format!("reading {}", log.display()))?;
         ninja_actions(&before, &after)
     })?;
+    if let Some(file) = scenario.keeps {
+        ensure!(
+            kept == Some(written(file)?),
+            "expected `{file}` to be left alone, but the run wrote it"
+        );
+    }
 
     // A revision older than trace capture writes no summary; it is
     // still checked and timed, only without phases.
@@ -406,18 +417,51 @@ pub fn check(
     Ok(serde_json::from_slice(&fs::read(timings)?)?)
 }
 
-/// Confirm the check run did what the scenario claims.  `actions`
-/// reads the Ninja actions the run appended to the log.
-fn verify(expect: &Expect, dir: &Path, actions: impl Fn() -> Result<Vec<String>>) -> Result<()> {
-    let compiled = || -> Result<usize> {
-        Ok(actions()?
+fn exactly(expected: usize, what: &str, found: usize) -> Result<()> {
+    ensure!(
+        found == expected,
+        "expected {expected} {what}, found {found}"
+    );
+    Ok(())
+}
+
+/// Confirm that the last build in `dir` planned exactly `expected`
+/// compiles and that the object of each is there.
+fn verify_plan(dir: &Path, expected: usize) -> Result<()> {
+    let commands = fs::read(dir.join("build/dev/compile_commands.json"))
+        .context("reading `compile_commands.json`")?;
+    let planned = serde_json::from_slice::<Vec<serde_json::Value>>(&commands)?;
+    exactly(expected, "planned compiles", planned.len())?;
+    let written = |compile: &&serde_json::Value| {
+        let output = compile["output"].as_str();
+        output.is_some_and(|output| dir.join(output).exists())
+    };
+    let objects = planned.iter().filter(written).count();
+    exactly(expected, "objects of those compiles", objects)
+}
+
+/// Confirm the check run, which printed `stdout`, did what the scenario
+/// claims.  `actions` reads the Ninja actions the run appended to the log.
+fn verify(
+    expect: &Expect,
+    dir: &Path,
+    stdout: &[u8],
+    actions: impl Fn() -> Result<Vec<String>>,
+) -> Result<()> {
+    let count = |outputs: &[String], extensions: &[&str]| {
+        outputs
             .iter()
-            .filter(|output| {
-                Path::new(output).extension().is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("o") || ext.eq_ignore_ascii_case("obj")
-                })
-            })
-            .count())
+            .filter_map(|output| Path::new(output).extension())
+            .filter(|found| extensions.iter().any(|e| found.eq_ignore_ascii_case(e)))
+            .count()
+    };
+    let objects = ["o", "obj"];
+    let compiled = || anyhow::Ok(count(&actions()?, &objects));
+    let only = |outputs: &[String], extensions: &[&str], expected: usize, others: usize| {
+        let found = count(outputs, extensions);
+        let what = format!("`.{}` files in Ninja's log", extensions[0]);
+        exactly(expected, &what, found)?;
+        exactly(others, "other files there", outputs.len() - found)
     };
     let no_actions = || -> Result<()> {
         let ran = actions()?;
@@ -431,22 +475,35 @@ fn verify(expect: &Expect, dir: &Path, actions: impl Fn() -> Result<Vec<String>>
     match expect {
         Expect::Success => {}
         Expect::NoActions => no_actions()?,
-        Expect::Compiles(expected) => {
-            let objects = compiled()?;
-            ensure!(
-                objects == *expected,
-                "expected {expected} compiled objects, Ninja compiled {objects}"
-            );
+        Expect::Idle(expected) => {
+            no_actions()?;
+            verify_plan(dir, *expected)?;
+        }
+        Expect::Checked(expected) => {
+            no_actions()?;
+            let log = fs::read(dir.join("build/dev/.ninja_log")).context("reading Ninja's log")?;
+            only(&ninja_actions(&[], &log)?, &["check"], *expected, 0)?;
+        }
+        Expect::Compiles(expected) => exactly(*expected, "compiled objects", compiled()?)?,
+        Expect::Rebuilds {
+            planned,
+            compiles,
+            others,
+        } => {
+            verify_plan(dir, *planned)?;
+            only(&actions()?, &objects, *compiles, *others)?;
         }
         Expect::Builds => ensure!(compiled()? > 0, "expected a build, Ninja compiled nothing"),
         Expect::Locks(expected) => {
             let lock =
                 fs::read_to_string(dir.join("cabin.lock")).context("reading `cabin.lock`")?;
             let found = lock.lines().filter(|l| *l == "[[package]]").count();
-            ensure!(
-                found == *expected,
-                "expected {expected} locked packages, found {found}"
-            );
+            exactly(*expected, "locked packages", found)?;
+        }
+        Expect::Prints(expected) => {
+            let printed = String::from_utf8_lossy(stdout);
+            let found = printed.lines().filter(|l| l.starts_with("  ")).count();
+            exactly(*expected, "printed packages", found)?;
         }
         Expect::Entries(path, expected) => {
             let found = fs::read_dir(dir.join(path))
@@ -458,10 +515,7 @@ fn verify(expect: &Expect, dir: &Path, actions: impl Fn() -> Result<Vec<String>>
                         })
                 })
                 .count();
-            ensure!(
-                found == *expected,
-                "expected {expected} entries in `{path}`, found {found}"
-            );
+            exactly(*expected, &format!("entries in `{path}`"), found)?;
         }
         Expect::Collects { removed, kept } => {
             ensure!(
@@ -475,10 +529,7 @@ fn verify(expect: &Expect, dir: &Path, actions: impl Fn() -> Result<Vec<String>>
             let xml = fs::read_to_string(dir.join(report))
                 .with_context(|| format!("reading `{report}`"))?;
             let found = xml.matches("<testcase").count();
-            ensure!(
-                found == *expected,
-                "expected {expected} test cases in `{report}`, found {found}"
-            );
+            exactly(*expected, &format!("test cases in `{report}`"), found)?;
         }
     }
     Ok(())

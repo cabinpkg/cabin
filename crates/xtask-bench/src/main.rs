@@ -1,6 +1,7 @@
 //! `cargo perf`: Cabin's end-to-end benchmark harness.  It times
 //! commands with hyperfine 2 (`cargo install hyperfine --locked`) and
-//! needs Ninja and a C/C++ compiler.  From the repository root:
+//! needs Ninja, a C/C++ compiler and a system on which Cabin can confine
+//! a build script (`docs/build-scripts.md`).  From the repository root:
 //!
 //! ```text
 //! cargo perf list                     # [smoke] marks the quick subset
@@ -42,6 +43,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 
 use crate::scenario::{Mutation, Scenario};
+use xtask_bench::Groups;
 
 #[derive(Parser)]
 #[command(name = "cargo perf", about = "Benchmark Cabin's commands end to end")]
@@ -105,6 +107,10 @@ struct RunArgs {
     /// `ports-revision` pins; downloads upstream archives on first use.
     #[arg(long, value_name = "DIR")]
     ports: Option<PathBuf>,
+    /// Include the scenarios that need a compiler for C++20 modules and
+    /// Ninja 1.11, which many hosts lack; without them they fail.
+    #[arg(long)]
+    opt_in: bool,
     /// A prebuilt binary to measure, as `LABEL=PATH`; repeatable.
     #[arg(long, value_name = "LABEL=PATH")]
     cabin: Vec<String>,
@@ -161,10 +167,11 @@ fn default_out() -> PathBuf {
 fn run_cli(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::List => {
-            for s in scenario::catalog() {
-                let tags = match (s.smoke, s.ports) {
-                    (true, _) => "  [smoke]",
-                    (_, true) => "  [ports]",
+            for s in &scenario::catalog() {
+                let tags = match s.groups {
+                    Groups { smoke: true, .. } => "  [smoke]",
+                    Groups { ports: true, .. } => "  [ports]",
+                    Groups { opt_in: true, .. } => "  [opt-in]",
                     _ => "",
                 };
                 println!("{}{tags}", s.name);
@@ -202,17 +209,29 @@ fn run_cli(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-fn run_suite(args: RunArgs) -> Result<ExitCode> {
-    let repo = repo_root();
-    let scenarios: Vec<Scenario> = scenario::catalog()
+/// The scenarios that `args` asks for.
+fn selected(args: &RunArgs) -> Vec<Scenario> {
+    let asked = Groups {
+        smoke: args.smoke,
+        ports: args.ports.is_some(),
+        opt_in: args.opt_in,
+    };
+    scenario::catalog()
         .into_iter()
-        .filter(|s| !args.smoke || s.smoke)
-        .filter(|s| args.ports.is_some() || !s.ports)
+        .filter(|s| asked.take(s.groups))
         .filter(|s| {
             args.filter.is_empty() || args.filter.iter().any(|f| s.name.contains(f.as_str()))
         })
-        .collect();
-    ensure!(!scenarios.is_empty(), "no scenario matches");
+        .collect()
+}
+
+fn run_suite(args: RunArgs) -> Result<ExitCode> {
+    let repo = repo_root();
+    let scenarios = selected(&args);
+    ensure!(
+        !scenarios.is_empty(),
+        "no scenario matches; `cargo perf list` marks those that need `--ports` or `--opt-in`"
+    );
     if let Some(name) = &args.save_baseline {
         run::ensure_plain("baseline name", name)?;
     }
