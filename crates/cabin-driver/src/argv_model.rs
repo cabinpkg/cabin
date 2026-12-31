@@ -21,7 +21,7 @@
 //! tests pass defines with spaces, quotes, and backslashes, and a directory
 //! with U+3000 in a response file, to the compiler a Windows host selects.
 
-use vstd::prelude::*;
+use vstd::{prelude::*, seq_lib::lemma_concat_associative};
 
 verus! {
 
@@ -207,6 +207,43 @@ proof fn lemma_scan_rest(rest: Seq<char>, pending: nat)
 {
 }
 
+/// The quote after `2 * k` backslashes closes the argument, which ends in
+/// `k` of them.
+proof fn lemma_scan_close(k: nat, rest: Seq<char>)
+    requires
+        rest.len() == 0 || is_blank(rest[0]),
+    ensures
+        scan(rep('\\', 2 * k) + seq!['"'] + rest, 0, true) == (rep('\\', k), 2 * k + 1),
+{
+    let after = seq!['"'] + rest;
+    assert(rep('\\', 2 * k) + seq!['"'] + rest =~= rep('\\', 2 * k) + after);
+    assert(after.skip(1) =~= rest);
+    lemma_scan_run(2 * k, after, 0, true);
+    lemma_scan_rest(rest, 0);
+}
+
+/// Inside quotes, `c` and the backslashes that `body` puts before it read
+/// as `k` backslashes and `c`.
+proof fn lemma_scan_char(c: char, k: nat, s: Seq<char>)
+    requires
+        c != '\\',
+    ensures
+        ({
+            let n = if c == '"' { 2 * k + 1 } else { k };
+            let (text, used) = scan(s, 0, true);
+            scan(rep('\\', n) + seq![c] + s, 0, true) == (
+                rep('\\', k) + seq![c] + text,
+                n + 1 + used,
+            )
+        }),
+{
+    let n = if c == '"' { 2 * k + 1 } else { k };
+    let after = seq![c] + s;
+    assert(rep('\\', n) + seq![c] + s =~= rep('\\', n) + after);
+    assert(after.skip(1) =~= s);
+    lemma_scan_run(n, after, 0, true);
+}
+
 /// The inside of a quoted argument reads back as it was.
 proof fn lemma_body_reads_back(s: Seq<char>, k: nat, rest: Seq<char>)
     requires
@@ -215,36 +252,22 @@ proof fn lemma_body_reads_back(s: Seq<char>, k: nat, rest: Seq<char>)
         scan(body(s, k) + rest, 0, true) == (rep('\\', k) + s, body(s, k).len()),
     decreases s.len(),
 {
-    let tail = body(s.skip(1), 0);
     if s.len() == 0 {
-        let after = seq!['"'] + rest;
-        assert(body(s, k) + rest =~= rep('\\', 2 * k) + after);
-        lemma_scan_run(2 * k, after, 0, true);
-        lemma_scan_rest(rest, 0);
+        lemma_scan_close(k, rest);
         lemma_rep_len('\\', 2 * k);
-        assert(after.skip(1) =~= rest);
-        assert(rep('\\', k) + s =~= rep('\\', k));
-    } else if s[0] == '\\' {
-        lemma_body_reads_back(s.skip(1), k + 1, rest);
-        lemma_rep_add('\\', k, 1);
-        assert(rep('\\', 1) =~= seq!['\\']);
-        assert(rep('\\', k) + s =~= rep('\\', k + 1) + s.skip(1));
-    } else if s[0] == '"' {
-        let after = seq!['"'] + tail + rest;
-        assert(body(s, k) + rest =~= rep('\\', 2 * k + 1) + after);
-        lemma_scan_run(2 * k + 1, after, 0, true);
-        lemma_body_reads_back(s.skip(1), 0, rest);
-        lemma_rep_len('\\', 2 * k + 1);
-        assert(after.skip(1) =~= tail + rest);
-        assert(rep('\\', k) + s =~= rep('\\', k) + seq!['"'] + (rep('\\', 0) + s.skip(1)));
     } else {
-        let after = seq![s[0]] + tail + rest;
-        assert(body(s, k) + rest =~= rep('\\', k) + after);
-        lemma_scan_run(k, after, 0, true);
-        lemma_body_reads_back(s.skip(1), 0, rest);
-        lemma_rep_len('\\', k);
-        assert(after.skip(1) =~= tail + rest);
-        assert(rep('\\', k) + s =~= rep('\\', k) + seq![s[0]] + (rep('\\', 0) + s.skip(1)));
+        let tail = s.skip(1);
+        assert(rep('\\', k) + s =~= rep('\\', k) + seq![s[0]] + tail);
+        if s[0] == '\\' {
+            lemma_body_reads_back(tail, k + 1, rest);
+            lemma_rep_push('\\', k);
+        } else {
+            let n = if s[0] == '"' { 2 * k + 1 } else { k };
+            lemma_body_reads_back(tail, 0, rest);
+            lemma_scan_char(s[0], k, body(tail, 0) + rest);
+            lemma_rep_len('\\', n);
+            lemma_concat_associative(rep('\\', n) + seq![s[0]], body(tail, 0), rest);
+        }
     }
 }
 
