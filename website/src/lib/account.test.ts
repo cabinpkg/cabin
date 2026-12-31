@@ -10,7 +10,6 @@ import {
     getUser,
     PACKAGE_NAME_PATTERN,
     packageDownloads,
-    resolveAuth,
     signOut,
 } from "./account.ts";
 
@@ -48,41 +47,43 @@ function mockFetch(...responses: Array<Response | Error>): {
 
 const envelope = (detail: string) => ({ errors: [{ detail }] });
 
-test("resolveAuth settles signed-in on a 200 user payload", async () => {
+test("the auth probe settles done on a 200 user payload", async () => {
     const user = { github_id: 1, login: "octocat", quota_class: "default" };
     const { fetch, calls } = mockFetch(jsonResponse(200, user));
 
-    assert.deepEqual(await resolveAuth(fetch), {
-        state: "signed-in",
-        user,
+    assert.deepEqual(asOutcome(await getUser(fetch)), {
+        state: "done",
+        data: user,
     });
     // The session cookie must ride along.
     assert.equal(calls[0]?.input, "/api/v1/user");
     assert.equal(calls[0]?.init?.credentials, "same-origin");
 });
 
-test("resolveAuth settles signed-out on 401", async () => {
+test("the auth probe settles signed-out on 401", async () => {
     const { fetch } = mockFetch(
         jsonResponse(401, envelope("authentication required")),
     );
 
-    assert.deepEqual(await resolveAuth(fetch), { state: "signed-out" });
+    assert.deepEqual(asOutcome(await getUser(fetch)), {
+        state: "signed-out",
+    });
 });
 
-test("resolveAuth settles error on a non-401 failure, reusing the detail", async () => {
+test("the auth probe settles failed on a non-401 failure, reusing the detail", async () => {
     const { fetch } = mockFetch(jsonResponse(500, envelope("internal error")));
 
-    assert.deepEqual(await resolveAuth(fetch), {
-        state: "error",
+    assert.deepEqual(asOutcome(await getUser(fetch)), {
+        state: "failed",
         message: "internal error",
     });
 });
 
-test("resolveAuth settles error when the registry is unreachable", async () => {
+test("the auth probe settles failed when the registry is unreachable", async () => {
     const { fetch } = mockFetch(new TypeError("fetch failed"));
 
-    assert.deepEqual(await resolveAuth(fetch), {
-        state: "error",
+    assert.deepEqual(asOutcome(await getUser(fetch)), {
+        state: "failed",
         message: "the registry could not be reached",
     });
 });

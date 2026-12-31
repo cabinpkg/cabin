@@ -1,7 +1,7 @@
 // DOM glue for the account pages' shared shell (AccountShell.astro):
 // finds the shell's state sections and switches between them. Pages
 // enter through bootAccountShell() - it settles the shared auth probe
-// and maps signed-out / error onto the shell states, then hands a
+// and maps signed-out / failed onto the shell states, then hands a
 // signed-in user to the page's render callback, which renders into
 // the hidden content section and reveals it (falling back to the
 // signed-out state whenever a later call answers 401).
@@ -84,10 +84,10 @@ export function bootAccountShell(
             shell.show("signed-out");
             return;
         }
-        if (auth.state === "error") {
+        if (auth.state === "failed") {
             shell.show("error", auth.message);
             return;
         }
-        return render(shell, auth.user);
+        return render(shell, auth.data);
     });
 }

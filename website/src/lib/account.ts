@@ -136,12 +136,6 @@ export type ApiResult<T> =
     // status 0 means the fetch itself failed (registry unreachable).
     | { ok: false; status: number; message: string };
 
-// What the auth probe settles to; until then a page keeps its static HTML.
-export type AuthState =
-    | { state: "signed-in"; user: User }
-    | { state: "signed-out" }
-    | { state: "error"; message: string };
-
 const UNREACHABLE_MESSAGE = "the registry could not be reached";
 
 function errorMessage(status: number, body: unknown): string {
@@ -254,19 +248,6 @@ export function signOut(
     });
 }
 
-// Settles the auth state: 200 -> signed-in, 401 -> signed-out, anything
-// else (the registry down or broken) -> error.
-export async function resolveAuth(fetchFn: FetchLike): Promise<AuthState> {
-    const result = await getUser(fetchFn);
-    if (result.ok) {
-        return { state: "signed-in", user: result.data };
-    }
-    if (result.status === 401) {
-        return { state: "signed-out" };
-    }
-    return { state: "error", message: result.message };
-}
-
 // How every account operation settles for the page that ran it: a 401
 // means the session ended, and the whole page must fall back to the
 // signed-out state rather than keep stale account data on screen.
@@ -287,9 +268,10 @@ export function asOutcome<T>(result: ApiResult<T>): Outcome<T> {
 
 // The one auth probe a page load makes: the header enhancer and the
 // account pages share this promise, so /api/v1/user is fetched once.
-let sharedAuthState: Promise<AuthState> | undefined;
+// Until it settles, a page keeps its static HTML.
+let sharedAuthOutcome: Promise<Outcome<User>> | undefined;
 
-export function sharedAuth(): Promise<AuthState> {
-    sharedAuthState ??= resolveAuth(browserFetch);
-    return sharedAuthState;
+export function sharedAuth(): Promise<Outcome<User>> {
+    sharedAuthOutcome ??= getUser(browserFetch).then(asOutcome);
+    return sharedAuthOutcome;
 }

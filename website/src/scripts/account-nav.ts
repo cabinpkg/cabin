@@ -52,15 +52,15 @@ for (const menu of document.querySelectorAll<HTMLDetailsElement>(
 const nav = document.querySelector("[data-account-nav]");
 if (nav instanceof HTMLElement) {
     sharedAuth().then((auth) => {
-        if (auth.state !== "signed-in") {
+        if (auth.state !== "done") {
             return;
         }
         const login = nav.querySelector("[data-account-login]");
         if (login instanceof HTMLElement) {
-            login.textContent = auth.user.login;
+            login.textContent = auth.data.login;
         }
         // 2x the rendered 24px for high-density displays.
-        loadAvatar(nav, auth.user, 48);
+        loadAvatar(nav, auth.data, 48);
         for (const section of nav.querySelectorAll(
             "[data-account-signed-out]",
         )) {
