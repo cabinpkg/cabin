@@ -823,6 +823,8 @@ zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e00
 zcheapstr: Status:** Stable. This code was extracted from (and is battle-tested in) the [zvariant] crate,
 zerofrom: Copyright © 2020-2024 Unicode, Inc.
 zerofrom: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+zeroize: MSRV-compatible copy of core's `slice::as_chunks_mut` taken from Rust 1.88.0. Source: <https://github.com/rust-lang/rust/blob/1.88.0/library/core/src/slice/mod.rs>
+zeroize: Source: <https://github.com/rust-lang/rust/blob/1.88.0/library/core/src/slice/mod.rs>
 zerotrie: Copyright © 2020-2024 Unicode, Inc.
 zerotrie: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 zerotrie: instantiated and updated based on the length of `item_i`, and then only decremented.
@@ -832,10 +834,10 @@ zerovec: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corp
 zip: For streaming output, run `ZipWriter::new_stream` on a dedicated thread and connect it to the async writer through a bounded channel. The channel bound applies backpressure, so the archive payload is not buffered in memory as a whole. See [`examples/async_bridge.rs`](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs).
 zip: How to [append a directory to an existing archive](https://github.com/zip-rs/zip2/tree/master/examples/append.rs) How to [stream ZIP output to an async runtime](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs) through a bounded channel.
 zip: How to [extract a single file from a zip](https://github.com/zip-rs/zip2/tree/master/examples/extract_lorem.rs). How to [read a zip from the standard input](https://github.com/zip-rs/zip2/tree/master/examples/stdin_info.rs).
-zip: How to [extract a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs). How to [extract a single file from a zip](https://github.com/zip-rs/zip2/tree/master/examples/extract_lorem.rs).
+zip: How to [extract manually a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs). How to [extract a single file from a zip](https://github.com/zip-rs/zip2/tree/master/examples/extract_lorem.rs).
 zip: How to [read a zip from the standard input](https://github.com/zip-rs/zip2/tree/master/examples/stdin_info.rs). How to [append a directory to an existing archive](https://github.com/zip-rs/zip2/tree/master/examples/append.rs)
 zip: How to [stream ZIP output to an async runtime](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs) through a bounded channel.
-zip: How to [write a directory of files to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_dir.rs) (using [walkdir](https://github.com/BurntSushi/walkdir)). How to [extract a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs).
+zip: How to [write a directory of files to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_dir.rs) (using [walkdir](https://github.com/BurntSushi/walkdir)). How to [extract manually a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs).
 zip: How to [write a file to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_sample.rs). How to [write a directory of files to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_dir.rs) (using [walkdir](https://github.com/BurntSushi/walkdir)).
 zip: The current implementation is based on [PKWARE's APPNOTE.TXT v6.3.9](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)
 zip: header ID or length; those are derived from `header_id` and
