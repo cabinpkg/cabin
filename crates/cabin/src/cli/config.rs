@@ -5,7 +5,7 @@
 //! module owns the small amount of *orchestration* the CLI needs
 //! to thread an [`EffectiveConfig`] into resolvers, paths, and
 //! the metadata view - typed helpers in, typed values out, no TOML
-//! awareness, no filesystem reads.
+//! awareness.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -44,11 +44,10 @@ pub(crate) fn load_effective_config(graph: &PackageGraph) -> Result<EffectiveCon
 /// to consult the merged config *before* the workspace loader
 /// can run.
 ///
-/// Equivalence: when called against the same manifest as
-/// `load_effective_config(&graph)`, both produce identical
-/// effective values; `graph.root_dir` is `manifest_path.parent()`
-/// and `graph.is_workspace_root` reflects the same `[workspace]`
-/// table this helper parses out of the manifest.
+/// Workspace config files are looked up from `manifest_path.parent()`
+/// as spelled, while [`load_effective_config`] uses the loaded
+/// graph's canonical root: under a symlinked manifest path the two
+/// can read different files.
 pub(crate) fn load_effective_config_for_manifest(manifest_path: &Path) -> Result<EffectiveConfig> {
     let parsed = cabin_manifest::load_manifest(manifest_path)?;
     let root_dir = manifest_path.parent().ok_or_else(|| {

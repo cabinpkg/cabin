@@ -1,8 +1,8 @@
 use super::{Context, InitArgs, NewArgs, Path, Reporter, Result, bail, scaffold};
 
-pub(super) fn scaffold_kind_from_flags(_bin: bool, lib: bool) -> scaffold::ScaffoldKind {
-    // clap's `group` constraint rejects `--bin --lib`, and binary is
-    // the default, so `_bin` does not affect the result.
+pub(super) fn scaffold_kind_from_flags(lib: bool) -> scaffold::ScaffoldKind {
+    // Binary is the default, so `--bin` needs no input here; clap's
+    // `group` constraint rejects `--bin --lib`.
     if lib {
         scaffold::ScaffoldKind::Library
     } else {
@@ -35,7 +35,7 @@ pub(super) fn report_scaffold(
 
 pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
-    let kind = scaffold_kind_from_flags(args.bin, args.lib);
+    let kind = scaffold_kind_from_flags(args.lib);
     let request = scaffold::ScaffoldRequest::new(&cwd)
         .with_name(args.name.as_deref())
         .with_kind(kind)
@@ -73,7 +73,7 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
     std::fs::create_dir(&target)
         .with_context(|| format!("failed to create directory {}", target.display()))?;
 
-    let kind = scaffold_kind_from_flags(args.bin, args.lib);
+    let kind = scaffold_kind_from_flags(args.lib);
     let request = scaffold::ScaffoldRequest::new(&target)
         .with_name(args.name.as_deref())
         .with_kind(kind)

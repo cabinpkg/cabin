@@ -1,6 +1,7 @@
 //! Shared build-configuration preamble for the commands that resolve
 //! a [`cabin_core::BuildConfiguration`] per package: `build`, `check`,
-//! `run`, `test`, and `cabin explain build-config`.
+//! `run`, `test`, `install`, the publish verifier, and `cabin explain
+//! build-config`.
 //!
 //! Each of those commands derives, from an already-resolved toolchain
 //! and profile, the per-package build flags and the compiler
@@ -14,13 +15,16 @@
 //! caller has resolved (and, for the building commands, detected /
 //! validated) the toolchain and chosen the profile.
 //! [`prepare_workspace`] + [`build_prepared`] extend the pipeline for
-//! the building commands (`build` / `check` / `run` / `test`): they own
-//! the whole shared preamble - workspace resolution, the artifact
-//! pipeline, toolchain, profile, features, build scripts, planning, the
-//! post-plan standards gates, and the Ninja run - parameterized on
-//! [`DevActivation`] and whether the build context is prepared;
-//! command-specific target selection and execution stay at the call
-//! sites.  `cabin metadata` is
+//! the building commands (`build` / `check` / `run` / `test` /
+//! `install`): they own the whole shared preamble - workspace
+//! resolution, the artifact pipeline, toolchain, profile, features,
+//! build scripts, planning, the post-plan standards gates, and the
+//! Ninja run - parameterized on [`DevActivation`] and whether the
+//! build context is prepared; command-specific target selection and
+//! execution stay at the call sites.  The publish verifier enters through
+//! [`prepare_workspace_with`] with its batch's candidates, and `cabin
+//! tree --resolved` runs only the workspace resolution,
+//! [`resolve_workspace`].  `cabin metadata` is
 //! intentionally not a caller of [`resolve_build_prep`]: it resolves
 //! the wrapper fail-*soft* and must keep it.  [`resolve_inspection_prep`]
 //! is the read-only commands' fail-soft profile / toolchain / detection
