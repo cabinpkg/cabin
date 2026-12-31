@@ -37,17 +37,20 @@ exact, so `build.cc` or `Build.c` is an ordinary file.  Rename or move a root `b
 
 ## Which build scripts run
 
-Cabin runs the build scripts of the packages the build reaches.  A package the build builds no
-target of, as another workspace member under `cabin run --bin app`, has its script neither built nor
-run.
+Cabin runs the build scripts of the packages the build reaches.  It neither builds nor runs the
+script of a package that the build takes no target of, such as another workspace member under
+`cabin run --bin app`.  The packages that [build
+dependencies](dependency-kinds.md#build-dependencies) reach are the exception: Cabin runs the script
+of each one, also when nothing uses its targets.  `cabin check` does so only when a selected package,
+or one that its other dependencies reach, has a build script.
 
 - A package on your machine - one of the workspace's own, a `path` dependency, or a `[patch]`ed
   package - has a build script when its root holds one.
 - A package taken from a registry has a build script when its
   [index entry](package-index.md#package-file-shape) declares one (`build-script`).  Depending on such a
   package runs its script on your machine, [confined](#confinement) like your own.  A `build.c` in
-  an archive whose entry declares none is an ordinary file: a version published before Cabin
-  recorded the key never runs one.  An entry declaring a script its archive does not hold is an
+  an archive whose entry declares none is an ordinary file and never runs, as in every version that
+  Cabin 0.18.0 or earlier published.  An entry declaring a script its archive does not hold is an
   error.
 
 ## Publishing a package with a build script
@@ -383,8 +386,8 @@ Limits to know:
 - **Only the run is confined.**  What a script generates is compiled, linked, and run like the
   package's own sources, with your access.  Read a build script before you build a package you do
   not trust, as you would its sources.
-- **The limits below are within reach of every dependency that declares a build script.**  A
-  registry package's script runs the first time you build what depends on it, without asking.
+- **The build script of a dependency can use what the limits below leave open.**  A registry
+  package's script runs the first time you build what depends on it, without asking.
 - Each platform leaves some locations readable whatever Cabin grants.  macOS denies reads only
   where user data lives (`/Users`, `/Volumes`, the temporary directories, and your home), so a
   script of a package kept elsewhere can read the package's neighbors and the build directory.

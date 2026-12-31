@@ -81,8 +81,9 @@ Some inputs must be built even for a check:
 - Cabin compiles [C++ module interfaces](targets.md#c-modules) to objects, including those in
   dependencies, so importers can read the compiled interfaces.
 - Cabin builds the [C++ header units](targets.md#header-units) the selected sources import.
-- Cabin normally reads a [precompiled header](targets.md#precompiled-headers) as text.  A source
-  that needs the compiled form for modules keeps it.  Use `--no-pch` to omit the prefix header.
+- A source that a build compiles with a [precompiled header](targets.md#precompiled-headers) gets
+  the header as text when Cabin only checks it, or the compiled form if it needs that one for
+  modules.  Use `--no-pch` to omit the prefix header.
 - Cabin builds and runs the [build scripts](build-scripts.md) needed by the selected targets and
   their dependencies.  It also builds the scripts'
   [build dependencies](dependency-kinds.md#build-dependencies).

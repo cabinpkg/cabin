@@ -122,8 +122,8 @@ hello/                             greeter/
 - A library is the module alone, without `include/`: a target that depends on it imports the module.
 
 Not every compiler can build modules, Apple Clang for example: see the [table of
-toolchains](targets.md#c-modules).  With another one, `cabin build` stops with the reason before it
-compiles anything.
+toolchains](targets.md#toolchains-for-user-defined-modules).  With another one, `cabin build` stops
+with the reason before it compiles anything.
 
 ## `.gitignore`
 

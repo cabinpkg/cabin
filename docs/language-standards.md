@@ -377,33 +377,40 @@ variable says whether it does.  The values are those of Cargo's
   declared-incompatible version last - newest-first within each tier, and never filtered.  When it
   selects an older version of a package than `allow` would for a standard reason, `cabin update` /
   `cabin resolve` name the selected version, the version `allow` selects, and the requirement that
-  held it back, or that the newer version declares no standard.  A newer version passed over in a
-  package whose selection matches `allow`'s is not reported.
+  held it back, or that the newer version declares no standard.  When `allow` would select the
+  same version, they do not name a newer one that was passed over.
 - `allow` selects by version requirements alone, so standards never change `cabin.lock`.  The checks
   above then report each library of an incompatible version that the build uses and that does not
   fit.
 
 The standard of the workspace is, for each language, the oldest implementation standard among the
 targets of the selected packages and the libraries and plugins of the packages they reach by path,
-even through an optional dependency that no feature enables, or one for another platform.  A target
-that a flag such as `--bin` leaves out counts too, but a header-only target never does, since it
-compiles nothing.  Tests and examples count only in a command that uses dev dependencies, such as
-`cabin test`, and a target whose `required-features` are not enabled, or only through a build
-dependency, does not count.  A candidate version's requirement is the intersection of every row of
-its index [`standards`](package-index.md#standard-metadata) table, so a stricter target the
-workspace never links can still hold a version back, and so can a language whose sources would not
-see the dependency.  An eligible locked version takes priority over standard preferences.  The
-chosen versions must also satisfy the rest of the dependency graph.  For example, another package
-can require a shared dependency at a version that rules out an otherwise compatible candidate.  If
-the resolver selects an incompatible version instead of retaining a lock, the report names the
-selected version's unmet requirement.  The preference only orders versions: it rules none out, and
-the checks above still run.  It can still make a command fail where `allow` succeeds, when the older
-version has a problem that the newer one does not have: for example, it [claims a native
-library](manifest.md#links) that another package claims too.  The preference uses the requirements
-of the [post-resolution check](#post-resolution-compatibility-errors), so a compiled library without
-an interface field restricts nothing for the languages it has sources in.  Neither `"none"` nor, for
-C, a library that implements no C and declares no `interface-c-standard` fits a workspace that
-compiles that language.
+even through an optional dependency that no feature enables, or one for another platform:
+
+- A target that a flag such as `--bin` leaves out counts too.
+- A header-only target never counts, since it compiles nothing.
+- Tests and examples count only in a command that uses dev dependencies, such as `cabin test`.
+- A target counts only if its `required-features` are enabled.  A feature that only a build
+  dependency enables does not count as enabled.
+
+A candidate version's requirement is the intersection of every row of its index
+[`standards`](package-index.md#standard-metadata) table, so a stricter target the workspace never
+links can still hold a version back, and so can a language whose sources would not see the
+dependency.  The preference uses the requirements of the [post-resolution
+check](#post-resolution-compatibility-errors), so a compiled library without an interface field
+restricts nothing for the languages it has sources in.  Neither `"none"` nor, for C, a library that
+implements no C and declares no `interface-c-standard` fits a workspace that compiles that language.
+
+The preference only orders versions: it rules none out, and the checks above still run.
+
+- An eligible locked version takes priority over standard preferences.
+- The chosen versions must also satisfy the rest of the dependency graph.  For example, another
+  package can require a shared dependency at a version that rules out an otherwise compatible
+  candidate.  If the resolver selects an incompatible version instead of retaining a lock, the
+  report names the selected version's unmet requirement.
+- The preference can still make a command fail where `allow` succeeds, when the older version has a
+  problem that the newer one does not have: for example, it [claims a native
+  library](manifest.md#links) that another package claims too.
 
 ## Publish checks
 

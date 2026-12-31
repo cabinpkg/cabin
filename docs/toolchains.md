@@ -183,7 +183,7 @@ cabin build --target aarch64-unknown-linux-gnu \
   `env` when both name one): GCC's `-dumpmachine`, the MSVC banner's architecture.  Select the
   cross compiler with
   `--cc` / `--cxx` (or `CC` / `CXX`); the C and C++ compilers must both be Clang-family or both
-  not.  A compiler Cabin cannot classify fails the build rather than guessing.  A Windows GNU
+  not.  Cabin does not guess: a compiler that it cannot classify fails the build.  A Windows GNU
   triple (`x86_64-w64-mingw32`) builds with MinGW-w64 GCC (see
   [Known limitations](#known-limitations)); a MinGW compiler does not build an MSVC triple, nor
   MSVC a GNU one.  Executables for any Windows triple are named `<name>.exe`.
@@ -225,8 +225,9 @@ cabin build --target aarch64-unknown-linux-gnu \
   wins.  Every GCC and Clang compile, assemble, and link command passes `--sysroot=<dir>`, or
   `-isysroot <dir>` for an Apple triple, right after `--target=`.  MSVC and clang-cl take the
   Windows SDK from `INCLUDE` and `LIB`, so a sysroot with either is an error.  Without a choice,
-  an Apple Clang build for macOS or iOS, and `cabin tidy`'s compile database, pass the
-  platform's SDK: an absolute `SDKROOT`, else what `xcrun --sdk <sdk> --show-sdk-path` names
+  an Apple Clang build for macOS or iOS, and the compile database that `cabin tidy` writes for Apple
+  Clang, pass the platform's SDK: `SDKROOT` if it is an existing absolute path other than
+  `/`, else what `xcrun --sdk <sdk> --show-sdk-path` names
   (`macosx`, `iphoneos`, or `iphonesimulator`).  A sysroot is part of every command line, so
   switching it, or switching Xcode's SDK, rebuilds.  `cabin metadata` reports it under
   `toolchain.sysroot`, with a `source` of `cli`, the config file's source, or `detected`.  Build

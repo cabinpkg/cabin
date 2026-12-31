@@ -57,21 +57,23 @@ declares an entry.
 
 Choose a fork that meets these requirements.
 
-- The patch path must point at a directory containing a `cabin.toml`.  Missing files surface `patch
+- The patch path must point at a directory containing a `cabin.toml`.  Otherwise the error is `patch
   for package <name> points to <path>, but that path does not contain a cabin.toml`.
-- The patched package's `[package].name` must equal the patch table key.  Mismatches surface `patch
-  for package <name> points to package <actual>; patch package name must match <name>`.
-- The patched package must declare its own `version`.  One that it inherits surfaces `patch package
-  <name> sets version = { workspace = true }; a patch must declare its own version`.  Other values
-  it inherits come from [its own workspace](workspaces.md#the-workspace-a-package-inherits-from).
+- The patched package's `[package].name` must equal the patch table key.  Otherwise the error is
+  `patch for package <name> points to package <actual>; patch package name must match <name>`.
+- The patched package must declare its own `version`.  For one that it inherits, the error is `patch
+  package <name> sets version = { workspace = true }; a patch must declare its own version`.  Other
+  values it inherits come from [its own
+  workspace](workspaces.md#the-workspace-a-package-inherits-from).
 - Unless it is the root package itself, the patched package must not declare `[patch]`,
   `[profile.<name>]`, `[toolchain]` or `[build] compiler-wrapper`: [only the root manifest
   may](profiles.md#workspace-scope).  Cabin ignores the last three in a package from a registry, so
   remove them from a copy of one.
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
   patched package's `[package].version` must satisfy that constraint.  A requirement for another
-  platform counts too.  Mismatches surface `patch package <name> has version <ver>, which does not
-  satisfy dependency requirement <req>`.
+  platform counts too.  Otherwise the error is `patch package <name> has version <ver>, which does
+  not satisfy dependency requirement <req>`, or a resolver conflict when the edge is reached through
+  a registry package.
 
 Only the selected packages and their dependencies constrain the fork's version.
 If `app` requires `^1` and an unrelated member requires `^2`, `cabin resolve -p app`
@@ -263,9 +265,9 @@ and compared directory by directory.  `--no-patches` empties both arrays.
 
 Patches and source replacements never enter a package's metadata or a registry index.
 
-`cabin package` returns `package <name> declares a [patch] table; patches are local development
-policy and not publishable.  Remove the [patch] table from this manifest before packaging, or move
-the patches to a .cabin/config.toml file.`
+`cabin package` refuses a manifest with an entry in `[patch]`: `package <name> declares a [patch]
+table; patches are local development policy and not publishable.  Remove the [patch] table from this
+manifest before packaging, or move the patches to a .cabin/config.toml file.`
 
 Patches in `.cabin/config.toml` do not stop `cabin package`, and archives leave out the whole
 `.cabin/` directory.  A [`CABIN_CONFIG`](config.md#file-locations) file elsewhere in the package is
@@ -295,7 +297,7 @@ deps = ["fmt"]
 ```
 
 The fork at `../forks/fmt` ships a `cabin.toml` with `name = "fmt"` and a version that satisfies
-`^10`.  Builds of `app` use the fork, without contacting the registry for `fmt`.
+`>=10.0.0 <11.0.0`.  Builds of `app` use the fork, without contacting the registry for `fmt`.
 
 ### Workspace-wide local index mirror
 

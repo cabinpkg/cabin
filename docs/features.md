@@ -73,12 +73,12 @@ full = ["ssl", "openssl/legacy"]
   `features = ["default"]` on the same edge still enables the dependency's defaults.  So does a
   request for `default` from another active edge in the same build context.
 
-Feature resolution starts from the selected packages and the CLI feature flags and computes the
-*additive* closure of:
+Feature resolution starts from the selected packages and the feature flags on the command line.  It
+then adds, until nothing new follows:
 
-- enabled features per package;
-- enabled optional dependencies per package;
-- per-edge feature requests applied to the depended-on package.
+- the features that an enabled feature lists;
+- the optional dependencies that it enables;
+- the features that the entry of an active dependency requests from that package.
 
 Local feature resolution is deterministic and needs no network access.  Requesting a feature that a
 package does not declare is an error, and so is an entry of a feature that names an unknown feature
@@ -98,9 +98,8 @@ Effects on commands:
   resolver's selection or the fetch plan.  Whether an entry that the lockfile already has for it
   stays is described under [`cabin resolve`](lockfile.md#cabin-resolve).  Dev
   dependencies remain excluded by default.
-- **`cabin build`** sees the same filtered dep set, so a disabled optional dependency never enters
-  the build graph or links into a target.  A build that reaches a target naming one in `deps`
-  fails instead; see
+- **`cabin build`** neither builds nor links a disabled optional dependency.  A build that reaches a
+  target naming one in `deps` fails; see
   [Targets that use an optional dependency](#targets-that-use-an-optional-dependency).
 - **`cabin package`** preserves `optional`, `features`, and `default-features` per dependency in the
   canonical metadata document.  An entry with none of them, and without a platform condition, is
@@ -191,20 +190,20 @@ required-features = ["ssl"]
 
 The gating rules are:
 
-- **Default enumeration skips gated targets.**  `cabin build`, also with `--bins`, `--tests`,
-  `--examples`, or `--all-targets` (and `cabin test`'s no-`--test`
-  enumeration, `cabin run`'s single-executable pick, and `cabin tidy`) simply does not select a
-  target whose required features are not all enabled.  When *every* candidate is gated off, the
-  command fails with an error naming the gated targets and their missing features instead of
-  claiming nothing exists.
-- **Explicit requests hard-error.**  A `deps` entry, a manifest-target selector, `cabin run
-  --bin`, or `cabin test --test` naming a gated target fails with the missing features and the
-  concrete fix (`--features <name>`, or a `features = [...]` request on the consumer's dependency
-  edge).
+- **A command that picks targets by itself skips gated ones.**  A target whose required features
+  are not all enabled is left out by `cabin build` and `cabin check`, also with `--bins`, `--tests`,
+  `--examples`, or `--all-targets`, by `cabin test` without `--test`, by `cabin run` when it picks
+  the only executable, and by `cabin tidy`.  When that leaves *no* target, the command fails with an
+  error naming the gated targets and their missing features, unless it is
+  `cabin test --allow-no-tests`.
+- **Naming a gated target is an error.**  This holds for a `deps` entry and for a flag that selects
+  a target by name, such as `cabin run --bin` and `cabin test --test`.  The message names the
+  missing features and the fix (`--features <name>`, or a `features = [...]` request on the
+  consumer's dependency entry).
 
-Features stay purely additive capabilities: enabling a feature makes a gated target *available*
-but never adds a `deps` entry to any consumer.  A consumer that wants an optional target does both
-things explicitly - enables the feature on its dependency edge and names the target in `deps`:
+Enabling a feature makes a gated target *available* but never adds a `deps` entry to any consumer.
+A consumer that wants an optional target does both things explicitly - enables the feature on its
+dependency entry and names the target in `deps`:
 
 ```toml
 [dependencies]
@@ -216,8 +215,8 @@ sources = ["src/main.cc"]
 deps = ["foo:http", "foo:tls"]
 ```
 
-Dropping the `features = ["ssl"]` request fails the build with the `required-features` error
-above; dropping the `"foo:tls"` entry simply never links `tls`.  `"foo:http"` can also be written
+Without the `features = ["ssl"]` request the build fails with the `required-features` error above;
+without the `"foo:tls"` entry it does not link `tls`.  `"foo:http"` can also be written
 `"foo"`, because `http` is the package's only library without `required-features`.  Such a package
 can add more gated libraries without changing
 [what its bare name means](manifest.md#target-dependencies).  A gated library can also be a
@@ -233,7 +232,10 @@ target that always builds, use `[target.'cfg(feature = "...")'.profile]` layers 
 
 ## CLI selection
 
-Use the same feature flags with `cabin build`, `resolve`, `fetch`, `vendor` and `metadata`.
+`cabin build`, `check`, `run`, `test`, `resolve`, `fetch`, `vendor`, `metadata`, `tree` and
+`explain` take the same feature flags.  So does
+[`cabin install`](installing-programs.md#how-the-package-is-built), but `--all-features` only with
+`--path`.
 
 ```
 --features <names>          # repeatable; each value may be comma-separated
@@ -241,17 +243,15 @@ Use the same feature flags with `cabin build`, `resolve`, `fetch`, `vendor` and 
 --no-default-features       # drop the [features].default set
 ```
 
-`cabin tree` and the graph-only `cabin explain` subcommands (`package`, `target`, `source`, and
-`feature`) also run the feature-selection part of this bundle so unknown features and invalid `dep:`
-feature entries surface consistently.
-
 Default behavior:
 
 - without `--no-default-features`, the names listed under `[features].default` are enabled and
   expanded transitively;
 - `--all-features` overrides everything else and enables every declared feature;
-- CLI selections apply to the selected root / primary packages.  Dependency feature requests
-  declared on edges are then resolved additively through the graph.
+- the flags apply to the selected packages.  A dependency gets all the features that the packages
+  depending on it request.  Cabin collects them separately for [build
+  dependencies](dependency-kinds.md#build-dependencies), so a package that is built for both uses
+  can have different features in each build.
 
 An unknown feature stops the command before it builds:
 
@@ -275,13 +275,15 @@ resolved `configuration` block whenever the package declares features or a
 }
 ```
 
-Selection flags passed to `cabin metadata` flow into the configuration block exactly the way they do
-for `cabin build`.  A package the selection reaches carries the features enabled on it - the
-selection flags on selected packages plus every local dependency edge's requests; a package outside the
-selection, such as an unselected workspace member, shows its declared defaults.  A package that
-build dependencies reach can build twice with different features;
-[the evaluation context](target-dependencies.md#evaluation-context) says which build the block
-describes.
+The block shows the features that the flags enable in a [selected
+package](workspaces.md#package-selection-flags), and those that local dependency entries request of
+a package the selection reaches.  `cabin build` with the same flags and selection enables these
+features too.  It can enable more in a [patched](patch-overrides.md) package: those that a registry
+package requests of it, because `cabin metadata` does not load registry packages.
+
+A package outside the selection, such as an unselected workspace member, shows its declared
+defaults.  A package that build dependencies reach can build twice with different features; [the
+evaluation context](target-dependencies.md#evaluation-context) says which build the block describes.
 
 ## Package metadata and registry preservation
 
@@ -313,12 +315,12 @@ explanations:
   platform, and only the selected version's edges count, so backtracking away from a version also
   drops the features and optional dependencies it enabled.
 
-The selection carries each registry package's enabled features (`cabin resolve --format json`
-lists them under `packages[].features`), and every command that fetches or builds consumes that one
-selection: an optional dependency nothing enables is never downloaded, and its package does not
-even have to exist in the registry.  Over a sparse HTTP index, Cabin fetches an optional
-dependency's metadata only once resolution enables it.  The building commands refuse a feature pass over the fetched manifests
-that enables a dependency the selection lacks.
+The resolution records the enabled features of each registry package (`cabin resolve --format json`
+lists them under `packages[].features`), and every command that fetches or builds uses that one
+record: an optional dependency nothing enables is never downloaded, and its package does not even
+have to exist in the registry.  Over a sparse HTTP index, Cabin fetches an optional dependency's
+metadata only once resolution enables it.  A command that builds fails when a fetched manifest
+enables a dependency that the resolution did not select.
 If a locked version lacks a requested feature, repeat the same selection without `--locked`
 or `--frozen` to let the resolver choose another version. See
 [updating omitted pins](lockfile.md#updating-omitted-pins) if you need a different packaging revision.

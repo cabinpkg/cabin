@@ -1,8 +1,8 @@
 # Workspaces
 
-Cabin treats a workspace as a package graph rooted at one `cabin.toml` that declares a `[workspace]`
-table.  The root manifest may itself be a package (`[package]` is allowed alongside `[workspace]`)
-or a pure workspace root (`[workspace]` only).
+A workspace is a group of packages with one root `cabin.toml`, which declares a `[workspace]` table.
+The root manifest may itself be a package (`[package]` is allowed alongside `[workspace]`) or a pure
+workspace root (`[workspace]` only).
 
 Use the `members`, `exclude` and `default-members` arrays in `[workspace]` to choose which
 directories belong to the workspace and which packages commands select by default. Members
@@ -169,19 +169,22 @@ package's own directory or pass `--manifest-path`.
 
 - The root manifest (the file itself, not a symlink target or, on Unix, a hard-link target) and its
   directory must have the same owner as the nearest package manifest below it, or as the current
-  directory when no package manifest lies between, and neither may be a symlink (on Windows, a
-  junction either) or, on Unix, world-writable; the root's `.cabin/config.toml` and `.cabin/`
-  directory, when present, pass the same owner, mode and no-symlink checks.  A root that fails one, or
-  that cannot be inspected, does not count.  When no other root is found, or no package manifest lies
-  below it, discovery refuses it as `owned by a different user`.  This stops a world-writable ancestor
-  such as `/tmp` or a shared drop directory from planting a root, and a world-writable manifest or
-  config file from being edited into one, whose toolchain would run for every package below it.  Group-writable team checkouts pass: anyone who can write to the root
-  directory is trusted as its owner is.  On Windows the owner is the file's owner SID, the check
-  Git's `safe.directory` makes, so a root another user created where anyone may create files (such
-  as `C:\ProgramData`) is refused, and so is any root on a FAT or exFAT drive, which reports every
-  file as owned by Everyone.  Windows has no access-list check: a root you own in a folder whose
-  access list lets other users modify your files (such as a folder made directly under `C:\`) is
-  still trusted.
+  directory when no package manifest lies between.  Neither may be a symlink (on Windows, a junction
+  either) or, on Unix, world-writable.  The root's `.cabin/config.toml` and `.cabin/` directory,
+  when present, must pass the same checks.
+  - A root that fails one, or that cannot be inspected, does not count.  When no other root is
+    found, or no package manifest lies below it, discovery refuses it as `owned by a different
+    user`.
+  - The rule stops a world-writable ancestor such as `/tmp` or a shared drop directory from planting
+    a root, and a world-writable manifest or config file from being edited into one, whose toolchain
+    would run for every package below it.
+  - Group-writable team checkouts pass: anyone who can write to the root directory is trusted as its
+    owner is.
+  - On Windows the owner is the file's owner SID, the check Git's `safe.directory` makes, so a root
+    another user created where anyone may create files (such as `C:\ProgramData`) is refused, and so
+    is any root on a FAT or exFAT drive, which reports every file as owned by Everyone.  Windows has
+    no access-list check: a root you own in a folder whose access list lets other users modify your
+    files (such as a folder made directly under `C:\`) is still trusted.
 - A package the root lists as a member (directly or through a glob) adopts the root, from the package
   directory or any subdirectory of it.
 - A package the root `exclude`s builds standalone, as if no root were above it.
@@ -335,8 +338,7 @@ type = "executable"
 sources = ["src/main.cc"]
 ```
 
-Bumping `fmt` from `>=10 <11` to `^12` then becomes a one-line change at the workspace root rather
-than a dozen individual member edits.
+To move `fmt` from `>=10 <11` to `^12`, you then change one line in the workspace root.
 
 ## Boundaries
 

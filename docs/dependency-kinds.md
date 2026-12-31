@@ -102,13 +102,13 @@ listed target, plus the default targets if any edge omits `targets`.  A member's
 `[dev-dependencies]`, and an empty list is an error.  `cabin metadata` reports the list as the
 dependency's `targets`.
 
-`cabin build`, `run`, and `test` build build dependencies.  What runs a build dependency's
-executable, or links its library, is the package's [build script](build-scripts.md); without one,
-the build runs nothing.  A package taken from a registry has its build dependencies resolved,
-fetched, and built the same way, for the build script its index entry
-[declares](build-scripts.md#which-build-scripts-run).  `cabin check` checks
-only the selected packages' own sources, and builds build dependencies only when a build script has
-to run first.
+`cabin build`, `run`, and `test` build the packages in `[build-dependencies]`.  What runs a build
+dependency's executable, or links its library, is the package's [build script](build-scripts.md);
+without one, the package uses neither.  A package taken from a registry has its build dependencies
+resolved, fetched, and built the same way, for the build script its index entry
+[declares](build-scripts.md#which-build-scripts-run).  `cabin check` checks only the selected
+packages' own sources, and builds build dependencies only when one of those packages, or one that
+their other dependencies reach, has a build script.
 
 ## Lockfile behavior
 
@@ -226,12 +226,13 @@ workspace source: then it takes only the names you give.
 3. The path of the workspace member of that name, or of a package that a member depends on by path.
    The workspace is the one [every command finds](workspaces.md#workspace-root-discovery), also with
    `--manifest-path`.
-4. The newest release in the index, as a requirement for compatible versions: `"1.10.0"` allows every
-   1.x from 1.10.0 on.  The newest release is the greatest version without a pre-release tag, or the
-   greatest pre-release when the package has nothing else.  Yanked versions, and those this Cabin
-   [cannot read](package-index.md#unreadable-versions), are passed over.  A
-   [`[patch]`](patch-overrides.md) entry for the name does not change the requirement.
-   While the path dependency of a test does not load, `cabin add` cannot tell what is local and stops here.
+4. The newest release in the index, as a requirement for compatible versions: `"1.10.0"` allows
+   every 1.x from 1.10.0 on.  The newest release is the greatest version without a pre-release tag,
+   or the greatest pre-release when the package has nothing else.  Yanked versions, and those this
+   Cabin [cannot read](package-index.md#unreadable-versions), are passed over.  A
+   [`[patch]`](patch-overrides.md) entry for the name does not change the requirement.  Without such
+   an entry, Cabin stops before this lookup if a `path` dependency in `[dev-dependencies]` does not
+   load, because it then cannot tell whether the name is that of a local package.
 
 Only the last one reads an index: the one [resolution uses](remote-registry.md#the-default-registry),
 or the one `--index-path` or `--index-url` names, and only this package's entry, without its archive.

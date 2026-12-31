@@ -352,11 +352,12 @@ refuse a build that would link two copies of it.  The name can differ from the t
 `ssl` may have `links = "openssl"`), and Cabin never claims one by itself.  Identities are
 non-empty, case-sensitive strings of ASCII letters, digits, `.`, `_`, `+`, and `-`.
 
-Cabin checks the program and its [build tools](dependency-kinds.md#build-dependencies) separately.
-Two packages in the same context, or two targets of one package, cannot claim the same identity, not
-even through private dependencies.  The diagnostic names the shared identity and the targets that
-claim it, with package and version when there are two packages.  Keep one claimant per context.  If
-the dependencies are optional, enable only one at a time.
+Cabin checks two contexts separately: the program, and its
+[build tools](dependency-kinds.md#build-dependencies).  Two packages in the same context, or two
+targets of one package, cannot claim the same identity, not even through private dependencies.  The
+diagnostic names the shared identity and the targets that claim it, with package and version when
+there are two packages.  Keep one claimant per context.  If the dependencies are optional, enable
+only one at a time.
 
 Platform conditions do not separate claimants within a context, because resolution covers every
 platform.  A target whose `required-features` are disabled still claims its identity.  A package
@@ -417,11 +418,11 @@ registry reject bare keys in all three tables.
 ### `ignore-interface-standard`
 
 `ignore-interface-standard = true` exempts this one dependency from the [check of language
-standards](language-standards.md#post-resolution-compatibility-errors) after resolution.  Cabin then
-prints a note instead of the error, for an entry in a registry package only in [verbose
-output](environment-variables.md#terminal-verbosity-cabin_term_verbose-cabin_term_quiet--v-and--q).
-It helps when a library does not offer its headers to a language at all (`"none"`, or a C++ library
-used from C), but not when the consumer's standard is outside the library's range: the
+standards](language-standards.md#post-resolution-compatibility-errors) after resolution: Cabin
+prints a note instead of the error.  For an entry in a registry package, the note appears only in
+[verbose output](environment-variables.md#terminal-verbosity-cabin_term_verbose-cabin_term_quiet--v-and--q).
+The key helps when a library does not offer its headers to a language at all (`"none"`, or a C++
+library used from C), but not when the consumer's standard is outside the library's range: the
 [build](language-standards.md#interface-enforcement) refuses that anyway.  It works with every kind
 of source, in `[dependencies]` and `[dev-dependencies]`.
 
@@ -559,11 +560,11 @@ deps = [
 ]
 ```
 
-Rule of thumb: **an edge is public iff the target's public headers include headers of that
-dependency.**  If only the target's `.c` / `.cc` files include the dependency's headers, the edge
-is private.  Visibility applies to the resolved edge - the bare-name shorthand resolves first, so
-`{ name = "fmt", public = true }` declares a public edge to the library target of the `fmt` package
-that the bare name means.
+Rule of thumb: **make an edge public exactly when the target's public headers include headers of
+that dependency.**  If only the target's `.c` / `.cc` files include the dependency's headers, the
+edge is private.  Visibility applies to the resolved edge - the bare-name shorthand resolves first,
+so `{ name = "fmt", public = true }` declares a public edge to the library target of the `fmt`
+package that the bare name means.
 
 Visibility decides which compiles see a dependency's consumer interface - its `include-dirs`,
 `interface-defines`, and interface standards ([Language standards](language-standards.md)):

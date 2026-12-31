@@ -190,9 +190,9 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
   installed library. A shared library normally has a `SHARED` target. In a package with
   modules and multiple installed targets, an `INTERFACE` target can forward the library.
   Each target carries the include directories, the library's
-  [`interface-defines`](targets.md) and those its public dependencies pass on, every library file
-  and [`link-libs`](profiles.md#link-libs), `frameworks` or `weak-frameworks` name a link takes,
-  `-Wl,-ObjC` if an Apple link has to
+  [`interface-defines`](manifest.md#edge-visibility) and those its public dependencies pass on,
+  every library file and [`link-libs`](profiles.md#link-libs), `frameworks` or `weak-frameworks`
+  name a link takes, `-Wl,-ObjC` if an Apple link has to
   [load Objective-C categories](targets.md#cc-source-languages), and the oldest C and C++ standard
   the headers and module interfaces need as `c_std_*` and `cxx_std_*` compile features.
   `find_package(<package> <version>)` accepts an installed version that is not older than the one
@@ -282,7 +282,7 @@ A registry package is built as a dependency is, so less of its manifest applies 
 
 Install such a package from a copy of its sources with `--path`.
 
-A `library` target is linked into the program, so the program does not need its build.  A
+A `library` target is linked into the program, so nothing of it has to be installed.  A
 [`shared-library` target](targets.md#shared-libraries) the program loads is installed with it: in
 `<root>/lib`, or on Windows beside the program in `<root>/bin`.  The program and each such library
 record where the others are from where they are themselves (`$ORIGIN/../lib` on ELF,
@@ -368,7 +368,8 @@ hello v0.1.0 (/home/me/src/hello):
 
 Each installed package is listed with its version, its executables, and the directory it was
 installed from or, for a registry package, the checksum of its archive.  An installed library's
-files are listed by their path in the root (`lib/libgreet.a`), its headers aside.
+files, except its headers, are listed by their path in the root (`lib/libgreet.a`), but a DLL in
+`bin` by its name alone.
 
 ## Uninstalling
 

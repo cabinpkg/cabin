@@ -13,7 +13,7 @@ sources = ["tests/lib_test.cc"]
 deps = ["demo"]
 ```
 
-The full `test` syntax is documented in [`docs/targets.md`](targets.md).
+[Targets](targets.md#manifest-syntax) describes the fields of a target.
 
 ## Running tests
 
@@ -51,25 +51,20 @@ is an error, even under `--allow-no-tests`.  Every match across the selected pac
 workspace members may share a test name.  Package selection composes with `--test`: names are looked
 up in the selected packages only.
 
-A `test` target with [`required-features`](features.md#feature-gated-targets) follows the general
-gating rules: the no-`--test` enumeration skips it when its features are not enabled (it counts as
-`filtered out` in the summary), while naming it with `--test <NAME>` is a hard error that spells
-out the missing features.  When *every* declared test is gated off, `cabin test` fails with an
-error naming the gated targets (or, under `--allow-no-tests`, reports the filtered-out count) so
-the outcome stays distinguishable from a package with no tests at all.
+Without `--test`, `cabin test` skips a target whose
+[`required-features`](features.md#feature-gated-targets) are not all enabled, and counts it as
+`filtered out` in the summary.  Naming it with `--test <NAME>` is an error that lists the missing
+features.  If every declared test is skipped this way, `cabin test` fails with an error that names
+them, or with `--allow-no-tests` prints how many there are.
 
-`cabin test` shares its core flags with `cabin build`: `-j` / `--jobs`, `--profile`, `--release`,
-`--features`, `--no-default-features`, `--all-features`, `--locked`, `--frozen`, `--no-patches`, the
-toolchain overrides (`--cc` / `--cxx` / `--ar` / `--compiler-wrapper`), the workspace-selection
-bundle (`--workspace` / `-p` / `--default-members` / `--exclude`), and the index/cache locations
-(`--index-path` / `--index-url` / `--cache-dir`).  With
-[`--target`](toolchains.md#building-for-another-platform) naming another machine, it runs the
+`cabin test` also takes the options of `cabin build` for packages, features, the profile, the
+toolchain, the lockfile, the index and the number of build jobs; `cabin test --help` lists them.
+With [`--target`](toolchains.md#building-for-another-platform) naming another machine, it runs the
 tests through the triple's configured [`[runner]`](config.md#runner), or builds them and fails
 without running them when none is configured.
 
-`--allow-no-tests` opts the user out of the empty-selection error: by default, `cabin test` exits
-with an error when the selected packages declare no `test` target, so CI does not silently pass when
-tests have not been added yet.  Pass `--allow-no-tests` for cases where empty is expected.
+When the selected packages declare no `test` target, `cabin test` fails, so that CI does not pass
+without running a test.  Pass `--allow-no-tests` where having none is expected.
 
 ## Passing arguments to tests
 
@@ -120,11 +115,11 @@ test <pkg>:<target> ... ok
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
 ```
 
-Cabin has no ignore or benchmark mechanism, so `ignored` and `measured` are constant zeros - they
-keep the summary line shaped exactly like `cargo test`'s.  `filtered out` counts the `test` targets
-in the selected packages that the invocation deselected via `--test <NAME>` or skipped because
-their [`required-features`](features.md#feature-gated-targets) are not enabled.  `finished in` is
-the wall-clock time of the test run (the build is not included).
+Cabin cannot ignore tests or run benchmarks, so `ignored` and `measured` are always 0; they keep the
+summary line in the form of `cargo test`'s.  `filtered out` counts the `test` targets in the
+selected packages that the invocation deselected via `--test <NAME>` or skipped because their
+[`required-features`](features.md#feature-gated-targets) are not enabled.  `finished in` is the
+wall-clock time of the test run (the build is not included).
 
 A test executable's stdout / stderr appear under `---- stdout: <pkg>:<target> ----` / `----
 stderr: <pkg>:<target> ----` headers.  With `--test-jobs 1` they stream live while the test runs;
@@ -194,8 +189,8 @@ to completion before the next starts.
 
 ## Dev-dependencies
 
-`cabin test` activates `[dev-dependencies]` for the selected packages as real graph edges.  A test
-target may therefore depend on packages declared only under `[dev-dependencies]`:
+`cabin test` uses the `[dev-dependencies]` of the selected packages, so a test target may depend on
+packages declared only there:
 
 ```toml
 [dependencies]
@@ -210,30 +205,27 @@ sources = ["tests/lib_test.cc"]
 deps = ["demo", "cabin-ports/googletest"]
 ```
 
-Every dependency source form works under `[dev-dependencies]`: versioned registry requirements
-(resolved and fetched like normal deps, and recorded in the lockfile) and `path` deps.  The
+An entry of `[dev-dependencies]` takes the same [forms](dependency-kinds.md#manifest-syntax) as one
+of `[dependencies]`, and `cabin test` resolves, fetches and locks registry packages from it in the
+same way.  The
 [`unit-test-gtest`](https://github.com/cabinpkg/cabin/tree/main/examples/unit-test-gtest) example
-links the `cabin-ports/googletest` registry package from `[dev-dependencies]` this way.
+links the `cabin-ports/googletest` registry package from `[dev-dependencies]`.
 
-Only dev-only target kinds (`test`, `example`) may list dev dependencies in `deps`; an ordinary
-`library` / `executable` target referencing one fails with a diagnostic naming the
-`[dev-dependencies]` policy, so a production target cannot accidentally link test-only code.
+Only `test` and `example` targets may list dev dependencies in `deps`.  Any other target that names
+one is an error, so a library or program cannot link test-only code by accident.
 
-`cabin build` continues to ignore `[dev-dependencies]`, so ordinary production builds remain
-unaffected; only a `cabin build`, `cabin check`, or `cabin run` that names a test or an example
-(`--test <NAME>`, `--example <NAME>`), or a build or check with `--tests`, `--examples`, or
-`--all-targets`, activates them, as `cabin test` does.  Dev-dep activation never propagates: a
-transitive package's own `[dev-dependencies]` stay declaration-only even under `cabin test`.
+`cabin build`, `cabin check` and `cabin run` use dev dependencies only [when a flag selects tests or
+examples](dependency-kinds.md#command-behavior).  No command resolves or builds the
+`[dev-dependencies]` of a package that is only a dependency of the selected ones.
 
 ## Lockfile behavior
 
-`--locked` and `--frozen` apply to `cabin test` exactly as they do to `cabin build`:
-
-- `--locked` requires the lockfile to satisfy the resolver's pick (and the patch /
-  source-replacement state to match);
-- [`--frozen`](lockfile.md#cabin-resolve---frozen) also prevents fetching a remote index or
-  populating the artifact cache.  Keep the build directory writable so Cabin can compile and
-  link the tests.
+`--locked` and `--frozen` apply to `cabin test` as they do to `cabin build`.  With `--locked`, a run
+that has tests to build fails if [the lockfile](lockfile.md#features-and-the-selected-closure) lacks
+a registry package that the tests need, pins a version that a requirement no longer allows, or
+records [other patches or source replacements](lockfile.md#patch-and-source-replacement-arrays).
+[`--frozen`](lockfile.md#cabin-resolve---frozen) also keeps Cabin from fetching anything.  Keep the
+build directory writable all the same, so that Cabin can compile and link the tests.
 
 Because `cabin test` includes `[dev-dependencies]` in resolution, projects that have never run
 `cabin test` may need one un-`--locked` invocation to add dev-deps to the lockfile.  The same holds
