@@ -300,15 +300,22 @@ cxxflags = ["-DMARK=\u001b[2K\u001b[8m\u0007"]
         .write_str("int main() { return 0; }\n")
         .unwrap();
 
-    cabin()
-        .args(["build", "-v", "--color", "never", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .current_dir(dir.path())
-        .env_remove("CLICOLOR_FORCE")
-        .assert()
-        .success()
-        .stderr(predicate::str::contains(r"\u{1b}[2K\u{1b}[8m\u{7}"))
-        .stderr(predicate::str::contains("\u{1b}").not());
+    let build = |force: Option<&str>| {
+        cabin()
+            .args(["build", "-v", "--color", "never"])
+            .args(["--manifest-path", "cabin.toml", "--build-dir"])
+            .arg(force.unwrap_or("unset"))
+            .current_dir(dir.path())
+            .envs(force.map(|value| ("CLICOLOR_FORCE", value)))
+            .assert()
+            .success()
+    };
+    for force in [None, Some("0")] {
+        build(force)
+            .stderr(predicate::str::contains(r"\u{1b}[2K\u{1b}[8m\u{7}"))
+            .stderr(predicate::str::contains("\u{1b}").not());
+    }
+    build(Some("1")).stderr(predicate::str::contains("\u{1b}[8m\\u{7}"));
 }
 
 /// A dependency entry that still sets `system` asked pkg-config for a

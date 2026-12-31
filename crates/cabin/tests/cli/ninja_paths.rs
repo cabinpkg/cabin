@@ -72,6 +72,32 @@ extern "C" int fx_b(void);
     );
 }
 
+/// The registry credentials are Cabin's own, so Ninja, and with it every
+/// tool of the build, starts without them.
+#[cfg(unix)]
+#[test]
+fn ninja_starts_without_the_registry_credentials() {
+    let dir = TempDir::new().unwrap();
+    write_project(dir.path());
+    let ninja = dir.path().join("ninja");
+    write_executable(
+        &ninja,
+        r#"#!/bin/sh
+echo "${CABIN_REGISTRY_TOKEN-none} ${ACTIONS_ID_TOKEN_REQUEST_TOKEN-none}" >"$0.saw"
+"#,
+    );
+    cabin()
+        .arg("build")
+        .current_dir(dir.path())
+        .env("NINJA", &ninja)
+        .env("CABIN_REGISTRY_TOKEN", "cabin_secretToken1234")
+        .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-oidc-secret")
+        .assert()
+        .success();
+    let saw = fs::read_to_string(dir.path().join("ninja.saw")).unwrap();
+    assert_eq!(saw, "none none\n");
+}
+
 #[test]
 fn a_cache_hit_without_a_depfile_discards_stale_prerequisites() {
     let dir = TempDir::new().unwrap();
