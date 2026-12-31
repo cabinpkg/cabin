@@ -1345,7 +1345,7 @@ fn resolve_build_machine_toolchain(
     build_machine: &cabin_core::TargetPlatform,
 ) -> Result<cabin_core::ResolvedToolchain> {
     let manifest = workspace_toolchain_settings(graph);
-    let selection = cabin_core::ToolchainSelection::default();
+    let selection = cabin_core::ToolchainDecl::default();
     let mut inputs =
         cabin_toolchain::ResolveInputs::from_process(&selection, &manifest, build_machine);
     inputs.env = Box::new(|var| {
@@ -1762,51 +1762,40 @@ pub(crate) fn workspace_toolchain_settings(graph: &PackageGraph) -> cabin_core::
 }
 
 /// Translate `cabin build`'s / `cabin metadata`'s tool-selection
-/// CLI flags into a typed [`cabin_core::ToolchainSelection`].
+/// CLI flags into a typed [`cabin_core::ToolchainDecl`].
 pub(crate) fn toolchain_selection_from_args(
     args: &super::ToolchainSelectionArgs,
-) -> Result<cabin_core::ToolchainSelection> {
-    let mut sel = cabin_core::ToolchainSelection::default();
-    if let Some(raw) = &args.cc {
-        sel = sel.with_cli(cabin_core::ToolKind::CCompiler, parse_cli_tool(raw)?);
-    }
-    if let Some(raw) = &args.cxx {
-        sel = sel.with_cli(cabin_core::ToolKind::CxxCompiler, parse_cli_tool(raw)?);
-    }
-    if let Some(raw) = &args.ar {
-        sel = sel.with_cli(cabin_core::ToolKind::Archiver, parse_cli_tool(raw)?);
-    }
-    Ok(sel)
+) -> Result<cabin_core::ToolchainDecl> {
+    let parse = |raw: Option<&str>| {
+        raw.map(|raw| {
+            cabin_core::ToolSpec::parse_non_empty(raw)
+                .context("tool argument must be a non-empty path or command name")
+        })
+        .transpose()
+    };
+    Ok(cabin_core::ToolchainDecl {
+        cc: parse(args.cc.as_deref())?,
+        cxx: parse(args.cxx.as_deref())?,
+        ar: parse(args.ar.as_deref())?,
+    })
 }
 
-fn parse_cli_tool(raw: &str) -> Result<cabin_core::ToolSpec> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        bail!("tool argument must be a non-empty path or command name");
-    }
-    Ok(cabin_core::ToolSpec::parse(trimmed.to_owned()))
-}
-
-/// Resolve a toolchain by layering manifest settings, the
-/// optional `[toolchain]` config layer, and process-discovered
-/// defaults on top of `selection` (already-parsed CLI overrides
-/// or `ToolchainSelection::default()`).
+/// Resolve a toolchain from `selection` (the CLI flags' tools), the
+/// environment, the `[toolchain]` config layer, the manifest's settings
+/// and the defaults, in this order.
 pub(crate) fn resolve_toolchain_layered(
     graph: &PackageGraph,
-    selection: &cabin_core::ToolchainSelection,
+    selection: &cabin_core::ToolchainDecl,
     effective_config: &cabin_config::EffectiveConfig,
     platform: &cabin_core::TargetPlatform,
 ) -> Result<cabin_core::ResolvedToolchain> {
     let manifest_toolchain_settings = workspace_toolchain_settings(graph);
-    let config_toolchain_layer = crate::cli::config::toolchain_layer(effective_config);
     let mut toolchain_inputs = cabin_toolchain::ResolveInputs::from_process(
         selection,
         &manifest_toolchain_settings,
         platform,
     );
-    if let Some(layer) = config_toolchain_layer.as_ref() {
-        toolchain_inputs = toolchain_inputs.with_config(layer);
-    }
+    toolchain_inputs.config = crate::cli::config::toolchain_layer(effective_config);
     let toolchain = cabin_toolchain::resolve_toolchain(&toolchain_inputs)?;
     ensure_toolchain_may_run(graph, effective_config, &toolchain, false)?;
     Ok(toolchain)
@@ -1933,9 +1922,7 @@ pub(crate) fn resolve_compiler_wrapper_layered(
 ) -> Result<Option<cabin_core::ResolvedCompilerWrapper>> {
     let mut wrapper_inputs =
         cabin_toolchain::WrapperInputs::from_process(cli_override, manifest_request);
-    if let Some(layer) = crate::cli::config::wrapper_layer(effective_config) {
-        wrapper_inputs = wrapper_inputs.with_config(layer);
-    }
+    wrapper_inputs.config = crate::cli::config::wrapper_layer(effective_config);
     // Locate the choice without running it, so a project's own wrapper
     // is refused before its `--version` probe could execute it.
     let located = cabin_toolchain::resolve_compiler_wrapper(&wrapper_inputs, None)?;

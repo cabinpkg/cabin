@@ -209,7 +209,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let toolchain_selection = cabin_core::ToolchainSelection::default();
+    let toolchain_selection = cabin_core::ToolchainDecl::default();
     let toolchain = crate::cli::resolve_toolchain_layered(
         &graph,
         &toolchain_selection,

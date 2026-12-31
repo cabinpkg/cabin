@@ -58,6 +58,15 @@ impl ToolKind {
             ToolKind::Archiver => "archiver",
         }
     }
+
+    /// The environment variable that chooses the tool.
+    pub fn env_var(self) -> &'static str {
+        match self {
+            ToolKind::CCompiler => "CC",
+            ToolKind::CxxCompiler => "CXX",
+            ToolKind::Archiver => "AR",
+        }
+    }
 }
 
 impl fmt::Display for ToolKind {
@@ -142,11 +151,10 @@ impl ToolSpec {
         }
     }
 
-    /// Parse a `[toolchain]` cc/cxx/ar value, treating an empty or
-    /// whitespace-only string as absent: returns `None` so each
-    /// caller can map that to its own "empty tool spec" diagnostic;
-    /// otherwise trims and delegates to [`ToolSpec::parse`].  Shared by
-    /// the manifest and config parsers.
+    /// Parse a cc/cxx/ar value of a CLI flag or a `[toolchain]` table:
+    /// trims it and delegates to [`ToolSpec::parse`].  Returns `None` for
+    /// an empty or whitespace-only string, so each caller can map that to
+    /// its own diagnostic.
     pub fn parse_non_empty(raw: &str) -> Option<ToolSpec> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -184,46 +192,9 @@ fn looks_like_path(raw: &str) -> bool {
     false
 }
 
-/// CLI / orchestration-supplied request for one tool.
-///
-/// `ToolSelection::default()` is "no preference"; the resolver
-/// then consults environment variables, config files, manifest
-/// tables, and finally the built-in default list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ToolSelection {
-    /// Set when the user passed a CLI flag for this tool.  Highest
-    /// precedence.
-    pub cli: Option<ToolSpec>,
-}
-
-/// Aggregate of [`ToolSelection`]s, one per [`ToolKind`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ToolchainSelection {
-    pub cc: ToolSelection,
-    pub cxx: ToolSelection,
-    pub ar: ToolSelection,
-}
-
-impl ToolchainSelection {
-    /// Helper for tests / programmatic construction.
-    #[must_use]
-    pub fn with_cli(mut self, kind: ToolKind, spec: ToolSpec) -> Self {
-        let slot = match kind {
-            ToolKind::CCompiler => &mut self.cc,
-            ToolKind::CxxCompiler => &mut self.cxx,
-            ToolKind::Archiver => &mut self.ar,
-        };
-        slot.cli = Some(spec);
-        self
-    }
-}
-
-/// Manifest-shape declaration for tool selection.
-///
-/// Used by `cabin-manifest` to expose `[toolchain]` and
-/// `[target.'cfg(...)'.toolchain]` parse output as typed values.
-/// Every field is optional so omission means "no preference at
-/// this layer".
+/// The tools that one layer names: the CLI flags, `[toolchain]`, or
+/// `[target.'cfg(...)'.toolchain]`.  `None` is no preference at this
+/// layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ToolchainDecl {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,7 +381,7 @@ pub enum ToolchainResolutionError {
     /// failed.
     #[error("no usable {label} found on PATH; set {env_var} or add `{key} = ...` under [toolchain]",
         label = kind.human_label(),
-        env_var = env_var_for(*kind),
+        env_var = kind.env_var(),
         key = kind.as_key()
     )]
     NoDefault { kind: ToolKind },
@@ -450,14 +421,6 @@ pub enum ToolchainResolutionError {
         path = path.display(),
     )]
     NonUtf8Path { kind: ToolKind, path: PathBuf },
-}
-
-fn env_var_for(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::CCompiler => "CC",
-        ToolKind::CxxCompiler => "CXX",
-        ToolKind::Archiver => "AR",
-    }
 }
 
 /// How a diagnostic names `source`: for the command line, the flag that

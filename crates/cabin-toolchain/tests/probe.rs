@@ -2,7 +2,7 @@
 //! on Linux, Apple Clang on macOS, MSVC on Windows.
 
 use cabin_core::{
-    CStandard, CxxStandard, LanguageStandard, OptLevel, TargetPlatform, ToolchainSelection,
+    CStandard, CxxStandard, LanguageStandard, OptLevel, TargetPlatform, ToolchainDecl,
     ToolchainSettings,
 };
 use cabin_driver::{CompileArguments, Dialect};
@@ -21,7 +21,7 @@ struct Host {
 }
 
 fn host() -> Host {
-    let selection = ToolchainSelection::default();
+    let selection = ToolchainDecl::default();
     let settings = ToolchainSettings::default();
     let platform = TargetPlatform::current();
     let toolchain = resolve_toolchain(&ResolveInputs::from_process(

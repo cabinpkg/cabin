@@ -70,7 +70,7 @@ pub struct ConfigWrapperLayer {
 
 impl<'a> WrapperInputs<'a> {
     /// Inputs that read environment variables from the running
-    /// process and check executables on disk.
+    /// process and check executables on disk, without a config layer.
     pub fn from_process(
         cli: Option<CompilerWrapperRequest>,
         manifest: Option<&'a CompilerWrapperRequest>,
@@ -82,13 +82,6 @@ impl<'a> WrapperInputs<'a> {
             env: Box::new(|var| std::env::var_os(var)),
             probe: Box::new(Path::is_file),
         }
-    }
-
-    /// Builder-style setter for the optional config layer.
-    #[must_use]
-    pub fn with_config(mut self, layer: ConfigWrapperLayer) -> Self {
-        self.config = Some(layer);
-        self
     }
 }
 
