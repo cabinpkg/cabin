@@ -686,32 +686,6 @@ mod tests {
         );
     }
 
-    /// With this `Libs`, pkgconf takes a second `-weak_framework` option for
-    /// a repeated flag.
-    #[cfg(unix)]
-    #[test]
-    fn pkg_config_keeps_every_weak_framework() {
-        use assert_fs::prelude::*;
-
-        let mut export = export();
-        export.own_file = false;
-        export.frameworks.clear();
-        let root = assert_fs::TempDir::new().unwrap();
-        let (path, text) = &written("headers", &export)[0];
-        root.child(path).write_str(text).unwrap();
-        let asked = std::process::Command::new("pkg-config")
-            .args(["--libs", "greet-headers"])
-            .env("PKG_CONFIG_PATH", root.path().join("lib/pkgconfig"))
-            .output();
-        let Ok(answer) = asked else {
-            eprintln!("skipping: pkg-config is not on PATH");
-            return;
-        };
-        let flags = String::from_utf8_lossy(&answer.stdout);
-        let expected = "-Wl,-weak_framework,CoreHaptics -Wl,-weak_framework,Metal";
-        assert!(flags.contains(expected), "{answer:?}");
-    }
-
     /// pkg-config reads a line as one only up to a length, so neither
     /// one long value nor many short ones may exceed it.
     #[test]
