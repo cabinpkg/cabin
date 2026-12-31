@@ -19,7 +19,8 @@ use worker::{
 };
 
 use crate::glue::{
-    changed_rows, github_id_allowed, js_int, non_negative, now_iso8601, oidc_admitted,
+    CountRecord, batch_result, changed_rows, env_or, github_id_allowed, js_int, non_negative,
+    now_iso8601, oidc_admitted,
 };
 use crate::routes::{
     CLAIM_DENIED_REDIRECT, CLAIM_GRANTED_REDIRECT, LOGIN_DENIED_ACCOUNT_AGE_PREFIX,
@@ -93,12 +94,10 @@ pub async fn respond_session(
         (SessionRoute::Packages, Method::Get) => list_packages(&db, user.user_id).await,
         (SessionRoute::Search, Method::Get) => search(req, &db).await,
         (SessionRoute::PackageDetail { scope, name }, Method::Get) => {
-            let (scope, name) = (scope.to_owned(), name.to_owned());
-            package_detail(&db, &scope, &name).await
+            package_detail(&db, scope, name).await
         }
         (SessionRoute::ReverseDependencies { scope, name }, Method::Get) => {
-            let (scope, name) = (scope.to_owned(), name.to_owned());
-            reverse_dependencies(&db, &scope, &name).await
+            reverse_dependencies(&db, scope, name).await
         }
         (
             SessionRoute::PackageSource {
@@ -107,42 +106,31 @@ pub async fn respond_session(
                 version,
             },
             Method::Get,
-        ) => {
-            let (scope, name, version) = (scope.to_owned(), name.to_owned(), version.to_owned());
-            package_source(req, env, &db, &user, &scope, &name, &version).await
-        }
+        ) => package_source(req, env, &db, &user, scope, name, version).await,
         (SessionRoute::ScopeMembers { scope }, Method::Get) => {
-            let scope = scope.to_owned();
-            list_scope_members(&db, user.user_id, &scope).await
+            list_scope_members(&db, user.user_id, scope).await
         }
         (SessionRoute::ScopeInvitations { scope }, Method::Get) => {
-            let scope = scope.to_owned();
-            list_scope_invitations(&db, user.user_id, &scope).await
+            list_scope_invitations(&db, user.user_id, scope).await
         }
         (SessionRoute::ScopeInvitations { scope }, Method::Post) => {
-            let scope = scope.to_owned();
-            invite_scope_member(req, &db, &session, user.user_id, &scope).await
+            invite_scope_member(req, &db, &session, user.user_id, scope).await
         }
         (SessionRoute::RevokeScopeInvitation { scope, github_id }, Method::Post) => {
-            let scope = scope.to_owned();
-            revoke_scope_invitation(req, &db, &session, user.user_id, &scope, github_id).await
+            revoke_scope_invitation(req, &db, &session, user.user_id, scope, github_id).await
         }
         (SessionRoute::ScopeHistory { scope }, Method::Get) => {
-            let scope = scope.to_owned();
-            scope_history(&db, user.user_id, &scope).await
+            scope_history(&db, user.user_id, scope).await
         }
         (SessionRoute::Invitations, Method::Get) => list_invitations(&db, user.user_id).await,
         (SessionRoute::AcceptInvitation { scope }, Method::Post) => {
-            let scope = scope.to_owned();
-            accept_invitation(req, &db, &session, user.user_id, &scope).await
+            accept_invitation(req, &db, &session, user.user_id, scope).await
         }
         (SessionRoute::DeclineInvitation { scope }, Method::Post) => {
-            let scope = scope.to_owned();
-            decline_invitation(req, &db, &session, user.user_id, &scope).await
+            decline_invitation(req, &db, &session, user.user_id, scope).await
         }
         (SessionRoute::RemoveScopeMember { scope, github_id }, Method::Post) => {
-            let scope = scope.to_owned();
-            remove_scope_member(req, &db, &session, user.user_id, &scope, github_id).await
+            remove_scope_member(req, &db, &session, user.user_id, scope, github_id).await
         }
         _ => json_error(405, error::METHOD_NOT_ALLOWED),
     }
@@ -217,11 +205,7 @@ const STATS_CACHE_TTL_SECS: u64 = 300;
 /// URL that is no route, like the package documents' - so a request's
 /// own query string can never bust the edge cache.
 async fn stats_summary(env: &Env) -> worker::Result<Response> {
-    let ttl_secs = env
-        .var("STATS_CACHE_TTL_SECS")
-        .ok()
-        .and_then(|var| var.to_string().parse::<u64>().ok())
-        .unwrap_or(STATS_CACHE_TTL_SECS);
+    let ttl_secs = env_or(env, "STATS_CACHE_TTL_SECS", STATS_CACHE_TTL_SECS);
     let cache_url = "https://registry.cabinpkg.com/__cache/stats";
     let cache = worker::Cache::default();
     if ttl_secs > 0
@@ -771,11 +755,6 @@ pub(crate) struct UserRecord {
 }
 
 #[derive(Deserialize)]
-struct CountRecord {
-    n: i64,
-}
-
-#[derive(Deserialize)]
 struct ScopeNameRecord {
     name: String,
 }
@@ -819,11 +798,6 @@ struct UsageRecord {
     rejected_count: i64,
 }
 
-#[derive(Deserialize)]
-struct PackageCountRecord {
-    n: i64,
-}
-
 /// `GET /api/v1/user/usage`: the usage-and-quotas payload.
 async fn usage(db: &D1Database, user: UserRecord) -> worker::Result<Response> {
     // "Today" is the UTC calendar day, the same lexicographic window the
@@ -849,7 +823,7 @@ async fn usage(db: &D1Database, user: UserRecord) -> worker::Result<Response> {
         pending_count: 0,
         rejected_count: 0,
     });
-    let package_record: Option<PackageCountRecord> = db
+    let package_record: Option<CountRecord> = db
         .prepare(sql::USER_CREATED_PACKAGE_COUNT)
         .bind(&[js_int(user.user_id)])?
         .first(None)
@@ -1016,14 +990,6 @@ async fn package_detail(db: &D1Database, scope: &str, name: &str) -> worker::Res
     }
 }
 
-#[derive(Deserialize)]
-struct DependentVersionRecord {
-    scope: String,
-    name: String,
-    version: String,
-    published_at: String,
-}
-
 /// `GET /api/v1/user/package/<scope>/<name>/reverse-dependencies`:
 /// the visible packages with a verified version depending on the
 /// target, grouped and ordered in [`user_api`]. The target gate runs
@@ -1038,21 +1004,12 @@ async fn reverse_dependencies(
         return json_error(404, error::NOT_FOUND);
     }
     let key = format!("{scope}/{name}");
-    let records: Vec<DependentVersionRecord> = db
+    let rows: Vec<user_api::DependentVersionRow> = db
         .prepare(sql::REVERSE_DEPENDENCIES)
         .bind(&[key.as_str().into()])?
         .all()
         .await?
         .results()?;
-    let rows: Vec<user_api::DependentVersionRow> = records
-        .into_iter()
-        .map(|record| user_api::DependentVersionRow {
-            scope: record.scope,
-            name: record.name,
-            version: record.version,
-            published_at: record.published_at,
-        })
-        .collect();
     json_response(&user_api::reverse_dependencies_json(&rows))
 }
 
@@ -1464,10 +1421,7 @@ async fn revoke_scope_invitation(
 /// Whether a batch's first statement, which the ones after it follow,
 /// changed a row.
 fn first_changed(results: &[D1Result]) -> worker::Result<bool> {
-    let first = results
-        .first()
-        .ok_or_else(|| worker::Error::RustError("missing batch result 0".to_owned()))?;
-    Ok(changed_rows(first.meta()?) > 0)
+    Ok(changed_rows(batch_result(results, 0)?.meta()?) > 0)
 }
 
 #[derive(Deserialize)]

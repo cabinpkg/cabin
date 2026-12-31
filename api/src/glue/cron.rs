@@ -3,7 +3,6 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use worker::wasm_bindgen::JsValue;
 use worker::{
     D1Database, D1PreparedStatement, EmailAddress, Env, Fetch, Method, Request, RequestInit,
     SendEmailBuilder, console_error, console_log,
@@ -21,7 +20,7 @@ use crate::{
 
 use super::{
     CountRecord, changed_rows, consume_one, iso8601_from_ms, js_int, non_negative, now_iso8601,
-    post_json, read_meta, upsert_meta, web_origin,
+    post_json, read_meta, swap_meta, upsert_meta, web_origin,
 };
 
 /// One summary line of the governor's operation windows per pass.
@@ -204,13 +203,7 @@ async fn try_refresh_website(env: &Env, db: &D1Database, hook: &str) -> worker::
             return Err(worker::Error::RustError(format!("{url} answered {status}")));
         }
     };
-    let replace = |value: &str| {
-        db.prepare(sql::SWAP_META).bind(&[
-            catalog_refresh::META_KEY.into(),
-            value.into(),
-            stored.as_deref().map_or(JsValue::NULL, JsValue::from_str),
-        ])
-    };
+    let replace = |value: &str| swap_meta(db, catalog_refresh::META_KEY, value, stored.as_deref());
     if catalog_refresh::is_current(&provenance, &target) {
         if stored.as_deref().is_some_and(|value| !value.is_empty()) {
             replace("")?.run().await?;
@@ -262,54 +255,40 @@ async fn gather_usage(env: &Env, db: &D1Database, now: &str) -> worker::Result<b
     let account = env
         .var("CF_ACCOUNT_ID")
         .map_or_default(|var| var.to_string());
-    let workers_requests_today = match analytics::utc_day_start(now) {
-        Some(start) => {
-            fetch_metric(
-                env,
-                analytics::workers_requests_query(&account, &start),
-                analytics::WORKERS_DATASET,
-                "requests",
-            )
-            .await
-        }
-        None => None,
-    };
-    let r2_class_a_month = match analytics::utc_month_start(now) {
-        Some(start) => {
-            fetch_metric(
-                env,
-                analytics::r2_class_a_query(&account, &start),
-                analytics::R2_DATASET,
-                "requests",
-            )
-            .await
-        }
-        None => None,
-    };
-    let d1_rows_read_today = match analytics::utc_date(now) {
-        Some(date) => {
-            fetch_metric(
-                env,
-                analytics::d1_rows_read_query(&account, date),
-                analytics::D1_DATASET,
-                "rowsRead",
-            )
-            .await
-        }
-        None => None,
-    };
-    let r2_class_b_month = match analytics::utc_month_start(now) {
-        Some(start) => {
-            fetch_metric(
-                env,
-                analytics::r2_class_b_query(&account, &start),
-                analytics::R2_DATASET,
-                "requests",
-            )
-            .await
-        }
-        None => None,
-    };
+    let month_start = analytics::utc_month_start(now);
+    let workers_requests_today = fetch_metric(
+        env,
+        analytics::utc_day_start(now)
+            .and_then(|start| analytics::workers_requests_query(&account, &start)),
+        analytics::WORKERS_DATASET,
+        "requests",
+    )
+    .await;
+    let r2_class_a_month = fetch_metric(
+        env,
+        month_start
+            .as_deref()
+            .and_then(|start| analytics::r2_class_a_query(&account, start)),
+        analytics::R2_DATASET,
+        "requests",
+    )
+    .await;
+    let d1_rows_read_today = fetch_metric(
+        env,
+        analytics::utc_date(now).and_then(|date| analytics::d1_rows_read_query(&account, date)),
+        analytics::D1_DATASET,
+        "rowsRead",
+    )
+    .await;
+    let r2_class_b_month = fetch_metric(
+        env,
+        month_start
+            .as_deref()
+            .and_then(|start| analytics::r2_class_b_query(&account, start)),
+        analytics::R2_DATASET,
+        "requests",
+    )
+    .await;
 
     Ok(breaker::Usage {
         stored_bytes,

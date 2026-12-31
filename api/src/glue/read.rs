@@ -31,15 +31,6 @@ pub(super) struct VersionRecord {
 }
 
 #[derive(Deserialize)]
-pub(super) struct RevisionListRecord {
-    version: String,
-    revision: String,
-    checksum: String,
-    published_at: String,
-    metadata_json: String,
-}
-
-#[derive(Deserialize)]
 struct ArtifactRecord {
     verification: String,
     upload_id: Option<String>,
@@ -183,10 +174,11 @@ async fn cached_document(
 /// How long the edge may answer with a composed document, and search
 /// with the catalog it read.
 pub(super) fn package_cache_ttl_secs(env: &Env) -> u64 {
-    env.var("PACKAGE_CACHE_TTL_SECS")
-        .ok()
-        .and_then(|var| var.to_string().parse().ok())
-        .unwrap_or(documents::PACKAGE_CACHE_TTL_SECS)
+    super::env_or(
+        env,
+        "PACKAGE_CACHE_TTL_SECS",
+        documents::PACKAGE_CACHE_TTL_SECS,
+    )
 }
 
 /// `GET /packages/<scope>/<name>.json`: composed from **verified**
@@ -207,13 +199,13 @@ async fn package_response(db: &D1Database, scope: &str, name: &str) -> worker::R
     if records.is_empty() {
         return error_response(404, error::NOT_FOUND);
     }
-    let revision_records: Vec<RevisionListRecord> = db
+    let revisions: Vec<documents::RevisionRow> = db
         .prepare(sql::VERIFIED_REVISIONS_BY_PACKAGE)
         .bind(&[scope.into(), name.into()])?
         .all()
         .await?
         .results()?;
-    match package_document(scope, name, records, revision_records) {
+    match package_document(scope, name, records, &revisions) {
         Ok(body) => json_response(&body),
         Err(detail) => {
             console_error!("package document for {scope}/{name}: {detail}");
@@ -228,7 +220,7 @@ pub(super) fn package_document(
     scope: &str,
     name: &str,
     records: Vec<VersionRecord>,
-    revision_records: Vec<RevisionListRecord>,
+    revisions: &[documents::RevisionRow],
 ) -> Result<String, String> {
     let rows: Vec<VersionRow> = records
         .into_iter()
@@ -239,17 +231,7 @@ pub(super) fn package_document(
             yanked: record.yanked != 0,
         })
         .collect();
-    let revisions: Vec<documents::RevisionRow> = revision_records
-        .into_iter()
-        .map(|record| documents::RevisionRow {
-            version: record.version,
-            revision: record.revision,
-            checksum: record.checksum,
-            published_at: record.published_at,
-            metadata_json: record.metadata_json,
-        })
-        .collect();
-    documents::package_json(scope, name, &rows, &revisions)
+    documents::package_json(scope, name, &rows, revisions)
 }
 
 /// `GET /catalog.json`: [`documents::catalog_json`] over every
@@ -606,11 +588,11 @@ fn count_download(env: &Env, ctx: &Context, scope: &str, name: &str, version: &s
         map.len()
     });
     let now = now_epoch_ms();
-    let interval_ms = env
-        .var("DOWNLOAD_FLUSH_INTERVAL_MS")
-        .ok()
-        .and_then(|var| var.to_string().parse().ok())
-        .unwrap_or(telemetry::FLUSH_INTERVAL_MS);
+    let interval_ms = super::env_or(
+        env,
+        "DOWNLOAD_FLUSH_INTERVAL_MS",
+        telemetry::FLUSH_INTERVAL_MS,
+    );
     if !telemetry::should_flush(
         pending,
         now - LAST_DOWNLOAD_FLUSH_MS.with(Cell::get),

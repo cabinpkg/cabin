@@ -10,8 +10,9 @@ use worker::{D1Database, Env, Request, Response, console_error, console_log};
 use crate::auth::{self, AuthContext};
 use crate::error;
 use crate::glue::{
-    MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, error_response, github_id_allowed, js_int,
-    json_response, now_epoch_ms, private_alpha_response, unauthorized, write_gate,
+    MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, error_response, github_id_allowed,
+    iso8601_from_ms, js_int, json_response, now_epoch_ms, private_alpha_response, unauthorized,
+    write_gate,
 };
 use crate::{session_tokens, sql, trustpub, web_glue};
 
@@ -297,16 +298,9 @@ async fn exchange_mint(
 /// A minted token's `(created_at, expires_at)` pair, exactly
 /// `ttl_secs` apart from a single clock read.
 fn token_window(ttl_secs: i64) -> (String, String) {
-    let now_ms = now_epoch_ms();
-    let iso = |ms: f64| {
-        worker::js_sys::Date::new(&worker::wasm_bindgen::JsValue::from_f64(ms))
-            .to_iso_string()
-            .as_string()
-            .unwrap_or_default()
-    };
-    #[allow(clippy::cast_precision_loss)] // both TTLs are exact in f64
-    let ttl_ms = ttl_secs as f64 * 1000.0;
-    (iso(now_ms), iso(now_ms + ttl_ms))
+    let now_ms = worker::Date::now().as_millis();
+    let ttl_ms = ttl_secs.unsigned_abs() * 1000;
+    (iso8601_from_ms(now_ms), iso8601_from_ms(now_ms + ttl_ms))
 }
 
 /// `DELETE /api/v1/trusted_publishing/tokens` and

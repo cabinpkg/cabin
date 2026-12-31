@@ -55,7 +55,7 @@ pub struct VersionRow {
 /// One **verified** revision of the package, for the per-version
 /// `revisions` maps: superseded revisions stay listed so pinned
 /// lockfiles keep fetching them.
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
 pub struct RevisionRow {
     pub version: String,
     pub revision: String,

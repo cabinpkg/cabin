@@ -494,7 +494,7 @@ async fn publish_package(
         scope,
         name,
         result(&results, 1)?.results()?,
-        result(&results, 2)?.results()?,
+        &result(&results, 2)?.results()?,
     )
     .map_err(worker::Error::RustError)?;
     let key = publication::document_key(scope, name);

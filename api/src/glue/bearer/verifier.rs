@@ -459,8 +459,5 @@ async fn apply_verdict(
         ],
     };
     let results = db.batch(statements).await?;
-    let row_flip = results
-        .first()
-        .ok_or_else(|| worker::Error::RustError("missing batch result 0".to_owned()))?;
-    Ok(changed_rows(row_flip.meta()?) > 0)
+    Ok(changed_rows(result(&results, 0)?.meta()?) > 0)
 }

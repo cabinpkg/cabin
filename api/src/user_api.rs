@@ -245,6 +245,7 @@ pub fn search_json(rows: &[SearchVersionRow], query: &str) -> String {
 
 /// One verified version row of a dependent package, as
 /// [`crate::sql::REVERSE_DEPENDENCIES`] returns them (any order).
+#[derive(Deserialize)]
 pub struct DependentVersionRow {
     pub scope: String,
     pub name: String,

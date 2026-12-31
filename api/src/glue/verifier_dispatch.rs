@@ -18,7 +18,7 @@ use crate::sql;
 use crate::verifier_dispatch::{self, Pending};
 use crate::web_glue::github_api_base;
 
-use super::{changed_rows, now_iso8601, read_meta};
+use super::{changed_rows, now_iso8601, read_meta, swap_meta};
 
 /// Where to dispatch and as which App. The workflow is the one the
 /// `VERIFIER_*` pins admit verdicts from.
@@ -97,13 +97,7 @@ async fn try_dispatch(
     };
     // Claimed before the calls: of two passes that read the same value,
     // one dispatches.
-    let claim = db
-        .prepare(sql::SWAP_META)
-        .bind(&[
-            verifier_dispatch::META_KEY.into(),
-            next.as_str().into(),
-            stored.as_deref().map_or(JsValue::NULL, JsValue::from_str),
-        ])?
+    let claim = swap_meta(db, verifier_dispatch::META_KEY, &next, stored.as_deref())?
         .run()
         .await?;
     if changed_rows(claim.meta()?) == 0 {
@@ -117,12 +111,8 @@ async fn try_dispatch(
     };
     if let Err(err) = outcome {
         // Only an accepted dispatch counts.
-        db.prepare(sql::SWAP_META)
-            .bind(&[
-                verifier_dispatch::META_KEY.into(),
-                stored.unwrap_or_default().into(),
-                next.into(),
-            ])?
+        let previous = stored.unwrap_or_default();
+        swap_meta(db, verifier_dispatch::META_KEY, &previous, Some(&next))?
             .run()
             .await?;
         return Err(err);

@@ -14,9 +14,11 @@ mod read;
 mod verifier_dispatch;
 
 use std::cell::Cell;
+use std::str::FromStr;
 
 use futures_util::StreamExt;
 use serde::Deserialize;
+use worker::wasm_bindgen::JsValue;
 use worker::{
     Context, D1Database, Env, Fetch, Headers, Method, Request, RequestInit, Response,
     ScheduleContext, ScheduledEvent, console_error, console_log, event,
@@ -32,6 +34,7 @@ use cron::{
     deliver_notifications, evaluate_budgets, log_governor_usage, refresh_website, settle_uploads,
 };
 use download_log::count_downloads;
+pub(crate) use publication::result as batch_result;
 use publication::{place_archives, publish_documents};
 use read::handle_registry;
 use verifier_dispatch::dispatch_verifier;
@@ -311,6 +314,14 @@ pub(crate) fn allowed_ids(env: &Env) -> worker::Result<Vec<i64>> {
     ))
 }
 
+/// The env var `name`, or `default` when it is unset or does not parse.
+pub(crate) fn env_or<T: FromStr>(env: &Env, name: &str, default: T) -> T {
+    env.var(name)
+        .ok()
+        .and_then(|var| var.to_string().parse().ok())
+        .unwrap_or(default)
+}
+
 /// Whether `id` is on the `ALLOWED_GITHUB_IDS` allowlist.
 pub(crate) fn github_id_allowed(env: &Env, id: i64) -> worker::Result<bool> {
     Ok(allowed_ids(env)?.contains(&id))
@@ -383,11 +394,7 @@ async fn service_mode(env: &Env, db: &D1Database) -> worker::Result<breaker::Mod
         .await?
         .and_then(|value| breaker::Mode::parse(&value))
         .unwrap_or(breaker::Mode::WritesBlocked);
-    let ttl_secs = env
-        .var("SERVICE_MODE_TTL_SECS")
-        .ok()
-        .and_then(|var| var.to_string().parse::<f64>().ok())
-        .unwrap_or(SERVICE_MODE_TTL_SECS);
+    let ttl_secs = env_or(env, "SERVICE_MODE_TTL_SECS", SERVICE_MODE_TTL_SECS);
     MODE_CACHE.with(|cell| cell.set(Some((mode, now_ms + ttl_secs * 1000.0))));
     Ok(mode)
 }
@@ -489,6 +496,22 @@ pub(crate) fn upsert_meta(
         .bind(&[key.into(), value.into()])
 }
 
+/// Stores `value` under `key`, unless a row there holds something other
+/// than `expected`.  A missing row is always filled, so `None` succeeds
+/// only then.
+fn swap_meta(
+    db: &D1Database,
+    key: &str,
+    value: &str,
+    expected: Option<&str>,
+) -> worker::Result<worker::D1PreparedStatement> {
+    db.prepare(sql::SWAP_META).bind(&[
+        key.into(),
+        value.into(),
+        expected.map_or(JsValue::NULL, JsValue::from_str),
+    ])
+}
+
 /// The budget-breaker schedule (`wrangler.jsonc` `triggers`); the cron
 /// entry point routes on this exact expression.
 const BREAKER_CRON: &str = "*/15 * * * *";
@@ -562,11 +585,7 @@ fn json_response_with_status(status: u16, body: &str) -> worker::Result<Response
 }
 
 fn error_response(status: u16, detail: &str) -> worker::Result<Response> {
-    let mut response = Response::ok(error::envelope(detail))?.with_status(status);
-    response
-        .headers_mut()
-        .set("content-type", "application/json")?;
-    Ok(response)
+    error_body_response(status, error::envelope(detail), None)
 }
 
 fn error_response_with_code(
