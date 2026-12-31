@@ -4384,6 +4384,39 @@ mod tests {
         );
     }
 
+    /// A feature that enables an optional dependency on its own package
+    /// requires that package twice: at the version that declares the
+    /// feature, and at a version the dependency admits.  Neither
+    /// requirement replaces the other.
+    #[test]
+    fn a_feature_that_enables_its_own_package_keeps_both_requirements() {
+        for (requirement, expected) in [("^1", Some("1.0.0")), ("^2", None)] {
+            let index = build_index(vec![featured(
+                "p",
+                vec![
+                    (
+                        "1.0.0",
+                        featured_version(
+                            vec![("p", optional(requirement))],
+                            &[],
+                            &[("f", &["dep:p"])],
+                        ),
+                    ),
+                    ("2.0.0", featured_version(vec![], &[], &[])),
+                ],
+            )]);
+            let mut input = make_input(vec![("p", "*")]);
+            request(&mut input, "p", &["f"]);
+            match (resolve(&input, &index), expected) {
+                (Ok(out), Some(expected)) => {
+                    assert_eq!(selected(&out, "p").version, version(expected));
+                }
+                (Err(ResolveError::Conflict { .. }), None) => {}
+                (result, _) => panic!("{requirement}: {result:?}"),
+            }
+        }
+    }
+
     /// A registry package's build dependencies resolve with its normal
     /// ones: a required one always, an optional one through the feature
     /// that enables it, and a name declared as both to one version that
