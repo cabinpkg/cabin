@@ -285,6 +285,16 @@ fn builds_of_one_profile_tree_take_turns() {
     assert!(build.wait().unwrap().success(), "{line}");
     assert_ne!(fs::read(&ninja).unwrap(), written);
     assert!(object(dir, "app.cc").is_file());
+
+    // Beside a shared holder, only a build that asks for the lock
+    // exclusively waits.
+    let tree = BuildDirLock::shared(&dir.join("build/dev"), || {}).unwrap();
+    let mut build = spawn_cabin(dir, &["build"]);
+    let mut stderr = BufReader::new(build.stderr.take().unwrap());
+    let mut line = read_until_blocking(&mut stderr);
+    drop(tree);
+    stderr.read_to_string(&mut line).unwrap();
+    assert!(build.wait().unwrap().success(), "{line}");
 }
 
 #[test]
