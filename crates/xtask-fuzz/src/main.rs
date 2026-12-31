@@ -196,14 +196,9 @@ fn seeds(root: &Path, ports: &Path) -> Result<()> {
     for dir in SEED_PACKAGES {
         specs.push((seed_name(dir), package_spec(&root.join(dir))?));
         let manifest = root.join(dir).join("cabin.toml");
-        let staged = cabin_package::stage_with_project(
-            &manifest,
-            None,
-            None,
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .with_context(|| format!("staging {}", manifest.display()))?;
-        archives.push((format!("{}.zip", seed_name(dir)), staged.archive_bytes));
+        let archive =
+            stage(&manifest).with_context(|| format!("staging {}", manifest.display()))?;
+        archives.push((format!("{}.zip", seed_name(dir)), archive));
     }
     let fixture = root.join(SEED_ARCHIVE);
     let bytes = fs::read(&fixture).with_context(|| format!("reading {}", fixture.display()))?;
@@ -267,13 +262,17 @@ fn stage_fallback_package() -> Result<Vec<u8>> {
     fs::create_dir(dir.join("src")).context("creating the scratch package")?;
     fs::write(dir.join("cabin.toml"), FALLBACK_MANIFEST)?;
     fs::write(dir.join("src/main.c"), "int main(void) { return 0; }\n")?;
+    stage(&dir.join("cabin.toml")).context("staging the fallback package")
+}
+
+/// The archive the packager writes for the package of `manifest`.
+fn stage(manifest: &Path) -> Result<Vec<u8>> {
     let staged = cabin_package::stage_with_project(
-        &dir.join("cabin.toml"),
+        manifest,
         None,
         None,
         &cabin_core::WorkspaceDependencies::new(),
-    )
-    .context("staging the fallback package")?;
+    )?;
     Ok(staged.archive_bytes)
 }
 
@@ -441,9 +440,7 @@ fn check(fuzz: &Path) -> Result<()> {
     // A target without seeds or a dictionary fails here: libFuzzer
     // refuses a missing corpus directory or dictionary file.
     for target in targets(fuzz)? {
-        let corpus = corpus(&target);
-        let seeds = format!("seeds/{corpus}");
-        let dict = format!("-dict=dicts/{corpus}.dict");
+        let (seeds, dict) = inputs(&target);
         cargo(
             fuzz,
             &["fuzz", "run", &target, &seeds, "--", "-runs=0", &dict],
@@ -468,9 +465,7 @@ fn campaign(fuzz: &Path) -> Result<()> {
     for target in targets(fuzz)? {
         let kept = format!("corpus/{target}");
         fs::create_dir_all(fuzz.join(&kept)).with_context(|| format!("creating {kept}"))?;
-        let corpus = corpus(&target);
-        let seeds = format!("seeds/{corpus}");
-        let dict = format!("-dict=dicts/{corpus}.dict");
+        let (seeds, dict) = inputs(&target);
         let run = [
             "fuzz",
             "run",
@@ -528,12 +523,16 @@ fn targets(fuzz: &Path) -> Result<Vec<String>> {
     Ok(listed.lines().map(str::to_owned).collect())
 }
 
-/// The seeds and dictionary `target` runs on.
-fn corpus(target: &str) -> &str {
-    match target {
+/// The arguments naming the seeds and dictionary `target` runs on.
+fn inputs(target: &str) -> (String, String) {
+    let corpus = match target {
         "inspect_zip_wrong_digest" => "inspect_zip",
         target => target,
-    }
+    };
+    (
+        format!("seeds/{corpus}"),
+        format!("-dict=dicts/{corpus}.dict"),
+    )
 }
 
 /// `cargo` in `fuzz/`. The rustup proxy that ran this xtask exports
