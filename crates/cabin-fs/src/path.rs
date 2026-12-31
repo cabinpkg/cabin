@@ -15,7 +15,14 @@ use vstd::string::StringSliceAdditionalSpecFns;
 
 #[verus_verify]
 mod portable;
-pub use portable::{component_portability, is_portable_file_path, relative_path_portability};
+#[cfg(verus_only)]
+pub use portable::{
+    above, components, joined, lemma_longer, lemma_no_slash, portable, views, violates,
+};
+pub use portable::{
+    component_portability, is_portable_file_path, leading_paths, relative_path_portability,
+    split as path_components,
+};
 
 /// Returns true when `path` is relative and every component is
 /// `Normal` or `CurDir`.
