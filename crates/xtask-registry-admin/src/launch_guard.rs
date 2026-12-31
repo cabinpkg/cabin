@@ -41,7 +41,7 @@
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
-use crate::{declared_database_id, display, output, registry_root, results, wrangler};
+use crate::{d1_query, declared_database_id, display, output, registry_root, results, wrangler};
 
 /// The account's database the remote check proves the config binds.
 const DATABASE: &str = "registry";
@@ -99,19 +99,8 @@ pub fn run(mode: Mode) -> Result<()> {
         same_database()?;
     }
 
-    let answer = output(
-        wrangler(&[
-            "d1",
-            "execute",
-            "DB",
-            mode.flag(),
-            "--json",
-            "--command",
-            LAUNCHED,
-        ])
-        .current_dir(registry_root()),
-    )
-    .with_context(|| refusal("could not read meta.launched"))?;
+    let answer = output(d1_query(mode.flag(), LAUNCHED).current_dir(registry_root()))
+        .with_context(|| refusal("could not read meta.launched"))?;
     let rows = results(&answer).with_context(|| refusal("unexpected wrangler output"))?;
 
     match launched(&rows).as_str() {

@@ -99,7 +99,9 @@ use xtask_workflow_guard::migrations_pending;
 
 use crate::launch_guard::{self, Mode};
 use crate::r2::Buckets;
-use crate::{BUCKETS, declared_account_id, output, registry_root, results, status, step, wrangler};
+use crate::{
+    BUCKETS, d1_query, declared_account_id, output, registry_root, results, status, step, wrangler,
+};
 
 /// The database this empties.
 const DATABASE: &str = "registry";
@@ -205,18 +207,7 @@ fn remote() -> Result<()> {
     }
 
     step(&format!("emptying the {DATABASE} database"));
-    let listing = output(
-        wrangler(&[
-            "d1",
-            "execute",
-            "DB",
-            "--remote",
-            "--json",
-            "--command",
-            OBJECTS,
-        ])
-        .current_dir(&root),
-    )?;
+    let listing = output(d1_query("--remote", OBJECTS).current_dir(&root))?;
     let drop = or_fail(drops(&results(&listing)?));
     wrangler_run(&["d1", "execute", "DB", "--remote", "--command", &drop])?;
 
@@ -225,18 +216,7 @@ fn remote() -> Result<()> {
 
     // The boundary a wipe run is checked by: no request that started
     // before it is counted, however late its log arrives.
-    let answer = output(
-        wrangler(&[
-            "d1",
-            "execute",
-            "DB",
-            "--remote",
-            "--json",
-            "--command",
-            CUTOFF,
-        ])
-        .current_dir(&root),
-    )?;
+    let answer = output(d1_query("--remote", CUTOFF).current_dir(&root))?;
     let rows = results(&answer)?;
     let Some(cutoff) = rows
         .first()
