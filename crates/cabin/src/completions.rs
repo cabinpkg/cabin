@@ -75,8 +75,6 @@ pub(crate) fn run(args: &CompgenArgs) -> Result<()> {
 }
 
 fn write_all(cmd: &mut clap::Command, dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir)
-        .with_context(|| format!("failed to create completion output dir {}", dir.display()))?;
     for shell in ALL_SHELLS {
         write_one_to_dir(cmd, *shell, dir)?;
     }

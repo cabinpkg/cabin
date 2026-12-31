@@ -1272,10 +1272,8 @@ pub(crate) struct ResolveArgs {
     #[arg(long)]
     pub offline: bool,
 
-    /// Workspace package-selection flags.  The resolver is
-    /// workspace-flat (every member shares one resolution), so
-    /// selection only narrows the diagnostic output, not the
-    /// resolution itself.
+    /// Workspace package-selection flags.  Only the registry
+    /// dependencies of the selected packages' closure are resolved.
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 
