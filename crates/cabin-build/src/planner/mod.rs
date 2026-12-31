@@ -1141,14 +1141,18 @@ fn emit_actions(
             interfaces,
         });
         let gnu_extensions = planned.common().gnu_extensions;
-        let mut module_dependencies: Vec<(Utf8PathBuf, bool)> =
+        let dependencies = if lowering::none_provides(&module_tables) {
+            Vec::new()
+        } else {
             dependencies_of(tid, &resolved_deps, req)
-                .into_iter()
-                .filter_map(|dep| {
-                    let visible = visible.contains(dep);
-                    Some((module_tables.get(dep)?.table.clone(), visible))
-                })
-                .collect();
+        };
+        let mut module_dependencies: Vec<(Utf8PathBuf, bool)> = dependencies
+            .into_iter()
+            .filter_map(|dep| {
+                let visible = visible.contains(dep);
+                Some((module_tables.get(dep)?.table.clone(), visible))
+            })
+            .collect();
         // `+` is outside the target-name grammar, so no object
         // directory has these names.
         let collated = |file: &str| {
