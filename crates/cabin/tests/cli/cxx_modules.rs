@@ -214,7 +214,7 @@ fn modules_build_rebuild_and_check_across_packages() {
         }
         cabin_in("build", &["-v", "build"])
             .success()
-            .stderr(predicate::str::contains("ninja: no work to do."));
+            .stderr(predicate::function(idle));
 
         // Both callers evaluate `part` at compile time. Relinking with
         // a new object alone cannot make either result change.
@@ -398,7 +398,7 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
     }
     app(&["-v", "build"])
         .success()
-        .stderr(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::function(idle));
     write(dir, "src/select.h", "#define SELECT 2\n");
     app(&["run"])
         .success()
@@ -631,11 +631,8 @@ int main(void) {
         // the script runs outside of both.
         let unchanged = cabin_app(&["-v", "build"]);
         let unchanged = String::from_utf8_lossy(&unchanged.get_output().stderr);
-        let runs = unchanged.matches("ninja: Entering directory").count();
         assert!(
-            runs > 0
-                && unchanged.matches("ninja: no work to do.").count() == runs
-                && !unchanged.contains("Running build script"),
+            idle(&unchanged) && !unchanged.contains("Running build script"),
             "{cc}: {unchanged}"
         );
         // Check without reusing the interfaces from the run.
@@ -830,5 +827,139 @@ defines = ["ANSWER={answer}"]
         let late = predicate::str::contains("found late");
         run(2).failure().stderr(late);
         run(1).success().stdout(one());
+    }
+}
+
+/// Ninja sometimes drops the dependency records of the steps that its build
+/// file lacks, as that of `check` lacks the compiles of a build.
+#[test]
+fn a_build_sees_a_changed_header_after_a_check_dropped_its_record() {
+    require_cxx_build_tools();
+    for [cc, cxx] in module_compilers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "cabin.toml",
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.demo]
+type = "executable"
+sources = ["src/answer.cppm", "src/main.cc"]
+"#,
+        );
+        write(
+            dir,
+            "src/answer.cppm",
+            "export module answer;\nexport int answer() { return 1; }\n",
+        );
+        write(
+            dir,
+            "src/main.cc",
+            r#"#include "more.h"
+import answer;
+int main() { return answer() + MORE; }
+"#,
+        );
+        write(dir, "src/more.h", "#define MORE 1\n");
+        let cabin = |command: &str| {
+            let mut cabin = module_cabin(cxx);
+            cabin.current_dir(dir).env("CC", cc).env("CXX", cxx);
+            cabin.arg(command).assert()
+        };
+        cabin("run").code(2);
+        cabin("check").success();
+        Command::new("ninja")
+            .args(["-C", "build/dev", "-t", "recompact"])
+            .current_dir(dir)
+            .assert()
+            .success();
+        write(dir, "src/more.h", "#define MORE 2\n");
+        cabin("run").code(3);
+    }
+}
+
+/// Ninja builds the script's program without the rest of the graph, whose
+/// module reads a header that only the script writes.
+#[test]
+fn a_build_script_sees_a_changed_module() {
+    require_cxx_build_tools();
+    for [cc, cxx] in module_compilers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "gen/cabin.toml",
+            r#"[package]
+name = "gen"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.gen]
+type = "library"
+sources = ["src/gen.cppm"]
+"#,
+        );
+        write(
+            dir,
+            "app/cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[build-dependencies]
+gen = { path = "../gen" }
+
+[target.app]
+type = "executable"
+sources = ["src/answer.cppm", "src/main.cc"]
+"#,
+        );
+        write(
+            dir,
+            "app/build.cpp",
+            r##"#include <cstdlib>
+#include <fstream>
+#include <string>
+import gen;
+
+int main() {
+    const std::string out = std::getenv("CABIN_OUT_DIR");
+    std::ofstream(out + "/generated.h") << "#define GENERATED " << generated() << "\n";
+    std::ofstream(std::getenv("CABIN_RESULT_FILE")) << "include-dir app " << out << "\n";
+}
+"##,
+        );
+        write(
+            dir,
+            "app/src/answer.cppm",
+            r#"module;
+#include "generated.h"
+export module answer;
+export int answer() { return GENERATED; }
+"#,
+        );
+        write(
+            dir,
+            "app/src/main.cc",
+            "import answer;\nint main() { return answer(); }\n",
+        );
+        for value in [2, 3] {
+            let module = format!(
+                "export module gen;\nexport constexpr int generated() {{ return {value}; }}\n"
+            );
+            write(dir, "gen/src/gen.cppm", &module);
+            module_cabin(cxx)
+                .arg("run")
+                .current_dir(dir.join("app"))
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .assert()
+                .code(value);
+        }
     }
 }

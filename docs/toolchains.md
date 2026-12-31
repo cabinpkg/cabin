@@ -497,7 +497,9 @@ configuration, the environment, the tools, or a [build script](build-scripts.md)
 reads: repeat your `cabin build` command after those.  With MSVC, run `ninja` in a Developer Command
 Prompt with `VSLANG=1033` set, as Cabin does for the Ninja that it starts.  Without `VSLANG`, an
 MSVC in another language than English makes Ninja miss changed headers.  With `-save-temps`, you may
-need [`-j1`](environment-variables.md#the-compiler-flag--save-temps).
+need [`-j1`](environment-variables.md#the-compiler-flag--save-temps).  With [C++
+modules](targets.md#c-modules), use `cabin build` after a `cabin check` or a build of a part of the
+project: `ninja` alone can then miss a changed header, or stop with a failed `Assertion`.
 
 Do not run `ninja` and a `cabin` command in the same build directory at the same time.  [Cabin's
 locks](profiles.md#concurrent-commands) do not cover `ninja`, and later builds can keep an old
@@ -529,6 +531,10 @@ Ninja compares commands and the times of files, so a build can keep an old resul
 
 After such a change, build with a new `--build-dir`, or run `cabin clean`, with the `--build-dir` of
 your build if it has one.
+
+With [C++ modules](targets.md#c-modules), a stopped `cabin check` or `cabin build` can also make the
+other command fail with Ninja's `no build statement exists for` or `not mentioned in its dyndep
+file`.  Repeat the stopped command, or run `cabin clean`.
 
 If a source that you have to compile again goes through a compiler cache, the cache can give back
 its old object, in this build and in later ones.  Empty the cache first, or build without it until
@@ -582,6 +588,10 @@ Cabin can also miss a change:
 - It does not track the files that a MASM source includes ([Assembly
   sources](targets.md#assembly-sources)).
 - On Linux and macOS, Clang writes a `\` in a path as `/`.  Do not use backslashes in file names.
+- When every build compiles a source of a target with [C++ modules](targets.md#c-modules) again, for
+  one of the reasons above, Ninja can miss that you edited a header of the target, or stop in each
+  build with a failed `Assertion`.  Run `cabin clean`, and rename the file or directory that is
+  the reason.
 - Run `cabin clean`, with the same `--build-dir`, when an earlier build tracked the wrong header,
   and after you remove a directory, or redirect a symbolic link, that an include path with `..` goes
   through.

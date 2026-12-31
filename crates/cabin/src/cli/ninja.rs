@@ -184,6 +184,7 @@ pub(crate) fn run_ninja(
     reporter: Reporter,
     graph: &cabin_workspace::PackageGraph,
     plan_graph: &cabin_build::BuildGraph,
+    announced: &mut HashSet<String>,
 ) -> std::io::Result<NinjaRun> {
     use std::io::{BufReader, Write as _};
     use std::process::Stdio;
@@ -200,7 +201,6 @@ pub(crate) fn run_ninja(
         .iter()
         .map(|pkg| (pkg.package.name.as_str(), pkg))
         .collect();
-    let mut announced: HashSet<String> = HashSet::new();
     // Non-UTF-8 build roots fall back to the unanchored search;
     // the planner rejects non-UTF-8 paths long before Ninja runs.
     // The search wants `/`, and the planner uses native separators.
@@ -953,6 +953,37 @@ fn write_and_run(
             );
         }
     }
+    // `cabin_build::module_tables` says why Ninja has to build these first.
+    let named = targets.map(|targets| targets.iter().map(ToString::to_string).collect());
+    let (tables, interfaces) = req.plan_graph.before_build(named)?;
+    let build_started = std::time::Instant::now();
+    let mut announced = HashSet::new();
+    let mut run = |targets: Option<&[&camino::Utf8Path]>| {
+        run_targets(
+            req,
+            &profile_build_root,
+            &ninja_env,
+            targets,
+            &mut announced,
+        )
+    };
+    // Windows limits the length of a command.
+    for first in tables.chunks(50).chain(interfaces.chunks(50)) {
+        let first: Vec<_> = first.iter().map(|path| path.as_path()).collect();
+        run(Some(&first))?;
+    }
+    run(targets)?;
+    Ok((build_started.elapsed(), collection_due))
+}
+
+/// Run Ninja once, as [`write_and_run`] does.
+fn run_targets(
+    req: &NinjaInvocationRequest<'_>,
+    profile_build_root: &std::path::Path,
+    ninja_env: &[(std::ffi::OsString, std::ffi::OsString)],
+    targets: Option<&[&camino::Utf8Path]>,
+    announced: &mut HashSet<String>,
+) -> anyhow::Result<()> {
     let ninja_verbose = req.reporter.verbosity().shows_verbose();
     let mut named = String::new();
     for target in targets.into_iter().flatten() {
@@ -976,7 +1007,7 @@ fn write_and_run(
     ));
 
     let mut ninja_cmd = std::process::Command::new(req.ninja);
-    ninja_cmd.envs(ninja_env);
+    ninja_cmd.envs(ninja_env.iter().map(|(name, value)| (name, value)));
     without_credentials(&mut ninja_cmd);
     if let Some(jobs) = jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
@@ -985,16 +1016,17 @@ fn write_and_run(
     if ninja_verbose {
         ninja_cmd.arg("-v");
     }
-    let ninja_log = crate::trace::NinjaLog::snapshot(&profile_build_root);
+    let ninja_log = crate::trace::NinjaLog::snapshot(profile_build_root);
     let build_started = std::time::Instant::now();
-    ninja_cmd.arg("-C").arg(&profile_build_root);
+    ninja_cmd.arg("-C").arg(profile_build_root);
     ninja_cmd.args(targets.into_iter().flatten());
     let run = run_ninja(
         &mut ninja_cmd,
-        &profile_build_root,
+        profile_build_root,
         req.reporter,
         req.graph,
         req.plan_graph,
+        announced,
     )
     .with_context(|| format!("failed to invoke ninja at {}", req.ninja.display()))?;
     if let Some(ninja_log) = ninja_log {
@@ -1003,11 +1035,11 @@ fn write_and_run(
     if !run.status.success() {
         emit_link_diagnostic_if_applicable(&run, req);
         if req.configured_sysroot {
-            emit_sysroot_diagnostic(req, &profile_build_root);
+            emit_sysroot_diagnostic(req, profile_build_root);
         }
         anyhow::bail!("ninja exited with {}", run.status);
     }
-    Ok((build_started.elapsed(), collection_due))
+    Ok(())
 }
 
 /// Registry credentials (the registry token and the GitHub Actions

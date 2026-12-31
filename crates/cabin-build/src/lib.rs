@@ -27,6 +27,7 @@ pub mod gc;
 pub mod graph;
 pub mod layout;
 pub mod link_diagnostics;
+pub mod module_tables;
 pub mod owner;
 pub mod planner;
 #[cfg_attr(verus_only, verus::untrusted)]

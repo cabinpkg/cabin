@@ -416,7 +416,7 @@ int main() { std::printf("%d\n", choice()); }
         cabin_in("undeclared", 3, "build").failure();
         prints("2", 4);
         let (_, idle) = printed(&cabin_in("2", 4, "build").success());
-        assert!(idle.contains("ninja: no work to do."), "{cxx}: {idle}");
+        assert!(common::idle(&idle), "{cxx}: {idle}");
     }
 }
 

@@ -8,7 +8,7 @@ use assert_fs::prelude::*;
 use predicates::prelude::*;
 
 mod common;
-use common::{cabin, host_exe, host_static_lib, require_cxx_build_tools};
+use common::{cabin, host_exe, host_static_lib, idle, require_cxx_build_tools};
 
 const MANIFEST: &str = r#"[package]
 name = "answer"
@@ -340,7 +340,7 @@ fn exercise(toolchain: &Toolchain, flags: &str) {
     run("build", &["run"]).success().stdout("42\n");
     run("build", &["-v", "build"])
         .success()
-        .stderr(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::function(idle));
     toolchain
         .project(&dir, &format!("{flags} -std=c++20"))
         .arg("build")
@@ -373,7 +373,7 @@ fn exercise(toolchain: &Toolchain, flags: &str) {
     run("checked", &["check"]).success();
     run("checked", &["-v", "check"])
         .success()
-        .stderr(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::function(idle));
     main.write_str("import std;\nstd::vector<int> v = undeclared_symbol;\n")
         .unwrap();
     run("checked", &["check"])

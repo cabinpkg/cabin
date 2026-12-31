@@ -102,7 +102,7 @@ export API int number() { return std::vector<int>{stored()}.front(); }
     let idle = |command: &str| {
         app(&["-v", command])
             .success()
-            .stderr(predicate::str::contains("ninja: no work to do."));
+            .stderr(predicate::function(idle));
     };
 
     prints(&["run"], 42);
