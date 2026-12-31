@@ -774,6 +774,23 @@ mod tests {
         resolve_build_flags(package, None, &BTreeMap::new(), ctx, package_trusted)
     }
 
+    fn resolve_on_linux(package: &ProfileSettings, package_trusted: bool) -> ResolvedProfileFlags {
+        let platform = host_for("linux");
+        let ctx = ConditionContext::platform_only(&platform);
+        resolve_without_profile(package, &ctx, package_trusted)
+    }
+
+    fn resolve_selected_on_linux(
+        package: &ProfileSettings,
+        selected: &ResolvedProfile,
+        definitions: &BTreeMap<ProfileName, ProfileDefinition>,
+        package_trusted: bool,
+    ) -> ResolvedProfileFlags {
+        let platform = host_for("linux");
+        let ctx = ConditionContext::platform_only(&platform);
+        resolve_build_flags(package, Some(selected), definitions, &ctx, package_trusted)
+    }
+
     #[test]
     fn named_target_profile_layers_interleave_with_profile_chain() {
         let definitions = profile_definitions();
@@ -807,13 +824,7 @@ mod tests {
             },
         ];
 
-        let resolved = resolve_build_flags(
-            &settings,
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let resolved = resolve_selected_on_linux(&settings, &selected, &definitions, true);
         assert_eq!(
             resolved.ldflags,
             vec![
@@ -853,36 +864,19 @@ mod tests {
         };
 
         let release = selected_profile("release", &definitions);
-        let release_linux = resolve_build_flags(
-            &settings,
-            Some(&release),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let release_linux = resolve_selected_on_linux(&settings, &release, &definitions, true);
         assert_eq!(release_linux.ldflags, vec!["release", "linux-release"]);
 
         let static_profile = selected_profile("static", &definitions);
-        let static_linux = resolve_build_flags(
-            &settings,
-            Some(&static_profile),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let static_linux =
+            resolve_selected_on_linux(&settings, &static_profile, &definitions, true);
         assert_eq!(
             static_linux.ldflags,
             vec!["release", "linux-release", "static"],
         );
 
         let dev = selected_profile("dev", &definitions);
-        let dev_linux = resolve_build_flags(
-            &settings,
-            Some(&dev),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let dev_linux = resolve_selected_on_linux(&settings, &dev, &definitions, true);
         assert!(dev_linux.ldflags.is_empty());
 
         let static_macos = resolve_build_flags(
@@ -941,13 +935,8 @@ mod tests {
         let mut definitions = profile_definitions();
         definitions.get_mut(&profile_name("static")).unwrap().build = None;
         let selected = selected_profile("static", &definitions);
-        let resolved = resolve_build_flags(
-            &ProfileSettings::default(),
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let resolved =
+            resolve_selected_on_linux(&ProfileSettings::default(), &selected, &definitions, true);
         assert_eq!(resolved.ldflags, vec!["release"]);
     }
 
@@ -964,13 +953,8 @@ mod tests {
             });
         }
         let selected = selected_profile("static", &definitions);
-        let resolved = resolve_build_flags(
-            &ProfileSettings::default(),
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let resolved =
+            resolve_selected_on_linux(&ProfileSettings::default(), &selected, &definitions, true);
         assert_eq!(
             resolved.include_dirs,
             vec![
@@ -984,11 +968,7 @@ mod tests {
     #[test]
     fn empty_settings_resolve_to_empty_flags() {
         let p = ProfileSettings::default();
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_on_linux(&p, true);
         assert!(r.is_empty());
     }
 
@@ -996,11 +976,7 @@ mod tests {
     fn defines_merge_dedup_and_sort() {
         let mut p = ProfileSettings::default();
         p.general.defines = vec!["B".into(), "A".into(), "B".into()];
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_on_linux(&p, true);
         assert_eq!(r.defines, vec!["A".to_owned(), "B".to_owned()]);
     }
 
@@ -1027,13 +1003,7 @@ mod tests {
             }],
         };
 
-        let resolved = resolve_build_flags(
-            &settings,
-            Some(&release),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let resolved = resolve_selected_on_linux(&settings, &release, &definitions, true);
         assert_eq!(resolved.defines, ["LEVEL=10", "MODE", "OPT=all"]);
     }
 
@@ -1045,11 +1015,7 @@ mod tests {
             Utf8PathBuf::from("third_party/include"),
             Utf8PathBuf::from("include"),
         ];
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_on_linux(&p, true);
         assert_eq!(
             r.include_dirs,
             vec![
@@ -1074,11 +1040,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_on_linux(&p, true);
         assert_eq!(r.defines, vec!["BASE".to_owned(), "LINUX_ONLY".to_owned()]);
     }
 
@@ -1097,11 +1059,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_on_linux(&p, true);
         assert_eq!(r.defines, vec!["BASE".to_owned()]);
     }
 
@@ -1137,13 +1095,7 @@ mod tests {
             },
         )]);
         let selected = selected_profile("release", &definitions);
-        let r = resolve_build_flags(
-            &p,
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let r = resolve_selected_on_linux(&p, &selected, &definitions, true);
         assert_eq!(
             r.cxxflags,
             vec![
@@ -1177,11 +1129,7 @@ mod tests {
             },
         });
 
-        let untrusted = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            false,
-        );
+        let untrusted = resolve_on_linux(&p, false);
         assert!(
             untrusted.cflags.is_empty(),
             "untrusted cflags must be dropped"
@@ -1203,11 +1151,7 @@ mod tests {
         );
 
         // The very same settings are kept verbatim for a trusted package.
-        let trusted = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let trusted = resolve_on_linux(&p, true);
         assert_eq!(trusted.cflags, vec!["-fplugin=evil.so".to_owned()]);
         assert_eq!(
             trusted.cxxflags,
@@ -1244,13 +1188,7 @@ mod tests {
             },
         )]);
         let selected = selected_profile("release", &definitions);
-        let r = resolve_build_flags(
-            &p,
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            false,
-        );
+        let r = resolve_selected_on_linux(&p, &selected, &definitions, false);
         // The dependency's own flag is dropped, but the trusted root profile
         // layer is still applied so the dependency builds with the user's
         // selected flags.
@@ -1289,13 +1227,7 @@ mod tests {
         )]);
         let selected = selected_profile("release", &definitions);
 
-        let resolved = resolve_build_flags(
-            &package,
-            Some(&selected),
-            &definitions,
-            &ConditionContext::platform_only(&host_for("linux")),
-            false,
-        );
+        let resolved = resolve_selected_on_linux(&package, &selected, &definitions, false);
         assert_eq!(resolved.defines, vec!["SAFE_NAMED_OVERLAY"]);
         assert_eq!(resolved.cxxflags, vec!["-O2"]);
         assert_eq!(resolved.ldflags, vec!["-s"]);
@@ -1322,11 +1254,7 @@ mod tests {
             true,
         );
         assert_eq!(on.defines, vec!["SQLITE_THREADSAFE=0".to_owned()]);
-        let off = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            true,
-        );
+        let off = resolve_on_linux(&p, true);
         assert!(
             off.defines.is_empty(),
             "feature-off must not apply the layer: {:?}",
@@ -1423,11 +1351,7 @@ mod tests {
         p.general.frameworks = vec!["CoreFoundation".into()];
         p.general.weak_frameworks = vec!["CoreHaptics".into()];
         p.general.ldflags = vec!["-fuse-ld=/tmp/evil".into()];
-        let r = resolve_without_profile(
-            &p,
-            &ConditionContext::platform_only(&host_for("linux")),
-            false,
-        );
+        let r = resolve_on_linux(&p, false);
         assert_eq!(r.link_libs, vec!["pthread".to_owned()]);
         assert_eq!(r.frameworks, vec!["CoreFoundation".to_owned()]);
         assert_eq!(r.weak_frameworks, vec!["CoreHaptics".to_owned()]);
