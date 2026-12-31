@@ -110,8 +110,8 @@ pub(crate) fn apply_source_replacement(
         resolution
     };
     let mut hops = resolution.hops.iter();
-    let from_project =
-        source.from_project || hops.any(|hop| is_from_project(&replacements.entries[hop]));
+    let from_project = source.from_project
+        || hops.any(|hop| is_from_project(replacements.entries[hop].provenance));
     if from_project
         && let Some(root) = effective_config.project_root()
         && !effective_config.project_may_use_index(root.as_std_path(), &resolution.resolved)
@@ -138,24 +138,22 @@ fn keys_miss_the_index(elsewhere: bool, user_chosen: bool, hops: usize) -> (warn
     elsewhere && !user_chosen && hops == 0
 }
 
-} // verus!
-
-/// Verus does not know the type; `keys_that_match_no_source_are_warned_about`
-/// covers a package's own config, and `a_batch_warns_about_a_key_once` that
-/// of a workspace.
-fn is_from_project(entry: &SourceReplacementEntry) -> bool {
-    matches!(
-        entry.provenance,
-        ConfigValueSource::WorkspaceConfig | ConfigValueSource::PackageConfig
-    )
+/// Whether a config file of this level belongs to the project.
+fn is_from_project(level: ConfigValueSource) -> (project: bool)
+    ensures project == (level is WorkspaceConfig || level is PackageConfig),
+{
+    matches!(level, ConfigValueSource::WorkspaceConfig | ConfigValueSource::PackageConfig)
 }
+
+} // verus!
 
 /// Warn about each key that names a source of the chain in another
 /// spelling, or that none of the project's matches the index in use
 /// ([`keys_miss_the_index`]).  The user's config is shared, so its keys may
 /// be for other projects.
 ///
-/// Verus has no model of the map or of the messages;
+/// Verus has no specification of the messages or of the order of the
+/// map's keys;
 /// `keys_that_match_no_source_are_warned_about` covers both.
 fn warn_unmatched_keys(
     source: &ResolvedIndexSource,
@@ -197,7 +195,7 @@ fn warn_unmatched_keys(
     };
     let entries = replacements.entries.values();
     let project: Vec<_> = entries
-        .filter(|entry| is_from_project(entry) && !leads_there(entry))
+        .filter(|entry| is_from_project(entry.provenance) && !leads_there(entry))
         .collect();
     let elsewhere = !project.is_empty() && !project.iter().any(|entry| found.is_named_by(entry));
     if keys_miss_the_index(elsewhere, source.user_chosen, found.hops.len())

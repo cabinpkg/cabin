@@ -372,7 +372,7 @@ impl Reporter {
     /// a command can read the same config or manifest several times.  Line
     /// breaks from there are escaped.
     ///
-    /// Verus has no model of statics; the CLI tests
+    /// Verus has no specification of `Mutex`; the CLI tests
     /// `a_batch_warns_about_a_key_once` and
     /// `keys_that_match_no_source_are_warned_about` cover both.
     pub(crate) fn warning_once(self, warning: &str) {

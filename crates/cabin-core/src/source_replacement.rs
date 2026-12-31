@@ -27,6 +27,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
 
 use crate::ConfigValueSource;
 
@@ -86,6 +87,9 @@ pub struct SourceReplacementEntry {
 
 impl SourceReplacementEntry {
     /// The replacement, a path joined to [`Self::base`].
+    ///
+    /// Verus has no specification of `Utf8Path`;
+    /// `resolve_walks_a_single_hop` covers it.
     fn target(&self) -> SourceLocator {
         match &self.replacement {
             SourceLocator::IndexPath { path } => SourceLocator::IndexPath {
@@ -133,6 +137,10 @@ impl SourceReplacementSettings {
     /// in walk order.  Hops match replacements as written; a
     /// terminal `IndexPath` replacement then joins its entry's `base`.
     ///
+    /// Verus has no specification of the order of the map's keys;
+    /// `resolve_walks_a_chain_until_terminal` covers which entry's `base`
+    /// counts, and `resolve_rejects_two_hop_cycle` the end of a loop.
+    ///
     /// # Errors
     /// Returns [`SourceReplacementError::Cycle`] when the replacement chain
     /// revisits a source, carrying the hop list up to and including the
@@ -169,10 +177,11 @@ impl SourceReplacementSettings {
     /// would lose to the key in use makes no difference.  A rule that a
     /// higher config level hides is gone here, so it plays no part.
     ///
-    /// Verus has no model of the map.
+    /// Verus proves `is_mistake`, but has no specification of the order of
+    /// the map's keys.
     /// `only_a_key_that_would_change_the_chain_is_misspelled` and
-    /// `a_path_is_named_by_its_place_and_matched_as_written` cover which
-    /// keys count.
+    /// `a_path_is_named_by_its_place_and_matched_as_written` cover what it
+    /// is given.
     pub fn misspelled(&self, found: &SourceReplacementResolution) -> Vec<MisspelledKey<'_>> {
         let first = found.hops.first().unwrap_or(&found.resolved);
         // Each source as a key has to spell it, and where it is.
@@ -184,13 +193,13 @@ impl SourceReplacementSettings {
         let changes = |entry: &SourceReplacementEntry, source: &SourceLocator| {
             let mut corrected = self.clone();
             corrected.entries.remove(&entry.original);
-            let used = corrected.entries.get(source);
-            if used.is_some_and(|used| used.provenance >= entry.provenance) {
-                return false;
-            }
-            corrected.entries.insert(source.clone(), entry.clone());
-            let end = corrected.resolve(first);
-            end.is_ok_and(|end| end.resolved != found.resolved)
+            let used = corrected.entries.insert(source.clone(), entry.clone());
+            let end = corrected.resolve(first).ok();
+            is_mistake(
+                used.map(|used| used.provenance),
+                entry.provenance,
+                end.map(|end| end.resolved != found.resolved),
+            )
         };
         let unused = self.entries.values();
         unused
@@ -208,6 +217,28 @@ impl SourceReplacementSettings {
             .collect()
     }
 }
+
+verus! {
+
+/// Whether a key that names a source in another spelling should have been
+/// spelled like it.  `used` is the config level of the key that applies
+/// there now: only a key of a higher level would take its place.
+/// `other_end` tells whether the chain then ends at another source, and is
+/// `None` for a cycle.
+fn is_mistake(
+    used: Option<ConfigValueSource>, key: ConfigValueSource, other_end: Option<bool>,
+) -> (mistake: bool)
+    ensures
+        mistake == (other_end == Some(true) && (used matches Some(used) ==> (used as int) < (key as int))),
+{
+    let applies = match used {
+        Some(used) => (used as u8) < (key as u8),
+        None => true,
+    };
+    applies && matches!(other_end, Some(true))
+}
+
+} // verus!
 
 /// Whether `key`, from a config file in `base`, names the same index as
 /// `source`.  URLs may differ in the scheme, in the letter case
@@ -474,10 +505,11 @@ mod tests {
     fn only_a_key_that_would_change_the_chain_is_misspelled() {
         let at = |name: &str| url(&format!("https://example.com/{name}"));
         let http = |name: &str| url(&format!("http://example.com/{name}"));
-        let (user, workspace, project) = (
+        let (user, workspace, project, explicit) = (
             ConfigValueSource::UserConfig,
             ConfigValueSource::WorkspaceConfig,
             ConfigValueSource::PackageConfig,
+            ConfigValueSource::ExplicitConfig,
         );
         for (level, rules, names) in [
             // It leads to the end, back into the chain, or there later.
@@ -494,6 +526,7 @@ mod tests {
             (user, vec![(at("b/"), at("c"))], None),
             (project, vec![(at("b/"), at("c"))], Some((at("b"), false))),
             (workspace, vec![(at("b/"), at("c"))], Some((at("b"), false))),
+            (explicit, vec![(at("b/"), at("c"))], Some((at("b"), false))),
             (project, vec![(at("b/"), at("a"))], None),
             (project, vec![(at("a//"), at("c"))], Some((at("a"), true))),
         ] {

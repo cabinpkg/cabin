@@ -13,6 +13,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use vstd::prelude::verus_verify;
 
 /// Stable, ordered enum describing every layer Cabin's effective
 /// configuration can come from, lowest precedence first.
@@ -21,7 +22,8 @@ use serde::{Deserialize, Serialize};
 /// wrapper values carry [`crate::ToolSource`] and
 /// [`crate::CompilerWrapperSource`] to preserve the existing metadata
 /// shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 #[serde(rename_all = "kebab-case")]
 pub enum ConfigValueSource {
     /// Hard-coded in Cabin (e.g., the default `dev` profile).
