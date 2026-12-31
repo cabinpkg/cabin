@@ -1,63 +1,33 @@
 import { clamp } from "./clamp.ts";
-import { DEFAULT_SEARCH_PER_PAGE } from "./constants.ts";
 import { createSearchUrl } from "./search.ts";
 
-export type PaginationItem =
-    | {
-          type: "previous" | "next";
-          key: string;
-          label: string;
-          page: number;
-          href: string;
-          current: false;
-          disabled: false;
-      }
-    | {
-          type: "previous" | "next";
-          key: string;
-          label: string;
-          page: number;
-          href: null;
-          current: false;
-          disabled: true;
-      }
-    | {
-          type: "page";
-          key: string;
-          label: string;
-          page: number;
-          href: string;
-          current: boolean;
-          disabled: false;
-      }
-    | {
-          type: "ellipsis";
-          key: string;
-          label: "...";
-          page: null;
-          href: null;
-          current: false;
-          disabled: true;
-      };
+export interface PaginationItem {
+    type: "previous" | "next" | "page" | "ellipsis";
+    label: string;
+    // Null where there is nothing to follow: an ellipsis, and Previous or
+    // Next at an end.
+    href: string | null;
+    current: boolean;
+}
 
 export interface PaginationModelOptions {
-    query?: string;
+    query: string;
     currentPage: number;
-    perPage?: number;
+    perPage: number;
     totalPages: number;
 }
 
+// The first and last page and those beside `currentPage`, which lies in
+// 1..totalPages; null stands for each run of pages left out.
 function getVisiblePageNumbers(
     currentPage: number,
     totalPages: number,
 ): Array<number | null> {
-    const safeTotalPages = Math.max(1, totalPages);
-    const safeCurrentPage = clamp(currentPage, 1, safeTotalPages);
-    const pages = new Set([1, safeTotalPages]);
+    const pages = new Set([1, totalPages]);
 
     for (
-        let pageNumber = Math.max(1, safeCurrentPage - 1);
-        pageNumber <= Math.min(safeTotalPages, safeCurrentPage + 1);
+        let pageNumber = Math.max(1, currentPage - 1);
+        pageNumber <= Math.min(totalPages, currentPage + 1);
         pageNumber += 1
     ) {
         pages.add(pageNumber);
@@ -78,103 +48,40 @@ function getVisiblePageNumbers(
 }
 
 export function getPaginationItems({
-    query = "",
+    query,
     currentPage,
-    perPage = DEFAULT_SEARCH_PER_PAGE,
+    perPage,
     totalPages,
 }: PaginationModelOptions): PaginationItem[] {
-    const safeTotalPages = Math.max(1, totalPages);
-    const safeCurrentPage = clamp(currentPage, 1, safeTotalPages);
-    const previousPage = Math.max(1, safeCurrentPage - 1);
-    const nextPage = Math.min(safeTotalPages, safeCurrentPage + 1);
-    const previousDisabled = safeCurrentPage === 1;
-    const nextDisabled = safeCurrentPage === safeTotalPages;
-    const items: PaginationItem[] = [
-        getDirectionalPaginationItem({
-            type: "previous",
-            label: "Previous",
-            page: previousPage,
-            disabled: previousDisabled,
-            query,
-            perPage,
-        }),
-    ];
-
-    getVisiblePageNumbers(safeCurrentPage, safeTotalPages).forEach(
-        (pageNumber, index) => {
-            if (pageNumber === null) {
-                items.push({
-                    type: "ellipsis",
-                    key: `ellipsis-${index}`,
-                    label: "...",
-                    page: null,
-                    href: null,
-                    current: false,
-                    disabled: true,
-                });
-                return;
-            }
-
-            items.push({
-                type: "page",
-                key: `page-${pageNumber}`,
-                label: String(pageNumber),
-                page: pageNumber,
-                href: createSearchUrl({ query, page: pageNumber, perPage }),
-                current: pageNumber === safeCurrentPage,
-                disabled: false,
-            });
-        },
-    );
-
-    items.push(
-        getDirectionalPaginationItem({
-            type: "next",
-            label: "Next",
-            page: nextPage,
-            disabled: nextDisabled,
-            query,
-            perPage,
-        }),
-    );
-
-    return items;
-}
-
-function getDirectionalPaginationItem({
-    type,
-    label,
-    page,
-    disabled,
-    query,
-    perPage,
-}: {
-    type: "previous" | "next";
-    label: string;
-    page: number;
-    disabled: boolean;
-    query: string;
-    perPage: number;
-}): PaginationItem {
-    if (disabled) {
-        return {
-            type,
-            key: type,
-            label,
-            page,
-            href: null,
-            current: false,
-            disabled: true,
-        };
-    }
-
-    return {
+    const lastPage = Math.max(1, totalPages);
+    const page = clamp(currentPage, 1, lastPage);
+    const link = (
+        type: "previous" | "next" | "page",
+        label: string,
+        target: number,
+    ): PaginationItem => ({
         type,
-        key: type,
         label,
-        page,
-        href: createSearchUrl({ query, page, perPage }),
-        current: false,
-        disabled: false,
-    };
+        href:
+            target >= 1 && target <= lastPage
+                ? createSearchUrl({ query, page: target, perPage })
+                : null,
+        current: type === "page" && target === page,
+    });
+
+    return [
+        link("previous", "Previous", page - 1),
+        ...getVisiblePageNumbers(page, lastPage).map(
+            (target): PaginationItem =>
+                target === null
+                    ? {
+                          type: "ellipsis",
+                          label: "...",
+                          href: null,
+                          current: false,
+                      }
+                    : link("page", String(target), target),
+        ),
+        link("next", "Next", page + 1),
+    ];
 }

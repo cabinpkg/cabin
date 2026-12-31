@@ -228,7 +228,7 @@ function createPaginationControl(item: PaginationItem) {
         return ellipsis;
     }
 
-    if (item.disabled) {
+    if (item.href === null) {
         const span = document.createElement("span");
         span.className = "page-link page-link-disabled";
         span.textContent = item.label;
