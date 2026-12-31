@@ -19,7 +19,7 @@ use crate::cli::build_prep::{
 use crate::cli::term_verbosity::Reporter;
 use crate::cli::{
     ManifestArgs, ResolveFormat, augment_build_flags, build_selection_request,
-    build_workspace_selection, compiler_wrapper_override_from_args, compute_feature_resolution,
+    build_workspace_selection, compiler_wrapper_override_from_args, inspection_features,
     lockfile_path_for, read_optional_lockfile, resolve_invocation_manifest,
     resolve_per_package_build_flags, workspace_compiler_wrapper_settings,
 };
@@ -172,7 +172,7 @@ struct DependencyView<'a> {
     /// have to special-case the implicit-default case.
     dependency_kind: cabin_core::DependencyKind,
     /// Whether the dependency is optional.  Omitted when `false`.
-    #[serde(skip_serializing_if = "is_false_dep")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     optional: bool,
     /// Per-edge feature requests on the dependency package.
     /// Omitted when empty.
@@ -180,11 +180,11 @@ struct DependencyView<'a> {
     features: &'a [String],
     /// Whether this edge requests the dependency's `default`
     /// feature.  Omitted when `true` (the documented default).
-    #[serde(skip_serializing_if = "is_true_dep")]
+    #[serde(skip_serializing_if = "is_true")]
     default_features: bool,
     /// Whether the entry opts out of the interface-standard check.
     /// Omitted when `false`.
-    #[serde(skip_serializing_if = "is_false_dep")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     ignore_interface_standard: bool,
     /// The `targets` a build-dependency entry selects.  Omitted when
     /// empty (the dependency's default targets).
@@ -206,18 +206,10 @@ struct DependencyView<'a> {
     source: DependencySourceView<'a>,
 }
 
-fn is_false_dep<T>(value: &T) -> bool
-where
-    T: PartialEq + Default,
-{
-    *value == T::default()
-}
-
-fn is_true_dep<T>(value: &T) -> bool
-where
-    T: PartialEq + Default + std::ops::Not<Output = T>,
-{
-    *value == !T::default()
+// serde passes a reference to the field.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Serialize)]
@@ -369,30 +361,6 @@ fn build_package_view<'a>(
 
 impl<'a> MetadataView<'a> {
     pub(crate) fn from_graph_and_lock(inputs: &MetadataInputs<'a>) -> Self {
-        let mut view = Self::from_inputs(inputs);
-        view.lockfile = inputs.lockfile.map(|lock| LockfileView {
-            path: inputs.lockfile_path,
-            version: lock.version,
-            packages: lock
-                .packages
-                .iter()
-                .map(|p| LockedPackageView {
-                    name: p.name.as_str(),
-                    version: p.version.to_string(),
-                    source: cabin_lockfile::PACKAGE_SOURCE_INDEX,
-                    checksum: p.checksum.as_ref().map(cabin_core::Checksum::as_str),
-                    dependencies: p
-                        .dependencies
-                        .iter()
-                        .map(cabin_core::PackageName::as_str)
-                        .collect(),
-                })
-                .collect(),
-        });
-        view
-    }
-
-    fn from_inputs(inputs: &MetadataInputs<'a>) -> Self {
         let graph = inputs.graph;
         let configurations = inputs.configurations;
         let selection = inputs.selection;
@@ -525,7 +493,25 @@ impl<'a> MetadataView<'a> {
         Self {
             workspace,
             packages,
-            lockfile: None,
+            lockfile: inputs.lockfile.map(|lock| LockfileView {
+                path: inputs.lockfile_path,
+                version: lock.version,
+                packages: lock
+                    .packages
+                    .iter()
+                    .map(|p| LockedPackageView {
+                        name: p.name.as_str(),
+                        version: p.version.to_string(),
+                        source: cabin_lockfile::PACKAGE_SOURCE_INDEX,
+                        checksum: p.checksum.as_ref().map(cabin_core::Checksum::as_str),
+                        dependencies: p
+                            .dependencies
+                            .iter()
+                            .map(cabin_core::PackageName::as_str)
+                            .collect(),
+                    })
+                    .collect(),
+            }),
             target_platform: TargetPlatformView::from_platform(platform),
             profiles,
             toolchain: toolchain_view,
@@ -566,25 +552,14 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
     // `dep:` entries on non-optional deps, and other feature-graph
     // errors surface here and in `cabin build`.
     let platform = args.toolchain.platform();
-    let feature_resolution = compute_feature_resolution(
+    let (feature_resolution, build_features) = inspection_features(
         &graph,
         &resolved_selection,
         &request,
-        Some(&platform),
-        &BTreeSet::new(),
+        &platform,
+        &active_patches,
     )?;
     let build_machine = cabin_core::TargetPlatform::current();
-    let build_features = cabin_feature::resolve_build_context_features(
-        &graph,
-        &feature_resolution,
-        Some(&platform),
-        Some(&build_machine),
-    )?;
-    crate::cli::patch::validate_patch_versions(
-        &graph,
-        &active_patches,
-        feature_resolution.included.union(&build_features.included),
-    )?;
     let build_machine_only: BTreeSet<usize> = build_features
         .included
         .difference(&feature_resolution.included)

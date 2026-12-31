@@ -15,8 +15,8 @@ use super::build_prep::{DevActivation, WorkspacePipelineArgs, resolve_workspace}
 use super::workspace_prep::WorkspacePrep;
 use crate::cli::{
     ConfigSelectionArgs, Reporter, ResolveFormat, WorkspaceSelectionArgs, build_selection_request,
-    build_workspace_selection, compute_feature_resolution, lockfile_path_for,
-    read_optional_lockfile, resolve_invocation,
+    build_workspace_selection, inspection_features, lockfile_path_for, read_optional_lockfile,
+    resolve_invocation,
 };
 
 /// Dependency-kind filter used by the `--kind` flag.
@@ -189,23 +189,12 @@ pub(crate) fn tree(args: &TreeArgs, reporter: Reporter) -> Result<()> {
     );
     let resolved_selection = cabin_workspace::resolve_package_selection(graph, &tree_selection)?;
     let platform = cabin_core::TargetPlatform::current();
-    let feature_resolution = compute_feature_resolution(
+    let (feature_resolution, build_features) = inspection_features(
         graph,
         &resolved_selection,
         &request,
-        Some(&platform),
-        &std::collections::BTreeSet::new(),
-    )?;
-    let build_features = cabin_feature::resolve_build_context_features(
-        graph,
-        &feature_resolution,
-        Some(&platform),
-        Some(&platform),
-    )?;
-    crate::cli::patch::validate_patch_versions(
-        graph,
+        &platform,
         &workspace.active_patches,
-        feature_resolution.included.union(&build_features.included),
     )?;
     render(
         args,

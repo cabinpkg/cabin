@@ -1658,6 +1658,36 @@ pub(crate) fn compute_feature_resolution(
         .map_err(anyhow::Error::from)
 }
 
+/// The features that the inspection commands report: those of the selected
+/// packages on `platform`, without dev-dependencies, and those of the build
+/// context they reach.  Fails when a normal or build requirement of a local
+/// package of either, optional ones aside, rules out the version of a patch.
+pub(crate) fn inspection_features(
+    graph: &PackageGraph,
+    selection: &cabin_workspace::ResolvedSelection,
+    request: &cabin_core::SelectionRequest,
+    platform: &cabin_core::TargetPlatform,
+    patches: &cabin_workspace::ActivePatchSet,
+) -> Result<(
+    cabin_feature::FeatureResolution,
+    cabin_feature::FeatureResolution,
+)> {
+    let features =
+        compute_feature_resolution(graph, selection, request, Some(platform), &BTreeSet::new())?;
+    let build_features = cabin_feature::resolve_build_context_features(
+        graph,
+        &features,
+        Some(platform),
+        Some(&cabin_core::TargetPlatform::current()),
+    )?;
+    patch::validate_patch_versions(
+        graph,
+        patches,
+        features.included.union(&build_features.included),
+    )?;
+    Ok((features, build_features))
+}
+
 /// The packages `features` includes plus the build context its
 /// build edges reach.
 pub(crate) fn included_in_either_context(
