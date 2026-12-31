@@ -320,7 +320,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         let cabin_in = |args: &[&str]| run(dir, &driver, args).success();
         let program = |expected: &str| prints(dir, &driver, &["run", "-j", "4"], expected);
         program("42");
-        cabin_in(&["-v", "build"]).stderr(predicate::str::contains("ninja: no work to do."));
+        cabin_in(&["-v", "build"]).stderr(predicate::function(idle));
 
         let db = compile_commands(&build_dir(dir, &driver));
         let modules = |source: &str| {
@@ -398,7 +398,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         program("48");
         cabin_in(&["clean", "--gc", "--max-age", "2"]);
         assert!(one.iter().all(|path| !path.exists()));
-        cabin_in(&["-v", "build"]).stderr(predicate::str::contains("ninja: no work to do."));
+        cabin_in(&["-v", "build"]).stderr(predicate::function(idle));
         cabin_in(&["check", "-j", "4"]);
         program("48");
         cabin_in(&["clean"]);
@@ -490,7 +490,7 @@ int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
         if name == "search" {
             run(dir, &driver, &["-v", "build"])
                 .success()
-                .stderr(predicate::str::contains("ninja: no work to do."));
+                .stderr(predicate::function(idle));
         }
         write(dir, "a/base.h", "#define OFFSET 49\n");
         program("149");

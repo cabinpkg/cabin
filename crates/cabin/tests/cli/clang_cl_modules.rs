@@ -249,7 +249,7 @@ int main() { printf("%d %d\n", greet(), part()); }
     assert_eq!(providers, ["base", "greet", "greet:part"]);
     app(&["-v", "build"])
         .success()
-        .stderr(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::function(idle));
     let tidy = || {
         app(&["tidy"]).success();
     };
@@ -280,7 +280,7 @@ int main() { printf("%d %d\n", greet(), part()); }
     assert!(!partition.unwrap().exists());
     app(&["-v", "build"])
         .success()
-        .stderr(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::function(idle));
     app(&["clean"]).success();
     app(&["check", "-j", "4"]).success();
 }

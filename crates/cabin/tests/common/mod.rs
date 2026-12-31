@@ -312,6 +312,12 @@ pub fn pin_test_user_config_home(cmd: &mut Command) {
     });
 }
 
+/// Whether each run of Ninja that `cabin -v` started had nothing to do.
+pub fn idle(stderr: &str) -> bool {
+    let runs = stderr.matches("ninja: Entering directory").count();
+    runs > 0 && stderr.matches("ninja: no work to do.").count() == runs
+}
+
 pub fn command_exists(name: &str) -> bool {
     which::which(name).is_ok()
 }
