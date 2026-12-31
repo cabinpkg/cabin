@@ -26,7 +26,6 @@ export interface PaginationResult<T> {
     items: T[];
     total: number;
     page: number;
-    perPage: number;
     totalPages: number;
     first: number;
     last: number;
@@ -92,7 +91,6 @@ export function paginateItems<T>(
         items: pagedItems,
         total,
         page: safePage,
-        perPage,
         totalPages,
         first: total === 0 ? 0 : start + 1,
         last: Math.min(start + perPage, total),
