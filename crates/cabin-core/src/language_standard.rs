@@ -853,7 +853,9 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for InterfaceReq
             type Value = InterfaceRequirement<S>;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("`none` or a `{ min, max }` requirement table")
+                f.write_str(
+                    r#"`"none"` or a `{ "min": "<level>", "max": "<level>" }` requirement table"#,
+                )
             }
 
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
@@ -863,7 +865,10 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for InterfaceReq
                 if v == "none" {
                     Ok(InterfaceRequirement::None)
                 } else {
-                    Err(E::invalid_value(serde::de::Unexpected::Str(v), &self))
+                    Err(E::invalid_value(
+                        serde::de::Unexpected::Str(v),
+                        &r#"the string "none" or a `{ "min": "<level>" }` table (a bare standard string is not a valid requirement cell)"#,
+                    ))
                 }
             }
 
