@@ -518,7 +518,9 @@ the build directory: the source-archive cache, vendored sources, and compiler-ca
 build outputs.  `cabin clean` removes everything but the regular files directly in the build
 directory, among them the lock file and the [owner record](#build-directory-ownership).
 
-**Concurrent commands.**  Several Cabin commands can use one build directory at once:
+### Concurrent commands
+
+Several Cabin commands can use one build directory at once:
 
 - Builds of different profiles and `--target` platforms run at the same time.  `build`, `check`,
   `run`, `test`, and `tidy` for the same profile and platform take turns.  `run` and `test` let the
