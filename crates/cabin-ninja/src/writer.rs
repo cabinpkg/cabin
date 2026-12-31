@@ -268,7 +268,7 @@ fn write_new(path: &Path, body: &[u8]) -> std::io::Result<()> {
 
 /// Whether `path` holds exactly `body`, read a block at a time so a
 /// large file is never in memory twice.  Unreadable means no.
-pub(crate) fn holds(path: &Path, body: &[u8]) -> bool {
+fn holds(path: &Path, body: &[u8]) -> bool {
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };

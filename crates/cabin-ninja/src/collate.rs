@@ -33,7 +33,7 @@ use crate::dyndep::{self, Row};
 use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 #[cfg(verus_only)]
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
-use crate::writer::{holds, write_if_changed};
+use crate::writer::write_if_changed;
 #[cfg(verus_only)]
 use vstd::{
     laws_cmp::obeys_cmp,
@@ -1103,9 +1103,9 @@ fn wrong_std<'a>(target: &str, scanned: &'a [Scanned]) -> (wrong: Option<(&'a st
 } // verus!
 
 /// Collate the scans the request file at `request` names.  A module
-/// map is left alone when it already holds what would be written, so
-/// that only the compiles a changed import concerns run again.  The
-/// dyndep file is if no output changes.
+/// map or table is left alone when it already holds what would be
+/// written, so that only the compiles a changed import concerns run
+/// again.  The dyndep file, an order-only input, is always written.
 ///
 /// # Errors
 /// When a file cannot be read or written, and when the target's
@@ -1268,7 +1268,15 @@ fn write(
     reads: Vec<BTreeMap<String, String>>,
 ) -> Result<(), NinjaError> {
     let dyndep = dyndep::render(&dyndep_rows(scanned, &reads))?;
-    let mut files = Vec::with_capacity(scanned.len() + 1);
+    // An output is missing while the others change, so if the step ends early,
+    // Ninja runs it again whatever its command is.
+    let last = Path::new(&request.dyndep);
+    if let Err(source) = std::fs::remove_file(last)
+        && source.kind() != std::io::ErrorKind::NotFound
+    {
+        let path = last.to_path_buf();
+        return Err(NinjaError::Io { path, source });
+    }
     let mut table = Table {
         target: request.target.clone(),
         standard: request.standard.clone(),
@@ -1293,7 +1301,7 @@ fn write(
         let map = request
             .format
             .map(declares, source.internal_partition, &imports);
-        files.push((Path::new(&source.unit.map), map.into_bytes()));
+        write_if_changed(Path::new(&source.unit.map), map.as_bytes())?;
 
         if let Some((name, interface)) = declares {
             let module = Module {
@@ -1304,22 +1312,7 @@ fn write(
         }
     }
     let table = serde_json::to_vec(&table).expect("strings serialize");
-    files.push((Path::new(&request.table), table));
-
-    // An output is missing while the others change, so if the step ends early,
-    // Ninja runs it again whatever its command is.
-    let last = Path::new(&request.dyndep);
-    if !files.iter().all(|(file, body)| holds(file, body)) {
-        if let Err(source) = std::fs::remove_file(last)
-            && source.kind() != std::io::ErrorKind::NotFound
-        {
-            let path = last.to_path_buf();
-            return Err(NinjaError::Io { path, source });
-        }
-        for (file, body) in &files {
-            write_if_changed(file, body)?;
-        }
-    }
+    write_if_changed(Path::new(&request.table), &table)?;
     write_if_changed(last, dyndep.as_bytes())?;
     Ok(())
 }
@@ -2344,10 +2337,9 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         }]]));
     }
 
-    /// What a collation would not change it does not write, so Ninja
-    /// reruns no compile for a scan that found the same modules.
+    /// Ninja reruns no compile for a scan that found the same modules.
     #[test]
-    fn a_collation_that_changes_nothing_writes_nothing() {
+    fn a_collation_leaves_unchanged_maps_and_tables_alone() {
         let dir = TempDir::new().unwrap();
         let base = target(&dir, "base", &[("base.cppm", Some("base"), &[])], &[]);
         collate(&dir, &base).unwrap();
@@ -2355,11 +2347,7 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
             let path = dir.path().join(file);
             std::fs::metadata(path).unwrap().modified().unwrap()
         };
-        let files = [
-            "base+modules.dd",
-            "base+modules.json",
-            "base/base.cppm.o.modmap",
-        ];
+        let files = ["base+modules.json", "base/base.cppm.o.modmap"];
         let before = files.map(written);
         std::thread::sleep(std::time::Duration::from_millis(20));
         collate(&dir, &base).unwrap();

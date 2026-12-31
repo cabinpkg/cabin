@@ -51,9 +51,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/// What Ninja reads as the end of a command that ended with `code`, or, with
-/// `None`, that a signal ended or that did not start.  It keeps the output,
-/// and so do these helpers, only if the command succeeded.
+/// The exit code that tells Ninja how a command ended.  `code` is `None`
+/// after a signal, or if the command did not start or its output was lost.
+/// Ninja keeps the result, as these helpers do, only if it is 0.
 fn reported(code: Option<i32>) -> (reported: u8)
     ensures
         reported == 0 <==> code == Some(0i32),
