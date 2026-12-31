@@ -499,9 +499,11 @@ file locks.  A problem is a warning, never a build failure.  `[gc] auto = false`
 [`config.md`](config.md#gc)).
 
 `cabin clean --gc` collects now, without the time limit, waiting for other Cabin processes to finish
-with the build directory.  `--dry-run` lists what it would remove and writes nothing.  On Unix,
-the preview reports an error if it cannot tell which hard link a recorded name identifies.
-`--max-age <DAYS>` and `--max-size <SIZE>` override the configured policy for one run.
+with the build directory.  Where the outputs are recorded in the format of a newer Cabin, it reports
+an error and removes nothing: collect with that version, or run `cabin clean`.  `--dry-run` lists
+what it would remove and writes nothing.  On Unix, the preview reports an error if it cannot tell
+which hard link a recorded name identifies.  `--max-age <DAYS>` and `--max-size <SIZE>` override the
+configured policy for one run.
 
 **Size budget.**  With `max-size`, after the age rule, collection removes the least recently used
 outputs until the recorded outputs fit, but never one used on the current or previous active day; it
