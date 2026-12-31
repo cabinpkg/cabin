@@ -429,6 +429,64 @@ pub proof fn lemma_no_slash(path: Seq<char>, i: int)
     }
 }
 
+/// What character `at` adds to the parts before it.  A slash ends the path
+/// of the first of them.
+pub proof fn lemma_walk(path: Seq<char>, at: int)
+    requires 0 <= at < path.len(),
+    ensures
+        ({
+            let k = components(path.take(at)).len();
+            &&& components(path.take(at + 1)).len() == if path[at] == '/' { k + 1 } else { k }
+            &&& path[at] == '/' ==> 0 < k < components(path).len() && joined(components(path).take(k as int)) == path.take(at)
+        }),
+{
+    assert(path.take(at + 1) =~= path.take(at).push(path[at]));
+    if path[at] == '/' {
+        lemma_slash(path.take(at));
+        lemma_first_parts(path, at);
+        lemma_joined(path.take(at));
+    } else {
+        lemma_more(path.take(at), path[at]);
+    }
+}
+
+/// The parts before a slash are the first ones.
+proof fn lemma_first_parts(path: Seq<char>, at: int)
+    requires
+        0 <= at < path.len(),
+        path[at] == '/',
+    ensures
+        ({
+            let first = components(path.take(at));
+            0 < first.len() < components(path).len() && components(path).take(first.len() as int) == first
+        }),
+    decreases path.len(),
+{
+    path.index_of_last_ensures('/');
+    let slash = path.index_of_last('/')->Some_0;
+    let before = path.take(slash);
+    if at < slash {
+        lemma_first_parts(before, at);
+        assert(before.take(at) =~= path.take(at));
+    }
+    let first = components(path.take(at));
+    assert(components(path).take(first.len() as int) =~= first);
+}
+
+/// The parts make up the path again.
+proof fn lemma_joined(path: Seq<char>)
+    ensures joined(components(path)) == path,
+    decreases path.len(),
+{
+    path.index_of_last_ensures('/');
+    if let Some(slash) = path.index_of_last('/') {
+        let parts = components(path);
+        lemma_joined(path.take(slash));
+        assert(parts.drop_last() =~= components(path.take(slash)));
+        assert(joined(parts) =~= path);
+    }
+}
+
 /// A slash starts a new, empty part.
 proof fn lemma_slash(path: Seq<char>)
     ensures components(path.push('/')) == components(path).push(seq![]),

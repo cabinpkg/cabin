@@ -941,6 +941,17 @@ fn utf8_bit_set_on_ascii_name_is_rejected() {
 }
 
 #[test]
+fn name_that_is_not_utf8_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let mut bytes = assemble(&[Entry::deflated("é.h", b"x")]);
+    while let Some(at) = bytes.windows(4).position(|name| name == "é.h".as_bytes()) {
+        bytes[at + 1] = 0xFF;
+    }
+    let (archive, pending) = hostile_pending(&dir, &bytes);
+    assert_rejected(&archive, &pending, Reason::InvalidPath(None));
+}
+
+#[test]
 fn non_ascii_name_without_utf8_bit_is_rejected() {
     let dir = TempDir::new().unwrap();
     let mut entry = Entry::deflated("café.h", b"x");
@@ -1021,11 +1032,35 @@ fn stored_entry_with_size_disagreement_is_rejected() {
 
 #[test]
 fn crc_disagreement_is_rejected() {
+    for mut entry in [
+        Entry::deflated("cabin.toml", b"hello"),
+        Entry::stored("cabin.toml", b"hello"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        entry.crc = 0xDEAD_BEEF;
+        let (archive, pending) = hostile_one(&dir, entry);
+        assert_rejected(&archive, &pending, Reason::HeaderMismatch("crc"));
+    }
+}
+
+#[test]
+fn corrupt_deflate_stream_is_rejected() {
     let dir = TempDir::new().unwrap();
     let mut entry = Entry::deflated("cabin.toml", b"hello");
-    entry.crc = 0xDEAD_BEEF;
+    entry.body = vec![0x07]; // a block of the reserved type
+    entry.csize = 1;
     let (archive, pending) = hostile_one(&dir, entry);
-    assert_rejected(&archive, &pending, Reason::HeaderMismatch("crc"));
+    assert_rejected(&archive, &pending, Reason::HeaderMismatch("deflate"));
+}
+
+#[test]
+fn bytes_after_the_deflate_stream_are_rejected() {
+    let dir = TempDir::new().unwrap();
+    let mut entry = Entry::deflated("cabin.toml", b"hello");
+    entry.body.push(0);
+    entry.csize += 1;
+    let (archive, pending) = hostile_one(&dir, entry);
+    assert_rejected(&archive, &pending, Reason::HeaderMismatch("deflate"));
 }
 
 #[test]

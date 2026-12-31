@@ -85,9 +85,14 @@ pub(super) open spec fn flags(name: Seq<u8>) -> u16 {
     if forall|i: int| 0 <= i < name.len() ==> #[trigger] name[i] < 0x80 { 0 } else { UTF8 }
 }
 
+/// Stored or deflated.
+pub(super) open spec fn known(method: u16) -> bool {
+    method == 0 || method == 8
+}
+
 /// What the profile asks of a file on its own.
 pub(super) open spec fn allowed(file: File) -> bool {
-    &&& file.method == 0 || file.method == 8
+    &&& known(file.method)
     &&& file.method == 0 ==> file.size == file.data.len()
     &&& file.size != ZIP64 && file.data.len() != ZIP64
 }
@@ -176,6 +181,87 @@ pub(super) open spec fn archive(bytes: Seq<u8>, files: Seq<File>) -> bool {
     &&& bytes.len() >= 42 ==> le32(bytes, bytes.len() - 42) != LOCATOR_SIG
 }
 
+/// Why the end record of `bytes` is refused, if it is.
+pub(super) open spec fn unended(bytes: Seq<u8>, most: int) -> Option<Reason> {
+    let end = bytes.len() - 22;
+    let (here, count) = (le16(bytes, end + 8), le16(bytes, end + 10));
+    let (size, start) = (le32(bytes, end + 12), le32(bytes, end + 16));
+    if end < 0 || le32(bytes, end) != END_SIG || le16(bytes, end + 4) != 0 || le16(bytes, end + 6) != 0
+        || le16(bytes, end + 20) != 0 {
+        Some(Reason::ArchiveInvalid)
+    } else if here == ZIP64_COUNT || count == ZIP64_COUNT || size == ZIP64 || start == ZIP64 {
+        Some(Reason::UnsupportedZipFeature("zip64"))
+    } else if end >= 20 && le32(bytes, end - 20) == LOCATOR_SIG || here != count || start + size != end {
+        Some(Reason::ArchiveInvalid)
+    } else if count > most {
+        Some(Reason::TooManyEntries)
+    } else {
+        None
+    }
+}
+
+/// Why a file is refused, if it is, whose directory record is at `listing`
+/// and has to end by `end`, and whose local one has to be at `local` and end
+/// by `start`.
+pub(super) open spec fn unlisted(bytes: Seq<u8>, listing: int, end: int, local: int, start: int) -> Option<Reason> {
+    let (flagged, method, crc) = (le16(bytes, listing + 8), le16(bytes, listing + 10), le32(bytes, listing + 16));
+    let (compressed, size, offset) = (le32(bytes, listing + 20), le32(bytes, listing + 24), le32(bytes, listing + 42));
+    let (length, extra, comment) = (le16(bytes, listing + 28), le16(bytes, listing + 30), le16(bytes, listing + 32));
+    let name = bytes.subrange(listing + 46, listing + 46 + length);
+    let data = local + 30 + le16(bytes, local + 26);
+    if end - listing < 46 || le32(bytes, listing) != LISTING_SIG || listing + 46 + length + extra + comment > end {
+        Some(Reason::ArchiveInvalid)
+    } else if extra != 0 {
+        Some(Reason::UnsupportedZipFeature("extra field"))
+    } else if comment != 0 {
+        Some(Reason::UnsupportedZipFeature("comment"))
+    } else if compressed == ZIP64 || size == ZIP64 || offset == ZIP64 {
+        Some(Reason::UnsupportedZipFeature("zip64"))
+    } else if le16(bytes, listing + 34) != 0 {
+        Some(Reason::ArchiveInvalid)
+    } else if !known(method) {
+        Some(Reason::UnsupportedZipFeature("method"))
+    } else if flagged != flags(name) {
+        Some(Reason::UnsupportedZipFeature(if flagged & 0x0008 != 0 { "data descriptor" } else { "gp flag" }))
+    } else if method == 0 && compressed != size {
+        Some(Reason::HeaderMismatch("size"))
+    } else if offset != local || start - local < 30 || le32(bytes, local) != LOCAL_SIG {
+        Some(Reason::ArchiveInvalid)
+    } else if le16(bytes, local + 28) != 0 {
+        Some(Reason::UnsupportedZipFeature("extra field"))
+    } else if data > start {
+        Some(Reason::ArchiveInvalid)
+    } else if bytes.subrange(local + 30, data) != name || le16(bytes, local + 6) != flagged
+        || le16(bytes, local + 8) != method || le32(bytes, local + 14) != crc
+        || le32(bytes, local + 18) != compressed || le32(bytes, local + 22) != size {
+        Some(Reason::HeaderMismatch("local header"))
+    } else if data + compressed > start {
+        Some(Reason::ArchiveInvalid)
+    } else {
+        None
+    }
+}
+
+/// `reason` is the first why `bytes` are no archive of at most `most` files:
+/// that of the end record, of the first file that has one, or of the space
+/// that the files leave.
+pub(super) open spec fn unread(bytes: Seq<u8>, most: int, reason: Reason) -> bool {
+    let end = bytes.len() - 22;
+    let (count, start) = (le16(bytes, end + 10), le32(bytes, end + 16) as int);
+    match unended(bytes, most) {
+        Some(fault) => reason == fault,
+        None => exists|before: Seq<File>| #[trigger] in_place(bytes, start, before) && {
+            let (listing, local) = (start + directory(before), records(before));
+            &&& listing <= end && local <= start
+            &&& if before.len() < count {
+                unlisted(bytes, listing, end, local, start) == Some(reason)
+            } else {
+                before.len() == count && (listing != end || local != start) && reason is ArchiveInvalid
+            }
+        },
+    }
+}
+
 /// The first files take no more room than all.
 proof fn lemma_first(files: Seq<File>, i: int)
     requires 0 <= i <= files.len(),
@@ -251,16 +337,54 @@ spec fn placed(bytes: Seq<u8>, listing: int, end: int, local: int, start: int, f
     &&& local + 30 + file.name.len() + file.data.len() <= start
 }
 
+/// The file that the records at `listing` and `local` describe.
+spec fn file_at(bytes: Seq<u8>, listing: int, local: int) -> File {
+    let length = le16(bytes, listing + 28);
+    let data = local + 30 + length;
+    File {
+        name: bytes.subrange(listing + 46, listing + 46 + length),
+        method: le16(bytes, listing + 10),
+        crc: le32(bytes, listing + 16),
+        size: le32(bytes, listing + 24),
+        attributes: le32(bytes, listing + 38),
+        data: bytes.subrange(data, data + le32(bytes, listing + 20)),
+    }
+}
+
+/// Only a file that is in place there has no reason against it.
+proof fn lemma_unlisted(bytes: Seq<u8>, listing: int, end: int, local: int, start: int)
+    requires 0 <= local <= start <= listing <= end <= bytes.len(),
+    ensures
+        match unlisted(bytes, listing, end, local, start) {
+            Some(_) => forall|file: File| !placed(bytes, listing, end, local, start, file),
+            None => placed(bytes, listing, end, local, start, file_at(bytes, listing, local)),
+        },
+{
+    hide(le16);
+    hide(le32);
+    hide(flags);
+    let fault = unlisted(bytes, listing, end, local, start);
+    assert forall|file: File| placed(bytes, listing, end, local, start, file) implies fault is None by {
+        assert(bytes.subrange(local + 30, local + 30 + file.name.len()) == bytes.subrange(listing + 46, listing + 46 + file.name.len()));
+    }
+}
+
 /// Reads the file whose directory record is at `listing` and whose local
 /// record is at `local`, where `start` and `end` limit the directory.
 fn entry_at(bytes: &[u8], listing: usize, end: usize, local: usize, start: usize) -> (result: Result<Entry<'_>, Reason>)
     requires local <= start <= listing <= end <= bytes@.len(),
     ensures
         match result {
-            Ok(entry) => placed(bytes@, listing as int, end as int, local as int, start as int, file(entry)),
-            Err(_) => forall|file: File| !placed(bytes@, listing as int, end as int, local as int, start as int, file),
+            Ok(entry) => {
+                &&& unlisted(bytes@, listing as int, end as int, local as int, start as int) is None
+                &&& file(entry) == file_at(bytes@, listing as int, local as int)
+            },
+            Err(reason) => unlisted(bytes@, listing as int, end as int, local as int, start as int) == Some(reason),
         },
 {
+    hide(le16);
+    hide(le32);
+    hide(flags);
     if end - listing < 46 || u32_at(bytes, listing) != LISTING_SIG {
         return Err(Reason::ArchiveInvalid);
     }
@@ -454,19 +578,47 @@ proof fn lemma_whole(bytes: Seq<u8>, count: int, start: int, end: int, known: Se
     }
 }
 
+/// The end record has no reason against it only if it can be that of an
+/// archive.
+proof fn lemma_unended(bytes: Seq<u8>, most: int)
+    ensures
+        match unended(bytes, most) {
+            Some(_) => forall|files: Seq<File>| #[trigger] archive(bytes, files) ==> files.len() > most,
+            None => {
+                let end = bytes.len() - 22;
+                let (count, start) = (le16(bytes, end + 10), le32(bytes, end + 16));
+                count <= most && outlined(bytes, count as int, start as int, end)
+            },
+        },
+{
+    hide(le16);
+    hide(le32);
+    hide(in_place);
+    assert forall|files: Seq<File>| #[trigger] archive(bytes, files) implies {
+        let end = bytes.len() - 22;
+        &&& ended(bytes, end, files) && end == records(files) + directory(files)
+        &&& records(files) >= 0 && directory(files) >= 0
+        &&& end >= 20 ==> le32(bytes, end - 20) != LOCATOR_SIG
+    } by {
+        lemma_first(files, 0);
+    }
+}
+
 /// How many files `bytes` says to have, and where their directory starts
 /// and ends.
 fn outline(bytes: &[u8], most: usize) -> (result: Result<(usize, usize, usize), Reason>)
     ensures
         match result {
-            Ok((count, start, end)) => count <= most && outlined(bytes@, count as int, start as int, end as int),
-            Err(_) => forall|files: Seq<File>| #[trigger] archive(bytes@, files) ==> files.len() > most,
+            Ok((count, start, end)) => {
+                &&& unended(bytes@, most as int) is None && end + 22 == bytes@.len()
+                &&& count == le16(bytes@, end + 10) && start == le32(bytes@, end + 16) && start <= end
+            },
+            Err(reason) => unended(bytes@, most as int) == Some(reason),
         },
 {
+    hide(le16);
+    hide(le32);
     if bytes.len() < 22 {
-        assert forall|files: Seq<File>| #[trigger] archive(bytes@, files) implies false by {
-            lemma_first(files, 0);
-        }
         return Err(Reason::ArchiveInvalid);
     }
     let end = bytes.len() - 22;
@@ -501,14 +653,25 @@ fn outline(bytes: &[u8], most: usize) -> (result: Result<(usize, usize, usize), 
 pub(super) fn entries(bytes: &[u8], most: usize) -> (result: Result<Vec<Entry<'_>>, Reason>)
     ensures
         match result {
-            Ok(entries) => archive(bytes@, files(entries@)) && entries@.len() <= most,
-            Err(_) => forall|files: Seq<File>| #[trigger] archive(bytes@, files) ==> files.len() > most,
+            Ok(entries) => {
+                &&& archive(bytes@, files(entries@)) && entries@.len() <= most
+                &&& forall|i: int| 0 <= i < entries@.len() ==> known((#[trigger] entries@[i]).method)
+            },
+            Err(reason) => {
+                &&& forall|files: Seq<File>| #[trigger] archive(bytes@, files) ==> files.len() > most
+                &&& unread(bytes@, most as int, reason)
+            },
         },
 {
     hide(archive);
     hide(outlined);
     hide(in_place);
     hide(begins);
+    hide(unended);
+    hide(unlisted);
+    proof {
+        lemma_unended(bytes@, most as int);
+    }
     let (count, start, end) = outline(bytes, most)?;
     let mut entries: Vec<Entry<'_>> = Vec::with_capacity(count);
     let mut listing = start;
@@ -523,6 +686,9 @@ pub(super) fn entries(bytes: &[u8], most: usize) -> (result: Result<Vec<Entry<'_
         invariant
             entries@.len() <= count <= most,
             outlined(bytes@, count as int, start as int, end as int),
+            unended(bytes@, most as int) is None,
+            end + 22 == bytes@.len() && count == le16(bytes@, end + 10) && start == le32(bytes@, end + 16),
+            forall|i: int| 0 <= i < entries@.len() ==> known((#[trigger] entries@[i]).method),
             local <= start <= listing <= end <= bytes@.len(),
             local == records(files(entries@)),
             listing == start + directory(files(entries@)),
@@ -530,19 +696,20 @@ pub(super) fn entries(bytes: &[u8], most: usize) -> (result: Result<Vec<Entry<'_
             begins(bytes@, count as int, files(entries@)),
         decreases count - entries.len(),
     {
-        let ghost known = files(entries@);
+        let ghost before = files(entries@);
         proof {
-            lemma_next_placed(bytes@, count as int, start as int, end as int, known);
+            lemma_next_placed(bytes@, count as int, start as int, end as int, before);
+            lemma_unlisted(bytes@, listing as int, end as int, local as int, start as int);
         }
         let entry = entry_at(bytes, listing, end, local, start)?;
         proof {
-            lemma_push(bytes@, start as int, known, file(entry));
-            lemma_begins(bytes@, count as int, start as int, end as int, known, file(entry));
+            lemma_push(bytes@, start as int, before, file(entry));
+            lemma_begins(bytes@, count as int, start as int, end as int, before, file(entry));
         }
         listing += 46 + entry.name.len();
         local += 30 + entry.name.len() + entry.data.len();
         entries.push(entry);
-        assert(files(entries@) =~= known.push(file(entry)));
+        assert(files(entries@) =~= before.push(file(entry)));
     }
     proof {
         lemma_whole(bytes@, count as int, start as int, end as int, files(entries@));
