@@ -45,7 +45,7 @@ vendor/
   cabin-vendor.json                           # deterministic summary of this run
 ```
 
-A package without a scope, from an older registry, has a flat path: `packages/<name>.json` and
+A package without a scope has a flat path: `packages/<name>.json` and
 `archives/<name>/<name>-<version>-<revision>.zip`.
 
 Current Cabin refuses a vendor directory written by 0.18.0.  Follow the
@@ -71,7 +71,7 @@ makes the run remove nothing.  Later runs then remove only files that this run o
 to drop the others, vendor into a new directory.
 
 A vendor directory reproduces **exactly the [packaging revision](package-index.md#packaging-revisions)
-the lockfile pins**, including one that has since been superseded upstream.  Each vendored version
+the lockfile pins**, including one that the registry has since superseded.  Each vendored version
 entry therefore lists only the fetched revision, as its current one, with `source.path` rewritten to
 the vendored artifact; the superseded siblings' archives are not in the directory, so nothing there
 can silently resolve to different bytes.  The index records `license` and `upstream` for the
@@ -178,9 +178,9 @@ keeps the lockfiles it already updated.  With `--locked` it updates none.
 [when `cabin resolve --locked` requires one](lockfile.md#cabin-resolve---locked).
 
 A local index leaves one download: the upstream archive a [recipe](artifacts.md#recipes) pins, when
-neither the artifact cache nor the index directory holds it.  `--frozen` and `--offline` never
-download it, so with either flag `cabin vendor` fails for a recipe whose upstream archive is in
-neither place - under `--frozen`, in the cache.
+neither the artifact cache nor the index directory holds it.  `--offline` never downloads it, so
+`cabin vendor` then fails for a recipe whose upstream archive is in neither place.  `--frozen` does
+not download it either, and needs it in the cache even when the index directory holds it.
 
 Without the network, the index at a URL is
 [what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  The flags apply to the

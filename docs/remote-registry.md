@@ -322,9 +322,9 @@ In a [trusted-publishing](#publishing-from-github-actions) run, Cabin presents t
 to the exchange route of that same `api` origin.
 
 Client-side error mapping: a `401` to a request sent without a credential advises
-`cabin login --index-url <URL>` (the actionable path to a working read).  A package metadata read
-or a search names the index's whole URL there, any other read the origin that refused, and none
-gives the advice for a registry that `cabin login` [does not serve](#minting-a-session-token).  A
+`cabin login --index-url <URL>`.  There `<URL>` is the index's whole URL for a package metadata read
+or a search, and the origin that refused for any other read.  A read leaves the advice out for a
+registry that `cabin login` [does not serve](#minting-a-session-token).  A
 `401` to a request that carried a credential reports the token as rejected (revoked or expired),
 and a `403` to such a request reports a possible missing scope.  The
 `registry_private_alpha` [code](#error-envelope) on a tokenless `401` or any `403` from a
@@ -513,44 +513,51 @@ before it builds or uploads anything, with `--dry-run` and `--registry-dir` too.
 
 Server-side behavior is part of the contract:
 
-- **Validation.**  The server validates the framing (the whole body is capped at the publisher's per-archive
-  size limit plus the metadata frame and length fields, a longer one being the `413` below whatever
-  it holds, and the metadata frame at 256 KiB, both refused before anything is hashed or parsed), refuses metadata that nests arrays
-  and objects more than 16 levels deep, parses the metadata under the index schema
-  (an unknown top-level key is refused, the `system-dependencies` an older Cabin wrote among them,
-  and so are `schema` values other than `1` - a document the
-  [verifier](#the-verifiers-checks) cannot judge must never enter the pending queue; the document and its `source`,
-  `upstream`, and copy-step blocks must be JSON objects, and each dependency table holds at most 256 entries), requires
-  the URL's `<scope>/<name>` / `<version>` segments to match the metadata (the metadata's `name` field carries the full `<scope>/<name>` string), requires every key of the
-  metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps to be a canonical `<scope>/<name>`
-  name, neither part a Windows device name, requires the `source` type to be `"archive"` or `"recipe"`
-  and holds that a package is a [recipe](artifacts.md#recipes) exactly when it declares `upstream`,
-  and that only a package of the `cabin-ports` scope is one, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
-  manifest's provenance rules (credential-free HTTPS URL, `sha256:`-prefixed 64-hex `checksum`,
-  `"tar.gz"` / `"zip"` format, single-component `strip-prefix`, non-escaping copy paths, copy
-  `fill` tables within their key and value bounds and in key order, non-escaping `patches`
-  entries distinct from copy paths and the root manifest, and at most 16 non-escaping
-  `empty-files` entries distinct from each other, copy paths, patches, and the root manifest - the server never
-  fetches the URL), requires a declared `links` map to pass a lexical mirror of the manifest's rules (valid
-  target-name keys, identities of ASCII letters, digits, `.`, `_`, `+`, and `-`, each identity
-  claimed at most once), requires a non-blank `license` that is a JSON string (the
-  [verifier](#the-verifiers-checks)'s consistency check holds the value to the archived manifest's
-  SPDX-validated field), and verifies the archive
-  bytes against the metadata's `sha256:<hex>` checksum.  Failures are `400`.
-  Two name-level rules join the same `400` family: a reserved package name
-  (`package name is reserved` - the DOS device stems plus a short project vocabulary, matched
-  exactly), and, for a
-  publish that would create a new package, a name that collides with an existing same-scope
-  package under `-`/`_` folding (`package name conflicts with an existing package in this scope
-  (differs only in '-' vs '_')`).
-  A name that only resembles a project name, such as `c0re`, is accepted: a package is always
-  named under its scope.
-  A version must be a plain upstream version: a `<version>` segment carrying SemVer build metadata
-  is a `400` (`package version must not carry build metadata; packaging corrections are published
-  as revisions of the same version`).
-  A publish whose archive file name, `<scope>-<name>-<version>-<revision>.zip`, exceeds 247 bytes
-  is a `400` (`package name and version are too long`): a path component holds 255 bytes on the
-  common filesystems, and `cabin vendor` stages a copy under that name with eight bytes added.
+- **Validation.**  An upload has to pass these checks.  A body longer than the publisher's
+  per-archive size limit plus the limit of the metadata frame and the length fields is the `413`
+  below, whatever it holds.  Failing any other check of this list is a `400`:
+  - The body has the framing above, and its metadata frame holds at most 256 KiB.  This limit and
+    the one on the body are checked before anything is hashed or parsed.
+  - The metadata nests arrays and objects at most 16 levels deep.
+  - The metadata follows the index schema.  An unknown top-level key is refused, the
+    `system-dependencies` an older Cabin wrote among them.  `schema` is `1`: a document the
+    [verifier](#the-verifiers-checks) cannot judge must never enter the pending queue.  The document
+    and its `source`, `upstream`, and copy-step blocks are JSON objects.  Each dependency table
+    holds at most 256 entries.  What an entry holds is stored unread: the verifier compares the
+    whole document with the archive.
+  - The URL's `<scope>/<name>` and `<version>` segments match the metadata, whose `name` field
+    carries the full `<scope>/<name>` string.
+  - Every key of the metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps is
+    a canonical `<scope>/<name>` name, neither part a Windows device name.
+  - The `source` type is `"archive"` or `"recipe"`.  A package is a [recipe](artifacts.md#recipes)
+    exactly when it declares `upstream`, and only a package of the `cabin-ports` scope is one.
+  - A declared `build-script` is `"build.c"` or `"build.cpp"`.
+  - A declared `upstream` provenance block passes a lexical mirror of the manifest's provenance
+    rules: a credential-free HTTPS URL, a `checksum` of `sha256:` and 64 lowercase hex digits,
+    `"tar.gz"` / `"zip"` format, a single-component `strip-prefix` where one is declared,
+    non-escaping copy paths, copy `fill` tables within their key and value bounds and in key order,
+    non-escaping `patches` entries distinct from copy paths and the root manifest, and non-escaping
+    `empty-files` entries distinct from each other, copy paths, patches, and the root manifest.  It
+    holds at most 16 each of copy steps, patches, and `empty-files`.  The server never fetches the
+    URL.
+  - A declared `links` map passes a lexical mirror of the manifest's rules: valid target-name keys
+    in byte order, each a library of the `standards` table that is not header-only, identities of
+    ASCII letters, digits, `.`, `_`, `+`, and `-`, and each identity claimed at most once.
+  - The `license` is a non-blank JSON string.  The [verifier](#the-verifiers-checks)'s consistency
+    check holds the value to the archived manifest's SPDX-validated field.
+  - The archive bytes match the metadata's `sha256:<hex>` checksum.
+  - The package name is none of the reserved ones (`package name is reserved`): the DOS device stems
+    plus a short project vocabulary, matched exactly.  A name that only resembles a project name, such as
+    `c0re`, is accepted: a package is always named under its scope.
+  - The name of a new package does not collide with an existing same-scope package under `-`/`_`
+    folding (`package name conflicts with an existing package in this scope (differs only in '-' vs
+    '_')`).
+  - The version is a plain upstream version: a `<version>` segment carrying SemVer build metadata is
+    refused (`package version must not carry build metadata; packaging corrections are published as
+    revisions of the same version`).
+  - The archive file name, `<scope>-<name>-<version>-<revision>.zip`, holds at most 247 bytes
+    (`package name and version are too long`): a path component holds 255 bytes on the common
+    filesystems, and `cabin vendor` stages a copy under that name with eight bytes added.
 - **Package metadata limit.**  The metadata documents of all of one package's pending and verified
   revisions hold at most 2 MiB (2,097,152 bytes, as uploaded) together, for every quota class.  A
   publish that would pass the limit is a `403` coded `quota_package_metadata`, and nothing
@@ -580,11 +587,12 @@ Server-side behavior is part of the contract:
   of this version, or bump the version.*  With it, a new revision is created in `pending`.  Two
   different archives whose digests share the same 16-hex prefix are a loud `409` (`a packaging
   revision with this id already exists with different bytes`), never a silent overwrite.
-- **First publication only.**  Under `?skip-existing=true` a version the registry holds - any
-  revision in any verification state, but a released reservation, whose archive never arrived -
-  gains nothing: its own bytes are the usual no-op, converge, or resume of the same upload, and
-  anything else - a revival, different bytes beside a live revision, or new bytes beside a
-  rejected one - is a `409` with code `version_exists`, whose detail names no verification state.
+- **First publication only.**  `?skip-existing=true` publishes nothing new for a version the
+  registry holds: one with any revision, in any verification state, except a released reservation,
+  whose archive never arrived.  Bytes that are already recorded get the usual no-op, or complete the
+  same upload.  Anything else - a revival of rejected bytes, different bytes beside a live revision,
+  or new bytes beside a rejected one - is a `409` with code `version_exists`, whose detail names no
+  verification state.
   A version holding only released reservations is published as usual.  The admission re-checks it
   in its one transaction, so of two first publications racing for a version only one is admitted.
   Every other conflict keeps its own `409` without that code.
@@ -815,14 +823,12 @@ verdict left the revision in and whether the request changed it, mirroring yank:
 
 Verdicts are idempotent for the same value: repeating the verdict a revision already carries -
 `verified` on a verified revision, `rejected` on a rejected one - with a matching binding is a
-`200` no-op, so a verifier retrying after a lost response converges - unless the registry has
-rejected the revision since because its archive could not be placed, when the retry conflicts.
-Conflicts are `409`: a
-rejecting verdict on a verified revision hits the immutability wall, and a verifying verdict on
-a rejected revision is refused - republishing is the recovery path.  A late duplicate verdict
-still cannot race a revival: the revival changes `published_at`, so the stale binding answers
-`409` before the transition is consulted.  An unknown `(name, version, revision)` triple is an
-authenticated `404`.
+`200` no-op, so a verifier can retry after a lost response.  The retry conflicts when the registry
+has rejected the revision since, because its archive could not be placed.
+A rejecting verdict on a verified revision is a `409`, and so is a verifying verdict on a rejected
+one: republishing is the recovery path.  A late duplicate verdict cannot race a revival either: the
+revival changes `published_at`, and the stale binding is a `409` before the registry compares the
+verdicts.  An unknown `(name, version, revision)` triple is an authenticated `404`.
 
 ### The verifier's checks
 
@@ -851,7 +857,7 @@ can report first):
    target source it declares present in the archive (a package missing a declared source would
    extract but fail to build; a recipe's sources are held to this in check 4), and must reproduce the
    entire stored canonical metadata document through the same derivation publish used - name,
-   version, the four dependency tables, language-standard fields and the per-target standards
+   version, the three dependency tables, language-standard fields and the per-target standards
    table, the per-target links claims, features, profiles, toolchain, build settings, the declared
    license, the upstream provenance block, the build script the archive holds in its root, and the
    source block, whose type is `recipe` exactly when the manifest declares `[package.upstream]` -
@@ -906,7 +912,7 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `upstream_archive_invalid` | the pinned upstream archive cannot be interpreted as declared: the hardened extractor refused it, its compressed stream would not decode (`stream`), an entry name cannot be materialized on the verifier's filesystem (`file name`), the declared strip prefix is absent (`strip prefix`), or the rebuilt tree's file set violates packaging rules (`file set`) |
 | `upstream_copy_invalid` | a declared copy step cannot be applied to the extracted upstream tree: its `from` file is absent (`missing source`), its `to` cannot name a regular file there (`destination`), a template it fills or the filled result is over 16 MiB (`too large`), or its `fill` table and the template disagree (`unfilled placeholder`, `unused key`, `value type`; [Filling a template](manifest.md#filling-a-template)) |
 | `upstream_empty_file_invalid` | a declared `empty-files` entry names a path the tree already holds after the copy steps - a file or directory under some spelling - or a path below one of its regular files or below a directory it spells differently |
-| `upstream_patch_invalid` | a declared patch file cannot be applied to the assembled upstream tree: the recipe lacks the declared entry (`missing file`), the patch exceeds the 1 MiB per-file cap (`too large`), the patch path also names a file the upstream transformation produces (`shadows tree`), it is not strictly a unified diff - free text around the diff or inside git's preamble lines is rejected along with structural corruption (`malformed`), it carries binary content (`binary`), a diff header path cannot address the tree (`unsafe path`), the patched file is absent (`missing target`), the patched or created path cannot name a regular file (`target conflict`), the patched file exceeds the 16 MiB per-target cap (`target too large`), the `patches` list carries more than 1024 file entries (`too many file entries`), applying the whole list would read or rewrite more than 128 MiB of the tree (`work budget exceeded`), or the tree's bytes do not match the patch context exactly (`context mismatch`) |
+| `upstream_patch_invalid` | a declared patch file cannot be applied to the assembled upstream tree: the recipe lacks the declared entry (`missing file`), the patch exceeds the 1 MiB per-file cap (`too large`), the patch path also names a file the upstream transformation produces (`shadows tree`), it is not strictly a unified diff - free text around the diff or inside git's preamble lines is rejected along with structural corruption (`malformed`), it carries binary content (`binary`), a diff header path cannot address the tree (`unsafe path`), the patched file is absent (`missing target`), the patched or created path cannot name a regular file (`target conflict`), the patched file exceeds the per-target cap of 16 MiB or 4,194,303 line feeds (`target too large`), the `patches` list carries more than 1024 file entries (`too many file entries`), applying the whole list would read or rewrite more than 128 MiB of the tree (`work budget exceeded`), or the tree's bytes do not match the patch context exactly (`context mismatch`) |
 | `upstream_tree_mismatch` | the recipe holds a file that is not its manifest, a patch the manifest declares or a root build script (`extra file`), or the rebuilt tree has no file at or below a `[package] include` entry (`missing file`) |
 | `upstream_build_script` | the upstream tree holds a root `build.c` or `build.cpp`, shipped by the archive or put there by a copy step, an `empty-files` entry, or a patch; a [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the recipe |
 
@@ -916,18 +922,17 @@ narrows the cause - `unsupported_zip_feature (zip64)`, `header_mismatch (crc)`,
 fixed text and never echoes archive bytes.
 
 What each size limit bounds is fixed; the values are the verifier's configuration
-([Size limits](archive-format.md#size-limits) lists the defaults).  Verifier failures leave
-revisions pending - fail-safe: broken verification infrastructure keeps content unexposed, never
-exposes it.
+([Size limits](archive-format.md#size-limits) lists the defaults).  A failure of the verifier itself
+leaves the revision pending ([fail-safe direction](#verification-lifecycle)).
 
 **Name advisories.**  Before downloading anything, the verifier checks each version that would
 introduce a new package name against the [package corpus](#admin-api-scope-verify):
 confusability under a skeleton fold (`-`/`_` fold away, `1`/`i` to `l`, `0` to `o`) against
 every existing package and scope, edit distance 1 on the folded full name against other
 scopes' packages, and a short unambiguous-profanity list matched as folded substrings.  A
-finding never rejects - the verifier **abstains** (no verdict; the version stays `pending`)
-and an operator reviews it, so an advisory never rejects by itself, though the fourteen-day limit
-of the [verification lifecycle](#verification-lifecycle) still applies to a revision left pending.  Once any
+finding never rejects by itself: the verifier **abstains** (no verdict; the version stays `pending`)
+and an operator reviews it.  The fourteen-day limit of the
+[verification lifecycle](#verification-lifecycle) still applies to a revision left pending.  Once any
 version of a package is **verified**, later versions skip the advisories; a rejection never
 vets a name.
 
@@ -956,10 +961,10 @@ and 1 GiB in all, 10000 entries, 256-byte paths).  The client also refuses an ar
 to the hosted registry does, and that passes a verifier running the defaults also clears the
 client's extraction rules.
 
-That the verifier is stricter does not fold the two into one.  Its limits are configurable, and a
-registry that widens them does not widen the client's: only the client's own constants do that,
-and an archive past them is refused at extraction even if it was verified.  "Verified" is never a
-promise the client may delegate its safety to a registry.
+The two stay separate although the verifier is stricter.  Its limits are configurable, and a
+registry that widens them does not widen the client's, which are constants of the client: an archive
+past those is refused at extraction even if it was verified.  The client never relies on "verified"
+for its safety.
 
 ## Yank
 
@@ -1097,7 +1102,7 @@ lifetime lapse.
 
 A login session is the human counterpart of a [trusted-publishing](#trusted-publishing)
 exchange: a GitHub access token is traded for a short-lived registry token.  The two routes below live on the
-[`api`](#registry-configuration) origin and dispatch exactly like the exchange routes.
+[`api`](#registry-configuration) origin, like the exchange routes.
 
 ### Minting a session token
 
@@ -1134,8 +1139,7 @@ enforces the boundary up front, because the grant is itself a credential: `cabin
 it only to the hosted registry's API, or to a loopback API declared by a loopback registry,
 and refuses any other index before the device flow starts - a malicious registry could
 otherwise relay the grant to the hosted mint and trade it for the user's session.
-Registry-supplied client-id discovery is deliberately left to a future revision of
-`config.json`.
+`config.json` has no field in which a registry could name an OAuth app of its own.
 
 Success is `200`:
 
@@ -1280,7 +1284,7 @@ registry serves to others.
 | `200` | Success that created no registry content: an idempotent no-op (byte-identical re-publish, or a yank set to the state the version already has), a granted [trusted-publishing exchange](#trusted-publishing) (which consumes the JWT's `jti` and mints its token, but publishes nothing), or a granted [login-session mint](#login-sessions). |
 | `201` | Publish that created a packaging revision - a first publish of the version, an opted-in respin, or the revival of a rejected revision. |
 | `204` | A [trusted-publishing](#revoking-the-exchanged-token) or [session](#revoking-a-session-token) revocation that deleted the presented token. |
-| `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), a missing or malformed `Cabin-Upload-Id`, or an invalid [search](#search) parameter. |
+| `400` | Malformed request: bad framing, an oversized metadata frame, an oversized yank or verdict body, invalid metadata, a version carrying build metadata, an invalid JSON body (a token exchange or login session answers `401` instead), a `new-revision` or `skip-existing` query value other than `true` (or both at once), a missing or malformed `Cabin-Upload-Id`, or an invalid [search](#search) parameter. |
 | `401` | An invalid token, or a missing token on a surface that requires one - the mutation routes, every non-read-plane path of the index host (never reveals whether anything exists there), and on the hosted registry every read but `config.json` - and every [trusted-publishing](#trusted-publishing) exchange, [login-session](#login-sessions) mint (unadmitted identities excepted), or revocation failure.  Carries the [login-URL challenge](#the-login-url-challenge); on the hosted registry's index host, also the `registry_private_alpha` code. |
 | `403` | A missing token scope, insufficient membership, a quota refusal distinguished by its [code](#error-envelope), or an archive blocked before authentication.  On publish and yank, a token confined to another scope and a caller outside the requested scope get the same refusal whether or not that scope exists, before the registry reads the request body or checks the version.  A valid token or proven GitHub identity outside the hosted registry's allowlist gets code `registry_private_alpha` except on the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
@@ -1304,8 +1308,8 @@ Quota, rate-limit, budget, private-alpha, and `skip-existing` refusals additiona
 { "errors": [ { "detail": "total package quota exhausted", "code": "quota_packages_total" } ] }
 ```
 
-Clients must ignore unknown fields in the envelope; errors without a `code` stay exactly as
-before.  The defined codes:
+Clients must ignore unknown fields in the envelope; an error without a `code` has only its
+`detail`.  The defined codes:
 
 | `code` | Status | Meaning |
 | --- | --- | --- |
@@ -1324,23 +1328,26 @@ before.  The defined codes:
 | `registry_private_alpha` | `401`, `403` | On a recognized read route, `401` means a valid token is missing.  The hosted index also returns it for [unknown paths](#one-role-per-hostname) regardless of credentials.  A `403` with this code means the account is outside the private alpha.  Signing in cannot grant admission. |
 | `registry_over_budget` | `503` | The registry's budget protection refused the request: the service-wide breaker has the plane paused, or the per-request cost governor refused (or could not answer for) the specific resource the request needed; `Retry-After` covers the next re-evaluation. |
 
-Cabin reports the account restriction for a tokenless read refused with `401` or a request
-refused with `403` when the response carries `registry_private_alpha`.  A refusal of a
-credential does not tell you whether the registry allows [anonymous reads](#read-routes).
-A `401` despite a token stays a rejected token, so an admitted
-caller with an expired session is still told to log in again.  For the breaker it keys on the
-`registry_over_budget` code, not on the `503` alone - a `503` can also come from the hosting
-platform, and an outage must not be reported as a budget refusal; a `503` without the code stays
-a plain server error, which `cabin search` words as a registry that cannot search right now.  A
-coded `503` on the mutation routes reports the registry as temporarily not accepting publishes (over
-its free budget), a coded `503` on the read routes and on search reports the request as temporarily
-refused to stay within the registry's infrastructure budget, and the `429` reports the rate limit - each echoing
-`Retry-After` as a "try again in N seconds" hint when the header is usable; the `413` reports the
-archive as too large, appending the server's `detail`; and a `403` whose `code` starts with
-`quota_` surfaces the server's `detail` verbatim - for a per-user quota the detail itself embeds
-the registry's usage-dashboard URL (`https://cabinpkg.com/dashboard` on the hosted registry), so
-the client never derives a web URL from the index origin.  A `429` coded `daily_upload_limit_exceeded` or
-`pending_limit_exceeded` surfaces the server's `detail` verbatim too, and is not a rate limit to
-wait out.  For unknown codes, the publish and yank clients can include the server's
+Cabin reports these refusals as follows:
+
+- `registry_private_alpha`, on a tokenless read refused with `401` or a request refused with `403`:
+  the account restriction.  A refusal of a credential does not tell you whether the registry allows
+  [anonymous reads](#read-routes).  A `401` despite a token stays a rejected token, so an admitted
+  caller with an expired session is still told to log in again.
+- `registry_over_budget`: on the mutation routes, that the registry is temporarily not accepting
+  publishes (over its free budget); on the read routes and on search, that the request is
+  temporarily refused to stay within the registry's infrastructure budget.  A `503` without this code
+  can come from the hosting platform, so Cabin reports it as a plain server error, which
+  `cabin search` words as a registry that cannot search right now.
+- `429`: the rate limit; on the read routes and on search only with the code `read_rate_limited`.  A
+  `429` coded `daily_upload_limit_exceeded` or `pending_limit_exceeded` is not a rate limit to wait
+  out, and surfaces the server's `detail` verbatim instead.
+- `413`: the archive as too large, with the server's `detail` appended.
+- A `403` whose `code` starts with `quota_`: the server's `detail` verbatim.  For a per-user quota
+  the detail itself embeds the registry's usage-dashboard URL (`https://cabinpkg.com/dashboard` on
+  the hosted registry), so the client never derives a web URL from the index origin.
+
+The budget refusal and the rate limit echo `Retry-After` as a "try again in N seconds" hint when the
+header is usable.  For unknown codes, the publish and yank clients can include the server's
 `detail` in the status diagnostic.  Index, search, and archive reads use the status
 without displaying the server's `detail`.

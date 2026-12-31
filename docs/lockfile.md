@@ -92,7 +92,7 @@ manifests on every load.
 The lockfile serves every platform: resolution includes each `[target.'cfg(...)'.<kind>]`
 declaration whatever its predicate, so the same manifests lock the same packages on every machine,
 and the build evaluates the predicates for the platform it builds for.  The `target` field is
-therefore not stored on locked packages.  A lockfile written before Cabin locked every platform
+therefore not stored on locked packages.  A lockfile that Cabin 0.17.0 or earlier wrote
 lacks the dependencies gated to other platforms; `--locked` reports it out of date until one
 unlocked resolution adds them.  See [`target-dependencies.md`](target-dependencies.md).
 
@@ -163,7 +163,7 @@ workspace member, path dependency, or `[patch]` fork).  Consequences:
 - if a locked version lacks a requested feature, repeat the same selection without `--locked`
   or `--frozen` so the resolver can choose a compatible version. See
   [updating omitted pins](#updating-omitted-pins) if you need another packaging revision.
-- a lockfile written before registry feature resolution may list a `[patch]`ed name reached only
+- a lockfile that Cabin 0.17.0 or earlier wrote may list a `[patch]`ed name reached only
   through a registry package as an index entry; the first writing run drops it (subject to the
   same workspace rule), so such a lockfile can fail `cabin resolve --locked` once.
 

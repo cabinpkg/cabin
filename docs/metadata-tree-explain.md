@@ -232,11 +232,11 @@ features:
 leave out its last parts: of the versions this Cabin can read, `@1.2` is the newest 1.2.z that is not
 yanked, or the newest one when all of them are.  `--index-path` or `--index-url` asks that index even about a local `<scope>/<name>`.
 
-Outside a package only the last one applies.  The index is the one
-[resolution uses](remote-registry.md#the-default-registry), under the same `[source-replacement]` and
-`--offline` rules, and only the package's own entry is read: no archive is downloaded.  A line whose
-value the entry does not record is left out.  `libraries` names the targets a consumer can link,
-with the language standards their headers ask for.
+Where Cabin finds no `cabin.toml`, only the third of these applies: the newest release.  The index
+is the one [resolution uses](remote-registry.md#the-default-registry), under the same
+`[source-replacement]` and `--offline` rules, and only the package's own entry is read: no archive
+is downloaded.  A line whose value the entry does not record is left out.  `libraries` names the
+targets a consumer can link, with the language standards their headers ask for.
 
 ## Determinism guarantees
 

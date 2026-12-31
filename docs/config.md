@@ -274,10 +274,9 @@ a truthy `CABIN_TERM_QUIET` / `CABIN_TERM_VERBOSE` override `quiet` / `verbose`.
 
 Cabin settles these before it locates the workspace, so only the user config, or the `CABIN_CONFIG`
 file when that is set, can hold `[term]`.  A workspace or package `.cabin/config.toml` with a
-`[term]` table, even an empty one, fails every command that reads it, naming the file, instead of
-being ignored: a command finds the project config only once it has located its workspace, after
-its terminal output is already configured.  When `CABIN_CONFIG_HOME` names the project's `.cabin`
-directory, that file is the user config too, and its `[term]` applies.
+`[term]` table, even an empty one, is not ignored: every command that reads it fails and names the
+file.  When `CABIN_CONFIG_HOME` names the project's `.cabin` directory, that file is the user config
+too, and its `[term]` applies.
 
 `cabin metadata` reports, under `config.term`, the color and verbosity a command run without
 `--color`, `-v`, or `-q` uses, each with the environment variable, config file, or default it came
@@ -466,8 +465,8 @@ index-path = "vendor/index"
 ```
 
 Resolves the index path against the config file's directory (`.cabin/vendor/index` here).  `cabin
-resolve --index-path ...` overrides the default; `--index-url ...` is rejected against the
-configured `index-path` only when both are passed on the same command line.
+resolve --index-path ...` or `--index-url ...` overrides the default.  Only passing both flags is an
+error.
 
 ### Build profile default
 
