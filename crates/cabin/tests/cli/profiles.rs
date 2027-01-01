@@ -4,51 +4,53 @@
 
 use super::*;
 
-fn metadata_for_profile(dir: &Path, profile: &str) -> serde_json::Value {
-    let assertion = cabin()
-        .current_dir(dir)
-        .args(["metadata", "--profile", profile])
-        .assert()
-        .success();
-    serde_json::from_slice(&assertion.get_output().stdout).expect("metadata JSON")
+/// Write the manifest of the package `demo`, with `tables` at its end.
+fn write_demo(root: &Path, tables: &str) {
+    write(
+        root,
+        "cabin.toml",
+        &format!(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+{tables}"#
+        ),
+    );
 }
 
-fn package_ldflags<'a>(metadata: &'a serde_json::Value, package: &str) -> Vec<&'a str> {
-    let per_package = metadata["toolchain"]["build_flags_per_package"]
-        .as_object()
-        .expect("build_flags_per_package object");
-    let flags = per_package.get(package).unwrap_or_else(|| {
-        assert_eq!(
-            per_package.len(),
-            1,
-            "package {package:?} not found in {per_package:?}",
-        );
-        per_package.values().next().unwrap()
-    });
-    flags["ldflags"]
-        .as_array()
-        .expect("package ldflags array")
-        .iter()
-        .map(|flag| flag.as_str().expect("ldflag string"))
-        .collect()
+/// `cabin metadata` on the manifest in `dir` with `--profile <profile>`.
+fn metadata_command(dir: &Path, profile: &str) -> Command {
+    let mut cmd = cabin();
+    cmd.args(["metadata", "--manifest-path"])
+        .arg(dir.join("cabin.toml"))
+        .args(["--profile", profile]);
+    cmd
+}
+
+/// The same from inside `dir`, where Cabin finds the manifest itself.
+fn metadata_for_profile(dir: &Path, profile: &str) -> serde_json::Value {
+    run_json(
+        cabin()
+            .current_dir(dir)
+            .args(["metadata", "--profile", profile]),
+    )
+}
+
+/// The `ldflags` of the package `demo` in a metadata document.
+fn demo_ldflags(metadata: &serde_json::Value) -> serde_json::Value {
+    metadata["toolchain"]["build_flags_per_package"]["demo"]["ldflags"].clone()
 }
 
 fn fingerprint_for_profile(dir: &Path, profile: &str) -> String {
-    let assertion = cabin()
-        .current_dir(dir)
-        .args([
-            "explain",
-            "build-config",
-            "demo",
-            "--format",
-            "json",
-            "--profile",
-            profile,
-        ])
-        .assert()
-        .success();
-    let value: serde_json::Value =
-        serde_json::from_slice(&assertion.get_output().stdout).expect("explain JSON");
+    let value = run_json(cabin().current_dir(dir).args([
+        "explain",
+        "build-config",
+        "demo",
+        "--format",
+        "json",
+        "--profile",
+        profile,
+    ]));
     value["configuration"]["fingerprint"]
         .as_str()
         .expect("package configuration fingerprint")
@@ -58,55 +60,25 @@ fn fingerprint_for_profile(dir: &Path, profile: &str) -> String {
 #[test]
 fn metadata_reports_default_dev_profile_when_unselected() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    write_demo(dir.path(), "");
+    let value = run_metadata(&dir.path().join("cabin.toml"));
     let selected = &value["profiles"]["selected"];
     assert_eq!(selected["name"].as_str(), Some("dev"));
     assert_eq!(selected["debug"].as_bool(), Some(true));
     assert_eq!(selected["opt_level"].as_str(), Some("0"));
     assert_eq!(selected["assertions"].as_bool(), Some(true));
     assert_eq!(selected["source"].as_str(), Some("builtin"));
-    let available: Vec<&str> = value["profiles"]["available"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(available, vec!["dev", "release"]);
+    assert_eq!(
+        value["profiles"]["available"],
+        serde_json::json!(["dev", "release"])
+    );
 }
 
 #[test]
 fn metadata_reports_release_when_selected() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "release"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    write_demo(dir.path(), "");
+    let value = run_json(&mut metadata_command(dir.path(), "release"));
     let selected = &value["profiles"]["selected"];
     assert_eq!(selected["name"].as_str(), Some("release"));
     assert_eq!(selected["opt_level"].as_str(), Some("3"));
@@ -117,45 +89,28 @@ version = "0.1.0"
 #[test]
 fn metadata_reports_custom_profile_definitions_and_resolved_fields() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    write_demo(
+        dir.path(),
+        r#"
 [profile.relwithdebinfo]
 inherits = "release"
 debug = true
 "#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "relwithdebinfo"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    );
+    let value = run_json(&mut metadata_command(dir.path(), "relwithdebinfo"));
     let selected = &value["profiles"]["selected"];
     assert_eq!(selected["name"].as_str(), Some("relwithdebinfo"));
     assert_eq!(selected["opt_level"].as_str(), Some("3"));
     assert_eq!(selected["debug"].as_bool(), Some(true));
     assert_eq!(selected["source"].as_str(), Some("custom"));
-    let chain: Vec<&str> = selected["inherits_chain"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(chain, vec!["release", "relwithdebinfo"]);
-    let available: Vec<&str> = value["profiles"]["available"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(available, vec!["dev", "release", "relwithdebinfo"]);
+    assert_eq!(
+        selected["inherits_chain"],
+        serde_json::json!(["release", "relwithdebinfo"])
+    );
+    assert_eq!(
+        value["profiles"]["available"],
+        serde_json::json!(["dev", "release", "relwithdebinfo"])
+    );
     assert!(
         value["profiles"]["definitions"]["relwithdebinfo"].is_object(),
         "manifest definition preserved",
@@ -165,21 +120,14 @@ debug = true
 #[test]
 fn named_overlay_does_not_define_a_selectable_profile() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    write_demo(
+        dir.path(),
+        r#"
 [target.'cfg(os = "linux")'.profile.release-lto]
 cxxflags = ["-fno-semantic-interposition"]
 "#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "release-lto"])
+    );
+    let assertion = metadata_command(dir.path(), "release-lto")
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -193,20 +141,8 @@ cxxflags = ["-fno-semantic-interposition"]
 #[test]
 fn invalid_profile_name_errors_clearly_at_cli() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", ".release"])
-        .assert()
-        .failure();
+    write_demo(dir.path(), "");
+    let assertion = metadata_command(dir.path(), ".release").assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("invalid profile name"),
@@ -217,14 +153,7 @@ version = "0.1.0"
 #[test]
 fn profile_names_windows_would_alias_are_rejected_from_cli_and_config() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write_demo(dir.path(), "");
     // The rules themselves are unit-tested in `cabin-core`; this pins
     // that both CLI entry points apply them.
     cabin()
@@ -238,10 +167,8 @@ version = "0.1.0"
     dir.child(".cabin/config.toml")
         .write_str("[build]\nprofile = \"dev.\"\n")
         .unwrap();
-    let user_home = TempDir::new().unwrap();
     cabin_with_config()
         .current_dir(dir.path())
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .arg("metadata")
         .assert()
         .failure()
@@ -254,20 +181,16 @@ version = "0.1.0"
 #[test]
 fn profiles_differing_only_in_case_are_rejected_before_touching_outputs() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    write_demo(
+        dir.path(),
+        r#"
 [profile.Fast]
 inherits = "release"
 
 [profile.fast]
 inherits = "dev"
 "#,
-        )
-        .unwrap();
+    );
     // On a case-insensitive filesystem both profiles would build here.
     let output = dir.child("build/fast/keep.txt");
     output.write_str("kept").unwrap();
@@ -292,17 +215,13 @@ inherits = "dev"
 #[test]
 fn mixed_case_profile_with_internal_dots_is_selectable() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    write_demo(
+        dir.path(),
+        r#"
 [profile.'RelWithDebInfo.ci']
 inherits = "release"
 "#,
-        )
-        .unwrap();
+    );
     let value = metadata_for_profile(dir.path(), "RelWithDebInfo.ci");
     assert_eq!(value["profiles"]["selected"]["name"], "RelWithDebInfo.ci");
     assert_eq!(value["profiles"]["selected"]["source"], "custom");
@@ -447,11 +366,10 @@ cxxflags = ["-DCFG"]"#,
         (&conditional, &["-Wall", "-DCFG", "-O3", "-pg"]),
     ] {
         let dir = TempDir::new().unwrap();
-        let manifest = format!(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+        write_demo(
+            dir.path(),
+            &format!(
+                r#"
 [profile]
 cxxflags = ["-Wall"]
 
@@ -464,24 +382,11 @@ cxxflags = ["-O3"]
 inherits = "release"
 cxxflags = ["-pg"]
 "#
+            ),
         );
-        dir.child("cabin.toml").write_str(&manifest).unwrap();
-        let assertion = cabin()
-            .args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--profile", "bench"])
-            .assert()
-            .success();
-        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        let pkg = value["toolchain"]["build_flags_per_package"]
-            .as_object()
-            .expect("toolchain.build_flags_per_package object")
-            .values()
-            .next()
-            .expect("at least one package with build flags");
+        let value = run_json(&mut metadata_command(dir.path(), "bench"));
         assert_eq!(
-            pkg["cxxflags"],
+            value["toolchain"]["build_flags_per_package"]["demo"]["cxxflags"],
             serde_json::json!(expected),
             "documented order: [profile] → cfg → inherited → selected",
         );
@@ -502,20 +407,18 @@ ldflags = ["{flag}"]
 "#
             )
         });
-        dir.child("cabin.toml")
-            .write_str(&format!(
-                r#"[package]
-name = "demo"
-version = "0.1.0"
-
+        write_demo(
+            dir.path(),
+            &format!(
+                r#"
 [profile]
 ldflags = ["base"]
 
 [profile.static]
 inherits = "release"
 {overlay}"#
-            ))
-            .unwrap();
+            ),
+        );
     };
 
     write_manifest(Some((host_os, "release", "applicable-a")));
@@ -523,14 +426,14 @@ inherits = "release"
     let static_profile = metadata_for_profile(dir.path(), "static");
     let dev = metadata_for_profile(dir.path(), "dev");
     assert_eq!(
-        package_ldflags(&release, "demo"),
-        vec!["base", "applicable-a"],
+        demo_ldflags(&release),
+        serde_json::json!(["base", "applicable-a"]),
     );
     assert_eq!(
-        package_ldflags(&static_profile, "demo"),
-        vec!["base", "applicable-a"],
+        demo_ldflags(&static_profile),
+        serde_json::json!(["base", "applicable-a"]),
     );
-    assert_eq!(package_ldflags(&dev, "demo"), vec!["base"]);
+    assert_eq!(demo_ldflags(&dev), serde_json::json!(["base"]));
     let applicable_a_fingerprint = fingerprint_for_profile(dir.path(), "static");
 
     write_manifest(Some((host_os, "release", "applicable-b")));
@@ -541,13 +444,13 @@ inherits = "release"
         "changing an inherited applicable overlay must change the fingerprint",
     );
     assert_eq!(
-        package_ldflags(&applicable_b, "demo"),
-        vec!["base", "applicable-b"],
+        demo_ldflags(&applicable_b),
+        serde_json::json!(["base", "applicable-b"]),
     );
 
     write_manifest(None);
     let baseline = metadata_for_profile(dir.path(), "static");
-    assert_eq!(package_ldflags(&baseline, "demo"), vec!["base"]);
+    assert_eq!(demo_ldflags(&baseline), serde_json::json!(["base"]));
     let baseline_fingerprint = fingerprint_for_profile(dir.path(), "static");
     assert_ne!(
         applicable_a_fingerprint, baseline_fingerprint,
@@ -556,7 +459,7 @@ inherits = "release"
 
     write_manifest(Some((other_os, "release", "target-mismatch")));
     let target_mismatch = metadata_for_profile(dir.path(), "static");
-    assert_eq!(package_ldflags(&target_mismatch, "demo"), vec!["base"]);
+    assert_eq!(demo_ldflags(&target_mismatch), serde_json::json!(["base"]));
     assert_eq!(
         baseline_fingerprint,
         fingerprint_for_profile(dir.path(), "static"),
@@ -565,7 +468,7 @@ inherits = "release"
 
     write_manifest(Some((host_os, "unused", "profile-mismatch")));
     let profile_mismatch = metadata_for_profile(dir.path(), "static");
-    assert_eq!(package_ldflags(&profile_mismatch, "demo"), vec!["base"]);
+    assert_eq!(demo_ldflags(&profile_mismatch), serde_json::json!(["base"]));
     assert_eq!(
         baseline_fingerprint,
         fingerprint_for_profile(dir.path(), "static"),

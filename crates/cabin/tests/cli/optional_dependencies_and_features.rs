@@ -8,9 +8,10 @@ use super::*;
 /// do not enable `ssl`, so the optional dep stays out of
 /// resolution unless the user passes `--features ssl`.
 fn write_app_with_optional_openssl(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 
@@ -22,25 +23,28 @@ ssl = ["dep:openssl"]
 fmt = ">=10 <11"
 openssl = { version = "^3", optional = true }
 "#,
-        )
-        .unwrap();
+    );
     // The index has `openssl`, so only the feature gate can keep it
     // out of resolution.
     write_index_entry_no_source(&root.join("index"), "fmt", "10.2.1", &"0".repeat(64));
     write_index_entry_no_source(&root.join("index"), "openssl", "3.2.0", &"0".repeat(64));
 }
 
+/// `cabin <command>` on the package in `root`, with the index in `index/`.
+fn cabin_on_root(root: &Path, command: &str) -> Command {
+    let mut cmd = cabin();
+    cmd.args([command, "--manifest-path"])
+        .arg(root.join("cabin.toml"))
+        .arg("--index-path")
+        .arg(root.join("index"));
+    cmd
+}
+
 #[test]
 fn resolve_without_feature_skips_optional_dep() {
     let dir = TempDir::new().unwrap();
     write_app_with_optional_openssl(dir.path());
-    let assertion = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    let assertion = cabin_on_root(dir.path(), "resolve").assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(stdout.contains("fmt"), "fmt should appear: {stdout}");
     assert!(
@@ -53,11 +57,7 @@ fn resolve_without_feature_skips_optional_dep() {
 fn resolve_with_feature_includes_optional_dep() {
     let dir = TempDir::new().unwrap();
     write_app_with_optional_openssl(dir.path());
-    let assertion = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
+    let assertion = cabin_on_root(dir.path(), "resolve")
         .args(["--features", "ssl"])
         .assert()
         .success();
@@ -92,19 +92,9 @@ openssl = { version = "^3", optional = true }
         "3.2.0",
         &"0".repeat(64),
     );
-    let with_default = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    let with_default = cabin_on_root(dir.path(), "resolve").assert().success();
     assert!(String::from_utf8_lossy(&with_default.get_output().stdout).contains("openssl"));
-    let no_default = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
+    let no_default = cabin_on_root(dir.path(), "resolve")
         .args(["--no-default-features"])
         .assert()
         .success();
@@ -121,11 +111,7 @@ fn fetch_does_not_pull_disabled_optional_into_lockfile() {
     // archive. The default selection must leave openssl out of it.
     let dir = TempDir::new().unwrap();
     write_app_with_optional_openssl(dir.path());
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
+    cabin_on_root(dir.path(), "fetch")
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .assert()
@@ -229,11 +215,7 @@ openssl = { version = "^3", optional = true }
 fn unknown_root_feature_errors_clearly_at_cli() {
     let dir = TempDir::new().unwrap();
     write_app_with_optional_openssl(dir.path());
-    let assertion = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-path"])
-        .arg(dir.path().join("index"))
+    let assertion = cabin_on_root(dir.path(), "resolve")
         .args(["--features", "no-such-feature"])
         .assert()
         .failure();
@@ -279,22 +261,24 @@ fmt = ">=10"
 /// `body` is the library's single source file.
 pub(crate) fn publish_c_lib(root: &Path, short: &str, extra: &str, body: &str) {
     let pkg_root = root.join(format!("src-{short}"));
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        &pkg_root,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "acme/{short}"
 version = "1.0.0"
 license = "MIT"
 {extra}
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join(format!("include/{short}.h")))
-        .write_str(&format!("#pragma once\nint {short}_value(void);\n"))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join(format!("src/{short}.c")))
-        .write_str(body)
-        .unwrap();
+        ),
+    );
+    write(
+        &pkg_root,
+        &format!("include/{short}.h"),
+        &format!("#pragma once\nint {short}_value(void);\n"),
+    );
+    write(&pkg_root, &format!("src/{short}.c"), body);
     cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
@@ -302,6 +286,21 @@ license = "MIT"
         .arg(root.join("registry"))
         .assert()
         .success();
+}
+
+/// Publish the C library `acme/ccc`, whose `ccc_value` returns 7.
+fn publish_ccc(root: &Path) {
+    publish_c_lib(
+        root,
+        "ccc",
+        r#"
+[target.ccc]
+type = "library"
+sources = ["src/ccc.c"]
+include-dirs = ["include"]
+c-standard = "c11""#,
+        "int ccc_value(void) { return 7; }\n",
+    );
 }
 
 /// The registry chain `acme/aaa -> acme/bbb -> acme/ccc`: bbb's only
@@ -314,17 +313,7 @@ pub(crate) fn write_registry_feature_chain(
     aaa_edge: &str,
     app_extra: &str,
 ) -> PathBuf {
-    publish_c_lib(
-        root,
-        "ccc",
-        r#"
-[target.ccc]
-type = "library"
-sources = ["src/ccc.c"]
-include-dirs = ["include"]
-c-standard = "c11""#,
-        "int ccc_value(void) { return 7; }\n",
-    );
+    publish_ccc(root);
     publish_c_lib(
         root,
         "bbb",
@@ -361,8 +350,10 @@ deps = ["acme/bbb"]"#
         ),
         "#include \"bbb.h\"\nint aaa_value(void) { return bbb_value(); }\n",
     );
-    assert_fs::fixture::ChildPath::new(root.join("app/cabin.toml"))
-        .write_str(&format!(
+    write(
+        root,
+        "app/cabin.toml",
+        &format!(
             r#"[package]
 name = "app"
 version = "0.1.0"
@@ -376,11 +367,13 @@ sources = ["src/main.c"]
 c-standard = "c11"
 deps = ["acme/aaa"]
 {app_extra}"#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/src/main.c"))
-        .write_str("#include \"aaa.h\"\nint main(void) { return aaa_value() == 7 ? 0 : 1; }\n")
-        .unwrap();
+        ),
+    );
+    write(
+        root,
+        "app/src/main.c",
+        "#include \"aaa.h\"\nint main(void) { return aaa_value() == 7 ? 0 : 1; }\n",
+    );
     root.join("app/cabin.toml")
 }
 
@@ -468,17 +461,7 @@ fn disabled_optional_path_dependency_needs_none_of_its_registry_dependencies() {
     };
     for os in [std::env::consts::OS, other_os] {
         let dir = TempDir::new().unwrap();
-        publish_c_lib(
-            dir.path(),
-            "ccc",
-            r#"
-[target.ccc]
-type = "library"
-sources = ["src/ccc.c"]
-include-dirs = ["include"]
-c-standard = "c11""#,
-            "int ccc_value(void) { return 7; }\n",
-        );
+        publish_ccc(dir.path());
         dir.child("app/cabin.toml")
             .write_str(&format!(
                 r#"[package]
@@ -673,19 +656,12 @@ fancy = ["lib/fancy"]"#,
             .success()
             .stdout(predicate::str::contains("value=42"));
     }
-    let metadata = cabin()
-        .current_dir(&app)
-        .args(["metadata", "--format", "json"])
-        .assert()
-        .success();
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&metadata.get_output().stdout).unwrap();
-    let app_package = metadata["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|package| package["name"] == "app")
-        .unwrap();
+    let metadata = run_json(
+        cabin()
+            .current_dir(&app)
+            .args(["metadata", "--format", "json"]),
+    );
+    let app_package = package_in(&metadata, "app");
     assert_eq!(app_package["dependencies"][0]["name"], "lib");
     assert_eq!(app_package["dependencies"][0]["optional"], true);
 }
@@ -898,17 +874,7 @@ int main(void) { printf("value=%d\n", mid_value() + leaf_value()); return 0; }
 fn deps_entry_through_a_disabled_optional_registry_dependency_needs_no_fetch() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    publish_c_lib(
-        dir.path(),
-        "ccc",
-        r#"
-[target.ccc]
-type = "library"
-sources = ["src/ccc.c"]
-include-dirs = ["include"]
-c-standard = "c11""#,
-        "int ccc_value(void) { return 7; }\n",
-    );
+    publish_ccc(dir.path());
     for reference in ["acme/ghost", "acme/ghost:ghost"] {
         dir.child("app/cabin.toml")
             .write_str(&format!(
