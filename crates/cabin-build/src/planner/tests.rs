@@ -8,17 +8,22 @@ use camino::Utf8Path;
 use super::lowering::promote_dir;
 use super::sources::check_manifest_sources;
 use super::*;
+use crate::standard_compat::{
+    DeclScope, EdgeRequirement, RequirementOrigin, StandardCompatViolation,
+};
 use cabin_core::{
-    Dependency, DependencySource, Package, PackageName, ProfileDefinition, ProfileName,
-    ProfileSelection, ResolvedProfile, Target as CoreTarget, TargetName, resolve_profile,
+    CStandard, Checksum, CompilerKind, CxxStandard, Dependency, DependencySource, GnuExtensions,
+    InterfaceRequirement, LanguageStandardSettings, Package, PackageName, ProfileDefinition,
+    ProfileName, ProfileSelection, ResolvedProfile, StandardDeclaration, StandardRequirement,
+    Target as CoreTarget, TargetName, parse_cxx_version_output, resolve_profile,
 };
 use cabin_workspace::{PackageGraph, PackageKind, WorkspacePackage};
 use camino::Utf8PathBuf;
 use std::collections::BTreeMap;
 
 use cabin_driver::{
-    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, PchFormat, PchUse,
-    SharedLibraryFormat, lower,
+    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, ModuleSupport, PchFormat, PchUse,
+    SharedLibraryFormat, lower, std_module::StdModule,
 };
 
 /// Wrap a single standard as the `{ min, max }` interface
@@ -50,7 +55,25 @@ fn compile_actions(bg: &BuildGraph) -> Vec<&CompileAction> {
         .collect()
 }
 
-/// The single link action in the graph.
+/// The compile action whose object path contains `marker`
+/// (separator-normalized for Windows object paths).
+fn compile_for<'a>(bg: &'a BuildGraph, marker: &str) -> &'a CompileAction {
+    compile_actions(bg)
+        .into_iter()
+        .find(|c| c.object.as_str().replace('\\', "/").contains(marker))
+        .expect("compile action present")
+}
+
+/// The compile database entry of the file whose path ends with
+/// `source`.
+fn command_for<'a>(bg: &'a BuildGraph, source: &str) -> &'a CompileCommand {
+    bg.compile_commands
+        .iter()
+        .find(|c| c.file.as_str().ends_with(source))
+        .expect("compile command present")
+}
+
+/// The first link action in the graph.
 fn link_action(bg: &BuildGraph) -> &LinkAction {
     bg.actions
         .iter()
@@ -114,7 +137,6 @@ fn target_name(name: &str) -> TargetName {
 /// creating interface relevance for languages a target never
 /// compiles.
 fn language_for_sources(sources: &[&str]) -> cabin_core::LanguageStandardSettings {
-    use cabin_core::{CStandard, CxxStandard, SourceLanguage, StandardDeclaration};
     let mut language = cabin_core::LanguageStandardSettings::default();
     for source in sources {
         match cabin_core::classify_source(Utf8Path::new(source)) {
@@ -166,29 +188,22 @@ fn target_with_includes(
     deps: &[&str],
 ) -> CoreTarget {
     CoreTarget {
-        name: target_name(name),
-        kind,
-        sources: sources.iter().map(Utf8PathBuf::from).collect(),
         include_dirs: includes.iter().map(Utf8PathBuf::from).collect(),
-        defines: Vec::new(),
-        deps: deps
-            .iter()
-            .map(|d| cabin_core::TargetDep::from(*d))
-            .collect(),
-        required_features: Vec::new(),
-        language: language_for_sources(sources),
-        links: None,
-        interface_defines: Vec::new(),
-        conditional_sources: Vec::new(),
-        conditional_interface_defines: Vec::new(),
-        instruction_sets: BTreeMap::new(),
-        fp_contract: None,
-        float_store: false,
-        strict_aliasing: true,
-        wrapv: false,
-        objc_arc: false,
-        header_units: BTreeMap::new(),
-        pch: cabin_core::PrecompiledHeaders::default(),
+        ..target(name, kind, sources, deps)
+    }
+}
+
+/// `target`, whose sources are all C++, compiled at `standard`.
+fn at_cxx(mut target: CoreTarget, standard: CxxStandard) -> CoreTarget {
+    target.language.cxx_standard = Some(StandardDeclaration::Declared(standard));
+    target
+}
+
+/// A public edge to `reference`.
+fn public_dep(reference: &str) -> cabin_core::TargetDep {
+    cabin_core::TargetDep {
+        reference: reference.to_owned(),
+        public: true,
     }
 }
 
@@ -237,6 +252,23 @@ pub(super) fn toolchain_with_cc() -> ResolvedToolchain {
         source: ToolSource::Default,
     });
     tc
+}
+
+/// Clang's modules, scanned by `clang-scan-deps`.
+fn clang_modules() -> ModuleSupport {
+    ModuleSupport {
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        ..unscanned_modules(ModuleFormat::Clang)
+    }
+}
+
+/// Module support of `format` without a separate scanner.
+fn unscanned_modules(format: ModuleFormat) -> ModuleSupport {
+    ModuleSupport {
+        format,
+        scanner: None,
+        scan_compiler: None,
+    }
 }
 
 /// A [`PlanRequest`] carrying the constant defaults nearly every
@@ -296,12 +328,7 @@ fn plan_request<'a>(
     }
 }
 
-fn make_pkg(
-    _name: &str,
-    manifest_dir: &str,
-    package: Package,
-    deps: Vec<usize>,
-) -> WorkspacePackage {
+fn make_pkg(manifest_dir: &str, package: Package, deps: Vec<usize>) -> WorkspacePackage {
     let manifest_dir = PathBuf::from(manifest_dir);
     let manifest_path = manifest_dir.join("cabin.toml");
     WorkspacePackage {
@@ -329,7 +356,7 @@ fn graph_with(
     root: Option<usize>,
 ) -> PackageGraph {
     let root_dir = packages
-        .first()
+        .get(root.unwrap_or(0))
         .map_or_else(|| PathBuf::from("/abs"), |p| p.manifest_dir.clone());
     let root_manifest = root_dir.join("cabin.toml");
     PackageGraph {
@@ -346,9 +373,73 @@ fn graph_with(
 }
 
 fn single_package_graph(package: Package, manifest_dir: &str) -> PackageGraph {
-    let name = package.name.as_str().to_owned();
-    let pkg = make_pkg(&name, manifest_dir, package, vec![]);
-    graph_with(vec![pkg], vec![0], Some(0))
+    graph_with(
+        vec![make_pkg(manifest_dir, package, vec![])],
+        vec![0],
+        Some(0),
+    )
+}
+
+/// A library package named `name` exposing one same-named target,
+/// compiled from one C++ source at `impl_std`, with the given
+/// interface declaration (target level).
+fn cxx_lib_package(
+    name: &str,
+    impl_std: CxxStandard,
+    interface: Option<InterfaceRequirement<CxxStandard>>,
+    deps: &[cabin_core::TargetDep],
+) -> Package {
+    let mut lib = target(name, TargetKind::Library, &["src/lib.cc"], &[]);
+    lib.language.cxx_standard = Some(StandardDeclaration::Declared(impl_std));
+    lib.language.interface_cxx_standard = interface.map(StandardDeclaration::Declared);
+    lib.deps = deps.to_vec();
+    Package::new(pkg_name(name), version(), vec![lib], Vec::new()).unwrap()
+}
+
+/// An `app` package whose executable target depends on the given
+/// references, compiled from one C++ source at c++17.
+fn cxx_app_package(deps: &[&str], pkg_deps: Vec<Dependency>) -> Package {
+    Package::new(
+        pkg_name("app"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.cc"],
+            deps,
+        )],
+        pkg_deps,
+    )
+    .unwrap()
+}
+
+/// `app` (primary) over `dep_pkg`, which is in `/abs/<its name>`.  The
+/// dependency comes first, as the loader orders them.
+fn loader_order_graph(app: Package, dep_pkg: Package) -> PackageGraph {
+    let dep_dir = format!("/abs/{}", dep_pkg.name.as_str());
+    graph_with(
+        vec![
+            make_pkg(&dep_dir, dep_pkg, vec![]),
+            make_pkg("/abs/app", app, vec![0]),
+        ],
+        vec![1],
+        Some(1),
+    )
+}
+
+/// [`loader_order_graph`] with `app` first, so that the place of a package
+/// differs from the place of its targets, which the planner orders by
+/// dependency.
+fn app_dep_graph(app: Package, dep_pkg: Package) -> PackageGraph {
+    let dep_dir = format!("/abs/{}", dep_pkg.name.as_str());
+    graph_with(
+        vec![
+            make_pkg("/abs/app", app, vec![1]),
+            make_pkg(&dep_dir, dep_pkg, vec![]),
+        ],
+        vec![0],
+        Some(0),
+    )
 }
 
 #[test]
@@ -571,15 +662,7 @@ fn assembly_only_executable_links_with_the_cxx_driver() {
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain_with_cc();
     let bg = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap();
-    let link = bg
-        .actions
-        .iter()
-        .find_map(|a| match a {
-            BuildAction::Link(l) => Some(l),
-            _ => None,
-        })
-        .expect("link action present");
-    assert_eq!(link.linker, tc.cxx.as_ref().unwrap().path);
+    assert_eq!(link_action(&bg).linker, tc.cxx.as_ref().unwrap().path);
 }
 
 #[test]
@@ -625,11 +708,7 @@ fn objective_cxx_takes_the_cxx_driver_and_standard_but_no_module_or_precompiled_
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
     let mut req = plan_request_with_pch(&graph, &tc);
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     let bg = plan(&req).unwrap();
     let main = compile_for(&bg, "/main.cc");
     assert!(main.modules.is_some());
@@ -687,6 +766,7 @@ fn wrapv_reaches_its_targets_c_sources_and_refuses_cxx() {
         ))
     };
     let bg = plan_sources(&["src/misc.c", "src/view.m"]).unwrap();
+    assert_eq!(compile_actions(&bg).len(), 3);
     for compile in compile_actions(&bg) {
         assert_eq!(
             compile.arguments.wrapv,
@@ -734,7 +814,6 @@ fn msvc_rejects_objective_c_only_when_the_compile_survives() {
             )
             .unwrap(),
             Package::new(pkg_name("lib"), version(), vec![lib], vec![]).unwrap(),
-            "lib",
         );
         let bg = plan_with_standards(&graph, Dialect::Msvc).unwrap();
         assert_eq!(bg.compile_commands.len(), 1);
@@ -815,86 +894,52 @@ fn ccache() -> ResolvedCompilerWrapper {
 
 #[test]
 fn compiler_wrapper_prefixes_only_the_ninja_command() {
-    let package = Package::new(
-        pkg_name("hello"),
-        version(),
-        vec![target(
-            "hello",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
-    let tc = toolchain();
-    let wrapper = ccache();
-    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.compiler_wrapper = Some(&wrapper);
-    let bg = plan(&req).unwrap();
-    let compile = lowered(
-        bg.actions
-            .iter()
-            .find(|a| matches!(a, BuildAction::Compile(_)))
-            .expect("compile action present"),
-    );
-    assert_eq!(compile.command[0], "/usr/local/bin/ccache");
-    assert_eq!(compile.command[1], "/usr/bin/g++");
-    let cc = &bg.compile_commands[0];
-    // compile_commands.json must keep the underlying compiler
-    // first so clangd / IDE tooling continues to recognize the
-    // command shape.
-    assert_eq!(cc.arguments[0], "/usr/bin/g++");
-    // Link / archive paths are never wrapped.
-    let link = lowered(
-        bg.actions
-            .iter()
-            .find(|a| matches!(a, BuildAction::Link(_)))
-            .expect("link action present"),
-    );
-    assert_eq!(link.command[0], "/usr/bin/g++");
-    assert!(
-        !link.command.iter().any(|a| a == "/usr/local/bin/ccache"),
-        "wrapper must not appear in link command"
-    );
-}
-
-#[test]
-fn compiler_wrapper_prefixes_c_compile_commands() {
-    let package = Package::new(
-        pkg_name("hello"),
-        version(),
-        vec![target(
-            "hello",
-            TargetKind::Executable,
-            &["src/main.c"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
-    let tc = toolchain_with_cc();
-    let wrapper = ccache();
-    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.compiler_wrapper = Some(&wrapper);
-    let bg = plan(&req).unwrap();
-    let compile = lowered(
-        bg.actions
-            .iter()
-            .find(|a| matches!(a, BuildAction::Compile(c) if c.standard.language() == SourceLanguage::C))
-            .expect("C compile action present"),
-    );
-    assert_eq!(compile.command[0], "/usr/local/bin/ccache");
-    assert_eq!(compile.command[1], "/usr/bin/cc");
+    for (source, language, tc, compiler) in [
+        (
+            "src/main.cc",
+            SourceLanguage::Cxx,
+            toolchain(),
+            "/usr/bin/g++",
+        ),
+        (
+            "src/main.c",
+            SourceLanguage::C,
+            toolchain_with_cc(),
+            "/usr/bin/cc",
+        ),
+    ] {
+        let hello = target("hello", TargetKind::Executable, &[source], &[]);
+        let package = Package::new(pkg_name("hello"), version(), vec![hello], Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/proj");
+        let wrapper = ccache();
+        let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+        req.compiler_wrapper = Some(&wrapper);
+        let bg = plan(&req).unwrap();
+        let [compile] = compile_actions(&bg)[..] else {
+            panic!("{source}: one compile action expected");
+        };
+        assert_eq!(compile.standard.language(), language, "{source}");
+        assert_eq!(
+            lowered(&BuildAction::Compile(compile.clone())).command[..2],
+            ["/usr/local/bin/ccache", compiler],
+            "{source}"
+        );
+        // compile_commands.json must keep the underlying compiler
+        // first so clangd / IDE tooling continues to recognize the
+        // command shape.
+        assert_eq!(bg.compile_commands[0].arguments[0], compiler, "{source}");
+        // Link / archive paths are never wrapped.
+        let link = link_command(&bg);
+        assert_eq!(link[0], compiler, "{source}");
+        assert!(
+            !link.iter().any(|a| a == "/usr/local/bin/ccache"),
+            "{source}: wrapper must not appear in link command"
+        );
+    }
 }
 
 #[test]
 fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
-    use cabin_core::{Checksum, CxxStandard, StandardDeclaration};
-    use cabin_driver::{ModuleFormat, ModuleSupport, std_module::StdModule};
-
     let sources = ["helper.c", "view.mm", "main.cc"];
     let mut app = target("app", TargetKind::Executable, &sources, &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
@@ -1078,28 +1123,29 @@ fn import_std_ignores_settings_that_a_module_need_not_share() {
 /// `multi` with a library that declares a module, a program that
 /// depends on it, and a program that does not, the first two as
 /// `standard`.
-fn module_graph(standard: cabin_core::CxxStandard) -> PackageGraph {
-    let with_standard = |mut target: CoreTarget| {
-        let declared = cabin_core::StandardDeclaration::Declared(standard);
-        target.language.cxx_standard = Some(declared);
-        target
-    };
+fn module_graph(standard: CxxStandard) -> PackageGraph {
     let package = Package::new(
         pkg_name("multi"),
         version(),
         vec![
-            with_standard(target(
-                "greet",
-                TargetKind::Library,
-                &["src/greet.cppm", "src/impl.cc"],
-                &[],
-            )),
-            with_standard(target(
-                "hello",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["greet"],
-            )),
+            at_cxx(
+                target(
+                    "greet",
+                    TargetKind::Library,
+                    &["src/greet.cppm", "src/impl.cc"],
+                    &[],
+                ),
+                standard,
+            ),
+            at_cxx(
+                target(
+                    "hello",
+                    TargetKind::Executable,
+                    &["src/main.cc"],
+                    &["greet"],
+                ),
+                standard,
+            ),
             target("alone", TargetKind::Executable, &["src/alone.cc"], &[]),
         ],
         Vec::new(),
@@ -1211,13 +1257,12 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
 /// build asks for it by name, since no compile does.
 #[test]
 fn a_target_without_scans_collates_what_two_dependencies_declare() {
-    let cxx20 = |mut target: CoreTarget| {
-        let standard = cabin_core::CxxStandard::Cxx20;
-        target.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(standard));
-        target
+    let library = |name: &str, source: &str| {
+        at_cxx(
+            target(name, TargetKind::Library, &[source], &[]),
+            CxxStandard::Cxx20,
+        )
     };
-    let library =
-        |name: &str, source: &str| cxx20(target(name, TargetKind::Library, &[source], &[]));
     let program =
         |name: &str, deps: &[&str]| target(name, TargetKind::Executable, &["src/main.cc"], deps);
     let libraries = Package::new(
@@ -1237,14 +1282,10 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
         vec![dep("modules", "../modules")],
     )
     .unwrap();
-    let graph = app_dep_graph(app, libraries, "modules");
+    let graph = app_dep_graph(app, libraries);
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     let bg = plan(&req).unwrap();
     let unscanned: Vec<&CollateAction> = bg
         .actions
@@ -1260,9 +1301,8 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
     assert!(bg.default_outputs.contains(&unscanned[0].dyndep));
 
     let collate = unscanned[0].clone();
-    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
-    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
-    let dependency = crate::layout::package_dir(&profile, false, &graph.packages[1].package.name);
+    let selected = PathBuf::from("/abs/proj/build/dev/packages/app");
+    let dependency = PathBuf::from("/abs/proj/build/dev/packages/modules");
     let other = crate::into_check_graph(bg.clone(), &[dependency]);
     assert!(!other.default_outputs.contains(&collate.dyndep));
     assert!(
@@ -1286,15 +1326,8 @@ fn a_library_exports_its_planned_collation_before_scanning() {
     let graph = module_graph(cabin_core::CxxStandard::Cxx20);
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
-    req.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "greet".to_owned(),
-    }]);
+    req.modules = Ok(clang_modules());
+    req.selected = Some(vec![ManifestTargetSelector::parse("greet")]);
     assert!(plan(&req).unwrap().exports.is_empty());
 
     req.export = true;
@@ -1334,11 +1367,7 @@ fn placement_checks_the_compile_language_and_module_interface() {
     let graph = module_graph(CxxStandard::Cxx20);
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Gcc,
-        scanner: None,
-        scan_compiler: None,
-    });
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     let bg = plan(&req).unwrap();
     let mut compile = compile_actions(&bg)
         .into_iter()
@@ -1405,11 +1434,7 @@ fn a_generated_module_alone_requires_scanning() {
     req.modules = Err("no scanner".to_owned());
     assert_matches!(plan(&req), Err(BuildError::ModulesUnsupported { .. }));
 
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     let bg = plan(&req).unwrap();
     let unit = bg
         .actions
@@ -1487,14 +1512,9 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
 
     let graph = module_graph(cabin_core::CxxStandard::Cxx20);
     let mut req = plan_request(&graph, &tc, "/abs/proj/why?");
-    let support = |format| cabin_driver::ModuleSupport {
-        format,
-        scanner: None,
-        scan_compiler: None,
-    };
-    req.modules = Ok(support(cabin_driver::ModuleFormat::Clang));
+    req.modules = Ok(unscanned_modules(ModuleFormat::Clang));
     plan(&req).unwrap();
-    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     let err = plan(&req).unwrap_err();
     assert_matches!(
         err,
@@ -1508,14 +1528,14 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     // GCC reads the path of a compiled interface back from the map, and
     // only in ASCII. An importer can have any other name.
     let mut req = plan_request(&graph, &tc, "/abs/プロジェクト/build");
-    req.modules = Ok(support(cabin_driver::ModuleFormat::Clang));
+    req.modules = Ok(unscanned_modules(ModuleFormat::Clang));
     plan(&req).unwrap();
-    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     assert_matches!(plan(&req).unwrap_err(), BuildError::ModuleMapPath { .. });
     let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
     graph.packages[0].package.targets[0].sources[1] = "src/実装.cc".into();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     plan(&req).unwrap();
 }
 
@@ -1615,21 +1635,8 @@ fn cross_package_path_dep_links_library() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["greet"],
-        )],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["greet"], vec![dep("greet", "../greet")]);
+    let graph = loader_order_graph(app, greet_proj);
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
 
@@ -1644,11 +1651,7 @@ fn cross_package_path_dep_links_library() {
     assert_eq!(bg.default_outputs, vec![app_exe]);
 
     // greet's include dir should propagate into app's compile action.
-    let app_compile = compile_actions(&bg)
-        .into_iter()
-        // Normalize separators: object paths join with `\` on Windows.
-        .find(|c| c.object.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile action present");
+    let app_compile = compile_for(&bg, "/app/");
     assert!(
         app_compile
             .arguments
@@ -1700,9 +1703,9 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("zlib", "/abs/zlib", zlib, vec![]),
-            make_pkg("lib", "/abs/lib", lib, vec![0]),
-            make_pkg("app", "/abs/app", app, vec![1]),
+            make_pkg("/abs/zlib", zlib, vec![]),
+            make_pkg("/abs/lib", lib, vec![0]),
+            make_pkg("/abs/app", app, vec![1]),
         ],
         vec![2],
         Some(2),
@@ -1818,21 +1821,8 @@ fn bare_dep_resolves_sole_library_target() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["zlib"],
-        )],
-        vec![dep("zlib", "../zlib")],
-    )
-    .unwrap();
-    let zlib_pkg = make_pkg("zlib", "/abs/zlib", zlib_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![zlib_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["zlib"], vec![dep("zlib", "../zlib")]);
+    let graph = loader_order_graph(app, zlib_proj);
     let tc = toolchain_with_cc();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     let link = link_action(&bg);
@@ -1843,10 +1833,7 @@ fn bare_dep_resolves_sole_library_target() {
         link.inputs
     );
     // zlib's include dir propagates into app's compile.
-    let app_compile = compile_actions(&bg)
-        .into_iter()
-        .find(|c| c.object.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile action present");
+    let app_compile = compile_for(&bg, "/app/");
     assert!(
         app_compile
             .arguments
@@ -1873,27 +1860,11 @@ fn bare_dep_resolves_sole_header_only_target() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["hdrlib"],
-        )],
-        vec![dep("hdrlib", "../hdrlib")],
-    )
-    .unwrap();
-    let hdr_pkg = make_pkg("hdrlib", "/abs/hdrlib", hdr_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![hdr_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["hdrlib"], vec![dep("hdrlib", "../hdrlib")]);
+    let graph = loader_order_graph(app, hdr_proj);
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
-    let app_compile = compile_actions(&bg)
-        .into_iter()
-        .find(|c| c.object.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile action present");
+    let app_compile = compile_for(&bg, "/app/");
     assert!(
         app_compile
             .arguments
@@ -1919,21 +1890,8 @@ fn bare_dep_with_multiple_library_targets_is_ambiguous() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["greet"],
-        )],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["greet"], vec![dep("greet", "../greet")]);
+    let graph = loader_order_graph(app, greet_proj);
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
     match &err {
@@ -1979,8 +1937,8 @@ fn local_target_shadows_same_named_dependency_package() {
         vec![dep("greet", "../greet")],
     )
     .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+    let greet_pkg = make_pkg("/abs/greet", greet_proj, vec![]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![0]);
     let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
@@ -2013,21 +1971,8 @@ fn qualified_reference_disambiguates_multiple_library_targets() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["greet:extras"],
-        )],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["greet:extras"], vec![dep("greet", "../greet")]);
+    let graph = loader_order_graph(app, greet_proj);
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     let link = link_action(&bg);
@@ -2048,69 +1993,64 @@ fn qualified_reference_disambiguates_multiple_library_targets() {
 
 /// A scoped dependency nests its build outputs one directory per
 /// name component (`packages/<scope>/<name>/...`) - the full
-/// `scope/name` string is never one path component - and the bare
-/// `deps` shorthand resolves to the dependency's sole library-like
-/// target.  The dependency compiles a C source so the scoped layout
-/// is exercised for C alongside the C++ consumers elsewhere in this
-/// module.
+/// `scope/name` string is never one path component, and the
+/// directory of the manifest plays no role - and the bare `deps`
+/// shorthand resolves to the dependency's sole library-like target,
+/// whatever that target is named.
 #[test]
 fn scoped_dependency_nests_build_dirs_and_links_sole_target() {
-    let fmt_proj = Package::new(
-        pkg_name("fmtlib/fmt"),
-        version(),
-        vec![target_with_includes(
-            "fmt",
-            TargetKind::Library,
-            &["src/fmt.c"],
-            &["include"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["fmtlib/fmt"],
-        )],
-        vec![dep("fmtlib/fmt", "../fmt")],
-    )
-    .unwrap();
-    let fmt_pkg = make_pkg("fmtlib/fmt", "/abs/fmt", fmt_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![fmt_pkg, app_pkg], vec![1], Some(1));
-    let tc = toolchain_with_cc();
-    let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
+    for (library, source, includes, tc) in [
+        ("fmt", "src/fmt.c", &["include"][..], toolchain_with_cc()),
+        ("core", "src/core.cc", &[], toolchain()),
+    ] {
+        let fmt_proj = Package::new(
+            pkg_name("fmtlib/fmt"),
+            version(),
+            vec![target_with_includes(
+                library,
+                TargetKind::Library,
+                &[source],
+                includes,
+                &[],
+            )],
+            Vec::new(),
+        )
+        .unwrap();
+        let app = cxx_app_package(&["fmtlib/fmt"], vec![dep("fmtlib/fmt", "../fmt")]);
+        let graph = graph_with(
+            vec![
+                make_pkg("/abs/fmt", fmt_proj, vec![]),
+                make_pkg("/abs/app", app, vec![0]),
+            ],
+            vec![1],
+            Some(1),
+        );
+        let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
 
-    let fmt_lib = Utf8PathBuf::from("/abs/build/dev/packages/fmtlib/fmt/libfmt.a");
-    let app_exe = Utf8PathBuf::from("/abs/build/dev/packages/app/app");
-    let link = link_action(&bg);
-    assert!(
-        link.inputs.contains(&fmt_lib),
-        "scoped dep archive expected at {fmt_lib}, link inputs: {:?}",
-        link.inputs
-    );
-    assert_eq!(link.output, app_exe);
+        let archive =
+            Utf8PathBuf::from(format!("/abs/build/dev/packages/fmtlib/fmt/lib{library}.a"));
+        let link = link_action(&bg);
+        assert!(
+            link.inputs.contains(&archive),
+            "scoped dep archive expected at {archive}, link inputs: {:?}",
+            link.inputs
+        );
+        assert_eq!(
+            link.output,
+            Utf8PathBuf::from("/abs/build/dev/packages/app/app")
+        );
 
-    // fmt's object nests one directory per name component
-    // (normalize `\` for Windows object paths).
-    let fmt_compile = compile_actions(&bg)
-        .into_iter()
-        .find(|c| c.object.as_str().replace('\\', "/").contains("/fmt/"))
-        .expect("fmt compile action present");
-    assert!(
-        fmt_compile
-            .object
-            .as_str()
-            .replace('\\', "/")
-            .contains("/packages/fmtlib/fmt/"),
-        "scoped object path must nest per component: {}",
-        fmt_compile.object
-    );
+        // fmt's object nests one directory per name component
+        // (normalize `\` for Windows object paths).
+        let object = &compile_for(&bg, "/fmt/").object;
+        assert!(
+            object
+                .as_str()
+                .replace('\\', "/")
+                .contains("/packages/fmtlib/fmt/"),
+            "scoped object path must nest per component: {object}"
+        );
+    }
 }
 
 #[test]
@@ -2134,7 +2074,7 @@ fn check_selects_the_scoped_package_but_not_its_sibling() {
         Vec::new(),
     )
     .unwrap();
-    let graph = app_dep_graph(app, kit, "acme/appkit");
+    let graph = app_dep_graph(app, kit);
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected_packages = Some(&[0]);
@@ -2151,45 +2091,6 @@ fn check_selects_the_scoped_package_but_not_its_sibling() {
         assert_matches!(&checks[i].mode, CompileMode::SyntaxOnly { stamp }
             if stamp == &check.default_outputs[i] && stamp.as_str() == format!("{}.check", checks[i].object));
     }
-}
-
-/// A scoped dependency resolves its bare shorthand exactly like a
-/// bare one: the sole library-like target is selected whatever it
-/// is named - the base name plays no role.
-#[test]
-fn scoped_bare_dep_resolves_sole_library_target() {
-    let fmt_proj = Package::new(
-        pkg_name("fmtlib/fmt"),
-        version(),
-        vec![target("core", TargetKind::Library, &["src/core.cc"], &[])],
-        Vec::new(),
-    )
-    .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["fmtlib/fmt"],
-        )],
-        vec![dep("fmtlib/fmt", "../fmt")],
-    )
-    .unwrap();
-    let fmt_pkg = make_pkg("fmtlib/fmt", "/abs/fmt", fmt_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![fmt_pkg, app_pkg], vec![1], Some(1));
-    let tc = toolchain();
-    let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
-    let link = link_action(&bg);
-    assert!(
-        link.inputs.contains(&Utf8PathBuf::from(
-            "/abs/build/dev/packages/fmtlib/fmt/libcore.a"
-        )),
-        "scoped dep's sole library target should be linked, inputs: {:?}",
-        link.inputs
-    );
 }
 
 /// An unrelated bare workspace member named like a dependency's
@@ -2212,21 +2113,10 @@ fn unplanned_bare_member_named_like_a_scope_does_not_block_the_plan() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["fmtlib/fmt"],
-        )],
-        vec![dep("fmtlib/fmt", "../fmt")],
-    )
-    .unwrap();
-    let bare_pkg = make_pkg("fmtlib", "/abs/fmtlib", bare_proj, vec![]);
-    let scoped_pkg = make_pkg("fmtlib/fmt", "/abs/fmt", scoped_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![1]);
+    let app_proj = cxx_app_package(&["fmtlib/fmt"], vec![dep("fmtlib/fmt", "../fmt")]);
+    let bare_pkg = make_pkg("/abs/fmtlib", bare_proj, vec![]);
+    let scoped_pkg = make_pkg("/abs/fmt", scoped_proj, vec![]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![1]);
     // Only `app` is primary: the bare `fmtlib` member exists in the
     // graph but nothing in the selection reaches it.
     let graph = graph_with(vec![bare_pkg, scoped_pkg, app_pkg], vec![2], Some(2));
@@ -2256,7 +2146,7 @@ fn bare_package_name_colliding_with_a_scope_is_rejected() {
             Vec::new(),
         )
         .unwrap();
-        make_pkg(name, dir, pkg, vec![])
+        make_pkg(dir, pkg, vec![])
     };
     // The first scoped package in graph order wins, even when another
     // sorts first by name and appears earlier in the selection.
@@ -2294,21 +2184,8 @@ fn bare_dep_ignores_non_library_targets_when_picking_the_sole_candidate() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["tool"],
-        )],
-        vec![dep("tool", "../tool")],
-    )
-    .unwrap();
-    let tool_pkg = make_pkg("tool", "/abs/tool", tool_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![tool_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["tool"], vec![dep("tool", "../tool")]);
+    let graph = loader_order_graph(app, tool_proj);
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     let link = link_action(&bg);
@@ -2338,21 +2215,8 @@ fn bare_dep_with_no_library_targets_errors() {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["tool"],
-        )],
-        vec![dep("tool", "../tool")],
-    )
-    .unwrap();
-    let tool_pkg = make_pkg("tool", "/abs/tool", tool_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![tool_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["tool"], vec![dep("tool", "../tool")]);
+    let graph = loader_order_graph(app, tool_proj);
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
     match &err {
@@ -2397,8 +2261,8 @@ fn visibility_fixture() -> PackageGraph {
         vec![dep("greet", "../greet")],
     )
     .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+    let greet_pkg = make_pkg("/abs/greet", greet_proj, vec![]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![0]);
     graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1))
 }
 
@@ -2427,11 +2291,7 @@ fn dep_edge_visibility_survives_bare_dep_resolution() {
     // (package, target) - never the pre-alias spelling - and still
     // carries the declared visibility.
     let graph = visibility_fixture();
-    let decl = cabin_core::TargetDep {
-        reference: "greet".to_owned(),
-        public: true,
-    };
-    let edge = resolve_edge(&decl, &graph);
+    let edge = resolve_edge(&public_dep("greet"), &graph);
     assert_eq!(
         edge,
         TargetDepEdge {
@@ -2447,11 +2307,7 @@ fn dep_edge_visibility_attaches_to_qualified_and_local_references() {
     let graph = visibility_fixture();
     // Qualified reference to a non-library dependency target the
     // bare shorthand would never pick.
-    let qualified = cabin_core::TargetDep {
-        reference: "greet:extras".to_owned(),
-        public: true,
-    };
-    let edge = resolve_edge(&qualified, &graph);
+    let edge = resolve_edge(&public_dep("greet:extras"), &graph);
     assert_eq!(
         edge,
         TargetDepEdge {
@@ -2461,11 +2317,7 @@ fn dep_edge_visibility_attaches_to_qualified_and_local_references() {
         }
     );
     // Same-package bare name.
-    let local = cabin_core::TargetDep {
-        reference: "core".to_owned(),
-        public: true,
-    };
-    let edge = resolve_edge(&local, &graph);
+    let edge = resolve_edge(&public_dep("core"), &graph);
     assert_eq!(
         edge,
         TargetDepEdge {
@@ -2501,23 +2353,12 @@ fn visibility_graph(png_to_z_public: bool) -> PackageGraph {
         vec![dep("z", "../z")],
     )
     .unwrap();
-    let app_pkg = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["png"],
-        )],
-        vec![dep("png", "../png")],
-    )
-    .unwrap();
+    let app_pkg = cxx_app_package(&["png"], vec![dep("png", "../png")]);
     graph_with(
         vec![
-            make_pkg("z", "/abs/z", z_pkg, vec![]),
-            make_pkg("png", "/abs/png", png_pkg, vec![0]),
-            make_pkg("app", "/abs/app", app_pkg, vec![1]),
+            make_pkg("/abs/z", z_pkg, vec![]),
+            make_pkg("/abs/png", png_pkg, vec![0]),
+            make_pkg("/abs/app", app_pkg, vec![1]),
         ],
         vec![2],
         Some(2),
@@ -2606,13 +2447,13 @@ fn reexports_cross_public_hops_and_any_public_path() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("c", "/abs/c", edged_library("c", &[]), vec![]),
-            make_pkg("b", "/abs/b", edged_library("b", &[("c", true)]), vec![0]),
-            make_pkg("a", "/abs/a", edged_library("a", &[("b", true)]), vec![1]),
-            make_pkg("s", "/abs/s", edged_library("s", &[]), vec![]),
-            make_pkg("x", "/abs/x", edged_library("x", &[("s", false)]), vec![3]),
-            make_pkg("y", "/abs/y", edged_library("y", &[("s", true)]), vec![3]),
-            make_pkg("app", "/abs/app", app, vec![2, 4, 5]),
+            make_pkg("/abs/c", edged_library("c", &[]), vec![]),
+            make_pkg("/abs/b", edged_library("b", &[("c", true)]), vec![0]),
+            make_pkg("/abs/a", edged_library("a", &[("b", true)]), vec![1]),
+            make_pkg("/abs/s", edged_library("s", &[]), vec![]),
+            make_pkg("/abs/x", edged_library("x", &[("s", false)]), vec![3]),
+            make_pkg("/abs/y", edged_library("y", &[("s", true)]), vec![3]),
+            make_pkg("/abs/app", app, vec![2, 4, 5]),
         ],
         vec![6],
         Some(6),
@@ -2657,9 +2498,9 @@ fn diamond_with_defines(a: &[&str], b: &[&str], app_defines: &[&str]) -> Package
     .unwrap();
     graph_with(
         vec![
-            make_pkg("a", "/abs/a", library("a", a), vec![]),
-            make_pkg("b", "/abs/b", library("b", b), vec![]),
-            make_pkg("app", "/abs/app", app_pkg, vec![0, 1]),
+            make_pkg("/abs/a", library("a", a), vec![]),
+            make_pkg("/abs/b", library("b", b), vec![]),
+            make_pkg("/abs/app", app_pkg, vec![0, 1]),
         ],
         vec![2],
         Some(2),
@@ -2778,15 +2619,10 @@ fn check_prunes_a_dependency_definition_conflict() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("a", "/abs/a", library("a", &[], &["MODE=1"]), vec![]),
-            make_pkg("b", "/abs/b", library("b", &[], &["MODE=2"]), vec![]),
-            make_pkg(
-                "mid",
-                "/abs/mid",
-                library("mid", &["a", "b"], &[]),
-                vec![0, 1],
-            ),
-            make_pkg("top", "/abs/top", top, vec![2]),
+            make_pkg("/abs/a", library("a", &[], &["MODE=1"]), vec![]),
+            make_pkg("/abs/b", library("b", &[], &["MODE=2"]), vec![]),
+            make_pkg("/abs/mid", library("mid", &["a", "b"], &[]), vec![0, 1]),
+            make_pkg("/abs/top", top, vec![2]),
         ],
         vec![3],
         Some(3),
@@ -2810,11 +2646,7 @@ fn check_prunes_a_dependency_definition_conflict() {
     mid.language.cxx_standard = Some(cxx20);
     let checked = |graph: &PackageGraph| {
         let mut req = plan_request(graph, &tc, "/abs/build");
-        req.modules = Ok(cabin_driver::ModuleSupport {
-            format: cabin_driver::ModuleFormat::Clang,
-            scanner: None,
-            scan_compiler: None,
-        });
+        req.modules = Ok(unscanned_modules(ModuleFormat::Clang));
         let bg = plan(&req).unwrap();
         crate::validate_planned_standards(&bg).unwrap_err();
         let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
@@ -3059,7 +2891,7 @@ fn same_package_dep_on_gated_target_errors_with_features_help() {
 }
 
 #[test]
-fn cross_package_dep_on_gated_target_errors_with_edge_help() {
+fn cross_package_dep_on_gated_target_needs_its_feature() {
     let foo = package_with_features(
         "foo",
         vec![gated_target(
@@ -3072,23 +2904,11 @@ fn cross_package_dep_on_gated_target_errors_with_edge_help() {
         Vec::new(),
         &["ssl"],
     );
-    let app = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["foo:tls"],
-        )],
-        vec![dep("foo", "../foo")],
-    )
-    .unwrap();
-    let foo_pkg = make_pkg("foo", "/abs/foo", foo, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
-    let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["foo:tls"], vec![dep("foo", "../foo")]);
+    let graph = loader_order_graph(app, foo);
     let tc = toolchain();
-    let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    let err = plan(&req).unwrap_err();
     match &err {
         BuildError::TargetDepRequiresFeatures {
             consumer,
@@ -3109,6 +2929,17 @@ fn cross_package_dep_on_gated_target_errors_with_edge_help() {
     assert!(
         rendered.contains("features = [\"ssl\"]"),
         "cross-package help must show the edge syntax: {rendered}"
+    );
+
+    let features = enabled(&[(0, &["ssl"])]);
+    req.enabled_features = Some(&features);
+    let bg = plan(&req).unwrap();
+    let link = link_action(&bg);
+    assert!(
+        link.inputs
+            .contains(&Utf8PathBuf::from("/abs/build/dev/packages/foo/libtls.a")),
+        "enabled feature must let the gated dep link: {:?}",
+        link.inputs
     );
 }
 
@@ -3144,8 +2975,8 @@ fn dev_edge_dep_on_gated_target_points_help_at_dev_dependencies() {
         vec![dev],
     )
     .unwrap();
-    let kit_pkg = make_pkg("kit", "/abs/kit", kit, vec![]);
-    let mut app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
+    let kit_pkg = make_pkg("/abs/kit", kit, vec![]);
+    let mut app_pkg = make_pkg("/abs/app", app, vec![0]);
     for edge in &mut app_pkg.deps {
         edge.kind = cabin_core::DependencyKind::Dev;
     }
@@ -3170,49 +3001,6 @@ fn dev_edge_dep_on_gated_target_points_help_at_dev_dependencies() {
 }
 
 #[test]
-fn cross_package_dep_on_gated_target_builds_when_feature_enabled() {
-    let foo = package_with_features(
-        "foo",
-        vec![gated_target(
-            "tls",
-            TargetKind::Library,
-            &["src/tls.cc"],
-            &[],
-            &["ssl"],
-        )],
-        Vec::new(),
-        &["ssl"],
-    );
-    let app = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["foo:tls"],
-        )],
-        vec![dep("foo", "../foo")],
-    )
-    .unwrap();
-    let foo_pkg = make_pkg("foo", "/abs/foo", foo, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
-    let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
-    let tc = toolchain();
-    let features = enabled(&[(0, &["ssl"])]);
-    let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.enabled_features = Some(&features);
-    let bg = plan(&req).unwrap();
-    let link = link_action(&bg);
-    assert!(
-        link.inputs
-            .contains(&Utf8PathBuf::from("/abs/build/dev/packages/foo/libtls.a")),
-        "enabled feature must let the gated dep link: {:?}",
-        link.inputs
-    );
-}
-
-#[test]
 fn bare_dep_with_gated_libraries_means_the_only_ungated_one() {
     // Plans an app whose `deps` entry is a bare `foo`, a package with
     // the given libraries, each with whether the `ssl` feature gates
@@ -3224,17 +3012,8 @@ fn bare_dep_with_gated_libraries_means_the_only_ungated_one() {
         };
         let targets = libraries.iter().map(library).collect();
         let foo = package_with_features("foo", targets, Vec::new(), &["ssl"]);
-        let app = target("app", TargetKind::Executable, &["src/main.cc"], &["foo"]);
-        let app = Package::new(
-            pkg_name("app"),
-            version(),
-            vec![app],
-            vec![dep("foo", "../foo")],
-        )
-        .unwrap();
-        let foo_pkg = make_pkg("foo", "/abs/foo", foo, vec![]);
-        let app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
-        let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
+        let app = cxx_app_package(&["foo"], vec![dep("foo", "../foo")]);
+        let graph = loader_order_graph(app, foo);
         let (tc, features) = (toolchain(), enabled(&[(0, features)]));
         let mut req = plan_request(&graph, &tc, "/abs/build");
         req.enabled_features = Some(&features);
@@ -3286,31 +3065,14 @@ fn transitive_gate_inside_dependency_points_help_upstream() {
     let foo = package_with_features(
         "foo",
         vec![
-            {
-                let mut api = target("api", TargetKind::Library, &["src/api.cc"], &["tls"]);
-                api.deps = vec![cabin_core::TargetDep::private("tls")];
-                api
-            },
+            target("api", TargetKind::Library, &["src/api.cc"], &["tls"]),
             gated_target("tls", TargetKind::Library, &["src/tls.cc"], &[], &["ssl"]),
         ],
         Vec::new(),
         &["ssl"],
     );
-    let app = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["foo:api"],
-        )],
-        vec![dep("foo", "../foo")],
-    )
-    .unwrap();
-    let foo_pkg = make_pkg("foo", "/abs/foo", foo, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
-    let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["foo:api"], vec![dep("foo", "../foo")]);
+    let graph = loader_order_graph(app, foo);
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
     assert_matches!(
@@ -3369,10 +3131,7 @@ fn all_gated_default_selection_reports_actionable_error() {
 #[test]
 fn selector_required_features_met_matches_gating() {
     let graph = gated_single_package_graph();
-    let sel = ManifestTargetSelector {
-        package: Some("demo".to_owned()),
-        name: "tls".to_owned(),
-    };
+    let sel = ManifestTargetSelector::parse("demo:tls");
     assert!(!selector_required_features_met(
         &sel,
         &graph,
@@ -3384,10 +3143,7 @@ fn selector_required_features_met_matches_gating() {
         &enabled(&[(0, &["ssl"])])
     ));
     // Unknown selectors stay `true`: resolution errors are plan()'s.
-    let unknown = ManifestTargetSelector {
-        package: Some("nope".to_owned()),
-        name: "tls".to_owned(),
-    };
+    let unknown = ManifestTargetSelector::parse("nope:tls");
     assert!(selector_required_features_met(
         &unknown,
         &graph,
@@ -3432,13 +3188,8 @@ fn dev_dep_graph(consumer_kind: TargetKind, dep_ref: &str, edge_active: bool) ->
         vec![dev],
     )
     .unwrap();
-    let gtestish_pkg = make_pkg("gtestish", "/abs/gtestish", gtestish, vec![]);
-    let mut app_pkg = make_pkg(
-        "app",
-        "/abs/app",
-        app,
-        if edge_active { vec![0] } else { vec![] },
-    );
+    let gtestish_pkg = make_pkg("/abs/gtestish", gtestish, vec![]);
+    let mut app_pkg = make_pkg("/abs/app", app, if edge_active { vec![0] } else { vec![] });
     for edge in &mut app_pkg.deps {
         edge.kind = cabin_core::DependencyKind::Dev;
     }
@@ -3455,29 +3206,24 @@ fn plan_dev_dep_consumer(graph: &PackageGraph) -> Result<BuildGraph, BuildError>
 }
 
 #[test]
-fn test_target_links_activated_dev_dependency_edge() {
-    let graph = dev_dep_graph(TargetKind::Test, "gtestish", true);
-    let bg = plan_dev_dep_consumer(&graph).unwrap();
-    let link = link_action(&bg);
-    assert!(
-        link.inputs.contains(&Utf8PathBuf::from(
-            "/abs/build/dev/packages/gtestish/libgtestish.a"
-        )),
-        "test executable must link the dev dependency's archive: {:?}",
-        link.inputs
-    );
-}
-
-#[test]
-fn example_target_links_activated_dev_dependency_edge() {
-    let graph = dev_dep_graph(TargetKind::Example, "gtestish", true);
-    plan_dev_dep_consumer(&graph).expect("example targets share the dev-only dep policy");
-}
-
-#[test]
-fn qualified_selector_resolves_activated_dev_dependency_edge() {
-    let graph = dev_dep_graph(TargetKind::Test, "gtestish:gtestish", true);
-    plan_dev_dep_consumer(&graph).expect("qualified selector must see the dev edge");
+fn dev_only_targets_link_an_activated_dev_dependency() {
+    for (kind, reference) in [
+        (TargetKind::Test, "gtestish"),
+        (TargetKind::Example, "gtestish"),
+        (TargetKind::Test, "gtestish:gtestish"),
+    ] {
+        let graph = dev_dep_graph(kind, reference, true);
+        let bg = plan_dev_dep_consumer(&graph)
+            .unwrap_or_else(|err| panic!("{kind:?} {reference}: {err}"));
+        let link = link_action(&bg);
+        assert!(
+            link.inputs.contains(&Utf8PathBuf::from(
+                "/abs/build/dev/packages/gtestish/libgtestish.a"
+            )),
+            "{kind:?} {reference}: {:?}",
+            link.inputs
+        );
+    }
 }
 
 #[test]
@@ -3549,24 +3295,15 @@ fn dev_dependency_without_activated_edge_diagnoses() {
     // ordinary `cabin build` policy.  The failure must name the
     // dev-dependency policy instead of a generic unknown-target
     // reference.
-    let graph = dev_dep_graph(TargetKind::Test, "gtestish", false);
-    let err = plan_dev_dep_consumer(&graph).unwrap_err();
-    assert_matches!(
-        err,
-        BuildError::DevDependencyNotActive { ref dep, ref package } if dep == "gtestish" && package == "app",
-        "expected DevDependencyNotActive, got {err:?}"
-    );
-}
-
-#[test]
-fn qualified_dev_dependency_without_activated_edge_diagnoses() {
-    let graph = dev_dep_graph(TargetKind::Test, "gtestish:gtestish", false);
-    let err = plan_dev_dep_consumer(&graph).unwrap_err();
-    assert_matches!(
-        err,
-        BuildError::DevDependencyNotActive { ref dep, .. } if dep == "gtestish",
-        "expected DevDependencyNotActive, got {err:?}"
-    );
+    for reference in ["gtestish", "gtestish:gtestish"] {
+        let graph = dev_dep_graph(TargetKind::Test, reference, false);
+        assert_matches!(
+            plan_dev_dep_consumer(&graph),
+            Err(BuildError::DevDependencyNotActive { dep, package })
+                if dep == "gtestish" && package == "app",
+            "{reference}"
+        );
+    }
 }
 
 /// Two-package fixture for the include-provenance tests: local `app`
@@ -3586,31 +3323,19 @@ fn provenance_graph(greet_kind: PackageKind) -> PackageGraph {
         Vec::new(),
     )
     .unwrap();
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["greet"],
-        )],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let mut greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
+    let app_proj = cxx_app_package(&["greet"], vec![dep("greet", "../greet")]);
+    let mut greet_pkg = make_pkg("/abs/greet", greet_proj, vec![]);
     greet_pkg.kind = greet_kind;
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![0]);
     graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1))
 }
 
-/// The compile action whose object path contains `marker`
-/// (separator-normalized for Windows object paths).
-fn compile_for<'a>(bg: &'a BuildGraph, marker: &str) -> &'a CompileAction {
-    compile_actions(bg)
-        .into_iter()
-        .find(|c| c.object.as_str().replace('\\', "/").contains(marker))
-        .expect("compile action present")
+/// The compile database entry whose object belongs to `app`.
+fn app_command(bg: &BuildGraph) -> &CompileCommand {
+    bg.compile_commands
+        .iter()
+        .find(|c| c.output.as_str().replace('\\', "/").contains("/app/"))
+        .expect("compile command present")
 }
 
 fn plan_provenance_graph(
@@ -3655,11 +3380,7 @@ fn registry_dep_include_dirs_become_system_includes() {
     assert!(greet_compile.arguments.system_include_dirs.is_empty());
 
     // The compile database spells the system bucket as `-isystem`.
-    let cc = bg
-        .compile_commands
-        .iter()
-        .find(|c| c.output.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile command present");
+    let cc = app_command(&bg);
     let isystem = cc
         .arguments
         .iter()
@@ -3780,11 +3501,7 @@ fn msvc_with_external_support_keeps_system_includes() {
             .system_include_dirs
             .contains(&Utf8PathBuf::from("/abs/greet/include"))
     );
-    let cc = bg
-        .compile_commands
-        .iter()
-        .find(|c| c.output.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile command present");
+    let cc = app_command(&bg);
     assert!(cc.arguments.iter().any(|a| a == "/external:W0"));
     let ext = cc
         .arguments
@@ -3810,11 +3527,7 @@ fn msvc_without_external_support_collapses_system_includes() {
     let greet_include = Utf8PathBuf::from("/abs/greet/include");
     assert!(app_compile.arguments.system_include_dirs.is_empty());
     assert!(app_compile.arguments.include_dirs.contains(&greet_include));
-    let cc = bg
-        .compile_commands
-        .iter()
-        .find(|c| c.output.as_str().replace('\\', "/").contains("/app/"))
-        .expect("app compile command present");
+    let cc = app_command(&bg);
     assert!(!cc.arguments.iter().any(|a| a.starts_with("/external:")));
 }
 
@@ -3851,8 +3564,8 @@ fn link_libs_propagate_to_consumer_link_after_archives() {
         vec![dep("crypto", "../crypto")],
     )
     .unwrap();
-    let crypto_pkg = make_pkg("crypto", "/abs/crypto", crypto_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+    let crypto_pkg = make_pkg("/abs/crypto", crypto_proj, vec![]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![0]);
     let graph = graph_with(vec![crypto_pkg, app_pkg], vec![1], Some(1));
     let tc = toolchain_with_cc();
 
@@ -3920,9 +3633,9 @@ fn plan_link_diamond(
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("b", "/abs/b", edged_library("b", &[]), vec![]),
-            make_pkg("a", "/abs/a", edged_library("a", &[("b", false)]), vec![0]),
-            make_pkg("app", "/abs/app", app, vec![1, 0]),
+            make_pkg("/abs/b", edged_library("b", &[]), vec![]),
+            make_pkg("/abs/a", edged_library("a", &[("b", false)]), vec![0]),
+            make_pkg("/abs/app", app, vec![1, 0]),
         ],
         vec![2],
         Some(2),
@@ -3979,16 +3692,15 @@ fn link_archives_order_siblings_in_reverse_declared_order() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("c", "/abs/c", edged_library("c", &[]), vec![]),
-            make_pkg("d", "/abs/d", edged_library("d", &[]), vec![]),
+            make_pkg("/abs/c", edged_library("c", &[]), vec![]),
+            make_pkg("/abs/d", edged_library("d", &[]), vec![]),
             make_pkg(
-                "a",
                 "/abs/a",
                 edged_library("a", &[("c", false), ("d", false)]),
                 vec![0, 1],
             ),
-            make_pkg("b", "/abs/b", edged_library("b", &[("c", false)]), vec![0]),
-            make_pkg("app", "/abs/app", app, vec![2, 3]),
+            make_pkg("/abs/b", edged_library("b", &[("c", false)]), vec![0]),
+            make_pkg("/abs/app", app, vec![2, 3]),
         ],
         vec![4],
         Some(4),
@@ -4043,9 +3755,9 @@ fn link_libs_order_packages_by_their_linked_targets() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("b", "/abs/b", b, vec![]),
-            make_pkg("a", "/abs/a", a, vec![0]),
-            make_pkg("app", "/abs/app", app, vec![1, 0]),
+            make_pkg("/abs/b", b, vec![]),
+            make_pkg("/abs/a", a, vec![0]),
+            make_pkg("/abs/app", app, vec![1, 0]),
         ],
         vec![2],
         Some(2),
@@ -4207,7 +3919,7 @@ fn objective_c_of_a_platform_or_a_build_script_counts() {
             vec![dep("kit", "../kit")],
         );
         let kit = Package::new(pkg_name("kit"), version(), vec![view], Vec::new());
-        let graph = app_dep_graph(app.unwrap(), kit.unwrap(), "kit");
+        let graph = app_dep_graph(app.unwrap(), kit.unwrap());
         let tc = toolchain_with_cc();
         let outputs = script.map(|script| ((1, "view".to_owned()), script));
         let outputs = outputs.into_iter().collect();
@@ -4267,7 +3979,7 @@ fn objective_c_behind_a_shared_library_is_not_loaded_again() {
         ],
         vec![dep("kit", "../kit")],
     );
-    let graph = app_dep_graph(apps.unwrap(), kit.unwrap(), "kit");
+    let graph = app_dep_graph(apps.unwrap(), kit.unwrap());
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.platform.os = "macos".to_owned();
@@ -4353,13 +4065,7 @@ fn instruction_sets_reach_their_source_only() {
     assert_eq!(words(&bg, "sum_avx2.cc"), ["/arch:AVX2"]);
     assert!(words(&bg, "/sum.c").is_empty());
     assert!(words(&bg, "main.c").is_empty());
-    let database = |source: &str| {
-        let entry = bg
-            .compile_commands
-            .iter()
-            .find(|entry| entry.file.as_str().ends_with(source));
-        isa(entry.unwrap().arguments.clone())
-    };
+    let database = |source: &str| isa(command_for(&bg, source).arguments.clone());
     assert_eq!(database("sum_avx2.c"), ["-mavx2"]);
     assert_eq!(database("sum_avx2.cc"), ["/arch:AVX2"]);
     let bg = plan_instruction_sets("x86_64", Dialect::Msvc, &[SourceLanguage::Cxx]);
@@ -4464,8 +4170,8 @@ fn fp_contract_requests_follow_the_compiles_a_check_keeps() {
         .unwrap();
         graph_with(
             vec![
-                make_pkg("gemm", "/abs/gemm", gemm.clone(), vec![]),
-                make_pkg("app", "/abs/app", app, vec![0]),
+                make_pkg("/abs/gemm", gemm.clone(), vec![]),
+                make_pkg("/abs/app", app, vec![0]),
             ],
             vec![1],
             Some(1),
@@ -4495,11 +4201,7 @@ fn fp_contract_reaches_a_module_scan() {
     graph.packages[0].package.targets[0].fp_contract = Some(cabin_core::FpContract::Off);
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     let bg = plan(&req).unwrap();
     let greet: Vec<_> = compile_actions(&bg)
         .into_iter()
@@ -4521,17 +4223,12 @@ fn fp_contract_reaches_a_module_scan() {
     assert_eq!(hello.arguments.fp_contract, None);
 }
 
-/// A build script compiles as no target of its package does.
 #[test]
 fn fp_contract_skips_a_build_script() {
     let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
     app.fp_contract = Some(cabin_core::FpContract::Off);
     let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
-    let graph = graph_with(
-        vec![make_pkg("app", "/abs/app", app, vec![])],
-        vec![0],
-        Some(0),
-    );
+    let graph = single_package_graph(app, "/abs/app");
     let scripts = [build_script(0, "build.c", &[])];
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
@@ -4612,11 +4309,7 @@ fn typed_settings_reach_a_module_scan_and_skip_a_build_script() {
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.platform = x86.clone();
     req.gcc = vec![SourceLanguage::Cxx];
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Gcc,
-        scanner: None,
-        scan_compiler: None,
-    });
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     let bg = plan(&req).unwrap();
     let greet: Vec<_> = compile_actions(&bg)
         .into_iter()
@@ -4657,11 +4350,7 @@ fn typed_settings_reach_a_module_scan_and_skip_a_build_script() {
     app.strict_aliasing = false;
     app.wrapv = true;
     let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
-    let graph = graph_with(
-        vec![make_pkg("app", "/abs/app", app, vec![])],
-        vec![0],
-        Some(0),
-    );
+    let graph = single_package_graph(app, "/abs/app");
     let scripts = [build_script(0, "build.c", &[])];
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
@@ -4702,11 +4391,7 @@ fn clang_cl_compiles_write_a_depfile_unless_wrapped() {
     assert!(compile_for(&bg, "b.cc").clang_depfile);
     assert!(!compile_for(&bg, "a.c").clang_depfile);
     // The database keeps `/showIncludes`, which clang-tidy drops.
-    let entry = bg
-        .compile_commands
-        .iter()
-        .find(|cc| cc.file.as_str().ends_with("b.cc"))
-        .unwrap();
+    let entry = command_for(&bg, "b.cc");
     assert!(entry.arguments.iter().any(|a| a == "/showIncludes"));
     assert!(!entry.arguments.iter().any(|a| a.starts_with("/clang:")));
 
@@ -4761,11 +4446,7 @@ fn cl_cxx_compiles_take_zc_cplusplus() {
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.dialect = Dialect::Msvc;
     let count = |bg: &BuildGraph, source: &str| {
-        let entry = bg
-            .compile_commands
-            .iter()
-            .find(|cc| cc.file.as_str().ends_with(source))
-            .unwrap();
+        let entry = command_for(bg, source);
         let argv = cabin_driver::compile_argv(Dialect::Msvc, compile_for(bg, source)).unwrap();
         assert_eq!(argv, entry.arguments);
         argv.iter().filter(|a| *a == "/Zc:__cplusplus").count()
@@ -4804,8 +4485,8 @@ fn qualified_target_selector_picks_specific_target() {
             vec![dep("greet", "../greet")],
         )
         .unwrap();
-        let greet_pkg = make_pkg("greet", "/abs/greet", greet_proj, vec![]);
-        let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
+        let greet_pkg = make_pkg("/abs/greet", greet_proj, vec![]);
+        let app_pkg = make_pkg("/abs/app", app_proj, vec![0]);
         let graph = PackageGraph {
             is_workspace_root: true,
             root_dir: app_pkg.manifest_dir.clone(),
@@ -4870,63 +4551,55 @@ fn ambiguous_unqualified_target_errors() {
         Vec::new(),
     )
     .unwrap();
-    let pkg_a = make_pkg("a", "/abs/a", a, vec![]);
-    let pkg_b = make_pkg("b", "/abs/b", b, vec![]);
+    let pkg_a = make_pkg("/abs/a", a, vec![]);
+    let pkg_b = make_pkg("/abs/b", b, vec![]);
     let mut graph = graph_with(vec![pkg_a, pkg_b], vec![0, 1], None);
     graph.is_workspace_root = true;
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("build")]);
-    let err = plan(&req).unwrap_err();
-    assert_matches!(err, BuildError::AmbiguousTarget(_, _));
+    assert_matches!(
+        plan(&req),
+        Err(BuildError::AmbiguousTarget(name, candidates))
+            if name == "build" && candidates == ["a:build", "b:build"]
+    );
 }
 
 #[test]
-fn unknown_package_in_qualified_selector_errors() {
-    let package = Package::new(
-        pkg_name("hello"),
-        version(),
-        vec![target(
-            "hello",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
+fn qualified_selectors_name_what_is_unknown() {
+    let hello = target("hello", TargetKind::Executable, &["src/main.cc"], &[]);
+    let package = Package::new(pkg_name("hello"), version(), vec![hello], Vec::new()).unwrap();
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
-    let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector::parse("nope:thing")]);
-    let err = plan(&req).unwrap_err();
-    assert_matches!(err, BuildError::UnknownPackageInTargetSelector { .. });
+    let plan_of = |selector: &str| {
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.selected = Some(vec![ManifestTargetSelector::parse(selector)]);
+        plan(&req)
+    };
+    assert_matches!(
+        plan_of("nope:thing"),
+        Err(BuildError::UnknownPackageInTargetSelector { package, selector })
+            if package == "nope" && selector == "nope:thing"
+    );
+    assert_matches!(
+        plan_of("hello:missing"),
+        Err(BuildError::UnknownTargetInPackage { package, target })
+            if package == "hello" && target == "missing"
+    );
 }
 
 #[test]
 fn target_dep_cycle_within_package_is_reported() {
-    let package = Package {
-        name: pkg_name("cyc"),
-        version: version(),
-        targets: vec![
+    let package = Package::new(
+        pkg_name("cyc"),
+        version(),
+        vec![
             target("a", TargetKind::Library, &["a.cc"], &["b"]),
             target("b", TargetKind::Library, &["b.cc"], &["a"]),
         ],
-        dependencies: Vec::new(),
-        features: Default::default(),
-        profiles: Default::default(),
-        toolchain: Default::default(),
-        build: Default::default(),
-        language: Default::default(),
-        compiler_wrapper: Default::default(),
-        patches: Default::default(),
-        upstream: None,
-        license: None,
-        display: Default::default(),
-        include: Vec::new(),
-        inherited: Default::default(),
-        shared_spelling: Default::default(),
-    };
+        Vec::new(),
+    )
+    .unwrap();
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
@@ -4938,28 +4611,6 @@ fn target_dep_cycle_within_package_is_reported() {
         }
         other => panic!("expected DependencyCycle, got {other:?}"),
     }
-}
-
-#[test]
-fn unknown_target_in_qualified_selector_errors() {
-    let package = Package::new(
-        pkg_name("hello"),
-        version(),
-        vec![target(
-            "hello",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
-    let tc = toolchain();
-    let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector::parse("hello:missing")]);
-    let err = plan(&req).unwrap_err();
-    assert_matches!(err, BuildError::UnknownTargetInPackage { .. });
 }
 
 /// Helper: the lowered link-action argv of a planned graph, so
@@ -4975,105 +4626,33 @@ fn link_command(bg: &BuildGraph) -> Vec<String> {
 }
 
 #[test]
-fn link_driver_is_c_when_target_has_only_c_sources() {
-    // A pure-C executable must link through the C driver so
-    // the C++ runtime is not pulled in.
-    let package = Package::new(
-        pkg_name("cdemo"),
-        version(),
-        vec![target(
-            "cdemo_exe",
-            TargetKind::Executable,
-            &["src/main.c"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/cdemo");
-    let tc = toolchain_with_cc();
-    let bg = plan(&plan_request(&graph, &tc, "/abs/cdemo/build")).unwrap();
-    let link = link_command(&bg);
-    assert_eq!(link[0], "/usr/bin/cc", "{link:?}");
-}
-
-#[test]
-fn link_driver_is_cxx_when_target_has_any_cpp_source() {
-    // Mixed C/C++ executable in a single target must link
-    // through the C++ driver because the closure has C++
-    // objects.
-    let package = Package::new(
-        pkg_name("mixed"),
-        version(),
-        vec![target(
-            "mixed_exe",
-            TargetKind::Executable,
-            &["src/c_part.c", "src/cpp_part.cc"],
-            &[],
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/mixed");
-    let tc = toolchain_with_cc();
-    let bg = plan(&plan_request(&graph, &tc, "/abs/mixed/build")).unwrap();
-    let link = link_command(&bg);
-    assert_eq!(link[0], "/usr/bin/g++");
-}
-
-#[test]
-fn link_driver_is_cxx_when_dependency_has_cpp_objects() {
-    // Pure-C executable that links a C++ static library
-    // must use the C++ driver - the runtime is required
-    // because the library carries C++ objects.
-    let cpp_lib = target("cppcore", TargetKind::Library, &["src/cpp_part.cc"], &[]);
-    let c_exe = target(
-        "c_runner",
-        TargetKind::Executable,
-        &["src/main.c"],
-        &["cppcore"],
-    );
-    let package = Package::new(
-        pkg_name("interop"),
-        version(),
-        vec![cpp_lib, c_exe],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/interop");
-    let tc = toolchain_with_cc();
-    let mut req = plan_request(&graph, &tc, "/abs/interop/build");
-    req.selected = Some(vec![ManifestTargetSelector::parse("c_runner")]);
-    let bg = plan(&req).unwrap();
-    let link = link_command(&bg);
-    assert_eq!(link[0], "/usr/bin/g++");
-}
-
-#[test]
-fn link_driver_stays_c_when_dependency_is_also_pure_c() {
-    // C executable + C library: still link through the C
-    // driver because the closure has no C++ objects.
-    let c_lib = target("ccore", TargetKind::Library, &["src/util.c"], &[]);
-    let c_exe = target(
-        "c_runner",
-        TargetKind::Executable,
-        &["src/main.c"],
-        &["ccore"],
-    );
-    let package = Package::new(
-        pkg_name("clib_only"),
-        version(),
-        vec![c_lib, c_exe],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/clib_only");
-    let tc = toolchain_with_cc();
-    let mut req = plan_request(&graph, &tc, "/abs/clib_only/build");
-    req.selected = Some(vec![ManifestTargetSelector::parse("c_runner")]);
-    let bg = plan(&req).unwrap();
-    let link = link_command(&bg);
-    assert_eq!(link[0], "/usr/bin/cc", "{link:?}");
+fn the_languages_of_the_linked_objects_pick_the_link_driver() {
+    // C++ objects need the C++ runtime, which the C++ driver links and
+    // the C driver does not, even when only a library holds them.
+    for (sources, library, driver) in [
+        (&["src/main.c"][..], None, "/usr/bin/cc"),
+        (&["src/c_part.c", "src/cpp_part.cc"], None, "/usr/bin/g++"),
+        (&["src/main.c"], Some("src/cpp_part.cc"), "/usr/bin/g++"),
+        (&["src/main.c"], Some("src/util.c"), "/usr/bin/cc"),
+    ] {
+        let core = library.map(|source| target("core", TargetKind::Library, &[source], &[]));
+        let deps: &[&str] = if core.is_some() { &["core"] } else { &[] };
+        let runner = target("runner", TargetKind::Executable, sources, deps);
+        let targets = core.into_iter().chain([runner]).collect();
+        let package = Package::new(pkg_name("demo"), version(), targets, Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/demo");
+        let tc = toolchain_with_cc();
+        let mut req = plan_request(&graph, &tc, "/abs/demo/build");
+        // The default selection links a lone executable too.
+        if library.is_some() {
+            req.selected = Some(vec![ManifestTargetSelector::parse("runner")]);
+        }
+        let link = link_command(&plan(&req).unwrap());
+        assert_eq!(
+            link[0], driver,
+            "{sources:?}, library {library:?}: {link:?}"
+        );
+    }
 }
 
 #[test]
@@ -5231,7 +4810,7 @@ fn missing_c_compiler_yields_actionable_error_with_target_id() {
         "error should name the package:target, got: {rendered}"
     );
     assert!(
-        rendered.contains("CC") || rendered.contains("`--cc"),
+        rendered.contains("set the `CC` environment variable, pass `--cc <path>`"),
         "error should suggest how to set the C compiler, got: {rendered}"
     );
 }
@@ -5253,13 +4832,18 @@ fn unrecognized_source_extension_yields_actionable_error() {
     let graph = single_package_graph(package, "/abs/broken");
     let tc = toolchain_with_cc();
     let err = plan(&plan_request(&graph, &tc, "/abs/broken/build")).unwrap_err();
+    assert_matches!(
+        &err,
+        BuildError::UnrecognizedSourceExtension { target, path }
+            if target == "broken:broken" && path == "src/file.txt"
+    );
     let rendered = err.to_string();
     assert!(
         rendered.contains("broken:broken"),
         "error should name package:target, got: {rendered}"
     );
     assert!(
-        rendered.contains(".c") && rendered.contains(".cc"),
+        rendered.contains(".c (C)") && rendered.contains(".cc / .cpp / .cxx / .c++ / .C (C++)"),
         "error should enumerate the supported extensions, got: {rendered}"
     );
 }
@@ -5387,22 +4971,14 @@ fn placement_checks_the_compiler_of_each_language() {
     }
 }
 
-/// Build per-package flag map carrying a single
-/// `ResolvedProfileFlags` for the mixed package.
-fn build_flags_map(flags: ResolvedProfileFlags) -> HashMap<usize, ResolvedProfileFlags> {
-    let mut out = HashMap::new();
-    out.insert(0usize, flags);
-    out
-}
-
 /// Plan and return the compile actions for the mixed
 /// fixture under the supplied build flags.
 fn plan_compile_actions(flags: ResolvedProfileFlags) -> Vec<CompileAction> {
     let graph = graph_with_mixed_sources();
     let tc = toolchain_with_cc();
-    let map = build_flags_map(flags);
+    let build_flags = HashMap::from([(0, flags)]);
     let mut req = plan_request(&graph, &tc, "/abs/mixed/build");
-    req.build_flags = &map;
+    req.build_flags = &build_flags;
     let bg = plan(&req).unwrap();
     bg.actions
         .into_iter()
@@ -5420,90 +4996,30 @@ fn compile_action_for(actions: &[CompileAction], language: SourceLanguage) -> &C
         .unwrap_or_else(|| panic!("expected a {language:?} compile action"))
 }
 
+/// A flag that is invalid for the other language, such as
+/// `-Wno-pointer-sign` for C++ and `-fno-rtti` for C, must not reach
+/// that language's compile.
 #[test]
-fn cflags_route_to_c_compile_only() {
-    // The C-only escape-hatch reaches every C compile
-    // command and never reaches a C++ compile.  Without this
-    // routing, a flag that is invalid for C++ (`-std=c99`,
-    // `-Wno-pointer-sign`) would break C++ builds.
-    let flags = ResolvedProfileFlags {
-        cflags: vec!["-DC_ONLY_FLAG=1".to_owned()],
-        ..ResolvedProfileFlags::default()
-    };
-    let actions = plan_compile_actions(flags);
-    let c = compile_action_for(&actions, SourceLanguage::C);
-    let cxx = compile_action_for(&actions, SourceLanguage::Cxx);
-    assert!(
-        c.arguments
-            .extra_flags
-            .iter()
-            .any(|a| a == "-DC_ONLY_FLAG=1"),
-        "C compile must include the C-only define, got: {:?}",
-        c.arguments.extra_flags
-    );
-    assert!(
-        !cxx.arguments
-            .extra_flags
-            .iter()
-            .any(|a| a == "-DC_ONLY_FLAG=1"),
-        "C-only define must NOT leak into the C++ compile, got: {:?}",
-        cxx.arguments.extra_flags
-    );
-}
-
-#[test]
-fn cxxflags_route_to_cxx_compile_only() {
-    // Mirror of the C-only test: a C++-only flag never
-    // reaches the C compile command.  Required so a flag
-    // that is invalid for C (`-fno-rtti`, `-std=c++20`)
-    // does not break C builds.
-    let flags = ResolvedProfileFlags {
-        cxxflags: vec!["-DCXX_ONLY_FLAG=1".to_owned()],
-        ..ResolvedProfileFlags::default()
-    };
-    let actions = plan_compile_actions(flags);
-    let c = compile_action_for(&actions, SourceLanguage::C);
-    let cxx = compile_action_for(&actions, SourceLanguage::Cxx);
-    assert!(
-        cxx.arguments
-            .extra_flags
-            .iter()
-            .any(|a| a == "-DCXX_ONLY_FLAG=1"),
-        "C++ compile must include the C++-only define, got: {:?}",
-        cxx.arguments.extra_flags
-    );
-    assert!(
-        !c.arguments
-            .extra_flags
-            .iter()
-            .any(|a| a == "-DCXX_ONLY_FLAG=1"),
-        "C++-only define must NOT leak into the C compile, got: {:?}",
-        c.arguments.extra_flags
-    );
-}
-
-#[test]
-fn language_neutral_extra_compile_args_reach_both_compile_kinds() {
-    // The language-neutral slot is the documented home for
-    // flags that are valid for both C/C++.  It must
-    // appear on every compile command.
-    let flags = ResolvedProfileFlags {
-        extra_compile_args: vec!["-Wall".to_owned()],
-        ..ResolvedProfileFlags::default()
-    };
-    let actions = plan_compile_actions(flags);
-    let c = compile_action_for(&actions, SourceLanguage::C);
-    let cxx = compile_action_for(&actions, SourceLanguage::Cxx);
-    assert!(
-        c.arguments.extra_flags.iter().any(|a| a == "-Wall"),
-        "C compile must include the language-neutral flag, got: {:?}",
-        c.arguments.extra_flags
-    );
-    assert!(
-        cxx.arguments.extra_flags.iter().any(|a| a == "-Wall"),
-        "C++ compile must include the language-neutral flag, got: {:?}",
-        cxx.arguments.extra_flags
-    );
+fn compile_flags_reach_only_their_language() {
+    let (both, c, cxx) = (&["-Wall"][..], &["-DC_ONLY=1"][..], &["-DCXX_ONLY=1"][..]);
+    // Each kind alone, then all together.
+    for (both, c, cxx) in [
+        (both, &[][..], &[][..]),
+        (&[], c, &[]),
+        (&[], &[], cxx),
+        (both, c, cxx),
+    ] {
+        let owned = |flags: &[&str]| flags.iter().map(ToString::to_string).collect();
+        let actions = plan_compile_actions(ResolvedProfileFlags {
+            extra_compile_args: owned(both),
+            cflags: owned(c),
+            cxxflags: owned(cxx),
+            ..ResolvedProfileFlags::default()
+        });
+        let flags = |language| &compile_action_for(&actions, language).arguments.extra_flags;
+        assert_eq!(*flags(SourceLanguage::C), [both, c].concat());
+        assert_eq!(*flags(SourceLanguage::Cxx), [both, cxx].concat());
+    }
 }
 
 #[test]
@@ -5729,9 +5245,6 @@ fn target_with_language(
 
 #[test]
 fn compile_actions_carry_per_target_effective_standards() {
-    use cabin_core::{
-        CStandard, CxxStandard, LanguageStandard, LanguageStandardSettings, StandardDeclaration,
-    };
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -5795,35 +5308,20 @@ fn compile_actions_carry_per_target_effective_standards() {
         .unwrap();
     assert_eq!(app_c.standard, LanguageStandard::C(CStandard::C11));
     // The lowered compile database spells both.
-    let cc = bg
-        .compile_commands
-        .iter()
-        .find(|c| c.file.as_str().ends_with("main.cc"))
-        .unwrap();
+    let cc = command_for(&bg, "main.cc");
     assert!(cc.arguments.iter().any(|a| a == "-std=c++14"));
-    let c = bg
-        .compile_commands
-        .iter()
-        .find(|c| c.file.as_str().ends_with("util.c"))
-        .unwrap();
+    let c = command_for(&bg, "util.c");
     assert!(c.arguments.iter().any(|a| a == "-std=c11"));
 }
 
 #[test]
 fn msvc_dialect_rejects_standards_without_stable_flag() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let package = Package::new(
         pkg_name("demo"),
         version(),
-        vec![target_with_language(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &[],
-            LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx26)),
-                ..Default::default()
-            },
+        vec![at_cxx(
+            target("app", TargetKind::Executable, &["src/main.cc"], &[]),
+            CxxStandard::Cxx26,
         )],
         Vec::new(),
     )
@@ -5866,7 +5364,6 @@ fn msvc_dialect_rejects_standards_without_stable_flag() {
 
 #[test]
 fn gnu_extensions_spell_the_gnu_std_flag_per_target() {
-    use cabin_core::{CStandard, CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -5906,14 +5403,7 @@ fn gnu_extensions_spell_the_gnu_std_flag_per_target() {
     let graph = single_package_graph(package, "/abs/proj");
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     assert!(bg.standard_violations.is_empty());
-    let flag_for = |suffix: &str| {
-        let cc = bg
-            .compile_commands
-            .iter()
-            .find(|c| c.file.as_str().ends_with(suffix))
-            .unwrap();
-        cc.arguments[3].clone()
-    };
+    let flag_for = |suffix: &str| command_for(&bg, suffix).arguments[3].clone();
     assert_eq!(flag_for("core.cc"), "-std=gnu++20");
     assert_eq!(flag_for("main.cc"), "-std=c++20");
     assert_eq!(flag_for("util.c"), "-std=c17");
@@ -5921,7 +5411,6 @@ fn gnu_extensions_spell_the_gnu_std_flag_per_target() {
 
 #[test]
 fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -5990,9 +5479,6 @@ fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
 /// is refused.
 #[test]
 fn gnu_extensions_if_available_spells_gnu_only_where_the_dialect_has_it() {
-    use cabin_core::{
-        CStandard, CxxStandard, GnuExtensions, LanguageStandardSettings, StandardDeclaration,
-    };
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -6017,12 +5503,8 @@ fn gnu_extensions_if_available_spells_gnu_only_where_the_dialect_has_it() {
         assert!(bg.standard_violations.is_empty());
         crate::validate_planned_standards(&bg).unwrap();
         let flag_for = |suffix: &str| {
-            let cc = bg
-                .compile_commands
-                .iter()
-                .find(|c| c.file.as_str().ends_with(suffix))
-                .unwrap();
-            cc.arguments
+            let arguments = &command_for(&bg, suffix).arguments;
+            arguments
                 .iter()
                 .find(|a| a.starts_with("-std=") || a.starts_with("/std:"))
                 .unwrap()
@@ -6043,22 +5525,12 @@ fn gnu_extensions_if_available_spells_gnu_only_where_the_dialect_has_it() {
 /// Clang reads the database and does not know the flag `cl` needs.
 #[test]
 fn the_database_spells_msvc_cxx23_for_clang() {
-    use cabin_core::{
-        CompilerKind, CxxStandard, LanguageStandardSettings, StandardDeclaration,
-        parse_cxx_version_output,
-    };
     let package = Package::new(
         pkg_name("demo"),
         version(),
-        vec![target_with_language(
-            "app",
-            TargetKind::Executable,
-            &["main.cc"],
-            &[],
-            LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx23)),
-                ..Default::default()
-            },
+        vec![at_cxx(
+            target("app", TargetKind::Executable, &["main.cc"], &[]),
+            CxxStandard::Cxx23,
         )],
         Vec::new(),
     )
@@ -6099,30 +5571,17 @@ fn the_database_spells_msvc_cxx23_for_clang() {
 
 #[test]
 fn interface_requirement_blocks_lower_consumer() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let package = Package::new(
         pkg_name("demo"),
         version(),
         vec![
-            target_with_language(
-                "core",
-                TargetKind::Library,
-                &["src/core.cc"],
-                &[],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("core", TargetKind::Library, &["src/core.cc"], &[]),
+                CxxStandard::Cxx20,
             ),
-            target_with_language(
-                "app",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["core"],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("app", TargetKind::Executable, &["src/main.cc"], &["core"]),
+                CxxStandard::Cxx17,
             ),
         ],
         Vec::new(),
@@ -6156,10 +5615,6 @@ fn interface_requirement_blocks_lower_consumer() {
 
 #[test]
 fn interface_maximum_blocks_newer_consumer() {
-    use cabin_core::{
-        CxxStandard, InterfaceRequirement, LanguageStandardSettings, StandardDeclaration,
-        StandardRequirement,
-    };
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -6183,21 +5638,15 @@ fn interface_maximum_blocks_newer_consumer() {
                     ..Default::default()
                 },
             ),
-            target_with_language(
-                "app",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["legacy"],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("app", TargetKind::Executable, &["src/main.cc"], &["legacy"]),
+                CxxStandard::Cxx17,
             ),
         ],
         Vec::new(),
     )
     .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
+    let mut graph = single_package_graph(package, "/abs/proj");
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     assert_eq!(bg.standard_violations.len(), 1);
     match &bg.standard_violations[0].error {
@@ -6207,7 +5656,7 @@ fn interface_maximum_blocks_newer_consumer() {
                 crate::InterfaceViolationKind::AboveMaximum { max: "c++14" }
             );
         }
-        other => panic!("expected InterfaceIncompatibility, got {other:?}"),
+        other => panic!("expected IncompatibleLanguageStandard, got {other:?}"),
     }
     let err = crate::validate_planned_standards(&bg).unwrap_err();
     match err {
@@ -6229,44 +5678,8 @@ fn interface_maximum_blocks_newer_consumer() {
     }
 
     // A consumer inside the range plans cleanly.
-    let package = Package::new(
-        pkg_name("demo"),
-        version(),
-        vec![
-            target_with_language(
-                "legacy",
-                TargetKind::Library,
-                &["src/legacy.cc"],
-                &[],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx14)),
-                    interface_cxx_standard: Some(StandardDeclaration::Declared(
-                        InterfaceRequirement::Requirement(
-                            StandardRequirement::bounded(
-                                CxxStandard::Cxx11,
-                                Some(CxxStandard::Cxx14),
-                            )
-                            .unwrap(),
-                        ),
-                    )),
-                    ..Default::default()
-                },
-            ),
-            target_with_language(
-                "app",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["legacy"],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx14)),
-                    ..Default::default()
-                },
-            ),
-        ],
-        Vec::new(),
-    )
-    .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
+    graph.packages[0].package.targets[1].language.cxx_standard =
+        Some(StandardDeclaration::Declared(CxxStandard::Cxx14));
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     assert!(bg.standard_violations.is_empty());
     crate::validate_planned_standards(&bg).unwrap();
@@ -6274,10 +5687,6 @@ fn interface_maximum_blocks_newer_consumer() {
 
 #[test]
 fn package_level_interface_range_binds_compiled_targets_without_that_language() {
-    use cabin_core::{
-        CxxStandard, InterfaceRequirement, LanguageStandardSettings, StandardDeclaration,
-        StandardRequirement,
-    };
     // The library compiles only C and declares nothing itself; the
     // package-level interface default is what caps C++ consumers
     // (the D6 mapping applies it to every library-like
@@ -6289,15 +5698,9 @@ fn package_level_interface_range_binds_compiled_targets_without_that_language() 
         version(),
         vec![
             target("clib", TargetKind::Library, &["src/clib.c"], &[]),
-            target_with_language(
-                "app",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["clib"],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("app", TargetKind::Executable, &["src/main.cc"], &["clib"]),
+                CxxStandard::Cxx17,
             ),
         ],
         Vec::new(),
@@ -6318,13 +5721,12 @@ fn package_level_interface_range_binds_compiled_targets_without_that_language() 
                 crate::InterfaceViolationKind::AboveMaximum { max: "c++14" }
             );
         }
-        other => panic!("expected InterfaceIncompatibility, got {other:?}"),
+        other => panic!("expected IncompatibleLanguageStandard, got {other:?}"),
     }
 }
 
 #[test]
 fn interface_override_unblocks_consumer() {
-    use cabin_core::{LanguageStandard, LanguageStandardSettings};
     let package = Package::new(
         pkg_name("demo"),
         version(),
@@ -6403,21 +5805,14 @@ fn interface_override_unblocks_consumer() {
 
 #[test]
 fn pure_c_dependency_imposes_no_cxx_requirement() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let package = Package::new(
         pkg_name("demo"),
         version(),
         vec![
             target("clib", TargetKind::Library, &["src/clib.c"], &[]),
-            target_with_language(
-                "app",
-                TargetKind::Executable,
-                &["src/main.cc"],
-                &["clib"],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx14)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("app", TargetKind::Executable, &["src/main.cc"], &["clib"]),
+                CxxStandard::Cxx14,
             ),
         ],
         Vec::new(),
@@ -6433,7 +5828,6 @@ fn pure_c_dependency_imposes_no_cxx_requirement() {
 
 #[test]
 fn package_level_implementation_default_creates_no_relevance() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     // Dependency package declares a package-level cxx-standard, but
     // its library target carries only C sources: no C++ relevance,
     // so the c++17 consumer plans fine.
@@ -6448,28 +5842,14 @@ fn package_level_implementation_default_creates_no_relevance() {
         cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
         ..Default::default()
     });
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["greet"],
-        )],
-        vec![dep("greet", "../greet")],
-    )
-    .unwrap();
-    let greet_pkg = make_pkg("greet", "/abs/greet", dep_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![greet_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["greet"], vec![dep("greet", "../greet")]);
+    let graph = loader_order_graph(app, dep_proj);
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     crate::validate_planned_standards(&bg).unwrap();
 }
 
 #[test]
 fn header_only_package_interface_standard_binds_consumers() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     let dep_proj = Package::new(
         pkg_name("hdrs"),
         version(),
@@ -6489,21 +5869,8 @@ fn header_only_package_interface_standard_binds_consumers() {
         ))),
         ..Default::default()
     });
-    let app_proj = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["hdrs"],
-        )],
-        vec![dep("hdrs", "../hdrs")],
-    )
-    .unwrap();
-    let hdrs_pkg = make_pkg("hdrs", "/abs/hdrs", dep_proj, vec![]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![0]);
-    let graph = graph_with(vec![hdrs_pkg, app_pkg], vec![1], Some(1));
+    let app = cxx_app_package(&["hdrs"], vec![dep("hdrs", "../hdrs")]);
+    let graph = loader_order_graph(app, dep_proj);
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     assert_eq!(bg.standard_violations.len(), 1);
     let err = crate::validate_planned_standards(&bg).unwrap_err();
@@ -6527,7 +5894,6 @@ fn header_only_package_interface_standard_binds_consumers() {
 
 #[test]
 fn dependency_internal_interface_violation_is_pruned_by_check() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     // app (c++20) -> liba (impl c++17) -> libb (interface c++20):
     // the incompatible pair is liba/libb, recorded on liba's compile.
     // `cabin build` of app surfaces it; `cabin check` of app prunes
@@ -6535,15 +5901,9 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     let leaf_proj = Package::new(
         pkg_name("libb"),
         version(),
-        vec![target_with_language(
-            "libb",
-            TargetKind::Library,
-            &["src/b.cc"],
-            &[],
-            LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                ..Default::default()
-            },
+        vec![at_cxx(
+            target("libb", TargetKind::Library, &["src/b.cc"], &[]),
+            CxxStandard::Cxx20,
         )],
         Vec::new(),
     )
@@ -6551,15 +5911,9 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     let mid_proj = Package::new(
         pkg_name("liba"),
         version(),
-        vec![target_with_language(
-            "liba",
-            TargetKind::Library,
-            &["src/a.cc"],
-            &["libb"],
-            LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
-                ..Default::default()
-            },
+        vec![at_cxx(
+            target("liba", TargetKind::Library, &["src/a.cc"], &["libb"]),
+            CxxStandard::Cxx17,
         )],
         vec![dep("libb", "../libb")],
     )
@@ -6567,22 +5921,16 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     let app_proj = Package::new(
         pkg_name("app"),
         version(),
-        vec![target_with_language(
-            "app",
-            TargetKind::Executable,
-            &["src/main.cc"],
-            &["liba"],
-            LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                ..Default::default()
-            },
+        vec![at_cxx(
+            target("app", TargetKind::Executable, &["src/main.cc"], &["liba"]),
+            CxxStandard::Cxx20,
         )],
         vec![dep("liba", "../liba")],
     )
     .unwrap();
-    let leaf_pkg = make_pkg("libb", "/abs/libb", leaf_proj, vec![]);
-    let mid_pkg = make_pkg("liba", "/abs/liba", mid_proj, vec![0]);
-    let app_pkg = make_pkg("app", "/abs/app", app_proj, vec![1]);
+    let leaf_pkg = make_pkg("/abs/libb", leaf_proj, vec![]);
+    let mid_pkg = make_pkg("/abs/liba", mid_proj, vec![0]);
+    let app_pkg = make_pkg("/abs/app", app_proj, vec![1]);
     let graph = graph_with(vec![leaf_pkg, mid_pkg, app_pkg], vec![2], Some(2));
     let bg = plan_with_standards(&graph, Dialect::GnuLike).unwrap();
     assert_eq!(bg.standard_violations.len(), 1);
@@ -6596,7 +5944,7 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
                 "violation must sit on the consumer's own compile, got {object}"
             );
         }
-        other => panic!("expected InterfaceIncompatibility, got {other:?}"),
+        other => panic!("expected IncompatibleLanguageStandard, got {other:?}"),
     }
     // A full build still surfaces the incompatibility...
     assert!(crate::validate_planned_standards(&bg).is_err());
@@ -6617,11 +5965,7 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     let standards = standards_for(&graph);
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.language_standards = &standards;
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: None,
-        scan_compiler: None,
-    });
+    req.modules = Ok(unscanned_modules(ModuleFormat::Clang));
     let bg = plan(&req).unwrap();
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
     assert_eq!(checked.standard_violations.len(), 1);
@@ -6629,7 +5973,6 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
 
 #[test]
 fn requested_standards_follow_the_planned_selection() {
-    use cabin_core::{CxxStandard, LanguageStandardSettings, StandardDeclaration};
     // Two executables; only `app` is selected.  The sibling's c++23
     // must not appear in the requested set - it is never planned, so
     // it must not gate toolchain validation (`cabin run --bin app`).
@@ -6638,15 +5981,9 @@ fn requested_standards_follow_the_planned_selection() {
         version(),
         vec![
             target("app", TargetKind::Executable, &["src/main.cc"], &[]),
-            target_with_language(
-                "exotic",
-                TargetKind::Executable,
-                &["src/exotic.cc"],
-                &[],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx23)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("exotic", TargetKind::Executable, &["src/exotic.cc"], &[]),
+                CxxStandard::Cxx23,
             ),
         ],
         Vec::new(),
@@ -6683,10 +6020,6 @@ fn requested_standards_follow_the_planned_selection() {
 
 #[test]
 fn flag_conflicts_scope_to_planned_compiles() {
-    use cabin_core::{
-        CxxStandard, LanguageStandardSettings, SourceLanguage, StandardDeclaration,
-        StandardFlagConflict,
-    };
     // `exotic` declares a target-level cxx-standard while the package
     // flags pin one via `-std=`: the candidate covers only `exotic`'s
     // compiles, so selecting `app` must plan without a violation.
@@ -6695,15 +6028,9 @@ fn flag_conflicts_scope_to_planned_compiles() {
         version(),
         vec![
             target("app", TargetKind::Executable, &["src/main.cc"], &[]),
-            target_with_language(
-                "exotic",
-                TargetKind::Executable,
-                &["src/exotic.cc"],
-                &[],
-                LanguageStandardSettings {
-                    cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                    ..Default::default()
-                },
+            at_cxx(
+                target("exotic", TargetKind::Executable, &["src/exotic.cc"], &[]),
+                CxxStandard::Cxx20,
             ),
         ],
         Vec::new(),
@@ -6753,51 +6080,54 @@ fn flag_conflicts_scope_to_planned_compiles() {
 // standard-compat pass (D13 over resolved edges)
 // ---------------------------------------------------------------------------
 
-use crate::standard_compat::{
-    DeclScope, EdgeRequirement, RequirementOrigin, StandardCompatViolation,
-};
-use cabin_core::{CStandard, CxxStandard, StandardDeclaration};
-
-/// A library package named `name` exposing one same-named target,
-/// compiled from one C++ source at `impl_std`, with the given
-/// interface declaration (target level).
-fn cxx_lib_package(
-    name: &str,
-    impl_std: CxxStandard,
-    interface: Option<cabin_core::InterfaceRequirement<CxxStandard>>,
-    deps: &[cabin_core::TargetDep],
-) -> Package {
-    let mut lib = target(name, TargetKind::Library, &["src/lib.cc"], &[]);
-    lib.language.cxx_standard = Some(StandardDeclaration::Declared(impl_std));
-    lib.language.interface_cxx_standard = interface.map(StandardDeclaration::Declared);
-    lib.deps = deps.to_vec();
-    Package::new(pkg_name(name), version(), vec![lib], Vec::new()).unwrap()
+/// `app` at c++17 over `lib`, which compiles as c++20 and declares
+/// `interface`: `None` declares nothing,
+/// `Some(InterfaceRequirement::None)` declares `"none"`.
+fn app_over_lib(interface: Option<InterfaceRequirement<CxxStandard>>) -> PackageGraph {
+    app_dep_graph(
+        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
+        cxx_lib_package("lib", CxxStandard::Cxx20, interface, &[]),
+    )
 }
 
-/// An `app` package whose executable target depends on the given
-/// references, compiled from one C++ source at c++17.
-fn cxx_app_package(deps: &[&str], pkg_deps: Vec<Dependency>) -> Package {
-    Package::new(
+/// `app`, which compiles C at c11 and C++ at c++17, over the C library
+/// `w`, whose interface asks for c17 and c++23.
+fn c_and_cxx_app_over_w() -> PackageGraph {
+    let mut w_lib = target("w", TargetKind::Library, &["src/w.c"], &[]);
+    w_lib.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C17));
+    w_lib.language.interface_c_standard =
+        Some(StandardDeclaration::Declared(interface_req(CStandard::C17)));
+    w_lib.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
+        CxxStandard::Cxx23,
+    )));
+    let w_pkg = Package::new(pkg_name("w"), version(), vec![w_lib], Vec::new()).unwrap();
+    let app = Package::new(
         pkg_name("app"),
         version(),
         vec![target(
             "app",
             TargetKind::Executable,
-            &["src/main.cc"],
-            deps,
+            &["src/main.c", "src/main.cc"],
+            &["w"],
         )],
-        pkg_deps,
+        vec![dep("w", "../w")],
     )
-    .unwrap()
+    .unwrap();
+    app_dep_graph(app, w_pkg)
 }
 
-/// Two-package graph: `app` (primary, index 0) depending on `dep`
-/// (index 1).
-fn app_dep_graph(app: Package, dep_pkg: Package, dep_name: &str) -> PackageGraph {
+/// `app` (primary, index 0) depending on `middle` (index 1), which
+/// depends on `bottom` (index 2), each in `/abs/<its name>`.
+fn chain_graph(app: Package, middle: Package, bottom: Package) -> PackageGraph {
+    let member = |package: Package, deps| {
+        let dir = format!("/abs/{}", package.name.as_str());
+        make_pkg(&dir, package, deps)
+    };
     graph_with(
         vec![
-            make_pkg("app", "/abs/app", app, vec![1]),
-            make_pkg(dep_name, &format!("/abs/{dep_name}"), dep_pkg, vec![]),
+            member(app, vec![1]),
+            member(middle, vec![2]),
+            member(bottom, vec![]),
         ],
         vec![0],
         Some(0),
@@ -6816,16 +6146,7 @@ fn standard_compat_violations(graph: &PackageGraph) -> Vec<StandardCompatViolati
 /// violations.
 #[test]
 fn standard_compat_off_records_nothing() {
-    let graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/app/build")).unwrap();
     assert!(bg.standard_compat_violations.is_empty());
@@ -6836,16 +6157,7 @@ fn standard_compat_off_records_nothing() {
 /// the dependency's own declaration.
 #[test]
 fn standard_compat_reports_direct_interface_minimum_violation() {
-    let graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     let w = &violations[0];
@@ -6876,16 +6188,7 @@ fn standard_compat_reports_direct_interface_minimum_violation() {
 /// so the CLI can report the edge as unchecked instead of failing.
 #[test]
 fn standard_compat_marks_ignored_edge_violations() {
-    let mut graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let mut graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     assert!(!standard_compat_violations(&graph)[0].ignored);
     graph.packages[0].deps[0].ignore_interface_standard = true;
     let violations = standard_compat_violations(&graph);
@@ -6903,16 +6206,7 @@ fn standard_compat_marks_ignored_edge_violations() {
 /// unchecked-edge visibility on who owns the override.
 #[test]
 fn standard_compat_records_consumer_and_dependency_origins_separately() {
-    let mut graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let mut graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     for (consumer, dependency) in [
         (PackageKind::Local, PackageKind::Registry),
         (PackageKind::Registry, PackageKind::Local),
@@ -6935,16 +6229,7 @@ fn standard_compat_records_consumer_and_dependency_origins_separately() {
 /// edge to the same package.
 #[test]
 fn standard_compat_dev_edge_flag_does_not_cover_ordinary_targets() {
-    let mut graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let mut graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     // A second, dev-kind package edge to the same dependency
     // carries the opt-out; the Normal edge does not.
     graph.packages[0]
@@ -6992,7 +6277,6 @@ fn standard_compat_matches_override_to_the_selected_edge() {
             Some(interface_req(CxxStandard::Cxx20)),
             &[],
         ),
-        "lib",
     );
     // Both kinds of package edge exist; only the dev entry opts
     // out.
@@ -7052,25 +6336,15 @@ fn standard_compat_matches_override_to_the_selected_edge() {
 /// `Package::validate_dependencies` would reject as a duplicate.
 #[test]
 fn standard_compat_names_the_conditional_table_for_cfg_edges() {
-    let mut graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(interface_req(CxxStandard::Cxx20)),
-            &[],
-        ),
-        "lib",
-    );
+    let mut graph = app_over_lib(Some(interface_req(CxxStandard::Cxx20)));
     // The edge is active on the platform the plan builds for.
-    let os = "linux";
     graph.packages[0].deps[0].condition =
-        Some(cabin_core::Condition::parse_cfg(&format!("cfg(os = \"{os}\")")).unwrap());
+        Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "linux")"#).unwrap());
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     assert_eq!(
-        violations[0].override_section,
-        Some(format!("[target.'cfg(os = \"{os}\")'.dependencies]"))
+        violations[0].override_section.as_deref(),
+        Some(r#"[target.'cfg(os = "linux")'.dependencies]"#)
     );
 }
 
@@ -7079,11 +6353,7 @@ fn standard_compat_names_the_conditional_table_for_cfg_edges() {
 /// resolve on this one, and turns into a link once it is.
 #[test]
 fn target_deps_resolve_through_edges_active_on_the_planned_platform() {
-    let mut graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package("lib", CxxStandard::Cxx20, None, &[]),
-        "lib",
-    );
+    let mut graph = app_over_lib(None);
     graph.packages[0].deps[0].condition =
         Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap());
     let tc = toolchain_with_cc();
@@ -7104,11 +6374,7 @@ fn target_deps_resolve_through_edges_active_on_the_planned_platform() {
 /// fallback still records its own violation for the same graph.
 #[test]
 fn standard_compat_imposes_nothing_for_compiled_without_declaration() {
-    let graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package("lib", CxxStandard::Cxx20, None, &[]),
-        "lib",
-    );
+    let graph = app_over_lib(None);
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/app/build");
     req.standard_compat = true;
@@ -7127,16 +6393,7 @@ fn standard_compat_imposes_nothing_for_compiled_without_declaration() {
 /// unsatisfiable at every consumer level.
 #[test]
 fn standard_compat_reports_declared_none_as_forbidden() {
-    let graph = app_dep_graph(
-        cxx_app_package(&["lib"], vec![dep("lib", "../lib")]),
-        cxx_lib_package(
-            "lib",
-            CxxStandard::Cxx20,
-            Some(cabin_core::InterfaceRequirement::None),
-            &[],
-        ),
-        "lib",
-    );
+    let graph = app_over_lib(Some(InterfaceRequirement::None));
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     let w = &violations[0];
@@ -7147,9 +6404,9 @@ fn standard_compat_reports_declared_none_as_forbidden() {
     assert_eq!(site.field, "interface-cxx-standard");
 }
 
-/// D10 / Example 3's mechanism: a requirement declared two
-/// levels down reaches the consumer through a public edge, and the
-/// provenance chain names every hop down to the origin declaration.
+/// D10: a requirement declared two levels down reaches the consumer
+/// through a public edge, and the provenance chain names every hop
+/// down to the origin declaration.
 #[test]
 fn standard_compat_propagates_through_public_edges_with_provenance() {
     let bottom = cxx_lib_package(
@@ -7158,25 +6415,9 @@ fn standard_compat_propagates_through_public_edges_with_provenance() {
         Some(interface_req(CxxStandard::Cxx20)),
         &[],
     );
-    let middle = cxx_lib_package(
-        "liba",
-        CxxStandard::Cxx20,
-        None,
-        &[cabin_core::TargetDep {
-            reference: "libb".to_owned(),
-            public: true,
-        }],
-    );
+    let middle = cxx_lib_package("liba", CxxStandard::Cxx20, None, &[public_dep("libb")]);
     let app = cxx_app_package(&["liba"], vec![dep("liba", "../liba")]);
-    let graph = graph_with(
-        vec![
-            make_pkg("app", "/abs/app", app, vec![1]),
-            make_pkg("liba", "/abs/liba", middle, vec![2]),
-            make_pkg("libb", "/abs/libb", bottom, vec![]),
-        ],
-        vec![0],
-        Some(0),
-    );
+    let graph = chain_graph(app, middle, bottom);
     let violations = standard_compat_violations(&graph);
     // `liba` itself compiles c++20, so only the app edge violates.
     assert_eq!(violations.len(), 1);
@@ -7209,15 +6450,7 @@ fn standard_compat_does_not_propagate_through_private_edges() {
         &[cabin_core::TargetDep::private("libb")],
     );
     let app = cxx_app_package(&["liba"], vec![dep("liba", "../liba")]);
-    let graph = graph_with(
-        vec![
-            make_pkg("app", "/abs/app", app, vec![1]),
-            make_pkg("liba", "/abs/liba", middle, vec![2]),
-            make_pkg("libb", "/abs/libb", bottom, vec![]),
-        ],
-        vec![0],
-        Some(0),
-    );
+    let graph = chain_graph(app, middle, bottom);
     assert!(standard_compat_violations(&graph).is_empty());
     // The build-time check follows the same visibility: `app` sees
     // `liba`'s headers but not `libb`'s.
@@ -7249,7 +6482,6 @@ fn standard_compat_reports_header_only_inference() {
     let graph = app_dep_graph(
         cxx_app_package(&["hdr"], vec![dep("hdr", "../hdr")]),
         hdr_pkg,
-        "hdr",
     );
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
@@ -7268,27 +6500,7 @@ fn standard_compat_reports_header_only_inference() {
 /// separately (sorted C before C++).
 #[test]
 fn standard_compat_reports_each_violated_language_separately() {
-    let mut w_lib = target("w", TargetKind::Library, &["src/w.c"], &[]);
-    w_lib.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C17));
-    w_lib.language.interface_c_standard =
-        Some(StandardDeclaration::Declared(interface_req(CStandard::C17)));
-    w_lib.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
-        CxxStandard::Cxx23,
-    )));
-    let w_pkg = Package::new(pkg_name("w"), version(), vec![w_lib], Vec::new()).unwrap();
-    let app = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.c", "src/main.cc"],
-            &["w"],
-        )],
-        vec![dep("w", "../w")],
-    )
-    .unwrap();
-    let graph = app_dep_graph(app, w_pkg, "w");
+    let graph = c_and_cxx_app_over_w();
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 2);
     assert_eq!(violations[0].language, SourceLanguage::C);
@@ -7317,7 +6529,7 @@ fn standard_compat_reports_strict_cxx_to_c_default() {
         vec![dep("cxxlib", "../cxxlib")],
     )
     .unwrap();
-    let graph = app_dep_graph(app, cxxlib, "cxxlib");
+    let graph = app_dep_graph(app, cxxlib);
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     let w = &violations[0];
@@ -7342,11 +6554,7 @@ fn split_graph(sources: &[&str], deps: &[&str], defines: [&str; 2]) -> PackageGr
     c.language.interface_cxx_standard = Some(StandardDeclaration::Declared(NotOffered));
     let mut cxx = library("cxx", "src/cxx.cc", defines[1], &[]);
     cxx.language.interface_c_standard = Some(StandardDeclaration::Declared(NotOffered));
-    let public = cabin_core::TargetDep {
-        reference: "c".to_owned(),
-        public: true,
-    };
-    let again = library("again", "src/again.c", "AGAIN", &[public]);
+    let again = library("again", "src/again.c", "AGAIN", &[public_dep("c")]);
     let app = target("app", TargetKind::Executable, sources, deps);
     let package = Package::new(
         pkg_name("app"),
@@ -7472,10 +6680,7 @@ fn a_language_does_not_reach_past_a_library_it_does_not_see() {
             CxxStandard::Cxx23,
         )));
         let mut middle = target("middle", TargetKind::Library, &[between], &[]);
-        middle.deps = vec![cabin_core::TargetDep {
-            reference: "below".to_owned(),
-            public: true,
-        }];
+        middle.deps = vec![public_dep("below")];
         if seen == "part.c" {
             middle.language.interface_cxx_standard = Some(StandardDeclaration::Declared(
                 cabin_core::InterfaceRequirement::None,
@@ -7519,11 +6724,7 @@ fn a_library_not_offered_to_cxx_offers_no_module() {
         let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
         let graph = single_package_graph(package, "/abs/app");
         let mut req = plan_request(&graph, &tc, "/abs/app/build");
-        req.modules = Ok(cabin_driver::ModuleSupport {
-            format: cabin_driver::ModuleFormat::Clang,
-            scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-            scan_compiler: None,
-        });
+        req.modules = Ok(clang_modules());
         let bg = plan(&req).unwrap();
         let reach = bg.actions.iter().find_map(|action| match action {
             BuildAction::Collate(collate) if collate.target == "app:app" => {
@@ -7553,10 +6754,7 @@ fn an_unchecked_edge_leaves_no_language_out() {
     ] {
         let inner = library("inner", &["inner.cc"], "INNER");
         let mut lib = library("lib", sources, "LIB");
-        lib.deps = vec![cabin_core::TargetDep {
-            reference: "inner".to_owned(),
-            public: true,
-        }];
+        lib.deps = vec![public_dep("inner")];
         let lib = Package::new(pkg_name("lib"), version(), vec![inner, lib], Vec::new()).unwrap();
         // Hidden from C, so that the two languages see different libraries.
         let beside = library("beside", &["beside.cc"], "BESIDE");
@@ -7565,7 +6763,7 @@ fn an_unchecked_edge_leaves_no_language_out() {
         edge.kind = kind;
         edge.ignore_interface_standard = true;
         let app = Package::new(pkg_name("app"), version(), vec![beside, app], vec![edge]);
-        let mut graph = app_dep_graph(app.unwrap(), lib, "lib");
+        let mut graph = app_dep_graph(app.unwrap(), lib);
         graph.packages[0].deps[0].kind = kind;
         graph.packages[0].deps[0].ignore_interface_standard = true;
         let mut req = plan_request(&graph, &tc, "/abs/app/build");
@@ -7590,10 +6788,7 @@ fn an_executable_dependency_leaves_no_language_out() {
     let sources = ["src/part.c", "src/main.cc"];
     let mut graph = split_graph(&sources, &["tool"], ["C_ONLY", "CXX_ONLY"]);
     let mut tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
-    tool.deps = vec![cabin_core::TargetDep {
-        reference: "cxx".to_owned(),
-        public: true,
-    }];
+    tool.deps = vec![public_dep("cxx")];
     graph.packages[0].package.targets.push(tool);
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1, "{violations:?}");
@@ -7605,7 +6800,6 @@ fn an_executable_dependency_leaves_no_language_out() {
 /// interface that its own package declares.
 #[test]
 fn a_library_is_offered_as_its_package_declares() {
-    use cabin_core::LanguageStandardSettings;
     let mut lib = target("lib", TargetKind::Library, &["lib.c"], &[]);
     lib.language = LanguageStandardSettings::default();
     lib.interface_defines = vec!["LIB".to_owned()];
@@ -7621,7 +6815,7 @@ fn a_library_is_offered_as_its_package_declares() {
     let app = target("app", TargetKind::Executable, &sources, &["lib"]);
     let edges = vec![dep("lib", "../lib")];
     let app = Package::new(pkg_name("app"), version(), vec![app], edges).unwrap();
-    let graph = app_dep_graph(app, lib, "lib");
+    let graph = app_dep_graph(app, lib);
     let (tc, standards) = (toolchain_with_cc(), standards_for(&graph));
     let mut req = plan_request(&graph, &tc, "/abs/app/build");
     req.language_standards = &standards;
@@ -7647,21 +6841,10 @@ fn standard_compat_chains_through_header_only_dependencies() {
     let mut hdr = target("hdr", TargetKind::HeaderOnly, &[], &[]);
     hdr.language.interface_c_standard =
         Some(StandardDeclaration::Declared(interface_req(CStandard::C99)));
-    hdr.deps = vec![cabin_core::TargetDep {
-        reference: "libb".to_owned(),
-        public: true,
-    }];
+    hdr.deps = vec![public_dep("libb")];
     let hdr_pkg = Package::new(pkg_name("hdr"), version(), vec![hdr], Vec::new()).unwrap();
     let app = cxx_app_package(&["hdr"], vec![dep("hdr", "../hdr")]);
-    let graph = graph_with(
-        vec![
-            make_pkg("app", "/abs/app", app, vec![1]),
-            make_pkg("hdr", "/abs/hdr", hdr_pkg, vec![2]),
-            make_pkg("libb", "/abs/libb", libb, vec![]),
-        ],
-        vec![0],
-        Some(0),
-    );
+    let graph = chain_graph(app, hdr_pkg, libb);
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     let w = &violations[0];
@@ -7696,8 +6879,8 @@ fn standard_compat_sites_follow_declaration_tiers() {
     lib.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
         CxxStandard::Cxx20,
     )));
-    let mut graph = app_dep_graph(app, lib, "lib");
-    // Not the loaded root, which `graph_with` takes from the first
+    let mut graph = app_dep_graph(app, lib);
+    // Not the loaded root, which `graph_with` takes from the root
     // package.
     graph.packages[0].inherits_from = Some(PathBuf::from("/abs/cabin.toml"));
     let tc = toolchain();
@@ -7733,15 +6916,13 @@ fn standard_compat_permissive_c_to_cxx_default_imposes_nothing() {
     let graph = app_dep_graph(
         cxx_app_package(&["clib"], vec![dep("clib", "../clib")]),
         c_pkg,
-        "clib",
     );
     assert!(standard_compat_violations(&graph).is_empty());
 }
 
-/// Example 2's diamond: two consumers at different levels
-/// share one dependency; only the too-old consumer's edge is
-/// violated - a compatible sibling edge neither rescues nor taints
-/// it (D13 is per edge).
+/// Two consumers at different levels share one dependency; only the
+/// too-old consumer's edge is violated - a compatible sibling edge
+/// neither rescues nor taints it (D13 is per edge).
 #[test]
 fn standard_compat_diamond_reports_only_the_violating_edge() {
     let z = cxx_lib_package(
@@ -7762,9 +6943,9 @@ fn standard_compat_diamond_reports_only_the_violating_edge() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("app", "/abs/app", x, vec![2]),
-            make_pkg("y", "/abs/y", y, vec![2]),
-            make_pkg("z", "/abs/z", z, vec![]),
+            make_pkg("/abs/app", x, vec![2]),
+            make_pkg("/abs/y", y, vec![2]),
+            make_pkg("/abs/z", z, vec![]),
         ],
         vec![0, 1],
         Some(0),
@@ -7777,7 +6958,7 @@ fn standard_compat_diamond_reports_only_the_violating_edge() {
 }
 
 /// One C library shared by a C++ consumer and a C consumer: the
-/// C++ side rides the permissive row-5 default (no warning), while
+/// C++ side rides the permissive row-5 default (no violation), while
 /// the C side violates the library's declared C interface minimum -
 /// the two languages are judged independently per edge.
 #[test]
@@ -7799,9 +6980,9 @@ fn standard_compat_judges_shared_c_library_per_consumer_language() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("app", "/abs/app", cxx_app, vec![2]),
-            make_pkg("capp", "/abs/capp", c_app, vec![2]),
-            make_pkg("clib", "/abs/clib", c_pkg, vec![]),
+            make_pkg("/abs/app", cxx_app, vec![2]),
+            make_pkg("/abs/capp", c_app, vec![2]),
+            make_pkg("/abs/clib", c_pkg, vec![]),
         ],
         vec![0, 1],
         Some(0),
@@ -7840,7 +7021,7 @@ fn standard_compat_package_interface_default_skips_executable_targets() {
         &["tools:tool", "tools:toollib"],
         vec![dep("tools", "../tools")],
     );
-    let graph = app_dep_graph(app, tools_pkg, "tools");
+    let graph = app_dep_graph(app, tools_pkg);
     let violations = standard_compat_violations(&graph);
     // Only the library edge violates; the executable edge takes no
     // package-level interface default.
@@ -7858,17 +7039,15 @@ fn standard_compat_package_interface_default_skips_executable_targets() {
 /// C++ library still does.
 #[test]
 fn standard_compat_skips_cross_language_default_of_executable_deps() {
-    let mut tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
-    tool.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx17));
+    let tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
     let tools_pkg = Package::new(pkg_name("tools"), version(), vec![tool], Vec::new()).unwrap();
     let cxxlib = cxx_lib_package("cxxlib", CxxStandard::Cxx17, None, &[]);
-    let mut c_app = target(
+    let c_app = target(
         "app",
         TargetKind::Executable,
         &["src/main.c"],
         &["tools:tool", "cxxlib"],
     );
-    c_app.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C11));
     let app = Package::new(
         pkg_name("app"),
         version(),
@@ -7878,15 +7057,15 @@ fn standard_compat_skips_cross_language_default_of_executable_deps() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("app", "/abs/app", app, vec![1, 2]),
-            make_pkg("tools", "/abs/tools", tools_pkg, vec![]),
-            make_pkg("cxxlib", "/abs/cxxlib", cxxlib, vec![]),
+            make_pkg("/abs/app", app, vec![1, 2]),
+            make_pkg("/abs/tools", tools_pkg, vec![]),
+            make_pkg("/abs/cxxlib", cxxlib, vec![]),
         ],
         vec![0],
         Some(0),
     );
     let violations = standard_compat_violations(&graph);
-    // The library edge keeps its row-6 warning; the executable
+    // The library edge keeps its row-6 violation; the executable
     // edge is interface-less and stays silent.
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].dependency, "cxxlib:cxxlib");
@@ -7897,7 +7076,7 @@ fn standard_compat_skips_cross_language_default_of_executable_deps() {
 }
 
 /// A requirement passing *through* an executable-like target from
-/// a library behind it keeps warning: the origin is the library,
+/// a library behind it is still reported: the origin is the library,
 /// not the interface-less intermediary.
 #[test]
 fn standard_compat_keeps_requirements_through_executable_deps() {
@@ -7909,21 +7088,10 @@ fn standard_compat_keeps_requirements_through_executable_deps() {
     );
     let mut tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
     tool.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
-    tool.deps = vec![cabin_core::TargetDep {
-        reference: "libb".to_owned(),
-        public: true,
-    }];
+    tool.deps = vec![public_dep("libb")];
     let tools_pkg = Package::new(pkg_name("tools"), version(), vec![tool], Vec::new()).unwrap();
     let app = cxx_app_package(&["tools:tool"], vec![dep("tools", "../tools")]);
-    let graph = graph_with(
-        vec![
-            make_pkg("app", "/abs/app", app, vec![1]),
-            make_pkg("tools", "/abs/tools", tools_pkg, vec![2]),
-            make_pkg("libb", "/abs/libb", libb, vec![]),
-        ],
-        vec![0],
-        Some(0),
-    );
+    let graph = chain_graph(app, tools_pkg, libb);
     let violations = standard_compat_violations(&graph);
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].dependency, "tools:tool");
@@ -7943,23 +7111,17 @@ fn standard_compat_keeps_requirements_through_executable_deps() {
 fn standard_compat_keeps_forbidden_c_requirements_through_cxx_executable_deps() {
     for interface_c in [Some(cabin_core::InterfaceRequirement::None), None] {
         let mut lib = target("cxxlib", TargetKind::Library, &["src/lib.cc"], &[]);
-        lib.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx17));
         lib.language.interface_c_standard = interface_c.map(StandardDeclaration::Declared);
         let cxxlib = Package::new(pkg_name("cxxlib"), version(), vec![lib], Vec::new()).unwrap();
         let mut tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
-        tool.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx17));
-        tool.deps = vec![cabin_core::TargetDep {
-            reference: "cxxlib".to_owned(),
-            public: true,
-        }];
+        tool.deps = vec![public_dep("cxxlib")];
         let tools_pkg = Package::new(pkg_name("tools"), version(), vec![tool], Vec::new()).unwrap();
-        let mut c_app = target(
+        let c_app = target(
             "app",
             TargetKind::Executable,
             &["src/main.c"],
             &["tools:tool"],
         );
-        c_app.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C11));
         let app = Package::new(
             pkg_name("app"),
             version(),
@@ -7967,15 +7129,7 @@ fn standard_compat_keeps_forbidden_c_requirements_through_cxx_executable_deps() 
             vec![dep("tools", "../tools")],
         )
         .unwrap();
-        let graph = graph_with(
-            vec![
-                make_pkg("app", "/abs/app", app, vec![1]),
-                make_pkg("tools", "/abs/tools", tools_pkg, vec![2]),
-                make_pkg("cxxlib", "/abs/cxxlib", cxxlib, vec![]),
-            ],
-            vec![0],
-            Some(0),
-        );
+        let graph = chain_graph(app, tools_pkg, cxxlib);
         let violations = standard_compat_violations(&graph);
         assert_eq!(violations.len(), 1, "{interface_c:?}: {violations:?}");
         let w = &violations[0];
@@ -8001,31 +7155,11 @@ fn standard_compat_keeps_forbidden_c_requirements_through_cxx_executable_deps() 
 /// graph yields identical C and C++ violations when every
 /// toolchain-shaped planner input changes at once (compiler paths,
 /// dialect, MSVC include spelling).  No toolchain probing, nothing
-/// read from the environment - so a lockfile-loaded graph warns
-/// identically on every machine that shares the manifests.
+/// read from the environment - so a lockfile-loaded graph reports the
+/// same on every machine that shares the manifests.
 #[test]
 fn standard_compat_violations_are_toolchain_independent() {
-    let mut w_lib = target("w", TargetKind::Library, &["src/w.c"], &[]);
-    w_lib.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C17));
-    w_lib.language.interface_c_standard =
-        Some(StandardDeclaration::Declared(interface_req(CStandard::C17)));
-    w_lib.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
-        CxxStandard::Cxx23,
-    )));
-    let w_pkg = Package::new(pkg_name("w"), version(), vec![w_lib], Vec::new()).unwrap();
-    let app = Package::new(
-        pkg_name("app"),
-        version(),
-        vec![target(
-            "app",
-            TargetKind::Executable,
-            &["src/main.c", "src/main.cc"],
-            &["w"],
-        )],
-        vec![dep("w", "../w")],
-    )
-    .unwrap();
-    let graph = app_dep_graph(app, w_pkg, "w");
+    let graph = c_and_cxx_app_over_w();
 
     let gnu_tc = toolchain_with_cc();
     let mut gnu_req = plan_request(&graph, &gnu_tc, "/abs/app/build");
@@ -8172,8 +7306,6 @@ fn output_conflicts_compare_paths_as_the_filesystem_does() {
     }
 }
 
-/// Several executables linking one library share it as an input, and
-/// the build context's units live apart from the target context's.
 /// `target_outputs` keys each selected library and executable by its
 /// full package name and target name, and maps it to the archive or
 /// binary the plan produces for it.
@@ -8191,35 +7323,32 @@ fn target_outputs_map_each_target_to_its_archive_or_binary() {
     let graph = single_package_graph(package, "/abs/fmt");
     let tc = toolchain();
     let bg = plan(&plan_request(&graph, &tc, "/abs/fmt/build")).unwrap();
-    let archive = bg
-        .actions
-        .iter()
-        .find_map(|a| match a {
-            BuildAction::Archive(a) => Some(a.output.clone()),
-            _ => None,
-        })
-        .unwrap();
-    let binary = bg
-        .actions
-        .iter()
-        .find_map(|a| match a {
-            BuildAction::Link(l) => Some(l.output.clone()),
-            _ => None,
-        })
-        .unwrap();
+    let core = Utf8PathBuf::from("/abs/fmt/build/dev/packages/fmtlib/fmt/libcore.a");
+    let app = Utf8PathBuf::from("/abs/fmt/build/dev/packages/fmtlib/fmt/app");
+    let (mut archives, mut links) = (Vec::new(), Vec::new());
+    for action in &bg.actions {
+        match action {
+            BuildAction::Archive(archive) => archives.push(&archive.output),
+            BuildAction::Link(link) => links.push(&link.output),
+            _ => {}
+        }
+    }
+    assert_eq!((archives, links), (vec![&core], vec![&app]));
     let key = |t: &str| ("fmtlib/fmt".to_owned(), t.to_owned());
     assert_eq!(
         bg.target_outputs,
-        BTreeMap::from([(key("core"), archive), (key("app"), binary.clone())])
+        BTreeMap::from([(key("core"), core), (key("app"), app.clone())])
     );
 
     // `core` is built for `app` but not selected.
     let mut req = plan_request(&graph, &tc, "/abs/fmt/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("app")]);
     let bg = plan(&req).unwrap();
-    assert_eq!(bg.target_outputs, BTreeMap::from([(key("app"), binary)]));
+    assert_eq!(bg.target_outputs, BTreeMap::from([(key("app"), app)]));
 }
 
+/// Several executables linking one library share it as an input, and
+/// the build context's units live apart from the target context's.
 #[test]
 fn shared_inputs_and_both_contexts_do_not_conflict() {
     let package = Package::new(
@@ -8277,8 +7406,8 @@ fn script_graph(helper: CoreTarget) -> PackageGraph {
     });
     graph_with(
         vec![
-            make_pkg("helper", "/abs/helper", helper, vec![]),
-            make_pkg("app", "/abs/app", app, vec![]),
+            make_pkg("/abs/helper", helper, vec![]),
+            make_pkg("/abs/app", app, vec![]),
         ],
         vec![1],
         Some(1),
@@ -8426,8 +7555,8 @@ fn a_build_script_does_not_stand_in_for_gated_targets() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("tools", "/abs/tools", tools, vec![]),
-            make_pkg("app", "/abs/app", app, vec![]),
+            make_pkg("/abs/tools", tools, vec![]),
+            make_pkg("/abs/app", app, vec![]),
         ],
         vec![1],
         Some(1),
@@ -8450,10 +7579,6 @@ fn a_build_script_does_not_stand_in_for_gated_targets() {
 /// libraries the script sees.
 #[test]
 fn a_build_script_compiles_within_the_standards_its_libraries_accept() {
-    use cabin_core::{
-        CStandard, CxxStandard, InterfaceRequirement, LanguageStandardSettings,
-        StandardDeclaration, StandardRequirement,
-    };
     let planned = |graph: &PackageGraph, script: BuildScript| {
         let tc = toolchain_with_cc();
         let scripts = [script];
@@ -8465,14 +7590,16 @@ fn a_build_script_compiles_within_the_standards_its_libraries_accept() {
         assert!(bg.standard_violations.is_empty());
         compile_for(&bg, "/.build-script/").standard
     };
-    let linking = |standard, interface: Option<StandardRequirement<CxxStandard>>| {
-        let language = LanguageStandardSettings {
+    let cxx =
+        |standard, interface: Option<StandardRequirement<CxxStandard>>| LanguageStandardSettings {
             cxx_standard: Some(StandardDeclaration::Declared(standard)),
             interface_cxx_standard: interface.map(|required| {
                 StandardDeclaration::Declared(InterfaceRequirement::Requirement(required))
             }),
             ..Default::default()
         };
+    let linking = |standard, interface| {
+        let language = cxx(standard, interface);
         let helper = target_with_language(
             "helper",
             TargetKind::Library,
@@ -8522,23 +7649,15 @@ fn a_build_script_compiles_within_the_standards_its_libraries_accept() {
         let library =
             target_with_language(name, TargetKind::Library, &["src/lib.cc"], &[], language);
         let package = Package::new(pkg_name(name), version(), vec![library], Vec::new()).unwrap();
-        make_pkg(name, &format!("/abs/{name}"), package, vec![])
+        make_pkg(&format!("/abs/{name}"), package, vec![])
     };
-    let cxx =
-        |standard, interface: Option<StandardRequirement<CxxStandard>>| LanguageStandardSettings {
-            cxx_standard: Some(StandardDeclaration::Declared(standard)),
-            interface_cxx_standard: interface.map(|required| {
-                StandardDeclaration::Declared(InterfaceRequirement::Requirement(required))
-            }),
-            ..Default::default()
-        };
     let app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
     let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
     let graph = graph_with(
         vec![
             library("old", cxx(CxxStandard::Cxx14, Some(up_to_cxx14))),
             library("new", cxx(CxxStandard::Cxx20, None)),
-            make_pkg("app", "/abs/app", app, vec![]),
+            make_pkg("/abs/app", app, vec![]),
         ],
         vec![2],
         Some(2),
@@ -8780,7 +7899,7 @@ fn a_library_a_build_script_supplies_is_linked_and_not_built() {
 fn a_build_script_takes_what_its_build_dependencies_select() {
     let package = |name: &str, targets: Vec<CoreTarget>| {
         let package = package_with_features(name, targets, Vec::new(), &["extra"]);
-        make_pkg(name, &format!("/abs/{name}"), package, vec![])
+        make_pkg(&format!("/abs/{name}"), package, vec![])
     };
     let library = |name: &str| target(name, TargetKind::Library, &["src/lib.c"], &[]);
     let executable = |name: &str| target(name, TargetKind::Executable, &["src/main.c"], &[]);
@@ -8875,17 +7994,13 @@ fn a_build_script_takes_what_its_build_dependencies_select() {
 /// `api`) and a private and a public shared one (`dep:base`, `plug`).
 fn shared_library_fixture(api_source: &str) -> PackageGraph {
     let library = |name: &str, kind| target(name, kind, &[&format!("src/{name}.c")], &[]);
-    let public = |reference: &str| cabin_core::TargetDep {
-        reference: reference.to_owned(),
-        public: true,
-    };
     let mut engine = target(
         "engine",
         TargetKind::SharedLibrary,
         &["src/engine.cc"],
         &["core", "dep:base"],
     );
-    engine.deps.extend([public("api"), public("plug")]);
+    engine.deps.extend([public_dep("api"), public_dep("plug")]);
     let base = Package::new(
         pkg_name("dep"),
         version(),
@@ -8915,8 +8030,8 @@ fn shared_library_fixture(api_source: &str) -> PackageGraph {
     .unwrap();
     graph_with(
         vec![
-            make_pkg("dep", "/abs/dep", base, vec![]),
-            make_pkg("proj", "/abs/proj", proj, vec![0]),
+            make_pkg("/abs/dep", base, vec![]),
+            make_pkg("/abs/proj", proj, vec![0]),
         ],
         vec![1],
         Some(1),
@@ -9117,10 +8232,7 @@ fn a_windows_shared_library_is_linked_by_its_import_library() {
     );
 
     // A plan that builds no shared library keeps `cl`'s default.
-    req.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "solo".to_owned(),
-    }]);
+    req.selected = Some(vec![ManifestTargetSelector::parse("solo")]);
     let bg = plan(&req).unwrap();
     assert!(
         compile_actions(&bg)
@@ -9176,9 +8288,9 @@ fn two_shared_libraries_of_one_name_in_a_program_are_refused() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("a", "/abs/a", core("a", "Core"), vec![]),
-            make_pkg("b", "/abs/b", core("b", "core"), vec![]),
-            make_pkg("app", "/abs/app", app, vec![0, 1]),
+            make_pkg("/abs/a", core("a", "Core"), vec![]),
+            make_pkg("/abs/b", core("b", "core"), vec![]),
+            make_pkg("/abs/app", app, vec![0, 1]),
         ],
         vec![2],
         Some(2),
@@ -9195,11 +8307,7 @@ fn two_shared_libraries_of_one_name_in_a_program_are_refused() {
 /// target that names it is not scanned for imports of them.
 #[test]
 fn a_plugin_s_modules_are_no_dependent_s_to_import() {
-    let cxx20 = |mut target: CoreTarget| {
-        let standard = cabin_core::CxxStandard::Cxx20;
-        target.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(standard));
-        target
-    };
+    let cxx20 = |target| at_cxx(target, CxxStandard::Cxx20);
     let package = Package::new(
         pkg_name("proj"),
         version(),
@@ -9229,11 +8337,7 @@ fn a_plugin_s_modules_are_no_dependent_s_to_import() {
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     let bg = plan(&req).unwrap();
     let collated: Vec<&str> = bg
         .actions
@@ -9271,10 +8375,7 @@ fn a_plugin_is_built_for_its_dependents_and_linked_into_none() {
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "app".to_owned(),
-    }]);
+    req.selected = Some(vec![ManifestTargetSelector::parse("app")]);
     let bg = plan(&req).unwrap();
     let dir = Utf8PathBuf::from("/abs/build/dev/packages/proj/.plugins/answer");
     let key = ("proj".to_owned(), "app".to_owned());
@@ -9329,10 +8430,7 @@ fn a_plugin_is_built_for_its_dependents_and_linked_into_none() {
         &["codec"],
     ));
     let mut indirect = plan_request(&indirect, &tc, "/abs/build");
-    indirect.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "tool".to_owned(),
-    }]);
+    indirect.selected = Some(vec![ManifestTargetSelector::parse("tool")]);
     assert!(link_of(&plan(&indirect).unwrap(), "tool").rpath.is_empty());
     indirect.selected.as_mut().unwrap()[0].name = "libcodec".to_owned();
     let err = plan(&indirect).unwrap_err();
@@ -9381,27 +8479,17 @@ fn a_library_that_passes_on_conflicting_defines_is_not_exported() {
         library
     };
     let mut api = library("api", "MODE=1");
-    api.deps.push(cabin_core::TargetDep {
-        reference: "base".to_owned(),
-        public: true,
-    });
+    api.deps.push(public_dep("base"));
     let proj = Package::new(
         pkg_name("proj"),
         version(),
         vec![library("base", "MODE=2"), api],
         vec![],
     );
-    let graph = graph_with(
-        vec![make_pkg("proj", "/abs/proj", proj.unwrap(), vec![])],
-        vec![0],
-        Some(0),
-    );
+    let graph = single_package_graph(proj.unwrap(), "/abs/proj");
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "api".to_owned(),
-    }]);
+    req.selected = Some(vec![ManifestTargetSelector::parse("api")]);
     // `api` itself compiles with `base`'s definition alone.
     crate::validate_planned_standards(&plan(&req).unwrap()).unwrap();
 
@@ -9426,10 +8514,7 @@ fn a_library_is_exported_with_what_its_dependents_get() {
         library
     };
     let mut api = library("api", &["detail"]);
-    api.deps.push(cabin_core::TargetDep {
-        reference: "dep:base".to_owned(),
-        public: true,
-    });
+    api.deps.push(public_dep("dep:base"));
     let base = Package::new(
         pkg_name("dep"),
         version(),
@@ -9444,18 +8529,15 @@ fn a_library_is_exported_with_what_its_dependents_get() {
     );
     let graph = graph_with(
         vec![
-            make_pkg("dep", "/abs/dep", base.unwrap(), vec![]),
-            make_pkg("proj", "/abs/proj", proj.unwrap(), vec![0]),
+            make_pkg("/abs/dep", base.unwrap(), vec![]),
+            make_pkg("/abs/proj", proj.unwrap(), vec![0]),
         ],
         vec![1],
         Some(1),
     );
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.selected = Some(vec![ManifestTargetSelector {
-        package: None,
-        name: "api".to_owned(),
-    }]);
+    req.selected = Some(vec![ManifestTargetSelector::parse("api")]);
     let key = ("proj".to_owned(), "api".to_owned());
     assert!(plan(&req).unwrap().exports.is_empty());
 
@@ -9528,7 +8610,6 @@ fn pch_formats(format: cabin_driver::PchFormat) -> Vec<(SourceLanguage, cabin_dr
 
 #[test]
 fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
-    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let mut graph = pch_graph();
     let words = &mut graph.packages[0].package.targets[0];
     words.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
@@ -9613,7 +8694,6 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
 /// of a unit has only what the unit declares.
 #[test]
 fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
-    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let mut app = target("app", TargetKind::Executable, &["a.cc"], &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
     app.header_units = BTreeMap::from([
@@ -9668,7 +8748,6 @@ fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
 
 #[test]
 fn clang_cl_header_units_are_named_on_the_command_and_have_no_object() {
-    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let mut app = target("app", TargetKind::Executable, &["a.cc"], &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
     app.header_units = BTreeMap::from([
@@ -9709,8 +8788,6 @@ fn clang_cl_header_units_are_named_on_the_command_and_have_no_object() {
 
 #[test]
 fn each_msvc_archive_contains_the_objects_of_shared_header_units() {
-    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
-
     let library = |name: &str, source: &str| {
         let mut lib = target(name, TargetKind::Library, &[source], &[]);
         lib.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
@@ -9783,7 +8860,6 @@ fn each_msvc_archive_contains_the_objects_of_shared_header_units() {
 /// does not report which file a system name is.
 #[test]
 fn msvc_links_the_object_of_each_header_unit_and_gets_the_file_of_a_system_header() {
-    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let tmp = assert_fs::TempDir::new().unwrap();
     let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
     for dir in ["one", "two"] {
@@ -9936,7 +9012,6 @@ fn header_unit_cycles_must_be_reachable_from_the_source() {
 
 #[test]
 fn targets_sharing_a_header_unit_must_agree_on_its_nested_imports() {
-    use cabin_core::{CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let app = |name: &str, source: &str| {
         let mut app = target(name, TargetKind::Executable, &[source], &[]);
         app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
@@ -10084,11 +9159,8 @@ fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
     assert!(bg.pch_notes.is_empty(), "{:?}", bg.pch_notes);
 
     let database = |source: &str| {
-        let entry = bg
-            .compile_commands
-            .iter()
-            .find(|c| c.file.as_str().ends_with(source));
-        entry.unwrap().arguments.join(" ").replace('\\', "/")
+        let arguments = command_for(&bg, source).arguments.join(" ");
+        arguments.replace('\\', "/")
     };
     assert!(
         database("/a.cc").contains("-include /abs/proj/src/pch.h"),
@@ -10194,8 +9266,6 @@ fn msvc_links_the_object_its_precompiled_header_compiles_to() {
 
 #[test]
 fn gcc_still_precompiles_c_headers_alongside_cxx_modules() {
-    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
-
     let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
     let greet = &mut graph.packages[0].package.targets[0];
     greet.sources.push("src/helper.c".into());
@@ -10204,11 +9274,7 @@ fn gcc_still_precompiles_c_headers_alongside_cxx_modules() {
     greet.pch.cxx = Some("src/pch.h".into());
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.modules = Ok(ModuleSupport {
-        format: ModuleFormat::Gcc,
-        scanner: None,
-        scan_compiler: None,
-    });
+    req.modules = Ok(unscanned_modules(ModuleFormat::Gcc));
     req.pch = Some(pch_formats(PchFormat::Gcc));
     let bg = plan(&req).unwrap();
 
@@ -10231,7 +9297,6 @@ fn gcc_still_precompiles_c_headers_alongside_cxx_modules() {
 /// reported per source, and once for the target when none reads it.
 #[test]
 fn modules_and_unknown_compilers_leave_a_precompiled_header_unread() {
-    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
     let with_pch = |mut graph: PackageGraph| {
         let greet = &mut graph.packages[0].package.targets[0];
         assert_eq!(greet.name.as_str(), "greet");
@@ -10242,11 +9307,7 @@ fn modules_and_unknown_compilers_leave_a_precompiled_header_unread() {
     let tc = toolchain();
     let notes = |module: ModuleFormat, pch: Option<PchFormat>| {
         let mut req = plan_request(&graph, &tc, "/abs/proj/build");
-        req.modules = Ok(ModuleSupport {
-            format: module,
-            scanner: None,
-            scan_compiler: None,
-        });
+        req.modules = Ok(unscanned_modules(module));
         req.pch = Some(
             pch.map(|pch| (SourceLanguage::Cxx, pch))
                 .into_iter()
@@ -10335,7 +9396,6 @@ fn unbuilt_inputs(graph: &BuildGraph, build_dir: &str) -> Vec<Utf8PathBuf> {
 /// and would hand a check what an earlier build left there.
 #[test]
 fn a_build_and_a_check_write_every_file_they_read() {
-    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
     let build_dir = "/abs/proj/build";
     let assert_closed = |req: &PlanRequest<'_>| {
         let bg = plan(req).unwrap();
@@ -10357,11 +9417,7 @@ fn a_build_and_a_check_write_every_file_they_read() {
     modules.packages[0].package.targets[0].pch.cxx = Some(Utf8PathBuf::from("src/pch.h"));
     let tc = toolchain();
     let mut req = plan_request(&modules, &tc, build_dir);
-    req.modules = Ok(ModuleSupport {
-        format: ModuleFormat::Clang,
-        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
-        scan_compiler: None,
-    });
+    req.modules = Ok(clang_modules());
     req.pch = Some(vec![(SourceLanguage::Cxx, PchFormat::Clang)]);
     assert_closed(&req);
 
@@ -10603,8 +9659,8 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
     .unwrap();
     let graph = graph_with(
         vec![
-            make_pkg("sys", "/abs/sys", sys, vec![]),
-            make_pkg("words", "/abs/proj", words, vec![0]),
+            make_pkg("/abs/sys", sys, vec![]),
+            make_pkg("/abs/proj", words, vec![0]),
         ],
         vec![1],
         Some(1),
@@ -10749,7 +9805,6 @@ fn module_plan(
     modules: &[&str],
     units: &[&str],
 ) -> (BuildGraph, cabin_core::CompilerIdentity) {
-    use cabin_core::CompilerKind;
     use cabin_driver::ModuleFormat::{Clang, ClangCl, Gcc, Msvc};
     let sources: Vec<_> = modules.iter().copied().chain(["main.cc"]).collect();
     let mut app = target("app", TargetKind::Executable, &sources, &[]);
@@ -10784,11 +9839,7 @@ fn module_plan(
     }
     req.cxx_identity = Some(&identity);
     req.build_flags = &build_flags;
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format,
-        scanner: None,
-        scan_compiler: None,
-    });
+    req.modules = Ok(unscanned_modules(format));
     (plan(&req).unwrap(), identity)
 }
 
@@ -10964,11 +10015,11 @@ fn optional_dep_graph(targets: Vec<CoreTarget>, declaration: Dependency) -> Pack
         features,
     })
     .unwrap();
-    let mut app = make_pkg("app", "/abs/app", app, vec![0]);
+    let mut app = make_pkg("/abs/app", app, vec![0]);
     app.deps[0].condition = app.package.dependencies[0].condition.clone();
     app.deps[0].kind = app.package.dependencies[0].kind;
     graph_with(
-        vec![make_pkg("lib", "/abs/lib", lib, vec![]), app],
+        vec![make_pkg("/abs/lib", lib, vec![]), app],
         vec![1],
         Some(1),
     )
@@ -11005,10 +10056,7 @@ fn deps_entry_needs_its_optional_dependency_enabled() {
     for reference in [
         cabin_core::TargetDep::private("lib"),
         cabin_core::TargetDep::private("lib:lib"),
-        cabin_core::TargetDep {
-            reference: "lib".to_owned(),
-            public: true,
-        },
+        public_dep("lib"),
     ] {
         let written = reference.reference.clone();
         let graph = optional_dep_graph(vec![app_naming(reference)], optional_lib());
@@ -11053,9 +10101,7 @@ fn optional_dependency_is_enabled_per_declaring_package() {
         vec![optional_lib()],
     )
     .unwrap();
-    graph
-        .packages
-        .push(make_pkg("other", "/abs/other", other, vec![0]));
+    graph.packages.push(make_pkg("/abs/other", other, vec![0]));
     graph.primary_packages.push(2);
 
     let elsewhere = enabled(&[(2, &["lib"])]);
@@ -11847,9 +10893,6 @@ fn a_stamp_describes_a_file_that_ninja_cannot_name() {
 /// (`plan::lemma_finished`) assumes this of the loop in `plan_for`.
 #[test]
 fn a_scan_depends_on_the_files_of_its_compile() {
-    use cabin_core::{Checksum, CxxStandard, StandardDeclaration};
-    use cabin_driver::{ModuleFormat, ModuleSupport, std_module::StdModule};
-
     let tmp = assert_fs::TempDir::new().unwrap();
     let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
     std::fs::write(dir.join("all.txt"), "").unwrap();
