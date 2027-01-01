@@ -1001,7 +1001,7 @@ fn an_http_vendor_replays_a_build_and_a_test_with_the_registry_gone() {
     assert_eq!(fs::read(&lockfile).unwrap(), locked);
 }
 
-/// `config.json` may name any packages directory: a registry that
+/// `config.json` names the packages directory: a registry that
 /// keeps its documents under `metadata/` serves `vendor` exactly as
 /// it serves `resolve` and `fetch`, and the vendored output - in the
 /// canonical layout - builds a C consumer offline from a fresh cache

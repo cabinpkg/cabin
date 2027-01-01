@@ -191,8 +191,8 @@ fn refused_build(dir: &TempDir) -> String {
 
 /// A violated dependency edge fails the build with exit code 1:
 /// the error carries the provenance arrow with `path:line`
-/// references into both manifests, and the remedies read raise ->
-/// override (a path dependency offers no pin).
+/// references into both manifests, and the one remedy is to raise the
+/// consumer's standard (a path dependency offers no pin).
 #[test]
 fn direct_minimum_violation_fails_with_provenance_error() {
     require_cxx_build_tools();
@@ -231,9 +231,8 @@ fn direct_minimum_violation_fails_with_provenance_error() {
 }
 
 /// `interface-cxx-standard = "none"` is a violation the always-on
-/// build-time enforcement deliberately does not share, so the exit
-/// code isolates the promotion: the command fails with exit code 1
-/// purely because of the standard-compat error.
+/// build-time enforcement deliberately does not share, so the command
+/// fails with exit code 1 purely because of the standard-compat error.
 #[test]
 fn declared_none_fails_the_build_with_an_error() {
     require_cxx_build_tools();

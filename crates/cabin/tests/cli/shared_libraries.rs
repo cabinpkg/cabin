@@ -1,6 +1,6 @@
 //! `shared-library` targets, built and run with the host toolchain: a
-//! program finds the shared libraries it links without help from the
-//! caller's environment.
+//! program that Cabin runs or installs finds the shared libraries it
+//! links without help from the caller's environment.
 
 use std::process::Command as StdCommand;
 

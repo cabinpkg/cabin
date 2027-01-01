@@ -1,6 +1,6 @@
-//! End-to-end coverage for the compiler-cache wrapper feature
-//! (`ccache` / `sccache`).  The tests put fake compilers, archivers and
-//! wrappers on `PATH` and inspect the metadata JSON or the error.
+//! End-to-end coverage for compiler wrappers such as `ccache`.  The
+//! tests put fake compilers, archivers and wrappers on `PATH` and
+//! inspect the metadata JSON or the error.
 
 // This module's tests drive Unix-only shell-script fakes.
 #[cfg(unix)]

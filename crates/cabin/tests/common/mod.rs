@@ -1,6 +1,5 @@
 //! Shared test-support harness for Cabin's integration test
-//! binaries (`cli.rs`, `cabin_check.rs`, `cabin_examples.rs`,
-//! `foreign_targets.rs`, `import_std.rs`).
+//! binaries.
 //!
 //! The `cabin()` command builder, with the list of the environment
 //! variables that it clears, lives only here, so that every test
@@ -323,9 +322,8 @@ pub fn command_exists(name: &str) -> bool {
     which::which(name).is_ok()
 }
 
-/// Whether Ninja is available on `PATH`.  Cabin invokes Ninja
-/// directly for every `cabin build` / `cabin test` integration
-/// test that produces real artifacts.
+/// Whether Ninja is available on `PATH`, which a test needs when the
+/// command it runs builds something.
 pub fn ninja_available() -> bool {
     command_exists("ninja")
 }

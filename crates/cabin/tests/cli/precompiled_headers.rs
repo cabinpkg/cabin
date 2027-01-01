@@ -64,8 +64,8 @@ pch-exclude = ["src/excluded.cc"]
 /// language; the program `app` reads the C++ one in `main.cc` and not
 /// in the source it excludes.  It prints a sum of what `inner.h`
 /// defines, and whether each language's header came first.  Only C
-/// library headers: CI's `clang-cl` is older than the Clang its MSVC
-/// C++ library accepts.
+/// library headers: an MSVC C++ library refuses a `clang-cl` older than
+/// it supports, and the one on the test machine may be.
 fn write_project(dir: &Path) {
     write(dir, "cabin.toml", MANIFEST);
     write(dir, "src/inner.h", "#pragma once\n#define INNER 40\n");

@@ -226,7 +226,7 @@ version = "0.1.0"
         )
         .unwrap();
     // The rules themselves are unit-tested in `cabin-core`; this pins
-    // that both CLI entry points apply them.
+    // that `--profile` and the `build.profile` setting apply them.
     cabin()
         .current_dir(dir.path())
         .args(["metadata", "--profile", "dev."])

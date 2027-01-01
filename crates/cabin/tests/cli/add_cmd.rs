@@ -1,9 +1,5 @@
-//! Integration tests for `cabin add`.
-//!
-//! Covers registry dependencies (`<scope>/<name>@<REQ>`) and local
-//! path dependencies (`--path`); bare registry names are rejected
-//! with the scoped-name explanation.
-//! Status output mirrors `cargo add`'s visible lines.
+//! Integration tests for `cabin add`, and for the rules that
+//! `cabin remove` shares with it.
 
 use super::*;
 
@@ -664,8 +660,9 @@ fn add_scoped_registry_dependency_writes_a_quoted_key() {
     );
 }
 
-/// Registry packages are always `<scope>/<name>`; a bare name is
-/// explained, never guessed or searched for.
+/// A bare name that nothing in the workspace declares cannot come from a
+/// registry, whose packages are named `<scope>/<name>`: `cabin add` says
+/// so, and neither guesses a scope nor looks the name up in an index.
 #[test]
 fn add_bare_registry_name_is_rejected_with_the_scoped_explanation() {
     let dir = package_dir();
@@ -1142,7 +1139,8 @@ fn add_writes_the_newest_release_of_the_index() {
 }
 
 /// What the workspace says about a name comes before any index: this
-/// manifest's tables, the shared table, then the members.
+/// manifest's tables, the shared table, then the members and the
+/// packages that they use by path.
 #[test]
 fn add_reuses_the_source_the_workspace_gives_a_name() {
     let dir = TempDir::new().expect("tempdir");

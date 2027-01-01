@@ -11,8 +11,8 @@ fn compgen_bash_writes_completion_script_to_stdout() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(!stdout.is_empty(), "bash completion should be non-empty");
     assert!(stdout.contains("cabin"), "bash completion mentions cabin");
-    // Generated completions list every visible subcommand; pick a
-    // few stable ones so the assertion is not brittle.
+    // Generated completions list every subcommand; two of them are
+    // enough here.
     assert!(stdout.contains("build"));
     assert!(stdout.contains("package"));
 }
@@ -235,7 +235,7 @@ fn mangen_writes_every_page_a_page_refers_to() {
         );
     }
     assert!(referred.contains("cabin-explain-package"), "{referred:?}");
-    // `cabin help` prints the help of other commands and has none itself.
+    // `cabin help` prints the help of other commands and has no page itself.
     assert!(!referred.contains("cabin-help"), "{referred:?}");
     for name in referred {
         assert!(out.join(format!("{name}.1")).is_file(), "{name}");
