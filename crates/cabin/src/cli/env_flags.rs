@@ -106,6 +106,13 @@ fn apply_to_primary_packages(
 }
 
 /// The variables that hold flags, in the order they are reported.
+///
+/// Outside Verus: the names are constants of `cabin-env`, which is not
+/// verified, and Verus takes such a constant only with an assumed
+/// specification.  Assumed here is that every name is paired with the
+/// flags of its variable and that the filter drops exactly the variables
+/// without a flag; `applied_flags_are_reported_in_variable_order` covers
+/// both and the order.
 fn by_variable(parsed: &EnvBuildFlags) -> impl Iterator<Item = (&'static str, &[String])> {
     [
         (cabin_env::CPPFLAGS, parsed.cppflags.as_slice()),
