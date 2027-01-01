@@ -508,6 +508,45 @@ int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn gcc_finds_system_headers_without_the_directory_of_tmpdir() {
+    require_cxx_build_tools();
+    // Only without it do the directories of this test show that the default
+    // one can be used.
+    if std::env::var_os("TMPDIR").is_some() {
+        eprintln!("skipping: TMPDIR is set");
+        return;
+    }
+    for driver in compilers().into_iter().filter(|driver| is_gcc(driver)) {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let manifest = r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.app]
+type = "executable"
+sources = ["main.cc"]
+
+[target.app.header-units]
+"main.cc" = ["@system/cstdio"]
+"#;
+        write(dir, "cabin.toml", manifest);
+        let main = "import <cstdio>;\nint main() { std::puts(\"found\"); }\n";
+        write(dir, "main.cc", main);
+        cabin()
+            .current_dir(dir)
+            .args(["run", "--build-dir", "build"])
+            .env("CXX", &driver)
+            .env("TMPDIR", dir.join("missing"))
+            .assert()
+            .success()
+            .stdout("found\n");
+    }
+}
+
 #[test]
 fn header_import_does_not_change_the_prefix_of_other_sources() {
     require_c_and_cxx_build_tools();
