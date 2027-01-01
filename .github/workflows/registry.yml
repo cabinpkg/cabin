@@ -303,10 +303,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch the pinned TLA+ tools
+      - &tlc-fetch
+        name: Fetch the pinned TLA+ tools
         run: curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
 
-      - name: Verify the TLA+ tools digest
+      - &tlc-digest
+        name: Verify the TLA+ tools digest
         run: sha256sum --check tla2tools.jar.sha256
 
       - name: Check the lifecycle model (respins and revivals)
@@ -327,11 +329,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch the pinned TLA+ tools
-        run: curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-
-      - name: Verify the TLA+ tools digest
-        run: sha256sum --check tla2tools.jar.sha256
+      - *tlc-fetch
+      - *tlc-digest
 
       - name: Check the lifecycle model (shared blob)
         run: java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -cleanup -config RegistryLifecycleShared.cfg RegistryLifecycle.tla
@@ -352,11 +351,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch the pinned TLA+ tools
-        run: curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-
-      - name: Verify the TLA+ tools digest
-        run: sha256sum --check tla2tools.jar.sha256
+      - *tlc-fetch
+      - *tlc-digest
 
       - name: Check the lifecycle model (scan-rejected content)
         run: java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -cleanup -config RegistryLifecycleScan.cfg RegistryLifecycle.tla
