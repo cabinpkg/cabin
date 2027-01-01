@@ -17,8 +17,9 @@ Depend on a package that supplies the library, as on any other package, and name
 - A package that offers both the system's copy and its own sources chooses between them by a
   [feature](features.md) it documents; see
   [A package for a system library](build-scripts.md#a-package-for-a-system-library).
-- The library is looked for only by a build that builds a target of the package that supplies it,
-  since only then does that package's [build script run](build-scripts.md#which-build-scripts-run).
+- The library is looked for only by a build that needs the build script of the package that supplies
+  it, whether the script runs or Cabin reuses its result; see
+  [which build scripts run](build-scripts.md#which-build-scripts-run).
   A package under `[dev-dependencies]` is needed only by a command that builds tests or examples,
   and one under `[target.'cfg(...)'.dependencies]` only on the platforms its condition matches; see
   [dependency kinds](dependency-kinds.md) and [target dependencies](target-dependencies.md).
