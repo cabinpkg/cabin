@@ -793,4 +793,237 @@ mod tests {
         assert!(config.project_may_use_index(&root, &path("../mirror")));
         assert!(config.project_may_use_index(&root, &url));
     }
+
+    fn parsed(source: ConfigSource, path: &str, text: &str) -> LoadedConfigFile {
+        loaded(source, path, crate::parse::parse_config_str(text).unwrap())
+    }
+
+    /// Two files that share some of their keys and entries.
+    fn user_and_workspace() -> Vec<LoadedConfigFile> {
+        let user = parsed(
+            ConfigSource::User,
+            "/u/config.toml",
+            r#"
+            [gc]
+            auto = false
+            max-age = 7
+            [toolchain]
+            cc = "user-cc"
+            cxx = "user-cxx"
+            [patch]
+            both = { path = "both" }
+            kept = { path = "kept" }
+            [source-replacement]
+            "https://both.example.com" = { index-path = "both" }
+            "https://kept.example.com" = { index-path = "kept" }
+            [sysroot]
+            aarch64-unknown-linux-gnu = "both"
+            riscv64gc-unknown-linux-gnu = "kept"
+            "#,
+        );
+        let workspace = parsed(
+            ConfigSource::Workspace,
+            "/ws/.cabin/config.toml",
+            r#"
+            [gc]
+            max-age = 3
+            max-size = "5"
+            [toolchain]
+            cc = "ws-cc"
+            [patch]
+            both = { path = "ours" }
+            new = { path = "new" }
+            [source-replacement]
+            "https://both.example.com" = { index-path = "ours" }
+            "https://new.example.com" = { index-path = "new" }
+            [sysroot]
+            aarch64-unknown-linux-gnu = "ours"
+            powerpc64le-unknown-linux-gnu = "new"
+            "#,
+        );
+        vec![user, workspace]
+    }
+
+    /// Each key and each entry by itself: a file replaces what it sets, and
+    /// what only the lower file sets stays, with its source and directory.
+    #[test]
+    fn a_higher_file_replaces_only_the_keys_that_it_has() {
+        let files = user_and_workspace();
+        let config = merge_loaded_files(files.clone());
+        assert_eq!(config.loaded_files, files);
+
+        let gc = &config.gc;
+        assert_eq!(gc.auto, Some(SourcedValue::new(false, ConfigSource::User)));
+        let age = std::num::NonZeroU32::new(3).unwrap();
+        assert_eq!(
+            gc.max_age,
+            Some(SourcedValue::new(age, ConfigSource::Workspace))
+        );
+        assert_eq!(
+            gc.max_size,
+            Some(SourcedValue::new(5, ConfigSource::Workspace))
+        );
+
+        let tool = |name: &str, source| {
+            let spec = ToolSpec::Name(name.to_owned());
+            Some(EffectiveTool { spec, source })
+        };
+        assert_eq!(config.toolchain.cc, tool("ws-cc", ConfigSource::Workspace));
+        assert_eq!(config.toolchain.cxx, tool("user-cxx", ConfigSource::User));
+    }
+
+    #[test]
+    fn a_higher_file_replaces_only_the_entries_that_it_has() {
+        use cabin_core::ConfigValueSource::{UserConfig, WorkspaceConfig};
+        let config = merge_loaded_files(user_and_workspace());
+        let (ours, theirs) = (
+            (ConfigSource::Workspace, "/ws/.cabin/config.toml"),
+            (ConfigSource::User, "/u/config.toml"),
+        );
+        let patches = config.patches.iter().map(|(name, patch)| {
+            let PatchSource::Path { path } = &patch.spec;
+            let declared = (patch.source, patch.declared_in.as_str());
+            (name.as_str(), (path.as_str(), declared))
+        });
+        assert_eq!(
+            patches.collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([
+                ("both", ("ours", ours)),
+                ("kept", ("kept", theirs)),
+                ("new", ("new", ours)),
+            ])
+        );
+
+        let replacements = config.source_replacements.entries;
+        assert_eq!(replacements.len(), 3);
+        for (original, path, base, provenance) in [
+            (
+                "https://both.example.com",
+                "ours",
+                "/ws/.cabin",
+                WorkspaceConfig,
+            ),
+            ("https://kept.example.com", "kept", "/u", UserConfig),
+            (
+                "https://new.example.com",
+                "new",
+                "/ws/.cabin",
+                WorkspaceConfig,
+            ),
+        ] {
+            let original = SourceLocator::IndexUrl {
+                url: original.to_owned(),
+            };
+            let entry = &replacements[&original];
+            assert_eq!(entry.original, original);
+            let replacement = SourceLocator::IndexPath { path: path.into() };
+            assert_eq!(entry.replacement, replacement);
+            assert_eq!((entry.base.as_str(), entry.provenance), (base, provenance));
+        }
+
+        let sysroots = config
+            .sysroots
+            .iter()
+            .map(|(triple, sysroot)| (triple.as_str(), (sysroot.absolute(), sysroot.source)));
+        assert_eq!(
+            sysroots.collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([
+                (
+                    "aarch64-unknown-linux-gnu",
+                    ("/ws/.cabin/ours".into(), ConfigSource::Workspace)
+                ),
+                (
+                    "powerpc64le-unknown-linux-gnu",
+                    ("/ws/.cabin/new".into(), ConfigSource::Workspace)
+                ),
+                (
+                    "riscv64gc-unknown-linux-gnu",
+                    ("/u/kept".into(), ConfigSource::User)
+                ),
+            ])
+        );
+    }
+
+    /// The names that `cabin metadata` reports, of a file and of a value
+    /// from it.
+    #[test]
+    fn each_file_has_its_name_and_so_have_its_values() {
+        for (source, file, value) in [
+            (ConfigSource::User, "user", "user-config"),
+            (ConfigSource::Workspace, "workspace", "workspace-config"),
+            (ConfigSource::Package, "package", "package-config"),
+            (ConfigSource::Explicit, "explicit", "explicit-config"),
+        ] {
+            assert_eq!(source.as_key(), file);
+            let text = "[source-replacement]\n\"/a\" = { index-path = \"b\" }\n";
+            let config = merge_loaded_files(vec![parsed(source, "/c/config.toml", text)]);
+            let entry = config.source_replacements.entries.values().next().unwrap();
+            assert_eq!(entry.provenance.as_key(), value);
+        }
+    }
+
+    #[test]
+    fn a_project_is_the_one_whose_own_file_loaded() {
+        let root = |files: &[(ConfigSource, &str)]| {
+            let files = files.iter().map(|(source, path)| parsed(*source, path, ""));
+            let config = merge_loaded_files(files.collect());
+            config.project_root().map(ToOwned::to_owned)
+        };
+        let user = (ConfigSource::User, "/u/cabin/config.toml");
+        let explicit = (ConfigSource::Explicit, "/e/cabin/config.toml");
+        let project_file = "/ws/.cabin/config.toml";
+        for source in [ConfigSource::Workspace, ConfigSource::Package] {
+            let project = (source, project_file);
+            assert_eq!(root(&[user, project]), Some("/ws".into()));
+            assert_eq!(root(&[project]), Some("/ws".into()));
+        }
+        assert_eq!(root(&[user]), None);
+        assert_eq!(root(&[explicit]), None);
+        // `CABIN_CONFIG` can name a project's file.
+        assert_eq!(root(&[(ConfigSource::Explicit, project_file)]), None);
+        assert_eq!(root(&[]), None);
+    }
+
+    #[test]
+    fn trust_covers_a_directory_and_what_is_below_it() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let path = |name: &str| Utf8PathBuf::from_path_buf(dir.path().join(name)).unwrap();
+        for name in ["trusted/group/app", "trusted-not"] {
+            std::fs::create_dir_all(path(name)).unwrap();
+        }
+        let config = EffectiveConfig {
+            trusted_projects: vec![
+                path("missing"),
+                path("trusted-not/../trusted"),
+                path("absent"),
+            ],
+            ..EffectiveConfig::default()
+        };
+        let trusts = |name: &str| config.trusts_project(path(name).as_std_path());
+        assert!(trusts("trusted"));
+        assert!(trusts("trusted/group/app"));
+        assert!(!trusts("trusted-not"));
+        assert!(!trusts("."));
+        assert!(!trusts("missing"));
+    }
+
+    /// The `..` counts from where the link leads, not from where it lies.
+    #[cfg(unix)]
+    #[test]
+    fn trust_follows_the_links_of_its_entry() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let path = |name: &str| Utf8PathBuf::from_path_buf(dir.path().join(name)).unwrap();
+        for name in ["trusted/group", "other"] {
+            std::fs::create_dir_all(path(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(path("trusted/group"), path("link")).unwrap();
+        let config = EffectiveConfig {
+            trusted_projects: vec![path("link/..")],
+            ..EffectiveConfig::default()
+        };
+        let trusts = |name: &str| config.trusts_project(path(name).as_std_path());
+        assert!(trusts("trusted"));
+        assert!(trusts("link"));
+        assert!(!trusts("other"));
+    }
 }

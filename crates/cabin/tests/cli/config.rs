@@ -636,6 +636,63 @@ profile = "release"
     assert_eq!(loaded[0]["source"].as_str(), Some("workspace"));
 }
 
+/// Neither a member's own file counts, nor one above the workspace, nor one
+/// beside the command: they are not even read.
+#[cfg(unix)]
+#[test]
+fn a_command_reads_the_file_of_the_users_home_and_that_of_the_workspace() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workspace = root.join("ws");
+    let member = workspace.join("member");
+    write(
+        &workspace,
+        "cabin.toml",
+        "[workspace]\nmembers = [\"member\"]\n",
+    );
+    write(&member, "cabin.toml", MINIMAL_PROJECT);
+    let wrong = "not TOML";
+    write(&member, "config.toml", wrong);
+    for project in [&root, &member] {
+        write_workspace_config(project, wrong);
+    }
+    let ours = write_workspace_config(&workspace, "[build]\nprofile = \"release\"\n");
+    let home = root.join("home");
+    let in_home = write_user_config(&home.join(".config/cabin"), "[build]\njobs = 3\n");
+    let xdg = root.join("xdg");
+    let in_xdg = write_user_config(&xdg.join("cabin"), "[build]\njobs = 5\n");
+    // Relative to the member, and there.
+    write_user_config(&member.join("relative/cabin"), wrong);
+
+    for (xdg, user, jobs) in [
+        (Some(xdg.as_path()), &in_xdg, 5),
+        (None, &in_home, 3),
+        (Some(Path::new("")), &in_home, 3),
+        (Some(Path::new("relative")), &in_home, 3),
+    ] {
+        let mut command = cabin_with_config();
+        command
+            .current_dir(&member)
+            .env_remove("XDG_CONFIG_HOME")
+            .env(cabin_env::CABIN_CONFIG_HOME, "")
+            .env("HOME", &home)
+            .envs(xdg.map(|dir| ("XDG_CONFIG_HOME", dir)));
+        let config = metadata_config(&mut command, &workspace);
+        let files = config["loaded_files"].as_array().unwrap();
+        let files = files.iter().map(|file| (&file["source"], &file["path"]));
+        assert_eq!(
+            files.collect::<Vec<_>>(),
+            [
+                (&"user".into(), &user.to_str().unwrap().into()),
+                (&"workspace".into(), &ours.to_str().unwrap().into()),
+            ],
+            "{xdg:?}"
+        );
+        assert_eq!(config["build"]["jobs"]["value"], jobs, "{xdg:?}");
+        assert_eq!(config["build"]["profile"]["name"], "release");
+    }
+}
+
 #[test]
 fn workspace_config_overrides_user_config_for_overlapping_profile_setting() {
     let dir = project_dir(MINIMAL_PROJECT);

@@ -273,6 +273,7 @@ fn env_flag_is_truthy(env: &EnvLookup<'_>, var: &'static str) -> Result<bool, Co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ConfigParseError;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use std::assert_matches;
@@ -379,15 +380,18 @@ mod tests {
             "[build]\ncompiler-wrapper = '//server/share/wrapper'",
             "[patch]\ndep = { path = '//server/share' }",
             "[source-replacement]\n'https://example.com/index' = { index-path = '//server/share' }",
+            "[source-replacement]\n'//server/share' = { index-path = 'mirror' }",
+            "[runner]\nx86_64-unknown-linux-gnu = ['//server/share/run']",
+            "[sysroot]\nx86_64-unknown-linux-gnu = '//server/share'",
         ] {
             let project = TempDir::new().unwrap();
             write_config(project.path(), table);
             let inputs = workspace_inputs(project.path());
-            let refused = matches!(
-                discover_config_files(&inputs),
-                Err(ConfigError::NetworkPath { .. })
-            );
-            assert_eq!(refused, cfg!(windows), "{table}");
+            match discover_config_files(&inputs) {
+                Err(ConfigError::NetworkPath { .. }) if cfg!(windows) => {}
+                Ok(report) if !cfg!(windows) => assert_eq!(report.loaded_files.len(), 1),
+                other => panic!("{table}: {other:?}"),
+            }
         }
     }
 
@@ -777,5 +781,153 @@ mod tests {
             message.contains("does not handle credentials"),
             "expected auth rejection, got: {message}"
         );
+    }
+
+    #[test]
+    fn a_disabled_configuration_reads_not_even_the_named_file() {
+        let missing = TempDir::new().unwrap().path().join("missing.toml");
+        let inputs = ConfigDiscoveryInputs {
+            workspace: None,
+            env: Box::new(move |name| match name {
+                cabin_env::CABIN_NO_CONFIG => Some("1".into()),
+                cabin_env::CABIN_CONFIG => Some(missing.clone().into_os_string()),
+                _ => None,
+            }),
+            xdg_user_config_home: None,
+        };
+        let report = discover_config_files(&inputs).unwrap();
+        assert!(report.disabled_by_env);
+        assert_eq!(report.loaded_files, []);
+    }
+
+    /// Each way to name a file, with the source that it stands for.
+    fn named(way: ConfigSource, dir: &Path) -> (PathBuf, ConfigDiscoveryInputs<'_>) {
+        let (variable, file) = match way {
+            ConfigSource::Explicit => (cabin_env::CABIN_CONFIG, dir.join("config.toml")),
+            ConfigSource::User => (cabin_env::CABIN_CONFIG_HOME, dir.join("config.toml")),
+            ConfigSource::Workspace | ConfigSource::Package => (
+                cabin_env::CABIN_CONFIG_HOME,
+                dir.join(".cabin").join("config.toml"),
+            ),
+        };
+        let value = match way {
+            ConfigSource::Explicit => file.clone(),
+            ConfigSource::User => dir.to_path_buf(),
+            ConfigSource::Workspace | ConfigSource::Package => PathBuf::new(),
+        };
+        let inputs = ConfigDiscoveryInputs {
+            workspace: matches!(way, ConfigSource::Workspace | ConfigSource::Package).then_some(
+                WorkspaceLayout {
+                    root_dir: dir,
+                    is_workspace_root: way == ConfigSource::Workspace,
+                },
+            ),
+            env: Box::new(move |name| (name == variable).then(|| value.clone().into_os_string())),
+            xdg_user_config_home: None,
+        };
+        (file, inputs)
+    }
+
+    const WAYS: [ConfigSource; 4] = [
+        ConfigSource::Explicit,
+        ConfigSource::User,
+        ConfigSource::Workspace,
+        ConfigSource::Package,
+    ];
+
+    /// Only a file that is not there is passed over, and not where
+    /// `CABIN_CONFIG` names it.
+    #[test]
+    fn a_file_that_cannot_be_read_or_parsed_is_an_error_that_names_it() {
+        for way in WAYS {
+            let dir = TempDir::new().unwrap();
+            let (file, inputs) = named(way, dir.path());
+            if way != ConfigSource::Explicit {
+                assert_eq!(discover_config_files(&inputs).unwrap().loaded_files, []);
+            }
+            // Not a file that can be read, whoever runs the test.
+            fs::create_dir_all(&file).unwrap();
+            match discover_config_files(&inputs).unwrap_err() {
+                ConfigError::ExplicitConfigRead { path, source } => {
+                    assert_eq!((way, &path), (ConfigSource::Explicit, &file));
+                    assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
+                }
+                ConfigError::ConfigRead { path, source } => {
+                    assert_ne!(way, ConfigSource::Explicit);
+                    assert_eq!(path, file);
+                    assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
+                }
+                other => panic!("{way:?}: {other:?}"),
+            }
+
+            fs::remove_dir(&file).unwrap();
+            fs::write(&file, "[build]\njobs = 0\n").unwrap();
+            match discover_config_files(&inputs).unwrap_err() {
+                ConfigError::Parse { path, source } => {
+                    assert_eq!(path, file, "{way:?}");
+                    let value = "0".to_owned();
+                    assert_eq!(source, ConfigParseError::InvalidBuildJobs { value });
+                }
+                other => panic!("{way:?}: {other:?}"),
+            }
+
+            fs::write(&file, "[build]\njobs = 1\n").unwrap();
+            let loaded = discover_config_files(&inputs).unwrap().loaded_files;
+            assert_eq!((loaded.len(), loaded[0].source), (1, way));
+            assert_eq!(loaded[0].path.as_std_path(), file);
+            let jobs = loaded[0].parsed.build.jobs.map(cabin_core::BuildJobs::get);
+            assert_eq!(jobs, Some(1));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_below_a_name_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt as _;
+        for way in WAYS {
+            let dir = TempDir::new().unwrap();
+            // Another name can be made here.
+            dir.child("plain").create_dir_all().unwrap();
+            let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+            let (file, inputs) = named(way, &odd);
+            if fs::create_dir_all(file.parent().unwrap()).is_err() {
+                eprintln!("skipping: this file system refuses names that are not UTF-8");
+                return;
+            }
+            fs::write(&file, "").unwrap();
+            match discover_config_files(&inputs).unwrap_err() {
+                ConfigError::NonUtf8Path { path } => assert_eq!(path, file, "{way:?}"),
+                other => panic!("{way:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_config_home_counts_as_unset() {
+        let home = TempDir::new().unwrap();
+        home.child("config.toml").write_str("").unwrap();
+        let inputs = ConfigDiscoveryInputs {
+            workspace: None,
+            env: env_with(&[(cabin_env::CABIN_CONFIG_HOME, "")]),
+            xdg_user_config_home: Some(home.path().to_path_buf()),
+        };
+        let loaded = discover_config_files(&inputs).unwrap().loaded_files;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded[0].path.as_std_path(),
+            home.path().join("config.toml")
+        );
+    }
+
+    #[test]
+    fn two_paths_are_one_file_only_if_both_exist() {
+        let dir = TempDir::new().unwrap();
+        dir.child("a/file").touch().unwrap();
+        dir.child("b").touch().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        assert!(same_file(&path("a/file"), &path("a/../a/file")));
+        assert!(!same_file(&path("a/file"), &path("b")));
+        assert!(!same_file(&path("a/file"), &path("missing")));
+        assert!(!same_file(&path("missing"), &path("missing")));
     }
 }
