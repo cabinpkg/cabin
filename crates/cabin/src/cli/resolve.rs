@@ -21,7 +21,7 @@ use super::{
     Context, FetchArgs, Reporter, ResolveArgs, ResolveFormat, Result, UpdateArgs,
     WorkspaceSelectionArgsForUpdate, absolutise, bail, build_selection_request,
     build_workspace_selection, emit_fetch_output, enabled_features_by_package,
-    resolve_invocation_manifest,
+    package_selection_from_flags, resolve_invocation_manifest,
 };
 
 /// The candidates of one `cabin publish` batch, for publish
@@ -434,17 +434,9 @@ pub(super) fn update(args: &UpdateArgs, reporter: Reporter) -> Result<()> {
 pub(super) fn build_update_workspace_selection(
     args: &WorkspaceSelectionArgsForUpdate,
 ) -> cabin_workspace::PackageSelection {
-    use cabin_workspace::SelectionMode;
-    let mode = if args.workspace {
-        SelectionMode::WholeWorkspace
-    } else if args.default_members {
-        SelectionMode::DefaultMembers
-    } else {
-        SelectionMode::CurrentPackage
-    };
     cabin_workspace::PackageSelection {
-        mode,
         exclude: args.exclude.clone(),
+        ..package_selection_from_flags(args.workspace, &[], args.default_members)
     }
 }
 

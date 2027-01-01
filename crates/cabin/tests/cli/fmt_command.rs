@@ -478,6 +478,32 @@ fn verbose_mode_lists_selected_package_and_file_count() {
     );
 }
 
+/// The workspace orders its members by path; messages list packages by
+/// name.
+#[test]
+fn fmt_names_selected_packages_in_name_order() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"a\", \"z\"]\ndefault-members = [\"a\"]\n")
+        .unwrap();
+    for (path, name) in [("a", "zed"), ("z", "app")] {
+        dir.child(format!("{path}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
+            ))
+            .unwrap();
+    }
+
+    cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "--workspace"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "no C/C++ sources found in packages `app`, `zed`",
+        ));
+}
+
 #[test]
 fn very_verbose_lists_command_lines() {
     let dir = TempDir::new().unwrap();

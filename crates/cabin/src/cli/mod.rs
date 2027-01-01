@@ -1611,24 +1611,43 @@ pub(crate) fn resolve_invocation_manifest(args_path: Option<&Path>) -> Result<Pa
     Ok(resolve_invocation(args_path)?.manifest_path)
 }
 
-/// Convert CLI workspace-selection flags into a
-/// `cabin_workspace::PackageSelection`.
-pub(crate) fn build_workspace_selection(
-    args: &WorkspaceSelectionArgs,
+/// Translate the `--workspace` / `--package` / `--default-members`
+/// flags into a [`cabin_workspace::PackageSelection`] that excludes no
+/// package.  (The `--exclude` of `cabin fmt` and `cabin tidy` names
+/// paths, which source discovery handles.)
+///
+/// Outside Verus: `to_vec` of strings has no specification.
+/// `update_locks_the_dependencies_of_the_selected_members` and
+/// `unselected_package_between_two_selected_ones_is_not_walked` cover it.
+pub(crate) fn package_selection_from_flags(
+    workspace: bool,
+    packages: &[String],
+    default_members: bool,
 ) -> cabin_workspace::PackageSelection {
     use cabin_workspace::SelectionMode;
-    let mode = if args.workspace {
+    let mode = if workspace {
         SelectionMode::WholeWorkspace
-    } else if !args.package.is_empty() {
-        SelectionMode::ExplicitPackages(args.package.clone())
-    } else if args.default_members {
+    } else if !packages.is_empty() {
+        SelectionMode::ExplicitPackages(packages.to_vec())
+    } else if default_members {
         SelectionMode::DefaultMembers
     } else {
         SelectionMode::CurrentPackage
     };
     cabin_workspace::PackageSelection {
         mode,
+        exclude: Vec::new(),
+    }
+}
+
+/// Convert CLI workspace-selection flags into a
+/// `cabin_workspace::PackageSelection`.
+pub(crate) fn build_workspace_selection(
+    args: &WorkspaceSelectionArgs,
+) -> cabin_workspace::PackageSelection {
+    cabin_workspace::PackageSelection {
         exclude: args.exclude.clone(),
+        ..package_selection_from_flags(args.workspace, &args.package, args.default_members)
     }
 }
 

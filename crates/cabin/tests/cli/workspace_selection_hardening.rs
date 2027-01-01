@@ -468,3 +468,74 @@ fmt = ">=10.0.0 <11.0.0"
             "not a direct versioned dependency",
         ));
 }
+
+/// `cabin update` has no `-p`; its other selection flags pick the
+/// members whose dependencies are locked.
+#[test]
+fn update_locks_the_dependencies_of_the_selected_members() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["a", "b", "c"]
+default-members = ["a"]
+"#,
+        )
+        .unwrap();
+    for name in ["a", "b", "c"] {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n\
+                 [dependencies]\ndep-{name} = \"^1\"\n"
+            ))
+            .unwrap();
+        dir.child(format!("index/dep-{name}.json"))
+            .write_str(&format!(
+                r#"{{
+  "schema": 1,
+  "name": "dep-{name}",
+  "versions": {{
+    "1.0.0": {{ "license": "MIT", "dependencies": {{}}, "yanked": false, "revision": "0000000000000000", "revisions": {{ "0000000000000000": {{ "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "published-at": "2026-01-01T00:00:00Z", "source": {{ "type": "archive", "path": "unfetched.zip", "format": "zip" }} }} }} }}
+  }}
+}}"#
+            ))
+            .unwrap();
+    }
+
+    for (flags, locked) in [
+        (&["--default-members"][..], &["dep-a"][..]),
+        (
+            &["--workspace", "--exclude", "b"][..],
+            &["dep-a", "dep-c"][..],
+        ),
+    ] {
+        cabin()
+            .current_dir(dir.path())
+            .arg("update")
+            .args(flags)
+            .arg("--index-path")
+            .arg(dir.path().join("index"))
+            .assert()
+            .success();
+        let lock_path = dir.path().join("cabin.lock");
+        let lock = cabin_lockfile::read_lockfile(&lock_path).unwrap();
+        let names: Vec<&str> = lock.packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, locked, "{flags:?}");
+        // An update of some members keeps the entries that it does not
+        // resolve, so each case starts without a lockfile.
+        fs::remove_file(lock_path).unwrap();
+    }
+
+    // The flag is not the selection that `update` makes without one.
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n")
+        .unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .args(["update", "--default-members", "--index-path", "index"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--default-members requires a non-empty",
+        ));
+}

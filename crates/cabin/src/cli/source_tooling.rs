@@ -12,33 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
-use cabin_workspace::{PackageGraph, PackageSelection, SelectionMode};
-
-/// Translate the standard `--workspace` / `--package` /
-/// `--default-members` trio into a [`PackageSelection`].  Both
-/// source-tooling commands expose the same trio with the same
-/// precedence; `--exclude` on each is a *path*
-/// exclusion handled by source discovery, so the typed selection
-/// carries an empty package-name exclude list.
-pub(crate) fn package_selection_from_flags(
-    workspace: bool,
-    packages: &[String],
-    default_members: bool,
-) -> PackageSelection {
-    let mode = if workspace {
-        SelectionMode::WholeWorkspace
-    } else if !packages.is_empty() {
-        SelectionMode::ExplicitPackages(packages.to_vec())
-    } else if default_members {
-        SelectionMode::DefaultMembers
-    } else {
-        SelectionMode::CurrentPackage
-    };
-    PackageSelection {
-        mode,
-        exclude: Vec::new(),
-    }
-}
+use cabin_workspace::{PackageGraph, ResolvedSelection};
 
 /// Refuse to modify the package of `manifest_path` when it really lies
 /// outside the directory holding `invocation`, the manifest the
@@ -111,6 +85,16 @@ pub(crate) fn discover_selected_sources(
         files.extend(discovered.into_iter().map(|file| file.absolute_path));
     }
     Ok(files.into_iter().collect())
+}
+
+/// The selected packages' names, in the selection's order, which is by
+/// name.
+pub(crate) fn selected_names(graph: &PackageGraph, selection: &ResolvedSelection) -> Vec<String> {
+    selection
+        .packages
+        .iter()
+        .map(|&idx| graph.packages[idx].package.name.as_str().to_owned())
+        .collect()
 }
 
 /// Render a list of package names for reporter status / verbose
