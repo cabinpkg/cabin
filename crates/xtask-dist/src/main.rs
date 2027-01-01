@@ -7,8 +7,8 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use xtask_dist::{build, check, notices, package};
 
-/// Release packaging steps for .github/workflows/dist.yml, run from a
-/// workflow step through its Cargo alias.
+/// Build Cabin's release binary, package it, and check the archive and
+/// the third-party notices that it carries. Run through the Cargo aliases.
 #[derive(Parser)]
 struct Cli {
     #[command(subcommand)]

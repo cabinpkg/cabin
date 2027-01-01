@@ -1,7 +1,7 @@
 //! The shared lexical half of the source guards: blanking comment and
 //! string bodies so the guards' scans can match across lines without a
 //! comment hiding a call, faking one, or swallowing the code after a
-//! URL.  Both source guards live in this crate so they share this one
+//! URL.  The source guards live in this crate so they share this one
 //! blanker: it is what makes them evasion-resistant, and two drifting
 //! copies would be an evasion vector of their own.
 

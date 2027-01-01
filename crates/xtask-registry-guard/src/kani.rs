@@ -4,8 +4,9 @@
 //! never satisfied - unreachable or unsatisfiable, the sign of
 //! assumptions that leave nothing to check - so the proof job saves the
 //! report and this guard refuses that pass.
-//! Ceiling: it reads Kani 0.68's text summary (`Checking harness <name>...`,
-//! then ` ** <met> of <total> cover properties satisfied`, with any
+//! Ceiling: it reads the text summary of the Kani that `registry.yml`
+//! installs (`Checking harness <name>...`, then
+//! ` ** <met> of <total> cover properties satisfied`, with any
 //! unreachable or undetermined count after it), so a report without any
 //! summary line is a violation rather than a pass.
 

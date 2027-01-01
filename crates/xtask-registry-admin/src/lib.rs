@@ -18,12 +18,10 @@
 //! and its mail, in ages and counts - and never the token, the corpus,
 //! archive bytes, an account, or an address.
 //!
-//! D1 and the R2 object commands go through the pinned `wrangler`
-//! ([`wrangler`]), the only supported path to them from outside the
-//! Worker.  Listing a bucket is the exception: wrangler exposes no
-//! command for it, and no bulk mode for deleting one - so the wipe's
-//! sweep calls Cloudflare's R2 REST API directly with the operator's
-//! `CLOUDFLARE_API_TOKEN`.
+//! D1 goes through the pinned `wrangler` ([`wrangler`]).  It has no
+//! command that lists a bucket's objects and no bulk mode for deleting
+//! them, so the wipe's sweep calls Cloudflare's R2 REST API directly
+//! with the operator's `CLOUDFLARE_API_TOKEN`.
 
 pub mod diagnose;
 pub mod governor;
@@ -56,17 +54,18 @@ pub const BUCKETS: [&str; 4] = [
 
 /// The repository this tool was built from.
 ///
-/// Resolved from the crate's own manifest directory rather than the
-/// working directory: the Cargo aliases are run from the repository
-/// root, but nothing here should depend on that.
+/// Resolved from the crate's own manifest directory, so what uses it
+/// does not depend on the working directory.  [`verify`] does: it looks
+/// for the verifier binary in `target/release/` below the working
+/// directory, which must be the repository root.
 #[must_use]
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The `api/` directory the commands operate on.  Every wrangler
-/// invocation runs here, because `wrangler.jsonc` is what binds D1 and
-/// R2 to the commands' arguments.
+/// The `api/` directory the commands operate on.  `wrangler` runs here,
+/// or in the root that overrides it ([`registry_root`]), because the
+/// `wrangler.jsonc` there binds the `DB` that the commands name.
 #[must_use]
 pub fn registry_dir() -> PathBuf {
     repo_root().join("api")
@@ -148,7 +147,7 @@ fn js_whitespace(character: char) -> bool {
     )
 }
 
-/// The agent behind this crate's R2 and governor reads.  No redirects:
+/// The agent behind this crate's R2 requests and governor read.  No redirects:
 /// a redirect is the answer, never a step on the way to one - and a
 /// redirected read is the one way a command could inspect a bucket or a
 /// registry other than the one it names.  `ureq` returns the 3xx as

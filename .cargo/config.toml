@@ -10,10 +10,8 @@
 # Every alias names a ROOT-workspace package, so it resolves anywhere
 # inside the root workspace but not from `api/`, which cargo
 # resolves against its own manifest. Run the aliases from the repository
-# root: `demo-check`, `demo-record`, `dist-build`, `dist-package`, `registry-verify`,
-# `workflow-superseded`, `workflow-filter-coverage`, and
-# `workflow-migrations-pending` resolve repository paths against the
-# working directory.
+# root: some of them resolve repository paths against the working
+# directory.
 #
 # Scalar (whitespace-split) alias values, not arrays: cargo JOINS array
 # config values across layers instead of overriding them, so a same-named

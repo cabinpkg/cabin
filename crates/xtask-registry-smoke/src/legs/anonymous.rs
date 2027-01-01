@@ -20,10 +20,10 @@ use crate::servers::{d1, d1_rows};
 use crate::step;
 use crate::text::{capture, first_line, grep_lines, status_line_is, strip_name, text};
 
-/// The exact envelope every website-origin refusal answers with,
-/// whatever the path, method or credential.  Compared as text against
-/// this constant and never parsed: a `serde_json` round trip would
-/// weaken the comparison to "same fields".
+/// The exact envelope of every 401 on the website origin, whatever the
+/// path, method or credential; only a `HEAD` gets no body.  Compared as
+/// text against this constant and never parsed: a `serde_json` round
+/// trip would weaken the comparison to "same fields".
 const EXPECTED_401: &str = r#"{"errors":[{"detail":"authentication required"}]}"#;
 
 /// The registry host's counterpart: the private-alpha envelope, on every
@@ -283,7 +283,7 @@ fn verdict_oidc_surface(smoke: &mut Smoke) -> Result<()> {
 
 /// The exchange's verifier arm, end to end: the same pinned identity
 /// the verdict route trusts, presented against the exchange's own
-/// audience, mints a 30-minute verify-scoped token - the verification
+/// audience, mints a short-lived verify-scoped token - the verification
 /// pipeline's bootstrap credential - with no `Authorization` header at
 /// all.  Anonymous in spirit (nothing here touches [`Smoke::auth`])
 /// but called from the tokened phase: the arm's backing lookup needs
@@ -368,7 +368,7 @@ pub fn verifier_exchange_surface(smoke: &mut Smoke) -> Result<()> {
 }
 
 /// The login-session mint, end to end: the GitHub access token in the
-/// body - proven against the mock's check-token route - mints the 12-hour
+/// body - proven against the mock's check-token route - mints the
 /// session token, the token's uses are recorded (`last_use`), the
 /// token exercises its scope set and revokes itself, and a live token
 /// of another kind cannot revoke through the route.  Anonymous in
@@ -701,8 +701,7 @@ fn set_launched(value: &str) -> Result<()> {
     crate::servers::d1_quiet(&command)
 }
 
-/// The header the read-plane and admin legs present: a credential that
-/// cannot validate.
+/// An `Authorization` header whose token cannot validate.
 fn rotated() -> Vec<(String, String)> {
     vec![(
         "Authorization".to_owned(),

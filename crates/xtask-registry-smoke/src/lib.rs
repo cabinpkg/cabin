@@ -46,9 +46,8 @@ pub fn run() -> Result<()> {
 
     servers::apply_migrations()?;
     if !token.is_empty() {
-        // The verifier's and no-verify credentials are the publisher's
-        // by suffix, which is also what `Smoke::as_verifier` /
-        // `Smoke::as_ci_publisher` present.
+        // Each other credential is the publisher's token with a
+        // suffix, which the `Smoke::as_*` methods append too.
         servers::seed_tokens(
             &token,
             &format!("{token}-verify"),
@@ -189,8 +188,8 @@ fn tokened(
 }
 
 /// `Ports` keeps raw strings, where [`Smoke`] builds its bases from
-/// numbers.  Parsed after the servers are up, so a junk port still
-/// fails in wrangler first.
+/// numbers.  Parsed after the servers are up, so most junk ports have
+/// already failed their start.
 fn port(name: &str, value: &str) -> Result<u16> {
     value
         .parse()

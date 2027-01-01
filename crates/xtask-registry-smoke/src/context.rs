@@ -27,8 +27,8 @@ pub enum Base {
     Web,
 }
 
-/// `WEB_ORIGIN` from `wrangler.jsonc`, which the challenge, the
-/// `config.json` api field and the quota details all embed.
+/// `WEB_ORIGIN` from `wrangler.jsonc`, which the Worker embeds in its
+/// answers.
 const WEB_ORIGIN: &str = "https://cabinpkg.com";
 
 /// The type a body is sent with when the caller names none of its own
@@ -110,9 +110,9 @@ impl Smoke {
     }
 
     /// The verify-scoped token, which the seeding block derives from the
-    /// publisher's by suffix.  Admin listings and the governor only;
-    /// verdict `PATCH`es authenticate with an OIDC JWT instead
-    /// ([`Smoke::verdict_patch`]).
+    /// publisher's by suffix.  It opens the admin plane's reads and the
+    /// pending artifacts; verdict `PATCH`es authenticate with an OIDC
+    /// JWT instead ([`Smoke::verdict_patch`]).
     pub fn as_verifier(&mut self) {
         self.auth = bearer(&format!("{}-verify", self.token));
     }

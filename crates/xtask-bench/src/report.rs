@@ -99,8 +99,8 @@ pub struct ScenarioResult {
     /// has no samples.
     pub valid: bool,
     pub detail: String,
-    /// Raw per-run values; `instructions` is empty where the host
-    /// exposes no hardware counters.
+    /// Raw per-run values.  A metric that the host does not measure, or
+    /// that one of the runs lacks a value for, is empty.
     pub samples: Samples,
     /// How many runs each timed block held, in the order the blocks
     /// ran; every binary of one `cargo perf run` timed its block `i` in
@@ -400,8 +400,9 @@ pub enum Verdict {
     Increased,
     /// A real decrease the policy does not count.
     Decreased,
-    /// Only one side recorded the metric (its platform or revision
-    /// does not measure it), so there is nothing to compare.
+    /// Only one side recorded the metric (the other's host does not
+    /// measure it, or one of its runs lacks a value), so there is
+    /// nothing to compare.
     Incomparable,
     /// The candidate failed its check or lacks the scenario.
     Invalid,

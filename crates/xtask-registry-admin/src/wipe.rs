@@ -6,11 +6,10 @@
 //!   cargo registry-wipe --local    the local .wrangler/ state (smoke, dev)
 //! ```
 //!
-//! Remote first empties the registry's four buckets - archives,
-//! uploads, download logs and index - then empties the database in
-//! place and reapplies every migration.  The database itself, its id
-//! and the deployed Worker stay: `infra/core` owns the database, so no
-//! command here deletes or creates one.
+//! Remote first empties every bucket in [`crate::BUCKETS`], then
+//! empties the database in place and reapplies every migration.  The
+//! database itself, its id and the deployed Worker stay: `infra/core`
+//! owns the database, so no command here deletes or creates one.
 //! `--local` is the same reset of the local emulated state.  Once
 //! `meta.launched` is `true`, neither runs.
 //!
@@ -34,10 +33,10 @@
 //!
 //! Properties:
 //!
-//! - **The `--local` reset deletes four subtrees and nothing else.**  The
-//!   governor Durable Object's state and the emulated edge cache go with
-//!   the D1 and R2 state: a wiped registry must not keep serving deleted
-//!   archives.
+//! - **The `--local` reset deletes the state directories it names and
+//!   nothing else.**  The governor Durable Object's state and the
+//!   emulated edge cache go with the D1 and R2 state: a wiped registry
+//!   must not keep serving deleted archives.
 //! - **The database is emptied by one `--command`**, which D1 runs as
 //!   one transaction (it is how `wrangler d1 migrations apply` sends a
 //!   file, and a failed migration rolls back whole): its drops all land
@@ -59,9 +58,10 @@
 //! Diagnostics split as [`crate::migrate`]'s do: every refusal this
 //! module makes itself is `FAIL: <message>` on stderr and exit 1,
 //! through its own `fail`.  An *incidental* failure - a wrangler
-//! invocation that will not run, an unreadable `wrangler.jsonc`, a
-//! `migrations/` that will not list - carries no such text and reports
-//! through this crate's `Result` and the shim's `error:` prefix instead.
+//! invocation that will not run, a missing `CLOUDFLARE_API_TOKEN`, an
+//! unreadable `wrangler.jsonc`, a `migrations/` that will not list -
+//! carries no such text and reports through this crate's `Result` and
+//! the shim's `error:` prefix instead.
 //!
 //! Ceilings:
 //!
@@ -78,8 +78,8 @@
 //!   ends the run;
 //! - the drop statement is built from the schema listing in one read,
 //!   so an object created between that read and the drop survives it;
-//! - the four local state directories are removed in order and the
-//!   first failure ends the run;
+//! - the local state directories are removed in order and the first
+//!   failure ends the run;
 //! - every abort exits 1, even when a failed wrangler call exited
 //!   otherwise;
 //! - the confirmation is read as UTF-8: an answer carrying invalid bytes

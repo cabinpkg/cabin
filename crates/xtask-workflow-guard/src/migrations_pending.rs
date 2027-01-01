@@ -1,15 +1,13 @@
 //! The migrations gate: the "Block the deploy until changed D1
 //! migrations are applied by hand" step of
-//! `.github/workflows/registry.yml`'s deploy job, and the pre-merge
-//! `merge-readiness` job that runs it over every pull request's and
-//! merge group's whole tree, so a change main could not deploy never
-//! merges.
+//! `.github/workflows/registry.yml`'s Worker build, without which
+//! nothing is deployed, and the pre-merge `merge-readiness` job that
+//! runs it over every pull request's and merge group's whole tree, so a
+//! change main could not deploy never merges.
 //!
-//! This module owns the stamp: [`stamp`], [`digest`], [`applied`] and
-//! [`current`] are also how `cargo registry-migrate`,
-//! `cargo registry-wipe` and `cargo registry-diagnose`
-//! (`xtask-registry-admin`) compute and read it, so no two readings of
-//! the stamp can drift.
+//! This module owns the stamp: the commands of `xtask-registry-admin`
+//! select the files, compute the stamp and read it through the
+//! functions here, so no two readings of the stamp can drift.
 //!
 //! - **Anything but a matching stamp fails the step.** A stamp that no
 //!   longer matches the migrations, and every state in which the gate
@@ -78,7 +76,7 @@ fn run_in(base: &Path) -> Result<()> {
 }
 
 /// Whether `<registry>/migrations-applied` records the stamp of
-/// `<registry>/migrations/`. Every caller reads an error as pending.
+/// `<registry>/migrations/`. A caller must read an error as pending.
 ///
 /// # Errors
 ///

@@ -1,7 +1,6 @@
-//! Guards over the hosted registry Worker (`api/`), run by
-//! `registry.yml` on every registry-relevant pull request (the
-//! `registry-build` filter in `.github/path-filters.yml`; the witness guard
-//! runs with TLC under the narrower `tlc` filter).
+//! Guards over the hosted registry Worker (`api/`).  `registry.yml`
+//! runs each of them in a job that a change filter gates
+//! (`.github/path-filters.yml`).
 //!
 //! Crate boundaries: the guards inspect committed sources,
 //! configuration, the TLA+ model, and the outputs of the job's own

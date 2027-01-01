@@ -1,10 +1,10 @@
 //! Guards that keep an out-of-order or premature workflow run from
 //! mutating a shared resource, decided from repository files, git
 //! history and GitHub Actions run state. Also checks for missing
-//! results from scheduled runs.
+//! results from scheduled runs and for gaps in the change filters.
 //!
-//! This is the only crate allowed to read `GITHUB_*` context, write
-//! `$GITHUB_OUTPUT` / `$GITHUB_ENV`, and call the GitHub REST API. It
+//! Of the repository's tools, only this crate may write
+//! `$GITHUB_OUTPUT` or `$GITHUB_ENV`, or call the GitHub REST API. It
 //! never touches the live registry service and never performs the
 //! mutation it gates. It holds no secret beyond the run's own
 //! `GITHUB_TOKEN`.

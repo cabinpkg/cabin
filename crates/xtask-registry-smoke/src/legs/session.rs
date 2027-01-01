@@ -425,9 +425,9 @@ pub fn expires_in_an_hour() -> u64 {
     now + 3600
 }
 
-/// HMAC-SHA256 over the 64-byte block (RFC 2104), lowercase hex.  The
-/// root workspace pulls in no MAC crate (`hmac` is the separate
-/// registry workspace's), and this is its only site that needs one.
+/// HMAC-SHA256 over the 64-byte block (RFC 2104), lowercase hex.  No
+/// crate of the root workspace depends on a MAC crate directly (`hmac`
+/// is the registry workspace's), and this one use does not justify it.
 fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     const BLOCK: usize = 64;
     let mut padded = [0u8; BLOCK];

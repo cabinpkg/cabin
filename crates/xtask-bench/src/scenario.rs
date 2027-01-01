@@ -19,8 +19,8 @@ const STALE_DIR: &str = "build/stale";
 /// [`Fixture::ModuleScript`] runs.
 const SCRIPT_STAMP: &str = "build/dev/packages/app/.build-script/stamp";
 
-/// The input directory a scenario starts from.  Each run gets its own
-/// copy, so one binary's build state never leaks into another's.
+/// The input directory a scenario starts from.  Each binary gets its own
+/// copy for each scenario, so its build state never leaks into another's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fixture {
     Empty,
@@ -161,7 +161,7 @@ pub struct Scenario {
     pub prepare: Option<Mutation>,
     /// Cabin arguments; `{registry}`, `{http}`, `{http-rtt}` (the
     /// same server, each response after a round trip), `{ports}`, and
-    /// `{traces}` are substituted per run.
+    /// `{traces}` are substituted when a binary's copy is prepared.
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub expect: Expect,

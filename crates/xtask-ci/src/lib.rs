@@ -318,9 +318,7 @@ fn group(command: &mut Command) -> &mut Command {
 /// so the handler cannot run between the spawn and the record, when
 /// its kill loop would miss the child.
 ///
-/// Public for the other xtask crates that manage long-running
-/// children (the registry smoke test's dev servers and mocks); the
-/// caller must have armed the teardown with [`arm_teardown`].  The
+/// The caller must have armed the teardown with [`arm_teardown`].  The
 /// teardown table holds eight unreaped children per process: a ninth
 /// is not recorded, so a teardown signal leaves it running.
 ///
@@ -468,9 +466,9 @@ mod teardown {
     static RESTORE_FROM: AtomicPtr<libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
 
     /// Arms the handler to restore `target` from `backup` (or remove
-    /// `target`, when there is no backup) on a teardown signal.  The
-    /// smoke test's `.dev.vars` needs this: it is a real working-tree
-    /// file the run mutates, and `Drop` never runs under `_exit`.
+    /// `target`, when there is no backup) on a teardown signal.  A run
+    /// that changes a working-tree file needs this, because `Drop`
+    /// never runs under `_exit`.
     ///
     /// The previous registration, if any, is leaked rather than freed:
     /// the handler may hold the old pointer at the instant of the

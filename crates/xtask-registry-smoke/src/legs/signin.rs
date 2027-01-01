@@ -1,11 +1,12 @@
 //! The sign-in callback end to end against the GitHub mock: an
 //! existing user signs in whatever their account age, a fresh account
-//! under the sign-up gate's 90 days is refused with the first eligible
-//! date, a fresh account with no creation time or off the allowlist is
-//! refused with no account, and a fresh account past them is created
-//! and signed in (`api/src/signup.rs`). Each granted sign-in also reads
-//! the account's notification address
-//! (`api/src/notification_email.rs`), and so does a login-session mint.
+//! younger than the sign-up gate allows is refused with the first
+//! whole UTC day on which it is eligible, a fresh account with no
+//! creation time or off the allowlist is refused with no account, and a
+//! fresh account past them is created and signed in
+//! (`api/src/signup.rs`). Each granted sign-in also reads the account's
+//! notification address (`api/src/notification_email.rs`), and so does a
+//! login-session mint, when the GitHub grant allows it.
 
 use anyhow::{Result, bail};
 
@@ -17,7 +18,7 @@ use crate::step;
 use crate::text::{capture, first_line, grep_lines, status_line_is, text};
 
 /// The callback's admission roundtrips. Only the `fresh-old` sign-in
-/// writes an identity row (github id 4), and the seed removes that
+/// creates an identity row (github id 4), and the seed removes that
 /// account before a rerun (`servers.rs`), so every run creates it. The
 /// mock's `/user` is restored before the notification-address checks.
 ///

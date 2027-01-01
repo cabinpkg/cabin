@@ -1,5 +1,7 @@
 //! The freshness guard: the "Skip when superseded by a newer main
-//! commit" step of `.github/workflows/registry.yml`.
+//! commit" step of the Worker build in
+//! `.github/workflows/registry.yml`. The deploy job's step of that name
+//! repeats the check with plain git and the pathspecs recorded here.
 //!
 //! `--relevant-to <filter>` scopes the check through the shared filter
 //! file instead of a duplicated list: only newer commits matching that
@@ -9,9 +11,10 @@
 //! work with no later run redoing it.
 //!
 //! The entries reach git as `:(glob)` pathspecs, and `!` entries as
-//! `:(exclude,glob)` ones, whose `**` semantics
-//! match the dorny/paths-filter matcher on the shapes the lists use
-//! (directory prefixes and exact filenames). `--full-history` walks
+//! `:(exclude,glob)` ones, whose `**` semantics match the
+//! dorny/paths-filter matcher on directory prefixes and exact
+//! filenames, the only shapes that `filter_coverage` allows in the
+//! lists it checks. `--full-history` walks
 //! every parent of a merge, so history simplification cannot hide a
 //! newer commit that changed those paths on either side of one.
 //!
@@ -20,8 +23,8 @@
 //! fetch, a `$GITHUB_SHA` that is unset or not a full lowercase commit
 //! id, a `rev-list` that exits non-zero (an unknown commit, a shallow
 //! clone not containing it), and a named list that defies the strict
-//! line grammar or is missing all exit 1 with the reason and leave
-//! `$GITHUB_OUTPUT` untouched. Neither guessing direction is safe:
+//! line grammar or is missing all exit 1 with the reason and record no
+//! `superseded=true`. Neither guessing direction is safe:
 //! "not superseded" can ship an older Worker over a newer one, and an
 //! unscoped "superseded" can skip a run whose newer commit's own run
 //! never deploys (its change gate found nothing relevant), leaving a

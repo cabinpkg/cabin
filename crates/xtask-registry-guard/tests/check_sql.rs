@@ -1,5 +1,5 @@
 //! Regression cases for the SQL consolidation guard: the guard runs
-//! against a scratch tree whose `src/` holds one synthetic call site, so
+//! against a scratch tree whose `src/` holds synthetic call sites, so
 //! every way executed SQL could grow outside `src/sql/` - a literal, a
 //! `format!`, a dynamic argument, the multi-line spelling, the
 //! raw-identifier and UFCS spellings, and D1's unprepared `exec` - stays
@@ -171,8 +171,8 @@ prepare(dynamic_sql)
     );
 }
 
-/// The literal patterns are matched on every file under `src/`, not
-/// only the Rust ones - the one thing the lexical scan cannot see.
+/// The literal patterns are matched on every file under `src/`; the
+/// lexical scan reads only the Rust ones.
 #[test]
 fn a_literal_in_a_non_rust_file_is_caught() {
     let dir = scratch("schema.sql", "-- prepare(\"SELECT 1\")\n");

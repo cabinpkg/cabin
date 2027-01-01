@@ -223,9 +223,9 @@ const BREAKAGES: &[(&str, &str, &str)] = &[
         r#""migrations": [{ "tag": 1, "new_sqlite_classes": ["Governor"] }]"#,
     ),
     (
-        // A lost admission binding fails closed at runtime: the gated
-        // endpoints (exchange, verdict, session mint) refuse everything
-        // and the queue cannot drain.
+        // A lost admission binding fails closed at runtime: every
+        // request that `oidc_admitted` gates is refused, verdicts among
+        // them, so no upload can be verified.
         "lost_oidc_limiter",
         r#""name": "OIDC_LIMITER""#,
         r#""name": "OIDC_LIMITERS""#,
@@ -394,8 +394,8 @@ fn a_missing_config_keeps_the_stream_contract() {
 }
 
 /// The failure the wasm build cannot see: the class compiles but the
-/// bundle stops exporting it, which today only `wrangler deploy`
-/// against production would report.
+/// bundle stops exporting it, which otherwise only running or deploying
+/// the Worker would report.
 #[test]
 fn a_bundle_without_the_class_export_is_caught() {
     let config = real_config();

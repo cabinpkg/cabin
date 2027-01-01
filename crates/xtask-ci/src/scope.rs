@@ -81,7 +81,7 @@ pub fn git_paths(diff: &str, others: &str) -> (paths: Vec<String>)
 
 } // verus!
 
-/// Which of the gate's two expensive surfaces a change set touches.
+/// Which of the gate's expensive surfaces a change set touches.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Surfaces {
     pub rust: bool,

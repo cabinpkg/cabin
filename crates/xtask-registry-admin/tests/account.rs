@@ -3,10 +3,10 @@
 
 use xtask_registry_admin::{declared_account_id, declared_database_id};
 
-/// The account id is read out of `wrangler.jsonc` because no wrangler
-/// command exposes it, and the R2 REST listing needs it in the path.
-/// It is matched, not parsed: the first `"CF_ACCOUNT_ID":` followed
-/// by 32 lower-case hex digits in quotes, wherever it sits.
+/// The R2 REST API needs the account id in its paths, and
+/// `wrangler.jsonc` declares it.  It is matched, not parsed: the first
+/// `"CF_ACCOUNT_ID":` followed by 32 lower-case hex digits in quotes,
+/// wherever it sits.
 #[test]
 fn the_account_id_is_the_first_matching_occurrence() {
     let id = "7bd7dbea3c4c76cd396153fb0e92178f";

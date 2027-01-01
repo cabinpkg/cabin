@@ -255,10 +255,10 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
         &[
             "gh",
             "api",
-            // `branch=main` like the two listings below: the merge
-            // queue fast-forwards main to the merge-group head, so the
-            // same SHA also has a `merge_group` run whose deploy job is
-            // skipped by event, not by the change gate.
+            // The merge queue fast-forwards main to the merge-group
+            // head, so the same SHA also has a `merge_group` run whose
+            // deploy job is skipped by event, not by the change gate.
+            // `runs_url`'s `event=push` leaves that run out.
             &runs_url(repository, &format!("head_sha={sha}&branch=main")),
             "--jq",
             RUNS_JQ,
@@ -534,8 +534,7 @@ fn read_two(line: &str) -> (&str, &str) {
 }
 
 /// Everything the loop spawns or waits on. The tests script it, which
-/// is what lets the 90-iteration ceiling be checked without waiting an
-/// hour for it.
+/// is what lets the ceiling be checked without waiting for it.
 trait Shell {
     /// `argv` with `stdin` on the standard input: stdout captured raw,
     /// stderr inherited, and whether it succeeded.
@@ -839,8 +838,8 @@ mod tests {
         );
     }
 
-    /// A listing that stays empty past the patience fails closed in
-    /// minutes rather than idling into the hour ceiling.
+    /// A listing that stays empty past the patience fails closed
+    /// instead of idling into the ceiling.
     #[test]
     fn a_registry_run_still_missing_past_the_patience_stops() {
         let mut shell = Fake::answering(&[
@@ -950,7 +949,7 @@ mod tests {
     /// The superseded fast-fail: a same-SHA run that SUCCEEDED with
     /// its Deploy step skipped can never green-light this SHA,
     /// and with nothing pending the wait would only idle into its
-    /// hour ceiling - stop immediately, with the reason.
+    /// ceiling - stop after the confirmation wait, with the reason.
     #[test]
     fn a_skipped_deploy_with_no_pending_descendant_stops_fast() {
         // The candidate scan and the outcome query both ask about run
@@ -1112,8 +1111,8 @@ mod tests {
             iteration(&mut shell, "abc", "o/r", 0),
             Some(Report::Done(JOB_SKIPPED.to_owned()))
         );
-        // Only a main-branch run may answer: the same SHA's
-        // `merge_group` run skips the deploy job by event.
+        // Only a push run may answer: the same SHA's `merge_group` run
+        // skips the deploy job by event.
         assert_eq!(shell.called("head_sha=abc&branch=main"), 1);
         assert_eq!(shell.called("branch=main&per_page=100"), 0);
         let mut shell = Fake::answering(&answers);
@@ -1203,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ceiling_is_ninety_waits_and_then_the_timeout() {
+    fn the_ceiling_ends_in_the_timeout() {
         // Every call fails, so each iteration takes the transient
         // branch: the loop reaches its ceiling and exits 1.
         let mut shell = Fake::default();
