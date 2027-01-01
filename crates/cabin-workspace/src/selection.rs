@@ -764,13 +764,7 @@ pub fn resolve_package_selection(
         .filter(|i| !exclude_indices.contains(i))
         .collect();
     // Stable, deterministic ordering: by package name.
-    packages.sort_by(|a, b| {
-        graph.packages[*a]
-            .package
-            .name
-            .as_str()
-            .cmp(graph.packages[*b].package.name.as_str())
-    });
+    packages.sort_by_key(|&i| graph.packages[i].package.name.as_str());
     if packages.is_empty() {
         return Err(WorkspaceError::EmptyPackageSelection);
     }

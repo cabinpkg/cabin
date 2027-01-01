@@ -65,12 +65,14 @@ pub struct PatchedPackageSource {
 /// be resolved, package names collide, or a dependency cycle is
 /// detected.
 pub fn load_workspace(manifest_path: impl AsRef<Path>) -> Result<PackageGraph, WorkspaceError> {
-    load_workspace_inner(
+    load_workspace_with_options(
         manifest_path,
-        &[],
-        &[],
-        &RegistryPolicy::Strict,
-        &BTreeSet::new(),
+        &WorkspaceLoadOptions {
+            registry: &[],
+            patches: &[],
+            registry_policy: RegistryPolicy::Strict,
+            include_dev_for: &BTreeSet::new(),
+        },
     )
 }
 
@@ -101,7 +103,7 @@ verus! {
 /// The caller must use the same selected dev edges for both loads.
 /// Without resolution or patches there are no sources to add, so a
 /// stricter registry policy has no effect. Verus cannot check filesystem
-/// reads in `load_workspace_inner`. We assume stable manifests. See
+/// reads in `load_workspace_with_options`. We assume stable manifests. See
 /// `registry_strictness_does_not_change_a_dev_graph_without_sources`.
 pub fn needs_registry_reload(resolved: bool, patch_count: usize) -> (reload: bool)
     ensures
@@ -167,27 +169,14 @@ impl RegistryPolicy<'_> {
 /// package declaring a `path` dependency or a `{ workspace = true }`
 /// marker, and unresolved registry dependencies for parents the
 /// registry policy treats as strict.
+///
+/// # Panics
+/// Never: a canonical manifest path has a parent directory.
+#[allow(clippy::too_many_lines)] // linear scan-then-load pipeline; splitting would scatter the load loop
+#[tracing::instrument(name = "load_workspace", level = "info", skip_all)]
 pub fn load_workspace_with_options(
     manifest_path: impl AsRef<Path>,
     options: &WorkspaceLoadOptions<'_>,
-) -> Result<PackageGraph, WorkspaceError> {
-    load_workspace_inner(
-        manifest_path,
-        options.registry,
-        options.patches,
-        &options.registry_policy,
-        options.include_dev_for,
-    )
-}
-
-#[allow(clippy::too_many_lines)] // linear scan-then-load pipeline; splitting would scatter the load loop
-#[tracing::instrument(name = "load_workspace", level = "info", skip_all)]
-fn load_workspace_inner(
-    manifest_path: impl AsRef<Path>,
-    registry: &[RegistryPackageSource],
-    patches: &[PatchedPackageSource],
-    policy: &RegistryPolicy<'_>,
-    include_dev_for: &BTreeSet<String>,
 ) -> Result<PackageGraph, WorkspaceError> {
     let manifest_path = canonicalize(manifest_path.as_ref())?;
     let root_dir = manifest_path
@@ -214,7 +203,6 @@ fn load_workspace_inner(
     let WorkspaceRootScan {
         primary_manifest_paths,
         excluded_member_paths,
-        default_members: workspace_default_members,
     } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path, &mut parsed)?;
     // The root package, when present, precedes the sorted members even if
     // its manifest path sorts after theirs. Keep this order for the graph.
@@ -231,7 +219,8 @@ fn load_workspace_inner(
     );
     let mut workspaces = Workspaces::new(&manifest_path, root_manifest.workspace.as_ref());
 
-    let (registry_lookup, source_manifest_paths) = build_registry_lookup(registry, patches)?;
+    let (registry_lookup, source_manifest_paths) =
+        build_registry_lookup(options.registry, options.patches)?;
 
     let mut loader = Loader::default();
     // Registry and patch packages must be in the package graph too.
@@ -241,8 +230,8 @@ fn load_workspace_inner(
     let root_manifest_path = manifest_path.clone();
     let ctx = DepResolutionContext {
         registry: &registry_lookup,
-        policy,
-        include_dev_for,
+        policy: &options.registry_policy,
+        include_dev_for: options.include_dev_for,
     };
     while let Some(manifest_path) = to_load.pop() {
         if loader.manifest_index.contains_key(&manifest_path) {
@@ -330,25 +319,28 @@ fn load_workspace_inner(
 
     drop(parsed);
 
-    reject_duplicate_package_names(&loader.packages)?;
-    let packages = link_workspace_packages(&loader, &registry_lookup);
-    // Only the path index is needed once the graph owns its packages.
-    // Release the original manifests before allocating the topological order.
-    drop(loader.packages);
+    let Loader {
+        packages,
+        manifest_index,
+    } = loader;
+    reject_duplicate_package_names(&packages)?;
+    let packages = link_workspace_packages(packages, &manifest_index, &registry_lookup);
     let (sorted, new_position) = apply_topo_order(packages)?;
 
     let primary_packages: Vec<usize> = primary_manifest_paths
         .iter()
-        .map(|p| new_position[loader.manifest_index[p]])
+        .map(|p| new_position[manifest_index[p]])
         .collect();
 
-    let root_package =
-        has_root_package.then(|| new_position[loader.manifest_index[&manifest_path]]);
+    let root_package = has_root_package.then(|| new_position[manifest_index[&manifest_path]]);
 
     let default_members = resolve_default_members(
-        &workspace_default_members,
+        root_manifest
+            .workspace
+            .as_ref()
+            .map_or(&[], |workspace| workspace.default_members.as_slice()),
         &root_dir,
-        &loader.manifest_index,
+        &manifest_index,
         &new_position,
         &primary_packages,
     )?;
@@ -367,12 +359,11 @@ fn load_workspace_inner(
 }
 
 /// Workspace-root facts collected before the load loop runs: the
-/// primary manifest set (root package plus expanded members), the
-/// excluded member paths, and the raw `default-members` entries.
+/// primary manifest set (root package plus expanded members) and the
+/// excluded member paths.
 struct WorkspaceRootScan {
     primary_manifest_paths: Vec<PathBuf>,
     excluded_member_paths: Vec<PathBuf>,
-    default_members: Vec<String>,
 }
 
 /// Seed the primary-package set from the root manifest and, when a
@@ -390,7 +381,6 @@ fn scan_workspace_root(
         primary_manifest_paths.push(manifest_path.to_path_buf());
     }
 
-    let mut default_members: Vec<String> = Vec::new();
     let mut excluded_member_paths: Vec<PathBuf> = Vec::new();
     if let Some(workspace) = &root_manifest.workspace {
         let WorkspaceMembers { included, excluded } =
@@ -404,12 +394,10 @@ fn scan_workspace_root(
             primary_manifest_paths.push(canonical);
         }
         excluded_member_paths = excluded;
-        default_members.clone_from(&workspace.default_members);
     }
     Ok(WorkspaceRootScan {
         primary_manifest_paths,
         excluded_member_paths,
-        default_members,
     })
 }
 
@@ -835,43 +823,44 @@ fn reject_duplicate_package_names(packages: &[LoadedPackage]) -> Result<(), Work
     Ok(())
 }
 
-/// Resolve dep edges (path -> index in `loader.packages`) and
-/// classify each package's [`PackageKind`].
+/// Resolve the dep edges of `packages` (path -> index in `packages`)
+/// and classify each package's [`PackageKind`].
 fn link_workspace_packages(
-    loader: &Loader,
+    packages: Vec<LoadedPackage>,
+    manifest_index: &HashMap<PathBuf, usize>,
     registry: &RegistryLookup<'_>,
 ) -> Vec<WorkspacePackage> {
-    let mut packages: Vec<WorkspacePackage> = Vec::with_capacity(loader.packages.len());
-    for pkg in &loader.packages {
-        let mut deps = Vec::with_capacity(pkg.dep_paths.len());
-        for dep in &pkg.dep_paths {
-            let idx = *loader
-                .manifest_index
-                .get(&dep.path)
-                .expect("dep manifest should have been loaded");
-            deps.push(DependencyEdge {
-                index: idx,
-                kind: dep.kind,
-                condition: dep.condition.clone(),
-                ignore_interface_standard: dep.ignore_interface_standard,
-                targets: dep.targets.clone(),
-            });
-        }
-        let kind = if registry.is_registry(&pkg.manifest_path) {
-            PackageKind::Registry
-        } else {
-            PackageKind::Local
-        };
-        packages.push(WorkspacePackage {
-            package: pkg.package.clone(),
-            manifest_path: pkg.manifest_path.clone(),
-            manifest_dir: pkg.manifest_dir.clone(),
-            inherits_from: pkg.inherits_from.clone(),
-            deps,
-            kind,
-        });
-    }
     packages
+        .into_iter()
+        .map(|pkg| {
+            let deps = pkg
+                .dep_paths
+                .into_iter()
+                .map(|dep| DependencyEdge {
+                    index: *manifest_index
+                        .get(&dep.path)
+                        .expect("dep manifest should have been loaded"),
+                    kind: dep.kind,
+                    condition: dep.condition,
+                    ignore_interface_standard: dep.ignore_interface_standard,
+                    targets: dep.targets,
+                })
+                .collect();
+            let kind = if registry.is_registry(&pkg.manifest_path) {
+                PackageKind::Registry
+            } else {
+                PackageKind::Local
+            };
+            WorkspacePackage {
+                package: pkg.package,
+                manifest_path: pkg.manifest_path,
+                manifest_dir: pkg.manifest_dir,
+                inherits_from: pkg.inherits_from,
+                deps,
+                kind,
+            }
+        })
+        .collect()
 }
 
 /// Apply the topological permutation: sort the packages list and
@@ -964,7 +953,7 @@ struct DepPath {
     targets: BTreeSet<cabin_core::TargetName>,
 }
 
-fn parse_manifest(path: &Path) -> Result<ParsedManifest, WorkspaceError> {
+pub(crate) fn parse_manifest(path: &Path) -> Result<ParsedManifest, WorkspaceError> {
     cabin_manifest::load_manifest(path).map_err(|source| WorkspaceError::Manifest {
         path: path.to_path_buf(),
         source: Box::new(source),
