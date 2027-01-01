@@ -79,6 +79,44 @@ features:
     ));
 }
 
+#[test]
+fn info_shows_a_range_of_standards_and_a_forbidden_language() {
+    use cabin_core::{CStandard, CxxStandard, Requirement};
+    let registry = registry(&[(
+        "1.0.0",
+        false,
+        r#", "standards": { "targets": {
+            "core": { "interface": { "c": { "min": "c11", "max": "c17" }, "c++": "none" } }
+        } }"#,
+    )]);
+    let project = TempDir::new().unwrap();
+    write_minimal_project(project.path());
+    let shown = cabin()
+        .args(["info", "example/mathlib", "--manifest-path"])
+        .arg(project.path().join("cabin.toml"))
+        .args(["--offline", "--index-path"])
+        .arg(registry.path())
+        .assert()
+        .success();
+    let shown = String::from_utf8_lossy(&shown.get_output().stdout).into_owned();
+    let (_, library) = shown
+        .split_once("core")
+        .unwrap_or_else(|| panic!("{shown}"));
+    let value = |field| {
+        let (_, after) = library.split_once(field)?;
+        let value = after.trim_start_matches([':', '=', ' ']);
+        value.split([',', ';', ')', '\n']).next().map(str::trim)
+    };
+    let c = Requirement::bounded(CStandard::C11, CStandard::C17).unwrap();
+    let cxx = Requirement::<CxxStandard>::Forbidden;
+    for (field, expected) in [
+        ("interface-c-standard", c.to_string()),
+        ("interface-cxx-standard", cxx.to_string()),
+    ] {
+        assert_eq!(value(field), Some(expected.as_str()), "{field}: {shown}");
+    }
+}
+
 /// `cabin info` prints nothing for the optional members that an index
 /// entry lacks.
 #[test]

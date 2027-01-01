@@ -1707,12 +1707,12 @@ fn metadata_records_versioned_dependency() {
     assert_eq!(deps[0]["name"], "fmt");
     assert_eq!(deps[0]["dependency_kind"], "normal");
     assert_eq!(deps[0]["kind"], "version");
-    assert!(
-        deps[0]["requirement"]
-            .as_str()
-            .unwrap()
-            .contains(">=10.0.0")
-    );
+    let requirement = deps[0]["requirement"].as_str().unwrap();
+    let bounds = |requirement: &str| {
+        let requirement = cabin_core::version_req::parse_lenient(requirement).unwrap();
+        std::collections::HashSet::<_>::from_iter(requirement.comparators)
+    };
+    assert_eq!(bounds(requirement), bounds(">=10.0.0, <11.0.0"));
 }
 
 #[test]
@@ -2129,6 +2129,8 @@ fn metadata_includes_lockfile_when_present() {
     assert_eq!(pkgs[0]["name"], "fmt");
     assert_eq!(pkgs[0]["version"], "10.2.0");
     assert_eq!(pkgs[0]["source"], "index");
+    let checksum = format!("sha256:{}", "b".repeat(64));
+    assert_eq!(pkgs[0]["checksum"], checksum);
 }
 
 #[test]
