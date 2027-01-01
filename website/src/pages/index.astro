@@ -8,7 +8,6 @@ import {
     INSTALL_DOC_URL,
     REGISTRY_PRIVATE_ALPHA,
     SEARCH_PATH,
-    SITE_DESCRIPTION,
 } from "../lib/constants";
 import { docPath } from "../lib/docsNav";
 import { hasCatalog } from "../lib/packages";
@@ -113,10 +112,7 @@ const tools = [
 ];
 ---
 
-<BaseLayout
-    title="Cabin - Package manager and build system for C/C++"
-    description={SITE_DESCRIPTION}
->
+<BaseLayout>
     <section
         class="container-shell grid grid-cols-1 gap-x-16 gap-y-8 pb-12 pt-8 md:py-16 lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)] lg:items-center lg:py-24"
     >

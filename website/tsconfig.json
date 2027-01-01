@@ -2,14 +2,7 @@
     "extends": "astro/tsconfigs/strict",
     "compilerOptions": {
         "target": "es2024",
-        "module": "esnext",
-        "moduleResolution": "bundler",
-        "strict": true,
-        "skipLibCheck": true,
-        "noEmit": true,
-        "allowImportingTsExtensions": true,
         "erasableSyntaxOnly": true,
-        "verbatimModuleSyntax": true,
         "types": ["node"]
     },
     "include": [
@@ -19,6 +12,5 @@
         "browser-tests/**/*.ts",
         "src/**/*.astro",
         "src/**/*.ts"
-    ],
-    "exclude": ["dist", "node_modules"]
+    ]
 }

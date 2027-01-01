@@ -128,14 +128,8 @@ html:not([data-theme]) [data-theme-menu] {
 
 body {
     min-height: 100vh;
-    margin: 0;
     background: var(--color-canvas);
     color: var(--color-ink);
-    font-family: var(--font-sans);
-}
-
-* {
-    box-sizing: border-box;
 }
 
 /* In the base layer, so that a field whose frame shows the focus can turn the
@@ -322,7 +316,6 @@ body {
 .page-link-disabled {
     pointer-events: none;
     border-color: var(--color-line);
-    color: var(--color-ink-muted);
 }
 
 /* Docs: a small "#" affordance appended to each heading (rehype-autolink-
@@ -351,10 +344,6 @@ body {
     .heading-anchor:is([data-copied], [data-copy-failed]) {
         opacity: 1;
     }
-}
-.heading-anchor:hover {
-    color: var(--color-link);
-    text-decoration: none;
 }
 /* As wide with every character, so that the heading never wraps anew. */
 .heading-anchor::after {
@@ -658,10 +647,7 @@ body {
     }
 }
 
-/* Docs: keep wide code and tables from breaking the layout on small screens. */
-.prose pre {
-    overflow-x: auto;
-}
+/* Docs: keep wide tables from breaking the layout on small screens. */
 @media screen and (width < 64rem) {
     .prose table {
         display: block;
