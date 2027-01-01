@@ -44,6 +44,22 @@ pub enum FormatMode {
     Check,
 }
 
+impl FormatMode {
+    /// The options the formatter gets, before the files.
+    ///
+    /// `--style=file` (clang-format's default) reads the nearest
+    /// `.clang-format` in each file's directory or its parents.
+    /// Passing it explicitly keeps that rule when `CABIN_FMT` names a
+    /// wrapper.
+    #[must_use]
+    pub fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::Write => &["--style=file", "-i"],
+            Self::Check => &["--style=file", "--dry-run", "-Werror"],
+        }
+    }
+}
+
 /// Input for [`run_formatter`].
 #[derive(Debug, Clone)]
 pub struct FormatRequest {
@@ -194,22 +210,7 @@ pub fn run_formatter(request: &FormatRequest) -> Result<FormatReport, FormatErro
     // The registry credentials are Cabin's input, not the formatter's:
     // scrub them so the spawned tool can never read them.
     cabin_env::without_registry_credentials(&mut cmd);
-    // `--style=file` (clang-format's default) reads the nearest
-    // `.clang-format` in each file's directory or its parents.
-    // Passing it explicitly keeps that rule when `CABIN_FMT`
-    // names a wrapper.
-    cmd.arg("--style=file");
-    match request.mode {
-        FormatMode::Write => {
-            cmd.arg("-i");
-        }
-        FormatMode::Check => {
-            cmd.arg("--dry-run").arg("-Werror");
-        }
-    }
-    for path in &files {
-        cmd.arg(path);
-    }
+    cmd.args(request.mode.options()).args(&files);
 
     let output = match cmd.output() {
         Ok(output) => output,
@@ -233,45 +234,33 @@ pub fn run_formatter(request: &FormatRequest) -> Result<FormatReport, FormatErro
         .trim_end()
         .to_owned();
 
-    match request.mode {
-        FormatMode::Write => {
-            if status.success() {
-                Ok(FormatReport::Wrote {
-                    files_processed: files.len(),
-                })
-            } else {
-                Err(FormatError::InvocationFailed {
-                    executable: request.executable.to_string_lossy().into_owned(),
-                    status: cabin_core::exit_status_kind(status),
-                    stderr,
-                })
-            }
-        }
-        FormatMode::Check => {
-            if status.success() {
-                return Ok(FormatReport::Clean {
-                    files_inspected: files.len(),
-                });
-            }
-            // `clang-format --dry-run -Werror` exits with code 1 both
-            // when an input would be reformatted and on a real error
-            // (an unreadable file, an invalid `.clang-format`); only a
-            // violation prints `[-Wclang-format-violations]`, spelled
-            // so since `--dry-run` appeared in clang-format 10.  Any
-            // other failure, including a `CABIN_FMT` wrapper that exits
-            // 1 without forwarding stderr, is an error.
-            if status.code() == Some(1) && stderr.contains("[-Wclang-format-violations]") {
-                return Ok(FormatReport::NeedsFormatting {
-                    files_inspected: files.len(),
-                    stderr,
-                });
-            }
-            Err(FormatError::InvocationFailed {
-                executable: request.executable.to_string_lossy().into_owned(),
-                status: cabin_core::exit_status_kind(status),
+    match (request.mode, status.success()) {
+        (FormatMode::Write, true) => Ok(FormatReport::Wrote {
+            files_processed: files.len(),
+        }),
+        (FormatMode::Check, true) => Ok(FormatReport::Clean {
+            files_inspected: files.len(),
+        }),
+        // `clang-format --dry-run -Werror` exits with code 1 both
+        // when an input would be reformatted and on a real error
+        // (an unreadable file, an invalid `.clang-format`); only a
+        // violation prints `[-Wclang-format-violations]`, spelled
+        // so since `--dry-run` appeared in clang-format 10.  Any
+        // other failure, including a `CABIN_FMT` wrapper that exits
+        // 1 without forwarding stderr, is an error.
+        (FormatMode::Check, false)
+            if status.code() == Some(1) && stderr.contains("[-Wclang-format-violations]") =>
+        {
+            Ok(FormatReport::NeedsFormatting {
+                files_inspected: files.len(),
                 stderr,
             })
         }
+        (_, false) => Err(FormatError::InvocationFailed {
+            executable: request.executable.to_string_lossy().into_owned(),
+            status: cabin_core::exit_status_kind(status),
+            stderr,
+        }),
     }
 }
 

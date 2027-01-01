@@ -150,14 +150,10 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
         describe_packages(&selected_names),
     ));
 
-    let mode_args = match mode {
-        FormatMode::Write => "--style=file -i",
-        FormatMode::Check => "--style=file --dry-run -Werror",
-    };
     reporter.very_verbose(format_args!(
         "cabin: running `{} {} <{} file{}>`",
         executable.to_string_lossy(),
-        mode_args,
+        mode.options().join(" "),
         files.len(),
         plural(files.len()),
     ));

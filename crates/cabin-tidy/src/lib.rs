@@ -111,6 +111,24 @@ pub struct TidyRequest {
     pub verbosity: TidyVerbosity,
 }
 
+impl TidyRequest {
+    /// The options the tidy driver gets, before the file patterns.
+    #[must_use]
+    pub fn options(&self) -> Vec<OsString> {
+        let mut options = vec!["-p".into(), self.compile_database_dir.clone().into()];
+        if matches!(self.mode, TidyMode::Fix) {
+            options.push("-fix".into());
+        }
+        if matches!(self.verbosity, TidyVerbosity::Normal) {
+            options.push("-quiet".into());
+        }
+        if let Some(jobs) = self.jobs {
+            options.extend(["-j".into(), jobs.get().to_string().into()]);
+        }
+        options
+    }
+}
+
 /// Typed outcome of [`run_tidy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TidyReport {
@@ -215,16 +233,7 @@ pub fn run_tidy(request: &TidyRequest) -> Result<TidyReport, TidyError> {
     // The registry credentials are Cabin's input, not the linter's:
     // scrub them so the spawned tool can never read them.
     cabin_env::without_registry_credentials(&mut cmd);
-    cmd.arg("-p").arg(&request.compile_database_dir);
-    if matches!(request.mode, TidyMode::Fix) {
-        cmd.arg("-fix");
-    }
-    if matches!(request.verbosity, TidyVerbosity::Normal) {
-        cmd.arg("-quiet");
-    }
-    if let Some(jobs) = request.jobs {
-        cmd.arg("-j").arg(jobs.get().to_string());
-    }
+    cmd.args(request.options());
     for path in &files {
         cmd.args(file_filters(path));
     }
