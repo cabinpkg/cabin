@@ -84,9 +84,9 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         stderr,
     } = confinement;
     let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
-    let read = canonical(&read);
-    let write = canonical(&write);
-    let cwd = canonical(std::slice::from_ref(&current_dir));
+    let read = crate::canonical(&read);
+    let write = crate::canonical(&write);
+    let cwd = crate::canonical(std::slice::from_ref(&current_dir));
     let hidden = crate::resolve_hidden(&hidden).map_err(|source| SandboxError::Run {
         program: program.clone(),
         source,
@@ -132,14 +132,6 @@ fn path_of(file: &File) -> Option<PathBuf> {
     let found = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } != -1;
     let path = CStr::from_bytes_until_nul(&path).ok().filter(|_| found)?;
     Some(OsStr::from_bytes(path.to_bytes()).into())
-}
-
-/// Missing paths grant nothing, as on Linux.
-fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter_map(|path| path.canonicalize().ok())
-        .collect()
 }
 
 /// The profile for `reads` granted read paths (`R0`..), `writes`
