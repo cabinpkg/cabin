@@ -1,6 +1,7 @@
 use std::io::Read;
 use std::time::Duration;
 
+use cabin_core::registry::{MAX_ERROR_BODY_BYTES, OVER_BUDGET_CODE, PRIVATE_ALPHA_CODE};
 use cabin_credentials::{CredentialsError, Token};
 
 use crate::error::IndexHttpError;
@@ -15,22 +16,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// archive, conservative enough to refuse a runaway response.
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// Cap on how much of a non-2xx body is read looking for the error
-/// envelope's `code`.  Envelopes are tiny; a body bigger than this is a
-/// proxy error page, not one - and [`MAX_BODY_BYTES`] is three orders of
-/// magnitude too generous to spend on a refusal.  Matches the write
-/// client's cap in `cabin-registry-api`.
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
-
-/// The envelope `code` the registry's budget breaker sets
-/// (`docs/remote-registry.md`, "Error envelope").  It is what separates
-/// a breaker refusal from every other `503` on the wire - Cloudflare's
-/// edge and the Workers runtime emit bare `503`s of their own.
-const OVER_BUDGET_CODE: &str = "registry_over_budget";
 const READ_RATE_LIMITED_CODE: &str = "read_rate_limited";
-/// The hosted registry's private-alpha refusal: its service status, not a
-/// credential problem the user could fix by signing in.
-const PRIVATE_ALPHA_CODE: &str = "registry_private_alpha";
 
 /// A bearer credential the client may attach to registry requests:
 /// the normalized origin the token is scoped to plus the token

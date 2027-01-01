@@ -52,6 +52,9 @@ use std::io::Read as _;
 use std::time::Duration;
 
 use cabin_core::escape_control_chars;
+use cabin_core::registry::{
+    MAX_ERROR_BODY_BYTES, OVER_BUDGET_CODE, PRIVATE_ALPHA_CODE, with_retry,
+};
 use cabin_credentials::Token;
 use serde::Deserialize;
 use thiserror::Error;
@@ -59,18 +62,6 @@ use thiserror::Error;
 /// Per-request timeout, matching the sparse HTTP read client.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Cap on how much of a non-2xx response body is read while looking
-/// for the error envelope.  Envelopes are tiny; anything bigger is
-/// not one.
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
-
-/// The envelope `code` the registry's budget breaker sets
-/// (`docs/remote-registry.md`, "Error envelope").  It is what separates
-/// a breaker refusal from every other `503` on the wire.
-const OVER_BUDGET_CODE: &str = "registry_over_budget";
-/// The hosted registry's private-alpha refusal (`docs/remote-registry.md`,
-/// "Error envelope"), mirrored in `cabin-index-http`.
-const PRIVATE_ALPHA_CODE: &str = "registry_private_alpha";
 /// The `429` codes of a spent upload allowance (`docs/remote-registry.md`,
 /// "Error envelope"): the day's uploads, or the versions awaiting
 /// verification.
@@ -304,15 +295,7 @@ impl RegistryApi {
     /// Returns [`RegistryApiError::TrustedPublishingRefused`] on the
     /// uniform `401` and the shared protocol mappings otherwise.
     pub fn revoke_trusted_publishing(&self) -> Result<(), RegistryApiError> {
-        let url = self.trustpub_route()?;
-        let request = self.request("DELETE", &url);
-        match self.send_minted(request.call(), trustpub_refused)? {
-            (200 | 204, _) => Ok(()),
-            (status, _) => Err(RegistryApiError::ServerError {
-                status,
-                detail: None,
-            }),
-        }
+        self.revoke(&self.trustpub_route()?, trustpub_refused)
     }
 
     /// `DELETE <api>/api/v1/sessions/tokens`
@@ -327,9 +310,17 @@ impl RegistryApi {
     /// Returns [`RegistryApiError::SessionRefused`] on the uniform
     /// `401` and the shared protocol mappings otherwise.
     pub fn revoke_session(&self) -> Result<(), RegistryApiError> {
-        let url = self.sessions_route()?;
-        let request = self.request("DELETE", &url);
-        match self.send_minted(request.call(), session_refused)? {
+        self.revoke(&self.sessions_route()?, session_refused)
+    }
+
+    /// `DELETE` the presented token, the one this client was built with.
+    fn revoke(
+        &self,
+        route: &url::Url,
+        refused: fn(String) -> RegistryApiError,
+    ) -> Result<(), RegistryApiError> {
+        let request = self.request("DELETE", route);
+        match self.send_minted(request.call(), refused)? {
             (200 | 204, _) => Ok(()),
             (status, _) => Err(RegistryApiError::ServerError {
                 status,
@@ -338,21 +329,61 @@ impl RegistryApi {
         }
     }
 
+    /// `PUT` a `body` that carries a secret to a minted-token `route`, and
+    /// read the token's document.  An answer that is not one is the error
+    /// `unusable`.
+    ///
+    /// The detail of an error envelope is the registry's own text, which
+    /// could repeat the secret: it is dropped, never rendered.
+    fn mint<T: serde::de::DeserializeOwned>(
+        &self,
+        route: &url::Url,
+        body: &serde_json::Value,
+        refused: fn(String) -> RegistryApiError,
+        unusable: fn() -> RegistryApiError,
+    ) -> Result<T, RegistryApiError> {
+        let request = self
+            .request("PUT", route)
+            .set("Content-Type", "application/json");
+        let (status, response) = self
+            .send_minted(request.send_string(&body.to_string()), refused)
+            .map_err(|err| match err {
+                RegistryApiError::ServerError { status, .. } => RegistryApiError::ServerError {
+                    status,
+                    detail: None,
+                },
+                other => other,
+            })?;
+        if status != 200 {
+            return Err(RegistryApiError::ServerError {
+                status,
+                detail: None,
+            });
+        }
+        let mut document = Vec::new();
+        response
+            .into_reader()
+            .take(MAX_ERROR_BODY_BYTES as u64)
+            .read_to_end(&mut document)
+            .map_err(|_| unusable())?;
+        serde_json::from_slice(&document).map_err(|_| unusable())
+    }
+
     /// `<api>/api/v1/trusted_publishing/tokens`.
     fn trustpub_route(&self) -> Result<url::Url, RegistryApiError> {
-        self.base
-            .join("api/v1/trusted_publishing/tokens")
-            .map_err(|err| RegistryApiError::InvalidApiUrl {
-                message: format!("cannot build the trusted-publishing route: {err}"),
-            })
+        self.token_route("trusted_publishing", "trusted-publishing")
     }
 
     /// `<api>/api/v1/sessions/tokens`.
     fn sessions_route(&self) -> Result<url::Url, RegistryApiError> {
+        self.token_route("sessions", "sessions")
+    }
+
+    fn token_route(&self, family: &str, name: &str) -> Result<url::Url, RegistryApiError> {
         self.base
-            .join("api/v1/sessions/tokens")
+            .join(&format!("api/v1/{family}/tokens"))
             .map_err(|err| RegistryApiError::InvalidApiUrl {
-                message: format!("cannot build the sessions route: {err}"),
+                message: format!("cannot build the {name} route: {err}"),
             })
     }
 
@@ -623,40 +654,17 @@ pub fn exchange_trusted_publishing(api_url: &str, jwt: &str) -> Result<Token, Re
     }
 
     let api = RegistryApi::new(api_url, None)?;
-    let url = api.trustpub_route()?;
-    let body = serde_json::json!({ "jwt": jwt }).to_string();
-    let request = api
-        .request("PUT", &url)
-        .set("Content-Type", "application/json");
-    // The body carries the JWT and an error envelope's detail is the
-    // registry's own text, which could repeat it: drop the detail.
-    let (status, response) = api
-        .send_minted(request.send_string(&body), trustpub_refused)
-        .map_err(|err| match err {
-            RegistryApiError::ServerError { status, .. } => RegistryApiError::ServerError {
-                status,
-                detail: None,
-            },
-            other => other,
-        })?;
-    if status != 200 {
-        return Err(RegistryApiError::ServerError {
-            status,
-            detail: None,
-        });
-    }
-    let mut body = Vec::new();
-    let unparsable = || RegistryApiError::ServerError {
+    let unusable = || RegistryApiError::ServerError {
         status: 200,
         detail: Some("the trusted-publishing exchange answered without a usable token".to_owned()),
     };
-    response
-        .into_reader()
-        .take(MAX_ERROR_BODY_BYTES as u64)
-        .read_to_end(&mut body)
-        .map_err(|_| unparsable())?;
-    let parsed: ExchangeSuccessBody = serde_json::from_slice(&body).map_err(|_| unparsable())?;
-    Token::parse(&parsed.token).map_err(|_| unparsable())
+    let minted: ExchangeSuccessBody = api.mint(
+        &api.trustpub_route()?,
+        &serde_json::json!({ "jwt": jwt }),
+        trustpub_refused,
+        unusable,
+    )?;
+    Token::parse(&minted.token).map_err(|_| unusable())
 }
 
 /// The trusted-publishing routes' uniform `401`.
@@ -705,42 +713,16 @@ pub fn exchange_login_session(
     }
 
     let api = RegistryApi::new(api_url, None)?;
-    let url = api.sessions_route()?;
-    let body = serde_json::json!({ "github_token": github_token }).to_string();
-    let request = api
-        .request("PUT", &url)
-        .set("Content-Type", "application/json");
-    // The mint's error contract is the uniform 401 (plus the shared
-    // breaker/rate-limit answers, which carry no free text).  Any
-    // other error detail is registry-controlled prose on the one call
-    // whose request body held a live GitHub token - a registry could
-    // reflect it - so it is dropped, never rendered.
-    let (status, response) = api
-        .send_minted(request.send_string(&body), session_refused)
-        .map_err(|err| match err {
-            RegistryApiError::ServerError { status, .. } => RegistryApiError::ServerError {
-                status,
-                detail: None,
-            },
-            other => other,
-        })?;
-    if status != 200 {
-        return Err(RegistryApiError::ServerError {
-            status,
-            detail: None,
-        });
-    }
-    let mut body = Vec::new();
-    let unparsable = || RegistryApiError::ServerError {
+    let unusable = || RegistryApiError::ServerError {
         status: 200,
         detail: Some("the login-session mint answered without a usable token".to_owned()),
     };
-    response
-        .into_reader()
-        .take(MAX_ERROR_BODY_BYTES as u64)
-        .read_to_end(&mut body)
-        .map_err(|_| unparsable())?;
-    let parsed: MintSuccessBody = serde_json::from_slice(&body).map_err(|_| unparsable())?;
+    let minted: MintSuccessBody = api.mint(
+        &api.sessions_route()?,
+        &serde_json::json!({ "github_token": github_token }),
+        session_refused,
+        unusable,
+    )?;
     // `expires_at` gets stored on disk and echoed in the login
     // confirmation.  The accepted shape is deliberately UTC-only RFC
     // 3339 (`Z` or `+00:00`, `humantime`'s parse; the hosted registry
@@ -749,7 +731,7 @@ pub fn exchange_login_session(
     // registry's bytes: those could be arbitrary text (even the GitHub
     // token, reflected), and the parse leaves some bytes unchecked
     // (`2999-01-01T00:00:00Z\x1b[2JZ` parses).
-    let expiry = match humantime::parse_rfc3339(&parsed.expires_at) {
+    let expiry = match humantime::parse_rfc3339(&minted.expires_at) {
         Err(_) => {
             return Err(RegistryApiError::ServerError {
                 status: 200,
@@ -774,11 +756,11 @@ pub fn exchange_login_session(
     // Cabin credential shape (`cabin_tp_...`) would carry the wrong
     // scopes, and the session revocation route deletes only
     // session-kind rows, so `cabin logout` could never retire it.
-    if !parsed.token.starts_with("cabin_ses_") {
-        return Err(unparsable());
+    if !minted.token.starts_with("cabin_ses_") {
+        return Err(unusable());
     }
     Ok(SessionGrant {
-        token: Token::parse(&parsed.token).map_err(|_| unparsable())?,
+        token: Token::parse(&minted.token).map_err(|_| unusable())?,
         expires_at: humantime::format_rfc3339_millis(expiry).to_string(),
     })
 }
@@ -1224,16 +1206,6 @@ fn forbidden_message(origin: &str, detail: Option<&String>) -> String {
     format!("registry API `{origin}` refused the request: {reason}")
 }
 
-/// Append the retry hint: the server's `Retry-After` seconds when the
-/// response carried a usable one, a plain "try again later" otherwise.
-fn with_retry(base: &str, retry_after_secs: Option<u64>) -> String {
-    match retry_after_secs {
-        Some(1) => format!("{base}; try again in 1 second"),
-        Some(secs) => format!("{base}; try again in {secs} seconds"),
-        None => format!("{base}; try again later"),
-    }
-}
-
 /// Errors produced by the registry API client.  No variant ever
 /// embeds token bytes.
 #[derive(Debug, Error)]
@@ -1380,16 +1352,6 @@ mod tests {
             "frame must be exactly consumed"
         );
         (metadata, archive)
-    }
-
-    /// The retry hint degrades to "later" without a usable
-    /// `Retry-After` and pluralizes correctly ("in 1 second", not
-    /// "1 seconds" - live-verified wording).
-    #[test]
-    fn retry_hints_degrade_and_pluralize() {
-        assert_eq!(with_retry("x", None), "x; try again later");
-        assert_eq!(with_retry("x", Some(1)), "x; try again in 1 second");
-        assert_eq!(with_retry("x", Some(2)), "x; try again in 2 seconds");
     }
 
     #[test]
@@ -1628,6 +1590,18 @@ mod tests {
         }
     }
 
+    /// Upload a small package for the tests that vary only the answer.
+    fn publish(mock: &MockApi) -> Result<PublishReceipt, RegistryApiError> {
+        mock.client(Some(token())).publish(
+            "fmtlib/fmt",
+            &version("10.2.1"),
+            b"{}",
+            b"bytes",
+            PublishMode::Plain,
+            &UploadId::random(),
+        )
+    }
+
     /// The 201 path: outcome, route, method, bearer header, and the
     /// exact frame bytes on the wire.
     #[test]
@@ -1734,17 +1708,7 @@ mod tests {
     #[test]
     fn publish_drops_a_revision_that_is_not_a_packaging_revision() {
         let mock = MockApi::respond_with(201, r#"{"ok":true,"revision":"\u001b[31mpwned"}"#);
-        let receipt = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap();
+        let receipt = publish(&mock).unwrap();
         assert_eq!(receipt.outcome, PublishOutcome::Created);
         assert_eq!(receipt.revision, None);
     }
@@ -1753,17 +1717,7 @@ mod tests {
     #[test]
     fn publish_maps_200_to_already_published() {
         let mock = MockApi::respond_with(200, r#"{"ok":true,"no_op":true}"#);
-        let receipt = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap();
+        let receipt = publish(&mock).unwrap();
         assert_eq!(receipt.outcome, PublishOutcome::AlreadyPublished);
         assert_eq!(receipt.verification, None);
     }
@@ -1778,50 +1732,20 @@ mod tests {
             201,
             r#"{"ok":true,"name":"fmtlib/fmt","version":"10.2.1","checksum":"sha256:aa","verification":"pending"}"#,
         );
-        let receipt = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap();
+        let receipt = publish(&mock).unwrap();
         assert_eq!(receipt.outcome, PublishOutcome::Created);
         assert_eq!(receipt.verification.as_deref(), Some("pending"));
 
         let mock =
             MockApi::respond_with(200, r#"{"ok":true,"no_op":true,"verification":"verified"}"#);
-        let receipt = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap();
+        let receipt = publish(&mock).unwrap();
         assert_eq!(receipt.outcome, PublishOutcome::AlreadyPublished);
         assert_eq!(receipt.verification.as_deref(), Some("verified"));
 
         // A body that is not the expected JSON shape never fails the
         // publish: the field just reads as absent.
         let mock = MockApi::respond_with(201, "not json at all");
-        let receipt = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap();
+        let receipt = publish(&mock).unwrap();
         assert_eq!(receipt.outcome, PublishOutcome::Created);
         assert_eq!(receipt.verification, None);
     }
@@ -1836,17 +1760,7 @@ mod tests {
             409,
             r#"{"errors":[{"detail":"a packaging revision with this id already exists with different bytes"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::VersionConflict {
                 name,
@@ -1877,17 +1791,7 @@ mod tests {
     #[test]
     fn publish_maps_an_envelope_less_409_to_the_opt_in_guidance() {
         let mock = MockApi::respond_with(409, "conflict");
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("different bytes"), "{message}");
         assert!(message.contains("immutable"), "{message}");
@@ -1914,17 +1818,7 @@ mod tests {
         assert_matches!(err, RegistryApiError::AuthRequired { .. });
         assert_eq!(mock.captured().authorization, None);
 
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         assert_matches!(err, RegistryApiError::TokenRejected { .. });
         assert!(
             !err.to_string().contains("apiTestToken"),
@@ -1947,17 +1841,7 @@ mod tests {
             let body: &'static str =
                 Box::leak(format!(r#"{{"errors":[{{"detail":"{detail}"}}]}}"#).into_boxed_str());
             let mock = MockApi::respond_with(403, body);
-            let err = mock
-                .client(Some(token()))
-                .publish(
-                    "fmtlib/fmt",
-                    &version("10.2.1"),
-                    b"{}",
-                    b"bytes",
-                    PublishMode::Plain,
-                    &UploadId::random(),
-                )
-                .unwrap_err();
+            let err = publish(&mock).unwrap_err();
             match &err {
                 RegistryApiError::Forbidden {
                     origin,
@@ -1972,17 +1856,7 @@ mod tests {
         }
 
         let mock = MockApi::respond_with(403, "no envelope here");
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::Forbidden { detail: None, .. } => {}
             other => panic!("expected Forbidden without detail, got {other:?}"),
@@ -2000,17 +1874,7 @@ mod tests {
             400,
             r#"{"errors":[{"detail":"denied\u001b[2J\nforged\u202ereordered"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
 
         let rendered = err.to_string();
         assert!(
@@ -2046,17 +1910,7 @@ mod tests {
                 .into_boxed_str(),
             );
             let mock = MockApi::respond_with(403, body);
-            let err = mock
-                .client(Some(token()))
-                .publish(
-                    "fmtlib/fmt",
-                    &version("10.2.1"),
-                    b"{}",
-                    b"bytes",
-                    PublishMode::Plain,
-                    &UploadId::random(),
-                )
-                .unwrap_err();
+            let err = publish(&mock).unwrap_err();
             match &err {
                 RegistryApiError::QuotaExceeded { detail } => {
                     assert_eq!(
@@ -2089,17 +1943,7 @@ mod tests {
             403,
             r#"{"errors":[{"detail":"refused for a brand-new reason","code":"shiny_new_refusal"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::ServerError {
                 status: 403,
@@ -2115,17 +1959,7 @@ mod tests {
             400,
             r#"{"errors":[{"detail":"metadata name mismatch","code":"quota_storage"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::BadRequest { detail: Some(_) } => {}
             other => panic!("expected BadRequest, got {other:?}"),
@@ -2143,17 +1977,7 @@ mod tests {
             r#"{"errors":[{"detail":"registry writes are temporarily disabled: the free-plan budget is exhausted","code":"registry_over_budget"}]}"#,
             &[("Retry-After", "900")],
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::RegistryOverBudget {
                 retry_after_secs: Some(900),
@@ -2173,17 +1997,7 @@ mod tests {
             503,
             r#"{"errors":[{"detail":"registry writes are temporarily disabled: the free-plan budget is exhausted","code":"registry_over_budget"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::RegistryOverBudget {
                 retry_after_secs: None,
@@ -2195,17 +2009,7 @@ mod tests {
         // A body exactly at the read cap is still an envelope; the
         // rejection starts one byte later.
         let mock = MockApi::respond_with(503, padded_envelope(MAX_ERROR_BODY_BYTES));
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::RegistryOverBudget { .. } => {}
             other => panic!("expected RegistryOverBudget, got {other:?}"),
@@ -2261,17 +2065,7 @@ mod tests {
         ] {
             let label = format!("{status} {}", &body[..body.len().min(72)]);
             let mock = MockApi::respond_with(status, body);
-            let err = mock
-                .client(Some(token()))
-                .publish(
-                    "fmtlib/fmt",
-                    &version("10.2.1"),
-                    b"{}",
-                    b"bytes",
-                    PublishMode::Plain,
-                    &UploadId::random(),
-                )
-                .unwrap_err();
+            let err = publish(&mock).unwrap_err();
             match &err {
                 RegistryApiError::ServerError { status: got, .. } => {
                     assert_eq!(*got, status, "case: {label}");
@@ -2314,17 +2108,7 @@ mod tests {
     fn private_alpha_403_maps_to_private_alpha() {
         const ENVELOPE: &str = r#"{"errors":[{"detail":"the hosted Cabin registry is in private alpha and restricted to its maintainer","code":"registry_private_alpha"}]}"#;
         let mock = MockApi::respond_with_headers(403, ENVELOPE, &[]);
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         assert_matches!(err, RegistryApiError::PrivateAlpha);
         assert!(err.to_string().contains("private alpha"), "{err}");
 
@@ -2342,17 +2126,7 @@ mod tests {
             r#"{"errors":[{"detail":"publish rate limit exceeded; retry after the token bucket refills","code":"rate_limited"}]}"#,
             &[("Retry-After", "42")],
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::RateLimited {
                 retry_after_secs: Some(42),
@@ -2370,17 +2144,7 @@ mod tests {
             r#"{"errors":[{"detail":"publish rate limit exceeded","code":"rate_limited"}]}"#,
             &[("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")],
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::RateLimited {
                 retry_after_secs: None,
@@ -2403,17 +2167,7 @@ mod tests {
                 ),
                 &[("Retry-After", "3600")],
             );
-            let err = mock
-                .client(Some(token()))
-                .publish(
-                    "fmtlib/fmt",
-                    &version("10.2.1"),
-                    b"{}",
-                    b"bytes",
-                    PublishMode::Plain,
-                    &UploadId::random(),
-                )
-                .unwrap_err();
+            let err = publish(&mock).unwrap_err();
             match &err {
                 RegistryApiError::QuotaExceeded { detail } => assert_eq!(
                     detail,
@@ -2433,17 +2187,7 @@ mod tests {
             413,
             r#"{"errors":[{"detail":"archive exceeds the per-archive size limit (16777216 bytes)","code":"archive_too_large"}]}"#,
         );
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::ArchiveTooLarge { detail: Some(_) } => {}
             other => panic!("expected ArchiveTooLarge, got {other:?}"),
@@ -2456,17 +2200,7 @@ mod tests {
         );
 
         let mock = MockApi::respond_with(413, "not an envelope");
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::ArchiveTooLarge { detail: None } => {}
             other => panic!("expected ArchiveTooLarge, got {other:?}"),
@@ -2480,34 +2214,14 @@ mod tests {
     fn error_envelope_parses_and_degrades_to_the_raw_status() {
         let mock =
             MockApi::respond_with(400, r#"{"errors":[{"detail":"metadata name mismatch"}]}"#);
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         assert!(
             err.to_string().contains("metadata name mismatch"),
             "expected the envelope detail in: {err}"
         );
 
         let mock = MockApi::respond_with(400, "<html>not the envelope</html>");
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::BadRequest { detail: None } => {}
             other => panic!("expected BadRequest without detail, got {other:?}"),
@@ -2518,17 +2232,7 @@ mod tests {
         );
 
         let mock = MockApi::respond_with(500, "garbage");
-        let err = mock
-            .client(Some(token()))
-            .publish(
-                "fmtlib/fmt",
-                &version("10.2.1"),
-                b"{}",
-                b"bytes",
-                PublishMode::Plain,
-                &UploadId::random(),
-            )
-            .unwrap_err();
+        let err = publish(&mock).unwrap_err();
         match &err {
             RegistryApiError::ServerError {
                 status: 500,
@@ -2612,29 +2316,17 @@ mod tests {
     /// attempt answers.
     #[test]
     fn fetch_github_actions_jwt_retries_a_transient_5xx() {
-        let server =
-            Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"));
-        let addr = server.server_addr().to_ip().expect("loopback addr");
-        let request_url = format!("http://{addr}/token?api-version=2");
-        let server_for_thread = Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            let mut answered = 0;
-            while let Ok(req) = server_for_thread.recv() {
-                answered += 1;
-                let response = if answered == 1 {
-                    tiny_http::Response::from_string("bad gateway").with_status_code(502)
-                } else {
-                    tiny_http::Response::from_string(r#"{"value":"header.payload.signature"}"#)
-                        .with_status_code(200)
-                };
-                let _ = req.respond(response);
-            }
-        });
+        let mock = MockApi::respond_with_script(
+            vec![
+                (502, "bad gateway".to_owned()),
+                (200, r#"{"value":"header.payload.signature"}"#.to_owned()),
+            ],
+            &[],
+        );
+        let request_url = format!("{}/token?api-version=2", mock.url);
         let jwt =
             fetch_github_actions_jwt(&request_url, "runner-request-token", "cabinpkg.com").unwrap();
         assert_eq!(jwt, "header.payload.signature");
-        server.unblock();
-        let _ = thread.join();
     }
 
     /// A non-200 or bodyless answer from the runner's OIDC endpoint is

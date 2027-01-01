@@ -1,17 +1,7 @@
 use cabin_core::escape_control_chars;
+use cabin_core::registry::with_retry;
 use thiserror::Error;
 use vstd::prelude::*;
-
-/// Append the registry's `Retry-After` seconds to the over-budget
-/// message when the response carried a usable value, mirroring the
-/// publish-side rendering in `cabin-registry-api`.
-fn with_retry(base: &str, retry_after_secs: Option<u64>) -> String {
-    match retry_after_secs {
-        Some(1) => format!("{base}; try again in 1 second"),
-        Some(secs) => format!("{base}; try again in {secs} seconds"),
-        None => format!("{base}; try again later"),
-    }
-}
 
 /// The advice to log in to the registry at `index_url`, continued by
 /// `rest`, or that this is not possible.
