@@ -211,10 +211,10 @@ pub enum ManifestError {
     // -----------------------------------------------------------------
     // Dependency-kind errors.
     // -----------------------------------------------------------------
-    /// The `system` key of a dependency entry, which had Cabin ask
-    /// pkg-config for the library until a package could supply a
-    /// system library from its build script.  Refused whatever it is
-    /// set to: read past, the entry would name a registry package.
+    /// The `system` key of a dependency entry.  Cabin 0.18.0 and earlier
+    /// asked pkg-config for the library of an entry with `system = true`.
+    /// Refused whatever it is set to: if the key were ignored, the entry
+    /// could select a registry package of the same name.
     #[error("dependency {name:?} in {table} sets `system`, which is no longer supported")]
     #[diagnostic(
         code(cabin::manifest::system_dependency_removed),
@@ -432,10 +432,9 @@ pub enum ManifestError {
         source: cabin_core::PatchValidationError,
     },
 
-    /// The `[system-provided]` table, which Cabin read until a package
-    /// could offer the system's copy of its library itself.  Refused,
-    /// not ignored: the build would otherwise fetch and compile what
-    /// the manifest asks to take from the system.
+    /// The `[system-provided]` table, which Cabin 0.18.0 read.  Refused,
+    /// not ignored: the build would otherwise fetch and compile what the
+    /// manifest asks to take from the system.
     #[error("`[system-provided]` is no longer supported")]
     #[diagnostic(
         code(cabin::manifest::system_provided_removed),

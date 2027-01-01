@@ -211,8 +211,7 @@ pub struct VersionMetadata {
     /// The libraries this version expected of the system, by the
     /// names it was published with while Cabin read `system = true`.
     /// Nothing supplies them now, so a build refuses a version that
-    /// lists any.  Still read, since an index document that carries
-    /// the key holds the package's other versions too.
+    /// lists any.  Still read, so that the error can name them.
     pub system_dependencies: Vec<String>,
     /// Whether this version has been yanked.  The resolver selects a
     /// yanked version only when the lockfile already pins it.
@@ -284,10 +283,9 @@ pub struct VersionMetadata {
     /// (`links`), keyed by target name.  A typed view like
     /// `standards` so the post-resolution uniqueness check can read
     /// a candidate version's claims without downloading its archive.
-    /// Values are carried verbatim - the publish path validated the
-    /// grammar, and the check only compares them for equality.
-    /// Empty (the default for pre-`links` entries) means the version
-    /// claims nothing.
+    /// The loader validated the grammar of the values; the check only
+    /// compares them for equality.  Empty means the version claims
+    /// nothing.
     pub links: BTreeMap<String, String>,
     /// Declared `[package.upstream]` provenance, typed.  Inert for
     /// resolution and fetching - a recipe is rebuilt from what its
@@ -413,9 +411,9 @@ pub struct ResolutionMetadata {
 /// resolver can apply optional / features / default-features
 /// when expanding registry packages.
 ///
-/// Older index entries use a bare requirement string; the loader
-/// normalizes both shapes to this struct (defaults: not optional,
-/// no extra features, default-features = true).
+/// Cabin writes an entry that sets only a requirement as a bare string;
+/// the loader also reads it as a table, and gives both shapes the same
+/// defaults: not optional, no extra features, default-features = true.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexPackageDependency {
     pub req: semver::VersionReq,

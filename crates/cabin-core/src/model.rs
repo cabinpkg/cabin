@@ -93,9 +93,9 @@ impl PackageName {
     }
 
     /// Each part of a name is a directory under a build's `packages/`,
-    /// so none may be a Windows device name.  The grammar leaves that
-    /// the only way a part fails to be portable.  The registry refuses
-    /// the same names (`api/src/names.rs`).
+    /// so none may be a Windows device name.  The grammar excludes every
+    /// other name that is not portable.  The registry refuses the same
+    /// names (`api/src/names.rs`).
     fn with_portable_components(value: String) -> Result<Self, ValidationError> {
         match value
             .split('/')
@@ -664,8 +664,8 @@ fn validate_header_units(target: &Target) -> Result<(), ValidationError> {
 /// root would therefore let a package point the include search at a
 /// directory it does not ship - a registry dependency could aim it at
 /// the consumer's home directory and read files back out through
-/// `#include`.  Same rule the `[profile]` layer's include dirs already
-/// follow, and the one the planner already applies to `sources`.
+/// `#include`.  The `[profile]` layer's include dirs follow the same
+/// rule, and the planner applies it to `sources`.
 fn validate_target_include_dirs(target: &Target) -> Result<(), ValidationError> {
     for dir in &target.include_dirs {
         let Some(escape) = crate::build_flags::include_dir_escape(dir) else {
@@ -731,9 +731,9 @@ impl TargetName {
     /// [`ValidationError::TargetNameContainsWhitespace`] when the name contains
     /// whitespace, [`ValidationError::UnsafeTargetName`] when it fails the
     /// [`is_path_safe_name`] predicate, and
-    /// [`ValidationError::NonPortableTargetName`] when Windows would read
-    /// it as another name or a device
-    /// ([`cabin_fs::path::component_portability`]).
+    /// [`ValidationError::NonPortableTargetName`] when it is not portable
+    /// as a file name ([`cabin_fs::path::component_portability`]), such as
+    /// one that Windows would read as another name or a device.
     pub fn new(value: impl Into<String>) -> Result<Self, ValidationError> {
         let name = value.into();
         if name.is_empty() {
@@ -753,7 +753,8 @@ impl TargetName {
             Some(PortabilityViolation::WindowsDeviceName) => {
                 "the part of a target name before its first `.` must not be a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, or `LPT1`-`LPT9`, in any letter case), which Windows cannot use as a file or directory name"
             }
-            // Of the rest, `is_path_safe_name` leaves the name rules.
+            // Another violation that `is_path_safe_name` lets through,
+            // such as the name of a precompiled header (`x.gch`).
             Some(other) => other.detail(),
         };
         Err(ValidationError::NonPortableTargetName { name, reason })
@@ -799,12 +800,10 @@ impl From<TargetName> for String {
 /// What kind of artifact a target produces.
 ///
 /// Target kinds describe artifact role only.  Source-language
-/// classification is per-file, based on source extension: `.c`
-/// compiles as C, `.cc` / `.cpp` / `.cxx` / `.c++` / `.C` compile
-/// as C++.  A single target may freely mix C/C++ sources; the
-/// planner selects the compiler per source and selects the link
-/// driver from the direct and transitive source-language closure
-/// (C++ if any object is C++, otherwise C).
+/// classification is per-file, based on source extension
+/// ([`crate::classify_source`]).  A single target may freely mix
+/// C/C++ sources; the planner selects the compiler per source and the
+/// link driver per link ([`crate::link_driver_language`]).
 ///
 /// The string representations are stable: they are written by the manifest
 /// parser, surfaced by `cabin metadata`, and consumed by the build graph
@@ -974,8 +973,8 @@ impl TargetKind {
         matches!(self, Self::Test | Self::Example)
     }
 
-    /// Whether `cabin test` runs this kind after building it.  Today
-    /// only `test` runs; `example` is build-only.
+    /// Whether `cabin test` runs this kind after building it.  Only
+    /// `test` runs; `example` is build-only.
     #[verus_spec(yes => ensures yes == self is Test)]
     pub const fn is_test(self) -> bool {
         matches!(self, Self::Test)
@@ -1133,9 +1132,10 @@ pub struct Target {
     pub interface_defines: Vec<String>,
     /// Explicit references to the linked targets.  A bare name
     /// resolves to a same-package target first, then to a
-    /// dependency package's *sole* library / header-only target,
-    /// whatever it is named, or to the sole one of several that
-    /// declares no `required-features`; every other cross-package
+    /// dependency package's *sole* library-like target
+    /// ([`TargetKind::is_library_like`]), whatever it is named, or
+    /// to the sole one of several that declares no
+    /// `required-features`; every other cross-package
     /// reference is the qualified `package:target` form.  Any other
     /// dependency declaring several library-like targets makes the
     /// bare form ambiguous (a hard error naming the qualified
@@ -1164,9 +1164,8 @@ pub struct Target {
     pub required_features: Vec<String>,
     /// Per-target `c-standard` / `cxx-standard` /
     /// `interface-c-standard` / `interface-cxx-standard` overrides.
-    /// Interface fields are only meaningful on `library` /
-    /// `header-only` kinds; the manifest parser rejects them on
-    /// executable-like targets.
+    /// Interface fields are only meaningful on library-like kinds;
+    /// the manifest parser rejects them on any other kind.
     #[serde(default, skip_serializing_if = "LanguageStandardSettings::is_empty")]
     pub language: LanguageStandardSettings,
     /// Native-library identity this target claims (`links = "z"`).
@@ -1927,9 +1926,10 @@ pub enum DependencyKind {
     /// `[dependencies]`.  Linked into ordinary builds.
     #[default]
     Normal,
-    /// `[dev-dependencies]`.  Declaration-only for ordinary
-    /// commands; activated for the selected primary packages by
-    /// `cabin test`.
+    /// `[dev-dependencies]`.  Resolved only when a command asks for the
+    /// tests or examples of the package, which need not exist, or for
+    /// the dependencies themselves with `--include-dev`;
+    /// `docs/dependency-kinds.md` lists the commands.
     Dev,
     /// `[build-dependencies]`.  Resolved with the normal kind, but
     /// built in the build context: for the build machine, with
@@ -1971,9 +1971,9 @@ impl DependencyKind {
         matches!(self, DependencyKind::Normal | DependencyKind::Build)
     }
 
-    /// Helper for `#[serde(skip_serializing_if = ...)]` so
-    /// existing on-disk metadata that omits the `kind` field
-    /// stays byte-identical for `[dependencies]`-only manifests.
+    /// Helper for `#[serde(skip_serializing_if = ...)]`: a
+    /// `[dependencies]` entry is written without the `kind` field,
+    /// and an absent field reads as [`Self::Normal`].
     pub fn is_normal(&self) -> bool {
         matches!(self, DependencyKind::Normal)
     }
@@ -2156,8 +2156,8 @@ pub struct Package {
     /// `[profile.<name>]` declarations from the manifest, keyed
     /// by profile name.  Built-in profiles do not need to appear
     /// here; entries that match a built-in name override those
-    /// defaults.  Empty for manifests with no profile tables, so
-    /// older manifests stay byte-identical through round-tripping.
+    /// defaults.  Empty, and left out when serialized, for manifests
+    /// with no profile tables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<ProfileName, ProfileDefinition>,
     /// `[toolchain]` plus any `[target.'cfg(...)'.toolchain]`

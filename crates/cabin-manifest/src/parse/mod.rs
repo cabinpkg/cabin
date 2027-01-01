@@ -429,9 +429,9 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
             [&dependencies, &dev_dependencies, &build_dependencies],
             &features,
         )?;
-        // Named profiles, toolchain, and build tables flow through
-        // `root_settings` as root policy, and the [workspace.*] tables
-        // below still flow through.
+        // `root_settings` keeps the named profiles, toolchain, and build
+        // tables as root policy, and the [workspace.*] tables are read
+        // below.
         None
     };
 

@@ -1,9 +1,10 @@
 //! Reading a TOML table as a table only.
 //!
-//! A derived struct reader also takes an array and fills the fields by
-//! position, and can ignore what is left over.  A file could then say
-//! something else to a Cabin with one field more or less, so the
-//! manifest and the configuration read such a struct through here.
+//! The `Deserialize` that serde derives for a struct also takes an
+//! array, fills the fields by position, and can ignore what is left
+//! over.  The same array would then set other fields in a Cabin whose
+//! struct has one field more or less, so the manifest and the
+//! configuration read such a struct through this module.
 
 use std::fmt;
 use std::marker::PhantomData;

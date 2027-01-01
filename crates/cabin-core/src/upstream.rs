@@ -128,15 +128,13 @@ pub enum UpstreamError {
 }
 
 /// Byte cap on the upstream URL's normalized serialization: a
-/// practical bound (browsers and CDNs cap around here) far below
-/// anything that could distress the verification workflow's process
-/// argument limits.
+/// practical bound (browsers and CDNs cap around here).
 pub const MAX_URL_BYTES: usize = 2048;
 
 /// Cap on `[[package.upstream.copy]]` steps.  Copies duplicate bytes
 /// out of the extracted upstream tree on the verifier's runner, so an
-/// unbounded plan would be a disk-amplification lever; real recipes
-/// need one or two steps (libpng's prebuilt config header).
+/// unbounded plan could fill the runner's disk; real recipes need one
+/// or two steps (libpng's prebuilt config header).
 pub const MAX_COPY_STEPS: usize = 16;
 
 /// Cap on declared `patches` entries, matching [`MAX_COPY_STEPS`]:
@@ -153,11 +151,11 @@ pub const MAX_EMPTY_FILES: usize = 16;
 /// Byte cap on one declared patch file's contents.  Enforced at
 /// packaging (against the on-disk file size) and during upstream
 /// materialization, which the verifier runs too - so an over-cap
-/// patch fails client-side rather than publishing and then being
-/// terminally rejected.  Patches are small build-system and
-/// portability corrections; an unbounded patch would be a memory
-/// lever on whoever rebuilds the tree, since every declared patch's
-/// bytes are held while it is applied.
+/// patch fails client-side instead of being published and then
+/// rejected for good.  Patches are small build-system and
+/// portability corrections; an unbounded patch could use up the
+/// memory of whoever rebuilds the tree, since the bytes of every
+/// declared patch are held while the patches are applied.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
 
 /// Caps on one copy step's `fill` table: keys, key bytes, and string
@@ -171,8 +169,8 @@ pub const MAX_FILL_KEY_BYTES: usize = 64;
 pub const MAX_FILL_VALUE_BYTES: usize = 128;
 
 /// Declared container format of the pinned upstream archive.  The
-/// set matches what foundation-port recipes need today; anything
-/// else is rejected at parse time.
+/// set matches what foundation-port recipes need; anything else is
+/// rejected at parse time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamFormat {
     TarGz,
@@ -258,8 +256,8 @@ impl UpstreamCopy {
         // With `.` components and `\` rejected, case-folded string
         // equality is path-aliasing equality (the extracted tree
         // holds no symlinks - the extractor skips them).  An exact
-        // self-copy is at best a no-op and `fs::copy(p, p)` actually
-        // truncates the file; a case-folded pair materializes a case
+        // self-copy is at best a no-op, and `fs::copy(p, p)` may
+        // truncate the file; a case-folded pair materializes a case
         // conflict the packaging walk rejects.  Either way the
         // declaration could never verify, so it is a parse error.
         // `collision_fold` is the archive's conflict rule.
@@ -500,8 +498,8 @@ impl UpstreamProvenance {
             value: redact_userinfo(url),
             message: err.to_string(),
         })?;
-        // Checked on the normalized serialization (what metadata
-        // carries and the verification workflow passes to curl).
+        // Checked on the normalized serialization, which the metadata
+        // carries.
         if parsed.as_str().len() > MAX_URL_BYTES {
             return Err(UpstreamError::UrlTooLong {
                 len: parsed.as_str().len(),
@@ -1594,7 +1592,7 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
 
-        // The retired `sha256` key is a plain unknown field.
+        // The digest has the key `checksum`, so `sha256` is unknown.
         let err = serde_json::from_value::<UpstreamProvenance>(serde_json::json!({
             "url": URL, "checksum": CHECKSUM, "format": "zip", "sha256": SHA
         }))

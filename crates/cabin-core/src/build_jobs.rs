@@ -1,6 +1,6 @@
 //! Typed model for build-backend parallelism.
 //!
-//! The job count for the build backend (currently Ninja) comes from
+//! The user requests a job count for the build backend (Ninja) with
 //! `-j` / `--jobs <N>`, the `CABIN_BUILD_JOBS` environment variable, or
 //! the `[build] jobs` config key.  Every layer's raw input parses
 //! through this module, so every consumer sees the same validated value.

@@ -12,10 +12,11 @@
 //! stores declarations, not effective requirements.
 //!
 //! Absence encodes `unconstrained` at every granularity (whole table,
-//! target row, or language key), so every pre-`standards` index entry
-//! is a valid instance of this schema unchanged.  The field is additive
-//! and the index document stays `schema = 1`; loaders must accept it
-//! because the index rejects unknown fields.
+//! target row, or language key), so an index entry without the table is
+//! valid, unless it claims a `links` identity: the loader demands a
+//! target row for each claim.  The table does not raise the `schema` of
+//! the index document; loaders must accept it because the index rejects
+//! unknown fields.
 
 use std::collections::BTreeMap;
 

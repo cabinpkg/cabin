@@ -3,9 +3,8 @@
 //! Cabin treats C/C++ as related but distinct source
 //! languages.  The build planner consults this module to decide
 //! which compiler driver and which standard to use for each
-//! source file in a `library` / `executable` / `test` / `example`
-//! target.  The same target may carry both `.c` and `.cc` sources;
-//! classification is per-file.
+//! source file of a target.  The same target may carry both `.c`
+//! and `.cc` sources; classification is per-file.
 //!
 //! ## Recognized extensions
 //!

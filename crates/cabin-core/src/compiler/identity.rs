@@ -105,7 +105,7 @@ impl fmt::Display for CompilerKind {
 #[verus_verify]
 pub enum ArchiverKind {
     /// GNU `ar` / BSD `ar`.  Accepts the `crs` mode flags Cabin
-    /// emits today.
+    /// emits.
     Ar,
     /// LLVM `llvm-ar`.  Accepts the same `crs` mode flags.
     LlvmAr,
@@ -127,7 +127,7 @@ impl ArchiverKind {
     }
 
     /// Whether this archiver accepts the `crs` mode flags Cabin
-    /// emits today.
+    /// emits.
     pub fn supports_ar_crs(self) -> bool {
         matches!(self, ArchiverKind::Ar | ArchiverKind::LlvmAr)
     }
@@ -238,7 +238,7 @@ pub struct CompilerIdentity {
     pub target: Option<String>,
     /// First non-empty line of combined `--version` output, kept for
     /// diagnostics and part of [`CompilerIdentity::build_identity`].
-    /// Truncated to a sensible length.
+    /// The parsers of that output cut an overlong line.
     pub raw_version_line: String,
 }
 

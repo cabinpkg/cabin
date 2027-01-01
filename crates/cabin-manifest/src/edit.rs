@@ -430,7 +430,8 @@ pub fn upsert_dependency(
 /// removed too (matching `cargo remove`), and so is a `[target.'cfg(..)']`
 /// table that held nothing else.  An empty table stays where
 /// [`check_condition_order`] would otherwise fail.  All comments above a
-/// removed header are gone until [`keep_separate_comments`].
+/// removed header are gone until [`keep_separate_comments`] restores
+/// those that an empty line separates from it.
 ///
 /// Which tables are empty is read off the `toml_edit` document, which
 /// Verus has no model of; `remove_last_entry_drops_empty_table`,
@@ -468,9 +469,9 @@ pub fn remove_dependency(doc: &mut DocumentMut, place: impl Into<Place>, name: &
 /// Check that `doc`, once written, lists the conditions with settings in
 /// the order it has had them since it was parsed.  That order decides
 /// which of two settings applies, such as two `interface-defines` of one
-/// macro.  It can change when the entry goes that a condition first
-/// appears with, or when a condition gets a table before those of
-/// another.  Among dependencies the order means nothing to a build.
+/// macro.  It can change when the first entry of a condition is removed,
+/// or when a condition gets a table before those of another.  Conditions
+/// that only declare dependencies are not compared.
 ///
 /// The order is that of the keys of a `toml_edit` document, which Verus
 /// has no model of; `an_edit_keeps_the_order_of_the_conditions` covers
@@ -791,11 +792,11 @@ fn text(raw: Option<&RawString>) -> String {
     raw.and_then(RawString::as_str).unwrap_or("").to_owned()
 }
 
-/// The text between two entries once the one between them is removed,
-/// which had `before` in front and `after` behind it.  TOML has the
-/// comment that ends an entry's line after the comma, so in front of the
-/// next entry: `before` starts with the previous entry's, and `after`
-/// with the removed one's.
+/// The text between two entries once the entry between them is removed.
+/// That entry had `before` in front of it and `after` behind it.  A
+/// comment after the comma that ends an entry's line stands in front of
+/// the next entry: `before` starts with the previous entry's comment, and
+/// `after` with the removed entry's.
 fn closed_up(before: &str, after: &str) -> String {
     let previous_line = before.split_once('\n').map_or("", |(line, _)| line);
     match after.find('\n') {
@@ -814,8 +815,9 @@ fn closed_up_at_end(before: &str, after: &str) -> String {
     }
 }
 
-/// The text in front of a new last entry and behind it, where `tail`
-/// stood behind the last one: that one's comment stays on its line.
+/// The text in front of a new last entry, and the text behind it.
+/// `tail` stood behind the entry that was the last, whose comment stays
+/// on its line.
 fn opened_up_at_end<'a>(tail: &'a str, indent: &str) -> (String, &'a str) {
     match tail.rfind('\n') {
         Some(end) => (format!("{}\n{indent}", &tail[..end]), &tail[end..]),

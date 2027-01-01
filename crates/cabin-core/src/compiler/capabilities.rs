@@ -103,8 +103,10 @@ pub open spec fn at_least(version: CompilerVersion, major: u32, minor: u32) -> b
 }
 
 /// Whether a compile by `identity` contracts no floating-point
-/// operation once a target says `fp-contract = "off"`: only a `cl`
-/// known to be older than 19.30 cannot help it.
+/// operation once a target says `fp-contract = "off"`, if neither a later
+/// flag of the user nor a pragma in the source allows it again: false
+/// only for a `cl` known to be older than 19.30, which may contract some
+/// and gets no flag against it.
 pub open spec fn honors_fp_contract_off(identity: CompilerIdentity) -> bool {
     identity.kind is Msvc && identity.version is Some ==> at_least(
         identity.version.unwrap(),
