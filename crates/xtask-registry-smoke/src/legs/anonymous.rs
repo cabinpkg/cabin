@@ -15,7 +15,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::context::{Base, Smoke};
+use crate::context::{Base, Smoke, bearer};
 use crate::servers::{d1, d1_rows};
 use crate::step;
 use crate::text::{capture, first_line, grep_lines, status_line_is, strip_name, text};
@@ -44,7 +44,7 @@ pub const SESSION_TOKENS_PATH: &str = "/api/v1/sessions/tokens";
 /// # Errors
 ///
 /// The first failed check.
-pub fn run(smoke: &mut Smoke, registry_dir: &Path, github_port: u16) -> Result<()> {
+pub fn run(smoke: &mut Smoke, registry_dir: &Path) -> Result<()> {
     healthz(smoke)?;
     read_plane(smoke)?;
     off_the_read_plane(smoke)?;
@@ -52,7 +52,7 @@ pub fn run(smoke: &mut Smoke, registry_dir: &Path, github_port: u16) -> Result<(
     verdict_oidc_surface(smoke)?;
     session_endpoints(smoke)?;
     closed_stats(smoke)?;
-    oauth_plane(smoke, github_port)?;
+    oauth_plane(smoke)?;
     parameterless_callback(smoke)?;
     wipe_guard(smoke, registry_dir)
 }
@@ -228,7 +228,6 @@ fn mutation_surface(smoke: &mut Smoke) -> Result<()> {
 fn verdict_oidc_surface(smoke: &mut Smoke) -> Result<()> {
     const VERDICT_PATH: &str = "/api/v1/admin/versions/smoke/withdep/0.1.0";
     step("the verdict route answers every OIDC authn failure with the uniform 401");
-    let bearer = |token: &str| vec![("Authorization".to_owned(), format!("Bearer {token}"))];
     // No credential, a registry-shaped bearer, and a non-JWT bearer.
     uniform_401_with(smoke, Base::Web, "PATCH", VERDICT_PATH, &[], Some(b"{}"))?;
     uniform_401_with(
@@ -295,7 +294,6 @@ fn verdict_oidc_surface(smoke: &mut Smoke) -> Result<()> {
 /// The first failed check, worded like the module's other legs.
 pub fn verifier_exchange_surface(smoke: &mut Smoke) -> Result<()> {
     step("the exchange's verifier arm mints, confines, and revokes the verify token");
-    let bearer = |token: &str| vec![("Authorization".to_owned(), format!("Bearer {token}"))];
     // The pins hold at the exchange audience too: one mismatched claim
     // falls through to the config arm, matches nothing there, and
     // answers the uniform 401.
@@ -320,20 +318,8 @@ pub fn verifier_exchange_surface(smoke: &mut Smoke) -> Result<()> {
             text(&smoke.body)
         );
     }
-    let minted: serde_json::Value =
-        serde_json::from_slice(&smoke.body).context("parse the exchange answer")?;
-    let token = minted
-        .get("token")
-        .and_then(serde_json::Value::as_str)
-        .with_context(|| format!("no token in the exchange answer: {minted}"))?
-        .to_owned();
-    if minted
-        .get("expires_at")
-        .and_then(serde_json::Value::as_str)
-        .is_none()
-    {
-        bail!("no expires_at in the exchange answer: {minted}");
-    }
+    let token = smoke.minted("token")?;
+    smoke.minted("expires_at")?;
     // The mint's batch also recorded the verifier's heartbeat: the
     // minted row's own creation time, which no earlier run's is.
     let heartbeat = d1_rows(
@@ -395,7 +381,6 @@ pub fn verifier_exchange_surface(smoke: &mut Smoke) -> Result<()> {
 /// The first failed check, worded like the module's other legs.
 pub fn login_session_surface(smoke: &mut Smoke, non_session_token: &str) -> Result<()> {
     step("the login-session mint answers a token that authenticates and revokes itself");
-    let bearer = |token: &str| vec![("Authorization".to_owned(), format!("Bearer {token}"))];
     let url = smoke.url(Base::Web, SESSION_TOKENS_PATH);
     // A token GitHub refuses is the outbound-failure path: the uniform
     // 401, and the attempt leaves no session row behind.
@@ -440,23 +425,11 @@ pub fn login_session_surface(smoke: &mut Smoke, non_session_token: &str) -> Resu
             text(&smoke.body)
         );
     }
-    let minted: serde_json::Value =
-        serde_json::from_slice(&smoke.body).context("parse the mint answer")?;
-    let token = minted
-        .get("token")
-        .and_then(serde_json::Value::as_str)
-        .with_context(|| format!("no token in the mint answer: {minted}"))?
-        .to_owned();
+    let token = smoke.minted("token")?;
     if !token.starts_with("cabin_ses_") {
         bail!("the minted session token does not carry the cabin_ses_ prefix");
     }
-    if minted
-        .get("expires_at")
-        .and_then(serde_json::Value::as_str)
-        .is_none()
-    {
-        bail!("no expires_at in the mint answer: {minted}");
-    }
+    smoke.minted("expires_at")?;
     let auth = bearer(&token);
     last_use(smoke, &auth)?;
     // The mint is user 2's, not the operator's: publish and yank, no
@@ -598,7 +571,7 @@ fn closed_stats(smoke: &mut Smoke) -> Result<()> {
     uniform_401(smoke, Base::Registry, "/api/v1/stats")
 }
 
-fn oauth_plane(smoke: &mut Smoke, github_port: u16) -> Result<()> {
+fn oauth_plane(smoke: &mut Smoke) -> Result<()> {
     step("the oauth plane lives on the website origin with host-only cookies");
     headers_only(smoke, Base::Web, "/api/auth/login")?;
     let block = text(&smoke.headers).into_owned();
@@ -607,7 +580,7 @@ fn oauth_plane(smoke: &mut Smoke, github_port: u16) -> Result<()> {
     }
     // The authorize base is the GitHub mock (GITHUB_OAUTH_BASE); deployed
     // environments use the real https://github.com default.
-    let authorize = format!("location: http://127.0.0.1:{github_port}/login/oauth/authorize");
+    let authorize = format!("location: {}/login/oauth/authorize", smoke.github_base());
     if grep_lines(&block, &authorize).is_empty() {
         bail!(
             "/api/auth/login redirect is not the authorize page: {}",

@@ -93,6 +93,12 @@ impl Smoke {
         format!("{base}{path}")
     }
 
+    /// The GitHub mock's address, which is neither dev role's.
+    #[must_use]
+    pub fn github_base(&self) -> &str {
+        &self.github_base
+    }
+
     /// The anonymous state.
     pub fn anonymous(&mut self) {
         self.auth.clear();
@@ -224,12 +230,7 @@ impl Smoke {
     ///
     /// If the mock does not take the change.
     pub fn answer_dispatches(&mut self, state: &str) -> Result<()> {
-        let url = format!("{}/__app/{state}", self.github_base);
-        let status = self.http("POST", &url, &[], None)?;
-        if status != 200 {
-            bail!("the GitHub mock refused to {state} dispatches: {status}");
-        }
-        Ok(())
+        self.mock_post(&format!("/__app/{state}"))
     }
 
     /// Makes the mock's purge API report failure (`fail`) or accept
@@ -239,12 +240,52 @@ impl Smoke {
     ///
     /// If the mock refuses the switch.
     pub fn purges(&mut self, state: &str) -> Result<()> {
-        let url = format!("{}/__purge/{state}", self.github_base);
+        self.mock_post(&format!("/__purge/{state}"))
+    }
+
+    /// Sets one of the GitHub mock's toggles.
+    ///
+    /// # Errors
+    ///
+    /// If the mock does not know the toggle.
+    pub fn mock_post(&mut self, path: &str) -> Result<()> {
+        let url = format!("{}{path}", self.github_base);
         let status = self.http("POST", &url, &[], None)?;
         if status != 200 {
             bail!("POST {url} returned {status}");
         }
         Ok(())
+    }
+
+    /// A text field of the last body, an answer that holds a new token.
+    ///
+    /// # Errors
+    ///
+    /// If the answer has no such field.
+    pub fn minted(&self, field: &str) -> Result<String> {
+        let answer: serde_json::Value =
+            serde_json::from_slice(&self.body).context("parse the token answer")?;
+        answer[field]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("no {field} in the token answer: {answer}"))
+    }
+
+    /// The bytes a registry path answers.  [`Smoke::body`] and
+    /// [`Smoke::headers`] keep what the previous request left in them.
+    ///
+    /// # Errors
+    ///
+    /// If the request cannot be sent.
+    pub fn download(&mut self, path: &str) -> Result<Vec<u8>> {
+        let url = self.url(Base::Registry, path);
+        let auth = self.auth.clone();
+        let body = std::mem::take(&mut self.body);
+        let headers = std::mem::take(&mut self.headers);
+        let outcome = self.http("GET", &url, &auth, None);
+        self.headers = headers;
+        let answer = std::mem::replace(&mut self.body, body);
+        outcome.map(|_| answer)
     }
 
     /// A verdict PATCH as the verify workflow delivers it: a freshly
@@ -458,7 +499,7 @@ impl Smoke {
     }
 }
 
-fn bearer(token: &str) -> Vec<(String, String)> {
+pub(crate) fn bearer(token: &str) -> Vec<(String, String)> {
     vec![("Authorization".to_owned(), format!("Bearer {token}"))]
 }
 
