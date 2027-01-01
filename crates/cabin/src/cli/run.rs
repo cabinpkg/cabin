@@ -28,6 +28,7 @@ use cabin_workspace::WorkspacePackage;
 use crate::cli::build_prep::{
     DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace, report_finished,
 };
+use crate::cli::test::select_named_targets;
 use crate::cli::{ToolchainSelectionArgs, WorkspaceSelectionArgs};
 
 #[derive(Debug, Args)]
@@ -366,56 +367,30 @@ fn pick_run_target<'a>(
     Ok(candidates.into_iter().next().expect("len==1 above"))
 }
 
+/// The one target that `flag` names.
 fn find_target<'a>(
     graph: &'a cabin_workspace::PackageGraph,
-    pool: &[usize],
+    selected_packages: &[usize],
     name: &str,
-    expected_kind: TargetKind,
+    kind: TargetKind,
     flag: &str,
 ) -> Result<RunTarget<'a>> {
-    // Walk every selected package before reporting a kind
-    // mismatch: a `library` named `foo` in pkg A must not
-    // mask an `executable` named `foo` in pkg B because
-    // A is iterated first.
-    let mut candidates: Vec<RunTarget> = Vec::new();
-    let mut other_kind: Option<TargetKind> = None;
-    for &idx in pool {
-        let pkg = &graph.packages[idx];
-        for target in &pkg.package.targets {
-            if target.name.as_str() != name {
-                continue;
-            }
-            if target.kind != expected_kind {
-                other_kind.get_or_insert(target.kind);
-                continue;
-            }
-            candidates.push(RunTarget {
-                package: pkg,
-                target_name: target.name.as_str().to_owned(),
-            });
-        }
-    }
-    if candidates.is_empty() {
-        if let Some(kind) = other_kind {
-            bail!(
-                "{flag} `{name}` matched a target of kind `{}`; expected `{}`",
-                kind.as_str(),
-                expected_kind.as_str()
-            );
-        }
-        bail!("{flag} `{name}` was not found in the selected packages");
-    }
-    if candidates.len() > 1 {
-        let owners: Vec<String> = candidates
-            .iter()
-            .map(|t| t.package.package.name.to_string())
-            .collect();
+    let found = select_named_targets(graph, selected_packages, &[kind], flag, &[name.to_owned()])?;
+    let owners: Vec<String> = found
+        .into_iter()
+        .filter_map(|target| target.package)
+        .collect();
+    if owners.len() > 1 {
         bail!(
             "{flag} `{name}` is ambiguous; declared by packages: {}",
             owners.join(", ")
         );
     }
-    Ok(candidates.into_iter().next().expect("len==1 above"))
+    let package = owners.first().and_then(|owner| graph.index_of(owner));
+    Ok(RunTarget {
+        package: &graph.packages[package.expect("a found target has a package of the graph")],
+        target_name: name.to_owned(),
+    })
 }
 
 /// Render the executable path for the `Running` banner so it
@@ -522,8 +497,7 @@ mod tests {
 
     use std::ffi::OsStr;
 
-    use cabin_core::{Package, PackageName, Target, TargetName};
-    use cabin_workspace::PackageKind;
+    use crate::cli::test::tests::named_selection_graph;
 
     /// Parse `cabin run <tail>`.
     fn parse(tail: &[impl AsRef<OsStr>]) -> Result<RunArgs, clap::Error> {
@@ -566,105 +540,24 @@ mod tests {
         assert_eq!(exit_code_byte(-1), 1);
     }
 
-    fn target(name: &str, kind: TargetKind) -> Target {
-        Target {
-            name: TargetName::new(name).unwrap(),
-            kind,
-            sources: Vec::new(),
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            deps: Vec::new(),
-            required_features: Vec::new(),
-            language: Default::default(),
-            links: None,
-            interface_defines: Vec::new(),
-            conditional_sources: Vec::new(),
-            conditional_interface_defines: Vec::new(),
-            instruction_sets: std::collections::BTreeMap::new(),
-            fp_contract: None,
-            float_store: false,
-            strict_aliasing: true,
-            wrapv: false,
-            objc_arc: false,
-            header_units: std::collections::BTreeMap::new(),
-            pch: cabin_core::PrecompiledHeaders::default(),
-        }
-    }
-
-    fn workspace_package(name: &str, targets: Vec<Target>) -> WorkspacePackage {
-        let package = Package::new(
-            PackageName::new(name).unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            targets,
-            Vec::new(),
-        )
-        .unwrap();
-        WorkspacePackage {
-            package,
-            manifest_path: PathBuf::from(format!("{name}/cabin.toml")),
-            manifest_dir: PathBuf::from(name),
-            inherits_from: None,
-            deps: Vec::new(),
-            kind: PackageKind::Local,
-        }
-    }
-
-    fn two_pkg_graph(packages: Vec<WorkspacePackage>) -> cabin_workspace::PackageGraph {
-        cabin_workspace::PackageGraph {
-            root_manifest_path: PathBuf::from("ws/cabin.toml"),
-            root_dir: PathBuf::from("ws"),
-            is_workspace_root: true,
-            root_package: None,
-            root_settings: Default::default(),
-            primary_packages: (0..packages.len()).collect(),
-            default_members: (0..packages.len()).collect(),
-            excluded_members: Vec::new(),
-            packages,
-        }
+    #[test]
+    fn a_named_program_is_found_past_a_library_of_that_name() {
+        let graph = named_selection_graph();
+        let found = find_target(&graph, &[0, 1], "alpha", TargetKind::Executable, "--bin").unwrap();
+        assert_eq!(found.package.package.name.as_str(), "beta");
+        assert_eq!(found.target_name, "alpha");
     }
 
     #[test]
-    fn find_target_returns_executable_even_when_earlier_package_has_same_name_library() {
-        // Regression: pkg[0] declares a `library` named "shared"
-        // and pkg[1] declares an `executable` named "shared".
-        // `find_target` must not bail on pkg[0]'s wrong-kind match
-        // before reaching pkg[1].
-        let graph = two_pkg_graph(vec![
-            workspace_package("lib_pkg", vec![target("shared", TargetKind::Library)]),
-            workspace_package("exe_pkg", vec![target("shared", TargetKind::Executable)]),
-        ]);
-        let chosen = find_target(&graph, &[0, 1], "shared", TargetKind::Executable, "--bin")
-            .expect("an executable candidate exists in pkg[1]");
-        assert_eq!(chosen.package.package.name.as_str(), "exe_pkg");
-        assert_eq!(chosen.target_name, "shared");
-    }
-
-    #[test]
-    fn find_target_reports_kind_mismatch_when_no_executable_candidate_exists() {
-        let graph = two_pkg_graph(vec![workspace_package(
-            "lib_pkg",
-            vec![target("shared", TargetKind::Library)],
-        )]);
-        let err = find_target(&graph, &[0], "shared", TargetKind::Executable, "--bin")
-            .expect_err("a library-only match must produce a kind-mismatch error");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("matched a target of kind") && msg.contains("library"),
-            "expected kind-mismatch wording, got: {msg}",
+    fn a_program_that_two_packages_declare_is_ambiguous() {
+        let graph = named_selection_graph();
+        let find = |packages: &[usize]| {
+            find_target(&graph, packages, "tool", TargetKind::Executable, "--bin")
+        };
+        assert_eq!(
+            find(&[0, 1]).unwrap_err().to_string(),
+            "--bin `tool` is ambiguous; declared by packages: alpha, beta"
         );
-    }
-
-    #[test]
-    fn find_target_reports_not_found_when_name_missing() {
-        let graph = two_pkg_graph(vec![
-            workspace_package("a", vec![target("foo", TargetKind::Executable)]),
-            workspace_package("b", vec![target("bar", TargetKind::Executable)]),
-        ]);
-        let err = find_target(&graph, &[0, 1], "missing", TargetKind::Executable, "--bin")
-            .expect_err("absent target name must produce a not-found error");
-        assert!(
-            err.to_string().contains("not found"),
-            "expected not-found wording, got: {err}",
-        );
+        assert_eq!(find(&[1]).unwrap().package.package.name.as_str(), "beta");
     }
 }

@@ -380,11 +380,12 @@ pub(crate) fn test(
 
 /// Resolve a `--test <NAME>`-style selection: the targets of one
 /// of `kinds` that the selected packages declare under one of
-/// `names`.  Every requested name must match such a target; every
-/// match across those packages is kept, so two workspace members
-/// may build or run a same-named target in one invocation.
-/// Diagnostics mirror `cabin run --bin`: an unknown name and a name
-/// that only matches another target kind get distinct messages.
+/// `names`.  Every requested name must match such a target.  Every
+/// match across those packages is kept, so `cabin build`,
+/// `cabin check` and `cabin test` take a same-named target of two
+/// members in one invocation; `cabin run` refuses the second match
+/// itself.  An unknown name and a name that only matches another target
+/// kind get distinct messages.
 pub(crate) fn select_named_targets(
     graph: &cabin_workspace::PackageGraph,
     selected_packages: &[usize],
@@ -477,7 +478,7 @@ pub(super) fn populate_test_env_overlay(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use std::collections::BTreeMap;
@@ -500,62 +501,8 @@ mod tests {
         .expect("built-in dev profile resolves")
     }
 
-    fn test_graph() -> PackageGraph {
-        let target = Target {
-            name: TargetName::new("demo_test").unwrap(),
-            kind: TargetKind::Test,
-            sources: Vec::new(),
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            deps: Vec::new(),
-            required_features: Vec::new(),
-            language: Default::default(),
-            links: None,
-            interface_defines: Vec::new(),
-            conditional_sources: Vec::new(),
-            conditional_interface_defines: Vec::new(),
-            instruction_sets: BTreeMap::new(),
-            fp_contract: None,
-            float_store: false,
-            strict_aliasing: true,
-            wrapv: false,
-            objc_arc: false,
-            header_units: BTreeMap::new(),
-            pch: cabin_core::PrecompiledHeaders::default(),
-        };
-        let package = Package::new(
-            PackageName::new("demo").unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            vec![target],
-            Vec::new(),
-        )
-        .unwrap();
-        PackageGraph {
-            root_manifest_path: PathBuf::from("demo/cabin.toml"),
-            root_dir: PathBuf::from("demo"),
-            is_workspace_root: false,
-            root_package: Some(0),
-            root_settings: Default::default(),
-            primary_packages: vec![0],
-            default_members: vec![0],
-            excluded_members: Vec::new(),
-            packages: vec![WorkspacePackage {
-                package,
-                manifest_path: PathBuf::from("demo/cabin.toml"),
-                manifest_dir: PathBuf::from("demo"),
-                inherits_from: None,
-                deps: Vec::new(),
-                kind: PackageKind::Local,
-            }],
-        }
-    }
-
-    /// Two-package graph for `--test` selection tests: `alpha`
-    /// declares a library plus two tests (one name shared with
-    /// `beta`); `beta` declares the shared test plus an
-    /// executable.
-    fn named_selection_graph() -> PackageGraph {
-        let target = |name: &str, kind: TargetKind| Target {
+    fn target(name: &str, kind: TargetKind) -> Target {
+        Target {
             name: TargetName::new(name).unwrap(),
             kind,
             sources: Vec::new(),
@@ -576,36 +523,57 @@ mod tests {
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
-        };
-        let alpha = Package::new(
-            PackageName::new("alpha").unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            vec![
-                target("alpha", TargetKind::Library),
-                target("alpha_test", TargetKind::Test),
-                target("shared_test", TargetKind::Test),
-            ],
-            Vec::new(),
-        )
-        .unwrap();
-        let beta = Package::new(
-            PackageName::new("beta").unwrap(),
-            semver::Version::parse("0.1.0").unwrap(),
-            vec![
-                target("shared_test", TargetKind::Test),
-                target("beta_tool", TargetKind::Executable),
-            ],
-            Vec::new(),
-        )
-        .unwrap();
-        let member = |package: Package, dir: &str| WorkspacePackage {
-            package,
+        }
+    }
+
+    fn package(name: &str, dir: &str, targets: Vec<Target>) -> WorkspacePackage {
+        WorkspacePackage {
+            package: Package::new(
+                PackageName::new(name).unwrap(),
+                semver::Version::parse("0.1.0").unwrap(),
+                targets,
+                Vec::new(),
+            )
+            .unwrap(),
             manifest_path: PathBuf::from(format!("{dir}/cabin.toml")),
             manifest_dir: PathBuf::from(dir),
             inherits_from: None,
             deps: Vec::new(),
             kind: PackageKind::Local,
-        };
+        }
+    }
+
+    fn test_graph() -> PackageGraph {
+        let demo_test = target("demo_test", TargetKind::Test);
+        PackageGraph {
+            root_manifest_path: PathBuf::from("demo/cabin.toml"),
+            root_dir: PathBuf::from("demo"),
+            is_workspace_root: false,
+            root_package: Some(0),
+            root_settings: Default::default(),
+            primary_packages: vec![0],
+            default_members: vec![0],
+            excluded_members: Vec::new(),
+            packages: vec![package("demo", "demo", vec![demo_test])],
+        }
+    }
+
+    /// Two members for the selection of targets by name.  Both declare the
+    /// test `shared_test` and the program `tool`; `alpha` is a library of
+    /// the first and a program of the second.
+    pub(in crate::cli) fn named_selection_graph() -> PackageGraph {
+        let alpha = vec![
+            target("alpha", TargetKind::Library),
+            target("alpha_test", TargetKind::Test),
+            target("shared_test", TargetKind::Test),
+            target("tool", TargetKind::Executable),
+        ];
+        let beta = vec![
+            target("shared_test", TargetKind::Test),
+            target("beta_tool", TargetKind::Executable),
+            target("alpha", TargetKind::Executable),
+            target("tool", TargetKind::Executable),
+        ];
         PackageGraph {
             root_manifest_path: PathBuf::from("ws/cabin.toml"),
             root_dir: PathBuf::from("ws"),
@@ -615,7 +583,10 @@ mod tests {
             primary_packages: vec![0, 1],
             default_members: vec![0, 1],
             excluded_members: Vec::new(),
-            packages: vec![member(alpha, "ws/alpha"), member(beta, "ws/beta")],
+            packages: vec![
+                package("alpha", "ws/alpha", alpha),
+                package("beta", "ws/beta", beta),
+            ],
         }
     }
 
