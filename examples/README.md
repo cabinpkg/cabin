@@ -110,8 +110,7 @@ cargo test --test cli cxx_modules:: -- --show-output
 The tests need Ninja and a C/C++ compiler.  The second command runs the [module
 tests](../crates/cabin/tests/cli/cxx_modules.rs), which need Ninja 1.11 or later.  Look for
 `checked, built and ran the named module example` for each compiler tested.  A skip for lack of a
-supported compiler or `running 0 tests` (as on Windows builds without the module tests) means the
-example did not run.
+supported compiler or `running 0 tests` means the example did not run.
 
 The tests of the examples under [Registry dependencies](#registry-dependencies) are `#[ignore]`d,
 because they download the sources of the packages.  They take the `ports/` directory of a checkout

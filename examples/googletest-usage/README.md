@@ -4,7 +4,8 @@ A small C++ library `calc` and a `test` target that tests it with GoogleTest.  T
 `cabin-ports/googletest` package is prepared from [its
 recipe](https://github.com/cabin-ports/ports/tree/main/ports/go/googletest/1.17.0/).
 
-GoogleTest is under `[dev-dependencies]`, so `cabin test` builds it and `cabin build` ignores it.
+GoogleTest is under `[dev-dependencies]`, so `cabin test` builds it and a plain `cabin build`
+ignores it.
 
 The package has GoogleTest and GoogleMock in one library, and no `gtest_main`: the test has a `main`
 that calls `InitGoogleTest` and `RUN_ALL_TESTS`.
