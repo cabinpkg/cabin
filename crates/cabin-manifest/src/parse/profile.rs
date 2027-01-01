@@ -117,23 +117,6 @@ pub(super) fn profile_flags_from_overrides(
     Ok(Some(decl))
 }
 
-pub(super) fn build_flags_decl_from_raw_ref(
-    raw: &crate::raw::RawProfileFlags,
-) -> Result<cabin_core::ProfileFlags, ManifestError> {
-    let decl = cabin_core::ProfileFlags {
-        defines: raw.defines.clone(),
-        include_dirs: raw.include_dirs.clone(),
-        cflags: raw.cflags.clone(),
-        cxxflags: raw.cxxflags.clone(),
-        ldflags: raw.ldflags.clone(),
-        link_libs: raw.link_libs.clone(),
-        frameworks: raw.frameworks.clone(),
-        weak_frameworks: raw.weak_frameworks.clone(),
-    };
-    decl.validate().map_err(ManifestError::InvalidBuildFlags)?;
-    Ok(decl)
-}
-
 /// Convert a raw `[patch]` table into typed
 /// [`cabin_core::PatchManifestSettings`].  The only supported
 /// source kind is `path = "..."`; every other key is rejected

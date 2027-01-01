@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -36,8 +36,8 @@ use crate::profile::{ProfileDefinition, ProfileName, ResolvedProfile};
 ///
 /// Every field is optional so omission means "no contribution at
 /// this layer".  The manifest parser rejects unknown fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(remote = "ProfileFlags")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "ProfileFlags", default, deny_unknown_fields)]
 #[verus_verify]
 pub struct ProfileFlags {
     /// Preprocessor macro definitions, one per entry.  Each value
@@ -98,7 +98,7 @@ pub struct ProfileFlags {
     pub weak_frameworks: Vec<String>,
 }
 
-crate::impl_serde!(Serialize for ProfileFlags);
+crate::impl_serde!(Serialize, Deserialize for ProfileFlags);
 
 #[verus_verify]
 impl ProfileFlags {

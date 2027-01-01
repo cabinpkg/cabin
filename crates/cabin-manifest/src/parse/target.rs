@@ -508,8 +508,8 @@ pub(super) struct RawConditionalTarget<D = RawDependency> {
     pub(super) dev_deps: BTreeMap<String, D>,
     pub(super) build_deps: BTreeMap<String, D>,
     pub(super) toolchain: Option<crate::raw::RawToolchain>,
-    pub(super) profile: Option<crate::raw::RawProfileFlags>,
-    pub(super) named_profiles: Vec<(cabin_core::ProfileName, crate::raw::RawProfileFlags)>,
+    pub(super) profile: Option<cabin_core::ProfileFlags>,
+    pub(super) named_profiles: Vec<(cabin_core::ProfileName, cabin_core::ProfileFlags)>,
     /// Target name -> sources added on matching hosts.
     pub(super) sources: BTreeMap<String, Vec<Utf8PathBuf>>,
     /// Target name -> interface definitions added on matching platforms.
@@ -580,8 +580,8 @@ pub(super) fn parse_conditional_target_entry(
 }
 
 type ParsedConditionalProfile = (
-    Option<crate::raw::RawProfileFlags>,
-    Vec<(cabin_core::ProfileName, crate::raw::RawProfileFlags)>,
+    Option<cabin_core::ProfileFlags>,
+    Vec<(cabin_core::ProfileName, cabin_core::ProfileFlags)>,
 );
 
 fn parse_conditional_profile(
