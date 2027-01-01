@@ -590,7 +590,8 @@ async fn purge(env: &Env, documents: &[String], archives: &[String]) -> worker::
             )));
         }
     }
-    // Completing a publication job says nothing about the earlier archive purge.
+    // This line is the only record of an archive's purge: a completed
+    // publication job says nothing about it.
     if !urls.is_empty() {
         console_log!(
             "purge accepted: documents={} archives={}",

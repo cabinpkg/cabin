@@ -62,8 +62,9 @@ impl Ports {
         format!("http://127.0.0.1:{}", self.registry)
     }
 
-    /// The website role, a second `wrangler dev` emulating the
-    /// website origin's hostname over the same local D1/R2 state.
+    /// The website role, a second `wrangler dev` that emulates the
+    /// website origin's hostname and forwards to the first
+    /// (`WEB_WORKER`).
     pub fn web_base(&self) -> String {
         format!("http://127.0.0.1:{}", self.web)
     }
@@ -227,13 +228,13 @@ pub fn seed_tokens(
     d1(&(sql + RESET_CREATED_ACCOUNT))
 }
 
-/// What a prior run left of the account its sign-in leg created (github
-/// id 4) and of the notification leg (`legs/notifications.rs`): the
-/// account goes, so every run creates it and records the mail that
-/// owes; with it go every notification row and the refusing trigger of
-/// a run that stopped inside the leg. Before the run's first request
-/// and not in the leg, so the leg still finds a row that one of this
-/// run's requests should not have recorded.
+/// Removes what a prior run left of the account its sign-in leg created
+/// (github id 4) and of the notification leg (`legs/notifications.rs`).
+/// The account goes, so that every run creates it and records the mail
+/// owed for that; so do every notification row and the refusing trigger
+/// of a run that stopped inside the leg. This runs before the run's
+/// first request and not in the leg, so the leg still finds a row that
+/// one of this run's requests should not have recorded.
 const RESET_CREATED_ACCOUNT: &str = "
     DROP TRIGGER IF EXISTS smoke_refuse_sent;
     DELETE FROM notifications;
@@ -264,10 +265,10 @@ fn seed_sql(hash: &str, verify_hash: &str, noverify_hash: &str, outsider_hash: &
     -- The publish bucket lives on the user row OR IGNORE keeps; clear it
     -- so a rerun after an aborted run starts on a full burst.
     UPDATE users SET rl_tokens = NULL, rl_updated_at = NULL WHERE id = 2;
-    -- OR REPLACE, and the 'foreign' membership cleared first: local
-    -- state seeded before the migration's operator seed bound these
-    -- accounts to users 1/2, and a rerun must rebind them, not keep
-    -- the fossil rows beside the shifted ids.
+    -- OR REPLACE, and the 'foreign' membership cleared first: a prior
+    -- run's sign-ins store the mock's login 'Smoke', where the session
+    -- leg expects 'smoke', and a run that stopped inside the claims leg
+    -- can leave user 2 a member of 'foreign'.
     INSERT OR REPLACE INTO identities (provider, provider_account_id, login_snapshot, user_id)
       VALUES ('github', '0', 'smoke', 2);
     INSERT OR REPLACE INTO identities (provider, provider_account_id, login_snapshot, user_id)
@@ -277,7 +278,7 @@ fn seed_sql(hash: &str, verify_hash: &str, noverify_hash: &str, outsider_hash: &
     DELETE FROM scope_members WHERE scope_name = 'foreign';
     INSERT INTO scope_members (scope_name, user_id, role)
       VALUES ('foreign', 3, 'owner');
-    -- The first three credentials wear the only shapes the schema still
+    -- The first three credentials have the only shapes that the schema
     -- admits, timestamped at seeding so every run stays inside the
     -- one-day expiry ceiling: the publisher is a login-session row
     -- seeded with the operator's scope set (the mint itself gives user
@@ -521,9 +522,9 @@ impl DevServers {
     }
 
     /// Both dev servers down and reaped, then up to 30 × 0.5 s until
-    /// `/healthz` stops answering.  The caller mutates `.dev.vars`
-    /// between this and the restarts, which is the whole point of the
-    /// two mid-run restarts.
+    /// `/healthz` stops answering.  The caller changes `.dev.vars`
+    /// between this and the restarts: the run's two restarts are there
+    /// for that.
     pub fn stop_dev_servers(&mut self) {
         let mut registry = self.registry.take();
         let mut web = self.web.take();
@@ -549,8 +550,8 @@ impl DevServers {
         append(&self.dev_vars, extra)
     }
 
-    /// Replace a key rather than append a second copy: a stale duplicate
-    /// is a foot-gun for the next reader.
+    /// Replaces a key rather than appending a second copy, so that the
+    /// file never shows a value that is not in force.
     /// `drop_prefix` is matched anchored at the start of a line.
     ///
     /// # Errors
@@ -889,8 +890,9 @@ fn await_dev(
     bail!("{never_answered}")
 }
 
-/// The mock readiness loop: 20 × 0.5 s, and deliberately no timeout
-/// arm - an unready mock fails at the first leg that needs it.
+/// The mock readiness loop: 20 × 0.5 s.  It has no timeout error: with
+/// a mock that is not ready, the read of its App key right after this
+/// fails (`app_dev_vars`).
 fn await_mock(
     child: &mut Option<std::process::Child>,
     log: &Path,

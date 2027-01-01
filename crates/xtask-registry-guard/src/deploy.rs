@@ -8,9 +8,9 @@
 //! all: a set-but-unparsable hard limit fails closed to a ZERO limit and
 //! blocks its pool loudly.
 //!
-//! When the built bundle exists, the guard also proves it exports every
-//! bound Durable Object class - a class that compiles but is not
-//! exported fails only at deploy time, after CI is already green.
+//! When the built bundle exists, the guard also checks that it exports every
+//! bound Durable Object class of this Worker - a class that compiles but is
+//! not exported fails only at deploy time, after CI is already green.
 //! `--require-bundle` (CI, after the Worker build step) makes a missing
 //! bundle a failure instead of a skip.
 //!
@@ -20,10 +20,11 @@
 //! migration tag that is not a string is refused instead of being
 //! compared by JSON rendering.
 //!
-//! ponytail: the export check is a lexical scan of the bundle's
-//! `export{...}` lists; worker-build changing its output shape would
-//! break the scan loudly (the bound classes stop matching), never
-//! silently pass a missing export.
+//! Limit: the export check scans the bundle's text for `export{...}`
+//! lists and `export class`, it does not parse the bundle. If
+//! worker-build changes the shape of its output, the bound classes stop
+//! matching and the guard fails. Such text inside a string literal counts
+//! as an export.
 
 use std::path::Path;
 

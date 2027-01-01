@@ -119,8 +119,7 @@ const HEADROOM: i64 = 3;
 
 /// What the earlier phases built that this one reads: the run's
 /// fixtures, the two paths its own publishes reuse, and the credentials
-/// the load threads carry.  Everything is borrowed - the tail owns
-/// nothing the run started with.
+/// the load threads carry.
 pub struct FinaleInputs<'a> {
     /// The three children, for the two mid-run restarts and for the
     /// `.dev.vars` mutations between them.
@@ -284,7 +283,8 @@ fn allowance_alert(smoke: &mut Smoke) -> Result<()> {
     )? {
         bail!("the cron did not start the shared allowance's day over and mail its limit");
     }
-    // Only a row every addition for its class went to holds that many.
+    // A row holds that many only if every addition for its class went
+    // to it.
     d1(
         "UPDATE shared_daily_upload_usage SET uploads = uploads - 500 \
          WHERE quota_class = 'default' AND uploads >= 500; \
@@ -309,9 +309,10 @@ const DAY_ROWS: &str = "SELECT \
      FROM shared_daily_upload_usage WHERE usage_date = date('now')) AS shared_rows";
 
 /// The upload allowances through the running Worker: each is seeded
-/// at its boundary by SQL, so no large body is ever sent.  The day's
-/// two allowance rows are put back as they were at the end, and so are
-/// the mails the yank cycle owes, which `nothing_else_is_owed` counts.
+/// at its boundary by SQL, so no large body is ever sent.  At the end
+/// the day's two allowance rows are put back as they were, and the mails
+/// that the yank cycle owes are deleted: `nothing_else_is_owed` expects
+/// no yank mails but those of the revisions leg and the blobs leg.
 #[allow(clippy::too_many_lines)] // one seeded sequence, a step per allowance
 fn upload_limits(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     let one = |sql: &str| -> Result<Option<(u64, u64)>> {
@@ -795,10 +796,10 @@ fn traversal_archive(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()>
 /// end against this Worker, where the legs above hand-build their
 /// verdicts: an inspector that cannot run leaves every pending version
 /// pending and fails the pass, and a working one verifies the clean
-/// repack and rejects the traversal archive.  Before the governor
-/// fixtures, whose pending version must stay pending: the driver
-/// judges every pending version it lists, the publish leg's twin
-/// included.
+/// repack and rejects the traversal archive.  It runs before the
+/// governor fixtures, whose pending version must stay pending: the
+/// driver gives a verdict on every pending version that it lists, except
+/// where it abstains, as on the publish leg's twin.
 fn driver_pass(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
     step("the verification driver leaves everything pending when its inspector cannot run");
     d1_quiet(RESET_PUBLISH_BUCKET)?;
@@ -1208,8 +1209,6 @@ fn concurrency(
     smoke.expect_body(&format!(r#""name":"{}/{}""#, inputs.scope, inputs.name))
 }
 
-/// Every one of these is about the same ledger, so they are read as
-/// one block.
 fn verdicts(
     used_after: i64,
     load_limit: i64,
@@ -1343,7 +1342,7 @@ impl Wave {
                 Ok(Ok(attempt)) => Ok(attempt),
                 // Whatever the thread's own error, the wave fails with
                 // this one message.
-                Ok(Err(_)) | Err(_) => bail!("a load-test download process failed outright"),
+                Ok(Err(_)) | Err(_) => bail!("a load-test download thread failed"),
             })
             .collect()
     }
@@ -1361,8 +1360,8 @@ impl Wave {
     }
 }
 
-/// One thread's whole world: everything it needs is owned before the
-/// barrier, and nothing it does touches the run's shared state.
+/// All that one thread needs, owned before the barrier, so that nothing
+/// the thread does touches the run's shared state.
 struct Request {
     base: String,
     token: String,

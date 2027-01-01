@@ -434,9 +434,8 @@ fn reverse_dependencies_match_exact_scoped_keys_on_verified_rows_only() {
     // not consulted, and the bare `target` key contributes no edge:
     // reverse dependencies are defined over registry-resolvable
     // references, and a bare key cannot denote a hosted package.
-    // Publish rejects bare dependency keys outright
-    // (src/publish.rs), so this row models pre-enforcement data and
-    // pins the query-side contract regardless.
+    // Publish refuses bare dependency keys (src/publish.rs), so no
+    // accepted document holds one: the row pins the query's own match.
     assert_eq!(
         dependents("alpha/target"),
         ["gabime/spdlog@1.13.0", "gabime/spdlog@1.14.0"]
@@ -529,15 +528,15 @@ fn twin_guard_blocks_dash_underscore_twins_within_a_scope() {
     assert!(admit("beta", "foo_bar", "1.0.0", "e3"));
     assert!(admit("alpha", "foo-bar", "2.0.0", "e4"));
 
-    // Legacy twins (possible only through operator surgery or restored
-    // data) keep receiving new versions: the twin policy gates package
-    // creation, not a publish into a package that exists.
+    // Twins that exist all the same (possible only through an operator's
+    // edit or restored data) keep receiving new versions: the twin policy
+    // gates package creation, not a publish into a package that exists.
     conn.execute(
         "INSERT INTO packages (scope, name, created_at, created_by)
            VALUES ('alpha', 'foo_bar', '2026-07-15T00:00:00.000Z', 2)",
         [],
     )
-    .expect("seed the legacy twin directly");
+    .expect("seed the twin directly");
     assert!(admit("alpha", "foo-bar", "3.0.0", "e5"));
     assert!(admit("alpha", "foo_bar", "3.0.0", "e6"));
 }
@@ -714,12 +713,12 @@ fn current_revisions_view_serves_the_newest_verified_revision() {
     assert_eq!(current(), Some(("aa".to_owned(), "aa".to_owned())));
 }
 
-/// The anonymous package-document reads and the package's download
-/// total cost rows of the requested package only. The migrated schema has no `sqlite_stat1` (the
-/// registry never runs `ANALYZE`), so these are the plans production
-/// gets: a `revisions_verification`
-/// step would read every verified revision in the registry, and a
-/// `SCAN` every row of a table.
+/// The package-document reads and the package's download total cost rows
+/// of the requested package only. The migrated schema has no
+/// `sqlite_stat1` (the registry never runs `ANALYZE`), so these are the
+/// plans production gets: a `revisions_verification` step would read
+/// every verified revision in the registry, and a `SCAN` every row of a
+/// table.
 #[test]
 fn package_document_reads_seek_the_package() {
     let conn = migrated_connection();

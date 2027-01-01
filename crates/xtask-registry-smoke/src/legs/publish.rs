@@ -5,18 +5,12 @@
 //! scope, the verifier's listing/download/verdict round trip, download
 //! counting, and the idempotent re-publish.
 //!
-//! One shape here looks like it could be tidied and cannot be.
-//!
 //! The **oversized verdict** must reach the Worker with no
-//! `Content-Length`, because the leg's whole subject is that the body
-//! cap holds while a stream is read.  `ureq` reads a
-//! `Transfer-Encoding: chunked` header off the caller's request: with a
-//! user-set `chunked` encoding it skips its own `Content-Length` and
-//! chunk-frames the body it was given (`ureq-2.12.1/src/unit.rs:50-83`,
-//! pinned upstream by that crate's own `content_length_and_chunked`
-//! test).  So the ordinary [`Smoke::http`] carries this leg;
-//! `send(reader)` would work too, but only because an unsized reader
-//! lands in the same branch.
+//! `Content-Length`, because its leg checks that the body cap holds
+//! while a stream is read.  So the leg sets `Transfer-Encoding: chunked`
+//! on an ordinary [`Smoke::http`] request and must keep that header:
+//! with it, `ureq` adds no `Content-Length` and chunk-frames the body
+//! (`ureq-2.12.1/src/unit.rs:50-83`).
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -103,8 +97,8 @@ fn bare_dependency_key(
     smoke.publish(inputs.publish_path, &frame(&bare, archive), &[400])?;
     smoke.expect_body("canonical <scope>/<name> names")?;
     // The refused attempt still charged the publish bucket (the rate
-    // limit sits before validation); refund it so the downstream legs
-    // keep the budget they were written against.
+    // limit sits before validation); refund it so the next legs start
+    // with a full bucket.
     refund()
 }
 
@@ -201,8 +195,7 @@ fn twin_and_reserved_names(
     let path = format!("/api/v1/packages/{}/con/{}", inputs.scope, inputs.version);
     smoke.publish(&path, &frame(&reserved, archive), &[400])?;
     smoke.expect_body("reserved")?;
-    // Like the bare-dep leg: refund the extra publish charges so the
-    // downstream legs keep the budget they were written against.
+    // Like the bare-dep leg: refund the extra publish charges.
     refund()
 }
 
@@ -211,9 +204,10 @@ fn pending_invisibility(smoke: &mut Smoke, inputs: &PublishInputs<'_>) -> Result
     // The no-verify subject is the CI publish-arm credential: the
     // seeded publisher session carries verify, so this is the valid
     // token pending must stay missing for.  Its 404s are byte-identical:
-    // pending, rejected, and unknown stay indistinguishable from missing
-    // without a verify scope.  (Anonymous readers never get this far:
-    // the private-alpha 401 answers them first.)
+    // without a verify scope a pending version looks like an unknown
+    // one.  `legs/blobs.rs` checks the same of a rejected one.
+    // (Anonymous readers never get this far: the private-alpha 401
+    // answers them first.)
     smoke.as_ci_publisher();
     smoke.check(inputs.package_path, &[404])?;
     let pending_404 = smoke.body.clone();

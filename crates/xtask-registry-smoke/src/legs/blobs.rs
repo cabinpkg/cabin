@@ -543,7 +543,7 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
 }
 
 /// `ghost` was never claimed; `foreign` belongs only to the seeded
-/// user 2.  Both must answer the byte-identical refusal, so an
+/// user 3.  Both must answer the byte-identical refusal, so an
 /// authenticated publisher cannot probe which scopes exist.  The gate
 /// fires before the body is read, so the well-formed publish body is
 /// irrelevant.

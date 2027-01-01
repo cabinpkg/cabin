@@ -22,7 +22,7 @@
 //! The governor carve-outs below match the reported path exactly, so a
 //! nested `src/x/src/governor.rs` does not inherit them.
 //!
-//! ponytail: a lexical scan, not a Rust parser, so it has no receiver
+//! Limit: this is a lexical scan, not a Rust parser, so it has no receiver
 //! types - an unrelated `prepare`/`exec` method on some other receiver
 //! would be flagged too (loudly, at the call site: rename it or teach
 //! the scanner), and a call assembled by a macro would pass.  It is a
