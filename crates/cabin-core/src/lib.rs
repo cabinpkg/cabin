@@ -88,7 +88,7 @@ pub use language_standard::{
     StandardFlagConflict, StandardLevel, StandardRequirement, TargetStandardsSummary,
     WorkspaceStandardDefaults, effective_c, effective_cxx, effective_gnu_extensions,
     find_interface_standard_contradictions, find_standard_flag_conflicts, imposes_requirement,
-    interface_c, interface_cxx, parse_interface_c, parse_interface_cxx, resolve_language_standards,
+    interface_c, interface_cxx, resolve_language_standards,
 };
 pub use license::{LicenseError, LicenseExpression};
 pub use model::{
