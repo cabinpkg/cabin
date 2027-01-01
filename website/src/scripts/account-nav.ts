@@ -1,8 +1,7 @@
 // Progressive enhancement for the header's account area: the static
-// markup shows "Sign in", and this swaps in the account menu (a
-// disclosure: Dashboard / Profile / Sign out) when the session-cookie
-// probe answers signed-in. On an error, or with the registry unreachable,
-// "Sign in" stays.
+// markup shows "Sign in", and this swaps in the account menu when the
+// session-cookie probe answers signed-in. On an error, or with the
+// registry unreachable, "Sign in" stays.
 import { browserFetch, sharedAuth, signOut } from "../lib/account.ts";
 import { loadAvatar } from "../lib/avatar.ts";
 

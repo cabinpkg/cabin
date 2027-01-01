@@ -184,10 +184,9 @@ function renderPackages(root: HTMLElement, packages: AccountPackage[]): void {
                     );
                 }
                 const source = row.querySelector('[data-slot="source"]');
-                // Only verified versions are browsable (the source route
-                // gates on verified exactly like the artifact route),
-                // and the route resolves name+version through the
-                // served revision - a superseded row's link would show
+                // The source route resolves name+version through the
+                // served revision: a version without one is not
+                // browsable, and a superseded row's link would show
                 // the current revision's bytes under the wrong label,
                 // so only the current row links.
                 if (

@@ -1,6 +1,6 @@
 // Client for the registry's stats endpoints, mounted on this
 // site's origin under /api/v1/stats (api/src/web_glue.rs,
-// `respond_stats`). Totals cover verified versions only, and the
+// `respond_stats`). Totals cover served versions only, and the
 // registry-wide download count may lag by that endpoint's cache TTL.
 // `null` covers every failure (unreachable, non-2xx, unexpected shape),
 // so callers render nothing, not partial numbers. During the registry's
