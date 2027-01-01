@@ -61,47 +61,47 @@ pub(super) async fn handle_website(
         let response = web_glue::respond_session(req, env, session_route).await?;
         return Ok((response, None));
     }
-    // Everything else is the Bearer plane: deny by default, the uniform
-    // 401 before any route matching or data lookup.
+    // Everything else is the Bearer plane: deny by default. But for the
+    // three routes below, a caller gets the uniform 401 before the route
+    // or any data decides the answer.
     let db = env.d1("DB")?;
-    // The auth-exempt mint routes on the plane: each PUT's credential
-    // travels in its body (the exchange's OIDC JWT, the session mint's
-    // GitHub access token), so both dispatch before the token check.
-    // Admission control and the breaker's write gate run inside each
-    // handler: the gate on the exchange's config arm only, each past
-    // the private-alpha admission of the account the token would back.
-    if req.method() == Method::Put
-        && (path == crate::routes::TRUSTPUB_TOKENS_PATH
-            || path == crate::routes::SESSION_TOKENS_PATH)
-    {
-        return if path == crate::routes::TRUSTPUB_TOKENS_PATH {
-            trustpub_exchange_response(req, env, &db).await
-        } else {
-            session_mint_response(req, env, &db).await
-        };
-    }
-    // The other auth-exempt route: the verdict PATCH's credential is a
-    // GitHub Actions OIDC JWT in the Authorization header, not a
-    // registry token, so it too dispatches before the token check. No
-    // token row exists to tie the request log to; the refusal reasons
-    // are logged by the authn itself.
-    if req.method() == Method::Patch
-        && let Some(ApiRoute::AdminVerdict {
-            scope,
-            name,
-            version,
-        }) = match_api_route(path)
-    {
-        // The same pre-verification admission gate as the exchange,
-        // ahead of `verdict_authn`'s JWT work.
-        let response = if let Some(refusal) = oidc_admission(req, env).await? {
-            refusal
-        } else if verdict_authn(req, env, &db).await? {
-            verdict_response(req, env, &db, scope, name, version).await?
-        } else {
-            unauthorized(env)?
-        };
-        return Ok((response, None));
+    let route = match_api_route(path);
+    match (req.method(), &route) {
+        // The mints: each PUT's credential travels in its body (the
+        // exchange's OIDC JWT, the session mint's GitHub access token).
+        // Admission control and the breaker's write gate run inside each
+        // handler: the gate on the exchange's config arm only, each past
+        // the private-alpha admission of the account the token would back.
+        (Method::Put, Some(ApiRoute::TrustPubTokens)) => {
+            return trustpub_exchange_response(req, env, &db).await;
+        }
+        (Method::Put, Some(ApiRoute::SessionTokens)) => {
+            return session_mint_response(req, env, &db).await;
+        }
+        // The verdict's credential is a GitHub Actions OIDC JWT in the
+        // Authorization header, not a registry token. No token row exists
+        // to tie the request log to; the refusal reasons are logged by the
+        // authn itself.
+        (
+            Method::Patch,
+            Some(ApiRoute::AdminVerdict {
+                scope,
+                name,
+                version,
+            }),
+        ) => {
+            // The same pre-verification admission gate as the exchange,
+            // ahead of `verdict_authn`'s JWT work.
+            let response = if let Some(refusal) = oidc_admission(req, env).await? {
+                refusal
+            } else if verdict_authn(req, env, &db).await? {
+                verdict_response(req, env, &db, scope, name, version).await?
+            } else {
+                unauthorized(env)?
+            };
+            return Ok((response, None));
+        }
+        _ => {}
     }
     let auth = match authenticate(req, env, &db, ctx).await? {
         Authn::Admitted(auth) => auth,
@@ -117,49 +117,42 @@ pub(super) async fn handle_website(
         return Ok((response, Some(auth.token_id)));
     }
 
-    let response = match req.method() {
-        // The search, the admin listings, the governor snapshot and the
-        // cron's state are the only API routes read with GET; anything
-        // else is an authenticated 404.
-        Method::Get => match match_api_route(path) {
-            Some(ApiRoute::Search) => search_response(req, env, &db, &auth).await?,
-            Some(ApiRoute::AdminVersions) => admin_versions_response(req, &db, &auth).await?,
-            Some(ApiRoute::AdminPackages) => admin_packages_response(&db, &auth).await?,
-            Some(ApiRoute::AdminGovernor) => admin_governor_usage_response(env, &auth).await?,
-            Some(ApiRoute::AdminCron) => admin_cron_response(&db, &auth).await?,
-            _ => error_response(404, error::NOT_FOUND)?,
-        },
-        Method::Put => match match_api_route(path) {
+    let response = match (req.method(), route) {
+        (Method::Get, Some(ApiRoute::Search)) => search_response(req, env, &db, &auth).await?,
+        (Method::Get, Some(ApiRoute::AdminVersions)) => {
+            admin_versions_response(req, &db, &auth).await?
+        }
+        (Method::Get, Some(ApiRoute::AdminPackages)) => admin_packages_response(&db, &auth).await?,
+        (Method::Get, Some(ApiRoute::AdminGovernor)) => {
+            admin_governor_usage_response(env, &auth).await?
+        }
+        (Method::Get, Some(ApiRoute::AdminCron)) => admin_cron_response(&db, &auth).await?,
+        (
+            Method::Put,
             Some(ApiRoute::Publish {
                 scope,
                 name,
                 version,
-            }) => publish_response(req, env, &db, &auth, scope, name, version).await?,
-            Some(_) => error_response(405, error::METHOD_NOT_ALLOWED)?,
-            None => error_response(404, error::NOT_FOUND)?,
-        },
-        Method::Delete => match match_api_route(path) {
-            Some(route @ (ApiRoute::TrustPubTokens | ApiRoute::SessionTokens)) => {
-                let statement = match route {
-                    ApiRoute::SessionTokens => db.prepare(sql::DELETE_SESSION_TOKEN),
-                    _ => db.prepare(sql::DELETE_TRUSTPUB_TOKEN),
-                };
-                self_revoke_response(env, statement, &auth).await?
-            }
-            Some(_) => error_response(405, error::METHOD_NOT_ALLOWED)?,
-            None => error_response(404, error::NOT_FOUND)?,
-        },
-        Method::Patch => match match_api_route(path) {
+            }),
+        ) => publish_response(req, env, &db, &auth, scope, name, version).await?,
+        (
+            Method::Patch,
             Some(ApiRoute::Yank {
                 scope,
                 name,
                 version,
-            }) => yank_response(req, env, &db, &auth, scope, name, version).await?,
-            // AdminVerdict is unreachable here: every PATCH to it
-            // dispatched before `authenticate` above.
-            Some(_) => error_response(405, error::METHOD_NOT_ALLOWED)?,
-            None => error_response(404, error::NOT_FOUND)?,
-        },
+            }),
+        ) => yank_response(req, env, &db, &auth, scope, name, version).await?,
+        (Method::Delete, Some(ApiRoute::TrustPubTokens)) => {
+            self_revoke_response(env, db.prepare(sql::DELETE_TRUSTPUB_TOKEN), &auth).await?
+        }
+        (Method::Delete, Some(ApiRoute::SessionTokens)) => {
+            self_revoke_response(env, db.prepare(sql::DELETE_SESSION_TOKEN), &auth).await?
+        }
+        // A GET of a route that only takes writes is a 404 too.
+        (Method::Get, _) | (Method::Put | Method::Delete | Method::Patch, None) => {
+            error_response(404, error::NOT_FOUND)?
+        }
         _ => error_response(405, error::METHOD_NOT_ALLOWED)?,
     };
 
