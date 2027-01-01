@@ -458,10 +458,10 @@ https://cabinpkg.com/dashboard/package?name=alphaxy1z%2FpkgBccotherexamplecom
         );
     }
 
-    /// The details below are `sql::NOTIFY_VERSION_YANK`'s,
-    /// `sql::NOTIFY_MEMBERSHIP`'s and `sql::NOTIFY_SCOPE_CLAIMED`'s,
-    /// whose shapes `tests/sql_validation/notifications.rs` reads
-    /// through `mail`.
+    /// Each detail below that gives a mail has the fields its kind's
+    /// `sql::NOTIFY_*` statement writes.
+    /// `tests/sql_validation/notifications.rs` passes the details the
+    /// statements write to `mail`.
     #[test]
     fn a_yank_mail_names_the_version_and_links_to_its_package() {
         let detail = r#"{"scope":"cabin-ports","name":"z_lib","version":"1.3.1-rc.1","at":"2026-07-16T00:15:00.000Z"}"#;

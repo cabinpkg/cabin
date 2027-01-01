@@ -1,4 +1,4 @@
-//! The website origin's Bearer mutation and admin planes: the route
+//! The website origin's Bearer planes: the route
 //! dispatch and the helpers more than one plane needs. The planes
 //! themselves: [`package`] (publish, yank, and the publish write
 //! phase), [`search`] (package search), [`tokens`] (the
@@ -37,7 +37,7 @@ use verifier::{
 /// `/api/auth/callback`, and the claim flow's
 /// `/api/auth/claim/<scope>`), matched first so no Bearer check ever
 /// sees it; the session-only `/api/v1/user` subtree; and the Bearer
-/// mutation plane.
+/// planes.
 /// The read plane does not exist here - nothing outside those planes
 /// matches a data route, so this origin never serves `/config.json`,
 /// `/packages/*`, or `/archives/*`.
@@ -62,7 +62,8 @@ pub(super) async fn handle_website(
         return Ok((response, None));
     }
     // Everything else is the Bearer plane: deny by default. But for the
-    // three routes below, a caller gets the uniform 401 before the route
+    // routes of this `match`, whose credential is no registry token, a
+    // caller without a valid token gets the uniform 401 before the route
     // or any data decides the answer.
     let db = env.d1("DB")?;
     let route = match_api_route(path);
@@ -159,10 +160,9 @@ pub(super) async fn handle_website(
     Ok((response, Some(auth.token_id)))
 }
 
-/// [`oidc_admitted`] as the two OIDC endpoints (the exchange PUT and
-/// the verdict PATCH) and the session mint PUT refuse it: one fixed 429,
-/// decided before any credential is read, so it carries no validity
-/// signal; its `Retry-After` mirrors the binding's period.
+/// [`oidc_admitted`] as the routes of the Bearer plane refuse it: one
+/// fixed 429, decided before any credential is read, so it carries no
+/// validity signal; its `Retry-After` mirrors the binding's period.
 async fn oidc_admission(req: &Request, env: &Env) -> worker::Result<Option<Response>> {
     if oidc_admitted(req, env).await? {
         return Ok(None);
@@ -170,8 +170,8 @@ async fn oidc_admission(req: &Request, env: &Env) -> worker::Result<Option<Respo
     denial_response(env, &quota::OIDC_RATE_LIMITED, Some(60)).map(Some)
 }
 
-/// The pinned verifier identity from the four `VERIFIER_*` wrangler
-/// vars; `None` - any var missing or unparsable - refuses every
+/// The pinned verifier identity from the `VERIFIER_*` wrangler vars
+/// read here; `None` - any var missing or unparsable - refuses every
 /// verdict and disables the exchange's verifier arm (fail closed,
 /// never a default).
 fn verifier_pins(env: &Env) -> Option<trustpub::VerifierPins> {

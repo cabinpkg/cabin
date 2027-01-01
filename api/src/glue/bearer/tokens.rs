@@ -41,10 +41,10 @@ struct ExchangeBody {
     jwt: String,
 }
 
-/// GitHub Actions OIDC JWTs run ~1.5-2.5 KB today. A dedicated cap
+/// GitHub Actions OIDC JWTs run ~1.5-2.5 KB. A dedicated cap
 /// rather than [`MAX_MUTATION_BODY_BYTES`]: 4 KB leaves thin headroom
-/// against GitHub growing its claim set, and a cap breach here is a
-/// ports-publishing outage, not a client bug.
+/// against GitHub growing its claim set, and a cap breach here is an
+/// outage of trusted publishing, not a client bug.
 const MAX_EXCHANGE_BODY_BYTES: usize = 16 * 1024;
 
 /// `PUT /api/v1/trusted_publishing/tokens`
@@ -352,7 +352,7 @@ impl session_tokens::GithubUserProvider for GithubUserApi<'_> {
 
 /// `PUT /api/v1/sessions/tokens` (`docs/remote-registry.md`, "Login
 /// sessions"): trades a GitHub access token
-/// for a 12-hour `session` bearer token. [`oidc_admission`] answers
+/// for a short-lived `session` bearer token. [`oidc_admission`] answers
 /// first, before the credential is even read. Then the GitHub
 /// check-token proof, the allowlist, and the identity lookup - the
 /// exact resolution the web OAuth login uses, minus its account

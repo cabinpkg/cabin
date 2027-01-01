@@ -1,27 +1,32 @@
 //! The verification lifecycle's pure domain logic: the
 //! `revisions.verification` status values, the verdict request body and
-//! transition rules, the artifact read gate, and the stuck-verifier
-//! alert (`docs/remote-registry.md`, "Verification lifecycle").
+//! transition rules, the artifact read gate, the admin listings' JSON,
+//! and the stuck-verifier alert (`docs/remote-registry.md`,
+//! "Verification lifecycle").
 //!
-//! Fail-safe direction: nothing becomes resolvable or downloadable by
-//! ordinary tokens unless its status is exactly `verified` and its
-//! archive is in ARCHIVES, so a verifier that never runs, a placement
-//! that never completes, or a status value that does not parse can
-//! only keep content unexposed, never expose it.
+//! Fail-safe direction: the Worker lets ordinary tokens resolve or
+//! download nothing unless its status is exactly `verified` and its row
+//! records its archive as placed in ARCHIVES, and only a verified
+//! revision's archive is ever put there. So a verifier that never runs,
+//! a placement that never completes, or a status value that does not
+//! parse can never expose unverified content.
 
 use serde::Deserialize;
 
 use crate::error;
 
 /// The `revisions.verification` column. Every published revision is
-/// `pending` until the external verifier renders a verdict; only
-/// `verified` revisions become part of the registry (composed into
-/// package documents, downloadable with ordinary tokens, immutable),
-/// each from the moment its archive is in ARCHIVES
-/// (`crate::publication`). `rejected` revisions never became part of
-/// the registry: their stored bytes are refunded to the publisher's
-/// quota, their object expires with the rest of UPLOADS, and the same
-/// `(scope, name, version)` may be republished.
+/// `pending` until the external verifier renders a verdict, or until
+/// the cron rejects it because it found no archive for an unconfirmed
+/// upload or no verdict came in time (`crate::upload`); only `verified`
+/// revisions become part of the registry (composed into package
+/// documents, downloadable with ordinary tokens, immutable), each once
+/// its row records its archive as placed in ARCHIVES
+/// (`crate::publication`).
+/// `rejected` revisions never became part of the registry: their stored
+/// bytes are refunded to the publisher's quota, their object expires
+/// with the rest of UPLOADS, and the same `(scope, name, version)` may
+/// be republished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Pending,
@@ -233,13 +238,15 @@ pub fn packages_json(packages: &[CorpusPackage]) -> String {
 /// reports the verifier as stuck, as an `SQLite` time modifier.
 pub const STALE_PENDING: &str = "-1 hour";
 
-/// The stuck-verifier alert the cron records (`crate::alerts`):
-/// revisions pending for over an hour mean the verifier is not keeping
-/// up (or not running), and an unreadable count must alert rather than
-/// pass as healthy. The time of the verifier's last token tells one
-/// that has not run since from one that runs and leaves them pending,
-/// and the time the cron last dispatched it tells a run that was never
-/// asked for from one that was and obtained no token.
+/// The stuck-verifier alert the cron records (`crate::alerts`) about
+/// uploads pending for longer than [`STALE_PENDING`]: the verifier is
+/// not running, does not keep up, fails on one (an upstream host that is
+/// down, for example), or leaves one to a person's review.
+/// An unreadable count must alert rather than pass as healthy. The time
+/// of the verifier's last token tells one that has not run since from
+/// one that runs and leaves them pending, and the time the cron last
+/// dispatched it tells a run that was never asked for from one that was
+/// and obtained no token.
 pub fn stale_pending_alert(
     stale_pending: Option<u64>,
     oldest_pending: Option<&str>,

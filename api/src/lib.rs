@@ -4,7 +4,7 @@
 //! Domain logic (token hashing, route validation, document composition, the
 //! error envelope, cookie signing, session-API JSON shapes) lives in modules
 //! that compile and unit-test on the host target; the Cloudflare-specific
-//! glue in [`glue`] and [`web_glue`] only compiles for wasm32.
+//! glue only compiles for wasm32.
 
 pub mod alerts;
 pub mod allowlist;

@@ -31,8 +31,8 @@ use crate::{
     notifications, quota, session, signup, source, sql, stats, user_api,
 };
 
-/// The one identity provider policy admits today; the `identities`
-/// schema stays provider-neutral.
+/// The one identity provider policy admits; the `identities` schema
+/// stays provider-neutral.
 const GITHUB_PROVIDER: &str = "github";
 
 /// Routes one OAuth request; the method check happens here, the path
@@ -773,7 +773,7 @@ async fn scope_exists(db: &D1Database, scope: &str) -> worker::Result<bool> {
 }
 
 /// Whether the user holds the `owner` role in the scope: the gate on
-/// every membership-management endpoint.
+/// every endpoint under `/api/v1/user/scopes/`.
 async fn scope_owner(db: &D1Database, scope: &str, user_id: i64) -> worker::Result<bool> {
     let ownership = db
         .prepare(sql::SCOPE_OWNER_MEMBERSHIP)
@@ -880,11 +880,11 @@ struct SearchVersionRecord {
 }
 
 /// `GET /api/v1/user/search?q=<term>`: substring search over the
-/// visible (verified) packages for the dashboard. The query is
-/// validated and the rows are grouped, ranked, and truncated in
-/// [`user_api`]; visibility is the SQL statement's verified filter,
-/// so pending and rejected versions can never influence a hit, its
-/// newest version, or its download total.
+/// visible packages (those with a served version) for the dashboard.
+/// The query is validated and the rows are grouped, ranked, and
+/// truncated in [`user_api`]; visibility is the SQL statement's
+/// served-only filter, so a version that is not served can never
+/// influence a hit, its newest version, or its download total.
 async fn search(req: &Request, db: &D1Database) -> worker::Result<Response> {
     let url = req.url()?;
     let q = url
@@ -915,7 +915,7 @@ async fn search(req: &Request, db: &D1Database) -> worker::Result<Response> {
 }
 
 /// Whether the package is visible on the session plane (at least one
-/// verified version): the gate shared by the package-detail and
+/// served version): the gate shared by the package-detail and
 /// reverse-dependencies routes, so their authenticated 404s are
 /// identical by construction.
 async fn package_visible(db: &D1Database, scope: &str, name: &str) -> worker::Result<bool> {
@@ -936,7 +936,7 @@ struct PackageDetailRecord {
 }
 
 /// `GET /api/v1/user/package/<scope>/<name>`: one visible package's
-/// verified versions and its newest version's runtime dependencies.
+/// served versions and its newest version's runtime dependencies.
 async fn package_detail(db: &D1Database, scope: &str, name: &str) -> worker::Result<Response> {
     if !package_visible(db, scope, name).await? {
         return json_error(404, error::NOT_FOUND);
@@ -968,7 +968,7 @@ async fn package_detail(db: &D1Database, scope: &str, name: &str) -> worker::Res
 }
 
 /// `GET /api/v1/user/package/<scope>/<name>/reverse-dependencies`:
-/// the visible packages with a verified version depending on the
+/// the visible packages with a served version depending on the
 /// target, grouped and ordered in [`user_api`]. The target gate runs
 /// first, so an invisible target answers 404 without the dependents
 /// scan.
@@ -1122,8 +1122,8 @@ struct MemberRecord {
 }
 
 /// `GET /api/v1/user/scopes/<scope>/members`: the scope's members with
-/// their GitHub ids and display logins. Owner-gated like every
-/// membership-management endpoint, behind the uniform 403.
+/// their GitHub ids and display logins. Owner-gated like every endpoint
+/// under `/api/v1/user/scopes/`, behind the uniform 403.
 async fn list_scope_members(
     db: &D1Database,
     user_id: i64,
@@ -1867,8 +1867,7 @@ async fn session_user(
 }
 
 /// The registry-native user a GitHub id resolves to through
-/// `identities`; `None` for an account that never signed in, which the
-/// claim and membership planes refuse.
+/// `identities`; `None` for an id without an identity.
 pub(crate) async fn user_record(
     db: &D1Database,
     github_id: i64,

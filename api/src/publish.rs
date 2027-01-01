@@ -428,7 +428,8 @@ fn collision_fold(value: &str) -> String {
     }
 }
 
-/// The lexical shape shared by copy and patch paths. 256 / 255 mirror
+/// Whether `path` lacks the lexical shape that every file path of the
+/// `upstream` block must have. 256 / 255 mirror
 /// the client's archive-path and `NAME_MAX` component caps; the finer
 /// portability rules stay client-side.
 fn unsafe_relative_path(path: &str) -> bool {
@@ -483,10 +484,11 @@ fn placed_paths_conflict(placed: &[String], others: &[&str]) -> bool {
     })
 }
 
-/// Package names accepted at publish: both parts of the canonical
-/// `<scope>/<name>`, under exactly the read-route grammars
-/// (`routes::is_valid_scope`, `routes::is_valid_name`) - what cannot be
-/// published cannot be routed to, and vice versa.
+/// Whether both parts of the canonical `<scope>/<name>` follow the
+/// read-route grammars (`routes::is_valid_scope`,
+/// `routes::is_valid_name`), so that every published package can be
+/// routed to. [`validate_metadata`] refuses a reserved package name
+/// itself, and the claim flow a reserved scope.
 fn is_valid_publish_name(scope: &str, name: &str) -> bool {
     crate::routes::is_valid_scope(scope) && crate::routes::is_valid_name(name)
 }
@@ -1856,8 +1858,8 @@ mod tests {
 
     #[test]
     fn validate_metadata_requires_scoped_dependency_keys() {
-        // Bare and malformed keys fail in both registry dependency
-        // maps; the values never matter (they are stored verbatim).
+        // Bare and malformed keys fail in every registry dependency
+        // map; the values never matter (they are stored verbatim).
         for key in [
             "fmt",
             "Fmtlib/fmt",
@@ -1887,7 +1889,7 @@ mod tests {
                 );
             }
         }
-        // Canonical scoped keys pass in both maps (the optional-blocks
+        // Canonical scoped keys pass (the optional-blocks
         // test covers the rich-value shapes).
         let scoped = metadata_json("fmtlib", "fmt", "1.0.0").replace(
             "\"dependencies\": {}",

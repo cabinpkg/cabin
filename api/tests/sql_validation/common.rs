@@ -152,7 +152,7 @@ pub fn authorize(conn: &Connection, user: f64, scope: &str, stamp: &str) -> Stri
 }
 
 /// The bind list the three admission gates share, as
-/// `glue::bearer::package::admit_upload` builds it; `slot_14` is the
+/// `glue::bearer::package::gate_binds` builds it; `slot_14` is the
 /// one position whose meaning differs between them.
 fn gate(op: &Op, limits: &Limits, slot_14: Value) -> Vec<Value> {
     vec![

@@ -1,5 +1,5 @@
-//! The name-fidelity vocabulary shared by publish and the claim flow:
-//! the reserved-name list and the confusability skeleton fold.
+//! Two rules for package and scope names beyond the grammars of
+//! `crate::routes`: the reserved names and the confusability skeleton.
 
 /// Reserved DOS device stems, refused as package and scope names.
 /// Both become client-side directory names (the vendor and cache
@@ -97,10 +97,10 @@ mod tests {
 
     /// The stem mirror must stay byte-equal to what the shared
     /// `cabin-fs` predicate flags. Brute force over every
-    /// grammar-expressible string of at most 4 bytes - every ASCII DOS
-    /// device stem is at most 4 bytes, so within the `[a-z0-9_-]`
-    /// grammars this pins set equality in both directions; a future
-    /// longer stem in `cabin-fs` would need this bound raised.
+    /// grammar-expressible string of at most 4 bytes - no device stem
+    /// that the `[a-z0-9_-]` grammars can express is longer, so within
+    /// them this pins set equality in both directions; a
+    /// longer such stem in `cabin-fs` would need this bound raised.
     #[test]
     fn device_stems_mirror_the_shared_cabin_fs_predicate() {
         use cabin_fs::path::{PortabilityViolation, component_portability};

@@ -30,8 +30,8 @@ pub fn last_use_is_due(last_used_at: Option<&str>, cutoff: &str) -> bool {
 pub enum Scope {
     Publish,
     Yank,
-    /// The operator's admin-plane scope: list pending versions,
-    /// download their artifacts, and drive the governor. Verdicts take
+    /// The admin plane's scope: its listings, the artifacts of pending
+    /// revisions, and the state of the governor and the cron. Verdicts take
     /// no registry token - their credential is the verify workflow's
     /// OIDC JWT (`crate::trustpub::VERIFIER_AUDIENCE`).
     Verify,

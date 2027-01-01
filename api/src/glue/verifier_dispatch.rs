@@ -32,7 +32,7 @@ struct Target {
 }
 
 impl Target {
-    /// `None` while a var is unset or still its empty placeholder.
+    /// `None` while a var is unset or empty, or an id is not a number.
     fn from_env(env: &Env) -> Option<Self> {
         let var = |name| {
             env.var(name)

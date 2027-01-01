@@ -99,7 +99,7 @@ pub fn service_mode_level(mode: Mode) -> u8 {
     }
 }
 
-/// How long after its mail a kind still at [`CRITICAL`] is mailed
+/// How long after its mail a kind still at [`CRITICAL`] or above is mailed
 /// again, and how long a row waits for its next try once its mail has
 /// failed [`ATTEMPTS`] times running (an `SQLite` time modifier).
 pub const RENOTIFY: &str = "-24 hours";
@@ -113,13 +113,14 @@ pub const ATTEMPTS: u8 = 4;
 /// (`sql::ALERT_PASS_STATE`): no mail says that the pass has stopped.
 pub const PASS_META_KEY: &str = "alerts_checked_at";
 
-/// The one sender: the `NOTIFY_EMAIL` binding in `wrangler.jsonc`
-/// allows no other. The recipient is the `ALERT_RECIPIENT_EMAIL` secret.
+/// The sender of every mail: the `NOTIFY_EMAIL` binding in
+/// `wrangler.jsonc` allows no other. An alert goes to the address in the
+/// `ALERT_RECIPIENT_EMAIL` secret.
 pub const SENDER: &str = "noreply@cabinpkg.com";
 pub const SENDER_NAME: &str = "Cabin";
 
 /// Whether `value` is one plain address, `local@domain.tld`: the form
-/// `ALERT_RECIPIENT_EMAIL` must have. A display name, a list, or stray
+/// a recipient's address must have. A display name, a list, or stray
 /// whitespace is not one.
 pub fn is_address(value: &str) -> bool {
     let plain = !value

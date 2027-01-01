@@ -43,10 +43,9 @@ web-sys = "=0.3.102"
 wasm-bindgen-futures = "=0.4.75"
 
 # Host-target only: tests/sql_validation/ prepares every executed
-# statement (src/sql/) against the real migrated schema, and the
-# names, checksum, and routes modules' parity tests pin their mirrors
-# to cabin-fs's DOS device-stem predicate and cabin-core's `Checksum`
-# and package-name grammars.
+# statement (src/sql/) against the real migrated schema, and parity
+# tests in src/ pin some of the Worker's mirrors of client rules to
+# cabin-core and cabin-fs.
 # The wasm build never sees any of them.
 # rand is the trustpub tests' RSA keygen (seeded ChaCha, rsa's own
 # test pattern - its keygen wants a rand_core 0.10 rng).

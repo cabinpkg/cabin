@@ -3,7 +3,7 @@
 //! modules; keep this module thin. This file holds the entrypoints, the
 //! hostname-role dispatch, authentication, and the helpers every plane
 //! shares; the planes live in [`read`] (registry domain) and [`bearer`]
-//! (website-origin mutation/admin), and the passes that [`scheduled`]
+//! (the website origin's Bearer API), and the passes that [`scheduled`]
 //! runs in [`cron`], [`publication`], [`verifier_dispatch`], and
 //! [`download_log`].
 
@@ -89,7 +89,7 @@ pub async fn fetch(mut req: Request, env: Env, ctx: Context) -> worker::Result<R
 /// Routes one request by hostname role (`docs/remote-registry.md`, "One
 /// role per hostname"): the registry custom domain serves only the
 /// machine read plane; the website origin serves the OAuth, session, and
-/// Bearer mutation planes. Returns the response plus the authenticated
+/// Bearer planes. Returns the response plus the authenticated
 /// token row id for logging.
 async fn handle(
     req: &mut Request,
@@ -160,9 +160,9 @@ pub(crate) async fn bounded_body(
     Ok(Some(body))
 }
 
-/// The website origin mutations and the browser plane live on
-/// (`config.json`'s `api` field, the challenge's `login_url`, and the
-/// quota details' usage URL all derive from it).
+/// The website origin, which the Bearer API and the browser plane live
+/// on. The URLs of it that the Worker hands out, such as `config.json`'s
+/// `api` field and the challenge's `login_url`, derive from it.
 fn web_origin(env: &Env) -> worker::Result<String> {
     Ok(env.var("WEB_ORIGIN")?.to_string())
 }
@@ -317,17 +317,17 @@ pub(crate) fn github_id_allowed(env: &Env, id: i64) -> worker::Result<bool> {
     Ok(allowed_ids(env)?.contains(&id))
 }
 
-/// Pre-credential admission for the public surfaces that spend work
-/// before any credential is read - the trusted-publishing exchange, the
-/// verdict PATCH, the session mint, and the OAuth callback's code
-/// exchange: one per-client-IP budget from the `OIDC_LIMITER` ratelimit
-/// binding (`wrangler.jsonc`), spent before the body, the JWT, or any
-/// JWKS access is touched, so unauthenticated traffic cannot buy
-/// verification work - in particular the unknown-kid JWKS refetch
-/// (`trustpub::verify`) - or outbound GitHub calls beyond the budget. A
-/// missing binding or a limiter error refuses too: `trustpub::verify`
-/// relies on this gate to bound its JWKS refetch (`cargo check-deploy`
-/// requires the binding, so a healthy deploy never takes that path).
+/// Pre-credential admission for the public surfaces that check a
+/// credential issued outside the registry, such as the trusted-publishing
+/// exchange and the session mint: one per-client-IP budget from the
+/// `OIDC_LIMITER` ratelimit binding (`wrangler.jsonc`), spent before the
+/// body, the JWT, or any JWKS access is touched, so unauthenticated
+/// traffic cannot buy verification work - in particular the unknown-kid
+/// JWKS refetch (`trustpub::verify`) - or outbound GitHub calls beyond
+/// the budget. A missing binding or a limiter error refuses too:
+/// `trustpub::verify` relies on this gate to bound its JWKS refetch
+/// (`cargo check-deploy` requires the binding, so a healthy deploy never
+/// takes that path).
 pub(crate) async fn oidc_admitted(req: &Request, env: &Env) -> worker::Result<bool> {
     // Cloudflare stamps `CF-Connecting-IP` on every edge request (see
     // `quota::artifact_read_fairness`); a request without it - only
@@ -426,8 +426,7 @@ fn over_budget_response(detail: &str) -> worker::Result<Response> {
     )
 }
 
-/// Renders a governor gate refusal for the Bearer plane
-/// ([`breaker::governor_refusal`]).
+/// Renders a governor gate refusal ([`breaker::governor_refusal`]).
 fn governor_refusal_response(
     refusal: Option<&Refusal>,
     write_plane: bool,
@@ -486,8 +485,8 @@ fn swap_meta(
     ])
 }
 
-/// The budget-breaker schedule (`wrangler.jsonc` `triggers`); the cron
-/// entry point routes on this exact expression.
+/// The schedule of every cron pass (`wrangler.jsonc` `triggers`); the
+/// cron entry point routes on this exact expression.
 const BREAKER_CRON: &str = "*/15 * * * *";
 
 /// The cron entry point. The breaker's [`BREAKER_CRON`] runs the budget
@@ -525,8 +524,7 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
 }
 
-/// A JSON POST, optionally with a bearer token; used for the analytics
-/// queries and the edge purge.
+/// A JSON POST, optionally with a bearer token.
 pub(crate) async fn post_json(
     url: &str,
     body: &str,
@@ -591,9 +589,9 @@ fn error_body_response(
 }
 
 /// A numeric D1 binding. D1 has no `BigInt` support, so the value rides
-/// as a float; everything bound this way (registry user ids, byte
-/// counts, row counts) sits far below 2^53, where f64 is exact. Never
-/// use it for `identities.provider_account_id`: that column is TEXT,
+/// as a float, which is exact only up to 2^53: bind only values that stay
+/// below that, as numeric ids, byte and row counts and Unix seconds do.
+/// Never use it for `identities.provider_account_id`: that column is TEXT,
 /// and a float bind would store "26405363.0".
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn js_int(value: i64) -> worker::wasm_bindgen::JsValue {

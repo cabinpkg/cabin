@@ -10,8 +10,9 @@
 //! nothing back - which is why no later statement may apply on its own
 //! conditions.
 //!
-//! `?1` is the request's clock sample in the stored ISO 8601 shape
-//! throughout; its leading ten characters are the UTC usage date.
+//! Where `?1` is the current time, it is the clock sample of the
+//! request or cron pass in the stored ISO 8601 shape; its leading ten
+//! characters are the UTC usage date.
 
 statements! {
     /// What the admission checks read for one prospective upload: the

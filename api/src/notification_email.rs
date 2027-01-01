@@ -35,7 +35,7 @@ pub enum Lookup {
     NoPrimary,
     /// The sign-in's token was not granted [`SCOPE`].
     NoScope,
-    /// GitHub did not answer the read.
+    /// The read failed, or ended without settling the address.
     Failed,
 }
 

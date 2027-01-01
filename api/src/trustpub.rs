@@ -64,9 +64,9 @@ pub const TOKEN_TTL_SECS: i64 = 30 * 60;
 #[cfg(target_arch = "wasm32")]
 const JWKS_CACHE_TTL_SECS: u32 = 600;
 
-/// Why a token was refused. Variants are deliberately distinct so the
-/// exchange endpoint can log a precise reason while answering the
-/// client with one uniform refusal.
+/// Why a token was refused. Variants are deliberately distinct so an
+/// endpoint can log a precise reason while answering the client with
+/// one uniform refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyError {
     /// The token is not three base64url-encoded segments of JSON.
@@ -99,7 +99,7 @@ pub enum VerifyError {
     Provider(String),
 }
 
-/// The claims the exchange consumes, present and validated. Numeric ids
+/// The claims the endpoints consume, present and validated. Numeric ids
 /// are the immutable GitHub identifiers the `trustpub_configs` schema
 /// binds against; names are display-only there and deliberately not
 /// carried here.

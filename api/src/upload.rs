@@ -26,7 +26,7 @@ pub const RESERVATION_LOST: &str =
     "the upload's reservation expired before the archive was stored; retry the upload";
 
 // The lifecycle's durations, as the `SQLite` time modifiers the
-// statements in `sql::admission` apply to the request's clock sample.
+// statements apply to the clock sample of their request or cron pass.
 
 /// How long an admitted upload may stay unconfirmed before the cron
 /// checks its object and confirms or releases it. The body is fully

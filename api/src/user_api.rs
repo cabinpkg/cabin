@@ -99,8 +99,9 @@ pub struct PackageVersionRow {
     pub verification: String,
     pub yanked: bool,
     pub published_at: String,
-    /// The approximate served-download count ([`crate::telemetry`]),
-    /// version-level; always 0 for versions with no verified revision.
+    /// The approximate served-download count ([`crate::telemetry`],
+    /// [`crate::download_log`]) of the version, which its revisions
+    /// share.
     pub downloads: u64,
     /// Whether this revision is the one the read plane currently
     /// serves for its version.
@@ -161,7 +162,7 @@ pub fn parse_search_query(q: Option<&str>) -> Result<String, &'static str> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
-/// One verified version row feeding the search response, as
+/// One served version row feeding the search response, as
 /// [`crate::sql::SEARCH_VERIFIED_VERSIONS`] returns them (any order).
 pub struct SearchVersionRow {
     pub scope: String,
@@ -172,13 +173,13 @@ pub struct SearchVersionRow {
     pub downloads: u64,
 }
 
-/// `GET /api/v1/user/search?q=<term>`: groups the verified rows by
+/// `GET /api/v1/user/search?q=<term>`: groups the served rows by
 /// package and ranks: exact canonical-name match, then prefix, then
 /// substring; ties by total downloads descending, then name
 /// ascending; truncated to [`SEARCH_LIMIT`]. Each hit carries the
-/// newest verified version (latest `published_at`, version string
+/// newest served version (latest `published_at`, version string
 /// breaking ties) with its yanked flag, and the package's total
-/// downloads over verified versions (yanked included - they stay
+/// downloads over served versions (yanked included - they stay
 /// downloadable).
 pub fn search_json(rows: &[SearchVersionRow], query: &str) -> String {
     let mut packages: BTreeMap<(&str, &str), (&SearchVersionRow, u64)> = BTreeMap::new();
@@ -220,7 +221,7 @@ pub fn search_json(rows: &[SearchVersionRow], query: &str) -> String {
     serde_json::json!({ "results": results }).to_string()
 }
 
-/// One verified version row of a dependent package, as
+/// One served version row of a dependent package, as
 /// [`crate::sql::REVERSE_DEPENDENCIES`] returns them (any order).
 #[derive(Deserialize)]
 pub struct DependentVersionRow {
@@ -231,7 +232,7 @@ pub struct DependentVersionRow {
 }
 
 /// `GET /api/v1/user/package/<scope>/<name>/reverse-dependencies`:
-/// the distinct packages with at least one verified version whose
+/// the distinct packages with at least one served version whose
 /// `dependencies` map contains the target, each with the count of
 /// such versions and the newest matching version string (latest
 /// `published_at`, version string breaking ties). Ordered by scope,
@@ -261,7 +262,7 @@ pub fn reverse_dependencies_json(rows: &[DependentVersionRow]) -> String {
     serde_json::json!({ "dependents": dependents }).to_string()
 }
 
-/// One verified version row of the package a detail request targets,
+/// One served version row of the package a detail request targets,
 /// as [`crate::sql::VERIFIED_VERSION_DETAILS`] returns them (any
 /// order).
 pub struct PackageDetailRow {
@@ -274,7 +275,7 @@ pub struct PackageDetailRow {
     pub downloads: u64,
 }
 
-/// `GET /api/v1/user/package/<scope>/<name>`: the package's verified
+/// `GET /api/v1/user/package/<scope>/<name>`: the package's served
 /// versions, newest first (latest `published_at`, version string
 /// breaking ties), plus the newest version's runtime `dependencies`
 /// as a `name -> requirement` map with sorted keys (dev-dependencies
@@ -298,7 +299,7 @@ pub fn package_detail_json(
     let mut rows: Vec<&PackageDetailRow> = rows.iter().collect();
     rows.sort_by(|a, b| (&b.published_at, &b.version).cmp(&(&a.published_at, &a.version)));
     let Some(newest) = rows.first() else {
-        return Err(format!("no verified rows to compose for {scope}/{name}"));
+        return Err(format!("no served rows to compose for {scope}/{name}"));
     };
     let metadata = crate::documents::stored_entry(
         &format!("{scope}/{name}"),
