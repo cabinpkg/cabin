@@ -5,7 +5,7 @@
 //! acts, as the `CABIN_SDK_ACTION` it is passed says.
 
 use std::assert_matches;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -294,6 +294,11 @@ rerun-if-changed {table}
             writeln!(std::io::stderr(), "table.def: a row is \u{1b}[31mbad").unwrap();
             std::process::exit(3);
         }
+        "slow failure" => {
+            fs::write(out.join("same.h"), "").unwrap();
+            wait_until(|| out.join("changed").exists());
+            std::process::exit(3);
+        }
         "nothing" => {}
         // Reports nothing, in no result file.
         "same" => {
@@ -531,6 +536,166 @@ fn a_failed_run_leaves_no_result() {
     assert!(load(&idle).is_some());
     run(&failing).unwrap_err();
     assert!(load(&idle).is_none());
+}
+
+#[test]
+fn a_damaged_record_of_a_run_is_not_reused() {
+    let Some(fixture) = Fixture::new("report") else {
+        return;
+    };
+    let script = fixture.script();
+    run(&script).unwrap();
+    let stamp = fixture.dir.join(BUILD_SCRIPT_STAMP);
+    let valid = fs::read(&stamp).unwrap();
+    for damaged in [
+        valid[..64].to_vec(),
+        [&valid[..], b"frobnicate demo 1\n"].concat(),
+        [&valid[..], b"# \xff\n"].concat(),
+    ] {
+        fs::write(&stamp, &damaged).unwrap();
+        assert!(load(&script).is_none(), "{}", damaged.escape_ascii());
+    }
+    fs::write(&stamp, valid).unwrap();
+    assert!(load(&script).is_some());
+}
+
+/// Else a changed output could keep the time of the one before.
+#[test]
+fn outputs_differ_by_name_content_and_time() {
+    let output = |name: &str, digest: &str, secs| {
+        let time = UNIX_EPOCH + Duration::from_secs(secs);
+        crate::identity(&BTreeMap::from([(
+            name.into(),
+            (Some(digest.to_owned()), time),
+        )]))
+    };
+    let before = output("a.h", "1", 1);
+    for other in [
+        output("b.h", "1", 1),
+        output("a.h", "2", 1),
+        output("a.h", "1", 2),
+    ] {
+        assert_ne!(other, before);
+    }
+}
+
+#[test]
+fn a_named_input_is_compared_by_its_content() {
+    let Some(fixture) = Fixture::new("") else {
+        return;
+    };
+    let (script, root) = (fixture.script(), &fixture.root);
+    let (env, regions) = script.prepare().unwrap();
+    let named = |path: &str| {
+        let text = format!("rerun-if-changed {root}/{path}");
+        let report = result::parse(text.as_bytes(), &script, &regions);
+        report.unwrap().inputs
+    };
+    let key = |path| crate::key(&env, &regions, "", &named(path), b"", b"").unwrap();
+    let table = root.join("src").join("table.def");
+    let (before, time) = (key("src/table.def"), UNIX_EPOCH + Duration::from_secs(1));
+    date(&table, time);
+    assert_eq!(key("src/table.def"), before);
+    fs::write(&table, "2\n").unwrap();
+    date(&table, time);
+    assert_ne!(key("src/table.def"), before);
+
+    // What a named link leads to is the input, and of a link below that
+    // only where it leads.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("src", root.join("linked")).unwrap();
+        symlink("../include", root.join("src/inner")).unwrap();
+        assert_eq!(named("linked"), [root.join("src")]);
+        let before = key("linked");
+        fs::write(root.join("include/demo.h"), "int changed;\n").unwrap();
+        assert_eq!(key("linked"), before);
+        fs::remove_file(root.join("src/inner")).unwrap();
+        fs::create_dir(root.join("library")).unwrap();
+        symlink("../library", root.join("src/inner")).unwrap();
+        let retargeted = key("linked");
+        assert_ne!(retargeted, before);
+        let demo = root.join("src/demo.c");
+        let time = fs::metadata(&demo).unwrap().modified().unwrap();
+        fs::write(&demo, "int Demo;\n").unwrap();
+        date(&demo, time);
+        assert_ne!(key("linked"), retargeted);
+    }
+}
+
+#[test]
+fn a_variable_is_told_from_one_with_a_longer_name_and_a_shorter_value() {
+    let Some(fixture) = Fixture::new("") else {
+        return;
+    };
+    let (_, regions) = fixture.script().prepare().unwrap();
+    let key = |name: &str, value: &str| {
+        let env = BTreeMap::from([(name.to_owned(), value.into())]);
+        crate::key(&env, &regions, "", &[], b"", b"").unwrap()
+    };
+    assert_ne!(key("CABIN_SDK_A", "BC"), key("CABIN_SDK_AB", "C"));
+}
+
+/// Else the key of the same files would change with the file system.
+#[test]
+fn files_are_read_by_name_up_to_the_first_error() {
+    let Some(fixture) = Fixture::new("") else {
+        return;
+    };
+    let dir = fixture.root.join("many").into_std_path_buf();
+    for name in ["b", "d", "a", "c"] {
+        for path in [dir.join(name), fixture.root.join(name).into()] {
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("file"), "").unwrap();
+        }
+    }
+    let (_, regions) = fixture.script().prepare().unwrap();
+    assert!(regions.listing().unwrap().is_sorted());
+    let mut seen = Vec::new();
+    let error = walk_from(&dir, &mut |path, _| {
+        seen.push(path.to_owned());
+        if path.ends_with("b/file") {
+            return Err(Error::Link(path.to_owned()));
+        }
+        Ok(true)
+    });
+    let expected = ["", "a", "a/file", "b", "b/file"].map(|name| dir.join(name));
+    assert_matches!(error, Err(Error::Link(path)) if path == expected[4]);
+    assert_eq!(seen, expected);
+}
+
+/// The build directory may lie behind a link, which the plan names.
+#[cfg(unix)]
+#[test]
+fn what_a_script_reports_is_spelled_as_the_build_spells_its_directory() {
+    use std::os::unix::fs::symlink;
+    let Some(fixture) = Fixture::new("report") else {
+        return;
+    };
+    let scratch = fixture.base.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    symlink(scratch, fixture.root.join("build")).unwrap();
+    let fixture = fixture.built_in("build");
+    let outputs = run(&fixture.script()).unwrap();
+    let out = fixture.out();
+    assert_eq!(outputs["app"].include_dirs, [out.join("include")]);
+
+    // APFS takes no such name for a file.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = out.as_std_path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        fs::create_dir(&odd).unwrap();
+        fs::write(odd.join("gen.c"), "").unwrap();
+        let resolved = cabin_fs::canonicalize(&out).unwrap();
+        let named = Utf8PathBuf::from_path_buf(resolved).unwrap().join("odd");
+        symlink(&odd, &named).unwrap();
+        let source = format!("{named}/gen.c");
+        let (line, problem) = fixture.refused(format!("source demo {source}"));
+        assert_eq!(line, 1);
+        assert_matches!(problem, Invalid::Path { path, .. } if path == source);
+    }
 }
 
 #[test]
@@ -829,7 +994,10 @@ fn a_registry_script_that_leaves_a_precompiled_header_is_refused() {
         match action {
             "fail" => assert_matches!(refused, Error::Failed { .. }),
             // What cannot be listed cannot be checked.
-            "closed directory" => assert_matches!(refused, Error::Io { .. }),
+            "closed directory" => {
+                let closed = fixture.dir.join("home").join("closed");
+                assert_matches!(refused, Error::Io { path, .. } if path == closed);
+            }
             _ => assert_matches!(refused, Error::PrecompiledHeader(_), "{action}"),
         }
         assert!(load(&script).is_none(), "{action}");
@@ -853,6 +1021,93 @@ fn a_registry_script_that_leaves_a_precompiled_header_is_refused() {
     assert!(fixture.out().join("a.h.gch").exists());
 }
 
+/// Write access to the directory of the script is what a removal needs.
+#[cfg(unix)]
+#[test]
+fn a_registry_script_that_failed_and_left_files_is_told_as_both() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(fixture) = Fixture::new("slow failure") else {
+        return;
+    };
+    let script = Script {
+        registry: true,
+        ..fixture.script()
+    };
+    let allow = |mode| {
+        let permissions = fs::Permissions::from_mode(mode);
+        fs::set_permissions(&fixture.dir, permissions).unwrap();
+    };
+    let out = fixture.out();
+    let (error, closed) = std::thread::scope(|scope| {
+        let closed = scope.spawn(|| {
+            wait_until(|| out.join("same.h").exists());
+            allow(0o500);
+            let closed = fs::write(fixture.dir.join("probe"), "").is_err();
+            fs::create_dir(out.join("changed")).unwrap();
+            closed
+        });
+        (run(&script).unwrap_err(), closed.join().unwrap())
+    });
+    allow(0o700);
+    // Root removes the files all the same.
+    if !closed {
+        return;
+    }
+    let Error::Left { run, removal } = error else {
+        panic!("{error:?}");
+    };
+    assert_matches!(*run, Error::Failed { .. });
+    // Any of them may be the first that stays.
+    let owned = OWNED.map(|name| fixture.dir.join(name).into_std_path_buf());
+    assert_matches!(*removal, Error::Io { path, .. } if owned.contains(&path));
+}
+
+#[test]
+fn what_cannot_be_removed_keeps_no_directory_after_it() {
+    let temp = TempDir::new().unwrap();
+    let [first, second, others @ ..] = OWNED.map(|name| temp.path().join(name));
+    for file in [&first, &second] {
+        fs::write(file, "").unwrap();
+    }
+    for dir in &others {
+        fs::create_dir(dir).unwrap();
+    }
+    let error = crate::remove_owned(temp.path()).unwrap_err();
+    assert_matches!(error, Error::Io { path, .. } if path == first);
+    let left = fs::read_dir(temp.path()).unwrap();
+    let left: BTreeSet<_> = left.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(left, BTreeSet::from([first, second]));
+}
+
+#[test]
+fn a_message_shows_no_control_character_of_a_file_name() {
+    let path = || PathBuf::from("a\u{1b}[2J");
+    for error in [
+        Error::Link(path()),
+        Error::PrecompiledHeader(path()),
+        crate::failed("read", &path())(std::io::Error::other("")),
+    ] {
+        let message = error.to_string();
+        assert!(message.contains(r"a\u{1b}[2J"), "{message}");
+        assert!(!message.contains('\u{1b}'), "{message:?}");
+    }
+}
+
+#[test]
+fn the_end_of_a_long_standard_error_is_shown_line_by_line() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("stderr");
+    let long: String = (0..5000).map(|n| n.to_string()).collect();
+    fs::write(&path, format!("{long}\nsecond\nlast \u{1b}[0m\n\n")).unwrap();
+    let shown = crate::tail(&path);
+    let end = "second\nlast \\u{1b}[0m";
+    let all = format!("{long}\n{end}");
+    assert!(
+        shown.ends_with(end) && all.ends_with(&shown) && shown.len() < all.len(),
+        "{shown}"
+    );
+}
+
 #[test]
 fn what_an_unfinished_run_left_is_removed() {
     let temp = TempDir::new().unwrap();
@@ -872,9 +1127,21 @@ fn what_an_unfinished_run_left_is_removed() {
         fs::write(profile.join(dir).join("stderr"), "").unwrap();
     }
     fs::write(profile.join(finished).join(BUILD_SCRIPT_STAMP), "").unwrap();
+    // No package: a name that none can have, a file, and a link out of
+    // the build directory.
+    let elsewhere = TempDir::new().unwrap();
+    let kept = [
+        profile.join("packages/.tmp/.build-script/out/kept"),
+        elsewhere.path().join(".build-script/out/kept"),
+    ];
+    for dir in &kept {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(profile.join("packages/file"), "").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        std::os::unix::fs::symlink(elsewhere.path(), profile.join("packages/led")).unwrap();
         let closed = profile.join(unfinished[0]).join("home/kept");
         fs::set_permissions(closed, fs::Permissions::from_mode(0o000)).unwrap();
     }
@@ -887,6 +1154,7 @@ fn what_an_unfinished_run_left_is_removed() {
         assert!(profile.join(finished).join(name).exists(), "{name}");
     }
     assert!(profile.join(unfinished[0]).join("stderr").exists());
+    assert!(kept.iter().all(|dir| dir.exists()));
 }
 
 /// What the manifest defines for the platform the script prepares the
@@ -1299,20 +1567,29 @@ source demo {out}/./gen.c
     assert_matches!(run(&around), Err(Error::PackageInBuildDir(at)) if at == *root);
 }
 
-/// A static library of one ELF object for `machine`, an `e_machine`.
+/// The header of an ELF object of 32 (`class` 1) or 64 bits (2) for
+/// `machine`, an `e_machine`.  The libraries of these tests hold headers
+/// alone, which tell all that Cabin asks of a library.
+fn elf(class: u8, machine: u16) -> Vec<u8> {
+    let mut header = vec![0x7f, b'E', b'L', b'F', class, 1, 1];
+    header.resize(16, 0);
+    // A relocatable object, version 1.
+    header.extend([1, machine, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+    let (at, size) = if class == 1 { (40, 52) } else { (52, 64) };
+    header.resize(at, 0);
+    header.push(size);
+    header.resize(size.into(), 0);
+    header
+}
+
+fn member(name: &str, size: usize) -> String {
+    format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644)
+}
+
+/// A static library of one ELF object for `machine`.
 fn archive(machine: u16) -> Vec<u8> {
-    let mut object = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
-    object.resize(16, 0);
-    // A relocatable object, version 1, with no section and no segment.
-    object.extend([1, machine, 1, 0].into_iter().flat_map(u16::to_le_bytes));
-    object.resize(52, 0);
-    object.extend([64, 0, 0, 64, 0, 0].into_iter().flat_map(u16::to_le_bytes));
-    let size = object.len();
-    let mut archive = format!(
-        "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n",
-        "z.o/", 0, 0, 0, 644
-    )
-    .into_bytes();
+    let object = elf(2, machine);
+    let mut archive = format!("!<arch>\n{}", member("z.o/", object.len())).into_bytes();
     archive.extend(object);
     archive
 }
@@ -1514,18 +1791,7 @@ fn a_library_a_program_loads_says_so_in_its_header() {
     };
     let mut import = archive(62);
     let entry = head(&[0, 0, 0xff, 0xff, 0, 0, 0x64, 0xaa], 20);
-    import.extend(
-        format!(
-            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
-            "f.obj/",
-            0,
-            0,
-            0,
-            644,
-            entry.len()
-        )
-        .into_bytes(),
-    );
+    import.extend(member("f.obj/", entry.len()).into_bytes());
     import.extend(entry);
     for (name, file, loads) in [
         ("libz.so", elf(3), true),
@@ -1547,6 +1813,118 @@ fn a_library_a_program_loads_says_so_in_its_header() {
     assert!(!loads_at_run_time(&temp.path().join("missing.so")));
 }
 
+/// A universal library is for every machine in it, and a thin archive only
+/// names other files.
+#[test]
+fn a_library_is_told_by_every_machine_it_holds() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("library");
+    let (x86, x86_64, arm64) = ((7, 3), (0x0100_0007, 3), (0x0100_000c, 0));
+    let (object, dylib, stub) = (1, 6, 9);
+    let macho = |(cpu, subtype): (u32, u32), kind: u32| {
+        let (magic, words) = if cpu == 7 {
+            (0xfeed_face, 7)
+        } else {
+            (0xfeed_facf, 8)
+        };
+        // A dynamic library says its name, in a load command of 32 bytes.
+        let (commands, size) = if kind == object { (0, 0) } else { (1, 32) };
+        let header = [magic, cpu, subtype, kind, commands, size, 0, 0].map(u32::to_le_bytes);
+        let mut file = header[..words].concat();
+        if kind != object {
+            let name = [0xd, size, 24, 1, 1 << 16, 1 << 16].map(u32::to_le_bytes);
+            file.extend(name.concat());
+            file.extend(b"library\0");
+        }
+        file
+    };
+    let universal = |slices: [((u32, u32), u32); 2]| {
+        let mut file = [0xcafe_babe_u32, 2].map(u32::to_be_bytes).concat();
+        let mut contents = Vec::new();
+        // Each begins at a page, of 2^14 bytes at most.
+        for (page, ((cpu, subtype), kind)) in (1_u32..).zip(slices) {
+            let slice = macho((cpu, subtype), kind);
+            let size = u32::try_from(slice.len()).unwrap();
+            file.extend(
+                [cpu, subtype, page << 14, size, 14]
+                    .map(u32::to_be_bytes)
+                    .concat(),
+            );
+            contents.push((usize::try_from(page << 14).unwrap(), slice));
+        }
+        for (at, slice) in contents {
+            file.resize(at, 0);
+            file.extend(slice);
+        }
+        file
+    };
+    for (name, file, built) in [
+        ("i386", elf(1, 3), Some("x86")),
+        ("arm", elf(1, 40), Some("arm")),
+        ("x86-64", elf(2, 62), Some("x86_64")),
+        ("aarch64", elf(2, 183), Some("aarch64")),
+        ("riscv64", elf(2, 243), Some("riscv64")),
+        ("both", universal([(arm64, dylib), (x86_64, dylib)]), None),
+    ] {
+        fs::write(&path, file).unwrap();
+        for machine in ["x86_64", "aarch64"] {
+            let refused = match crate::library::check("library", &path, false, machine) {
+                Ok(()) => None,
+                Err(Invalid::Machine { built, .. }) => Some(built),
+                Err(other) => panic!("{other:?}"),
+            };
+            let expected = built.filter(|built| *built != machine);
+            assert_eq!(refused, expected, "{name} for {machine}");
+        }
+    }
+    fs::write(&path, universal([(x86, dylib), (arm64, dylib)])).unwrap();
+    let refused = crate::library::check("library", &path, false, "x86_64").unwrap_err();
+    assert_matches!(
+        refused,
+        Invalid::Machine {
+            built: "x86" | "aarch64",
+            ..
+        }
+    );
+
+    // ARM64EC code is linked with x86-64 code only in a program for ARM64.
+    let mut arm64ec = vec![0x41, 0xa6];
+    arm64ec.resize(20, 0);
+    fs::write(&path, arm64ec).unwrap();
+    let refused = crate::library::check("library", &path, false, "x86_64").unwrap_err();
+    assert_matches!(refused, Invalid::Machine { .. });
+
+    // The targets with pointers of 32 bits, `x86_64-unknown-linux-gnux32` and
+    // `aarch64-unknown-linux-gnu_ilp32`, have the machine of the others.
+    fs::write(temp.path().join("z.o"), elf(2, 62)).unwrap();
+    let names = "z.o/\n\n";
+    let mut thin = format!("!<thin>\n{}{names}", member("//", names.len()));
+    thin.push_str(&member("/0", elf(2, 62).len()));
+    let thin = thin.into_bytes();
+    for (file, machine) in [
+        (elf(1, 62), "x86_64"),
+        (elf(1, 183), "aarch64"),
+        (thin.clone(), "x86_64"),
+    ] {
+        fs::write(&path, file).unwrap();
+        crate::library::check("library", &path, false, machine).unwrap();
+    }
+
+    for (name, file, loads) in [
+        ("thin", thin, false),
+        (
+            "objects",
+            universal([(arm64, object), (x86_64, object)]),
+            false,
+        ),
+        ("last", universal([(arm64, object), (x86_64, dylib)]), true),
+        ("stub", universal([(arm64, stub), (x86_64, object)]), true),
+    ] {
+        fs::write(&path, file).unwrap();
+        assert_eq!(loads_at_run_time(&path), loads, "{name}");
+    }
+}
+
 #[test]
 fn a_build_script_is_found_by_its_exact_name() {
     let Some(fixture) = Fixture::new("") else {
@@ -1566,4 +1944,9 @@ fn a_build_script_is_found_by_its_exact_name() {
     assert_matches!(find(root).unwrap_err(), Error::Ambiguous(at) if at == *root);
     fs::remove_file(root.join("build.cpp")).unwrap();
     assert_eq!(find(root).unwrap(), Some("build.c"));
+    let missing = root.join("missing");
+    assert_matches!(
+        find(&missing),
+        Err(Error::Io { path, .. }) if path == missing
+    );
 }

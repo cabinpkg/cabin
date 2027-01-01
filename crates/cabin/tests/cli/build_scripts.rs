@@ -538,7 +538,11 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
         FILE *chosen;
         snprintf(path, sizeof path, "%s/mode.txt", root);
         if ((chosen = fopen(path, "r"))) { mode = (char)fgetc(chosen); fclose(chosen); }
-        if (mode == 'f') { fputs("the widget is missing\n", stderr); return 3; }
+        if (mode == 'f') {
+            puts("looking for the widget");
+            fputs("the widget is missing\n", stderr);
+            return 3;
+        }
         if (mode == 'k') abort();
         if (mode == 'b') fputs("frobnicate app 1\n", file);
     }"#,
@@ -568,7 +572,11 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
 
     mode.write_str("fail").unwrap();
     for _ in 0..2 {
-        let (_, stderr) = printed(&cabin_in(dir.path(), &["build"]).assert().failure());
+        let failed = cabin_in(dir.path(), &["build"])
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty());
+        let (_, stderr) = printed(&failed);
         for expected in [RAN, "cabin::build_script::error", "the widget is missing"] {
             assert!(stderr.contains(expected), "{stderr}");
         }
