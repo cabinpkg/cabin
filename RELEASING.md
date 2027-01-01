@@ -17,9 +17,8 @@ pin:
 perl -0pi -e 's/version = "x\.y\.z"/version = "a.b.c"/g' Cargo.toml
 ```
 
-This is only an example bulk edit.  Check the resulting `Cargo.toml` diff before continuing; if it
-changed any non-Cabin dependency version, revert that hunk and edit the remaining version pins by
-hand.
+This can also change a dependency that happens to have the same version.  Check the diff of
+`Cargo.toml` before you continue, and revert every hunk that is not a Cabin version.
 
 Confirm nothing was missed, then refresh the lockfile:
 
@@ -119,9 +118,9 @@ version bump matches the registry filter, so it also deploys the registry Worker
 
 ## GitHub release
 
-Tags are bare semver with no `v` prefix, matching every prior release, and must equal the
-workspace version: the dist workflow refuses any other tag, and the release workflow refuses a tag
-on a commit `main` does not carry, such as the release commit from before its squash merge.
+The tag must match the workspace version exactly.  Omit the `v` prefix.  The dist workflow refuses
+any other tag.  The release workflow refuses a tag on a commit that is not on `main`, such as the
+release commit from before its squash merge.
 
 Once the release commit is on `main`, the "Release archives" workflow builds and checks every
 archive of it. Pull requests skip macOS, so this is the first run that covers all targets. Find its
@@ -166,5 +165,5 @@ Publish the whole workspace:
 cargo publish --workspace
 ```
 
-This publishes all crates (`cabinpkg` and the `cabinpkg-*` libraries), ordered automatically by
-their dependency graph - no per-crate commands needed.
+This publishes every crate (`cabinpkg` and the `cabinpkg-*` libraries) in the order of their
+dependencies.

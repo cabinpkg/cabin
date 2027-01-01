@@ -683,9 +683,8 @@ pub(crate) struct ManifestArgs {
     pub workspace_selection: WorkspaceSelectionArgs,
 
     /// Output format. `human` is a readable summary; `json`
-    /// produces a machine-parseable document.  Defaults to `json`
-    /// for back-compat with scripts that pipe the metadata output
-    /// into `jq`.
+    /// produces a machine-parseable document.  Defaults to `json`,
+    /// so that scripts can pipe the output into `jq`.
     #[arg(long, value_name = "FORMAT", default_value = "json")]
     pub format: ResolveFormat,
 
@@ -1386,16 +1385,11 @@ pub(crate) fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let Some(command) = cli.command else {
-        // `cabin` with no subcommand prints the curated help
-        // and exits zero, matching the prior implicit behavior
-        // (clap's auto help) but routed through the dispatcher
-        // so the exit code is documented here.
+        // Like `cargo`, `cabin` alone prints the help and succeeds.
         crate::help_rendering::prepare_top_level_command(&[])
             .color(crate::term_setup::clap_color(color))
             .print_help()
             .context("failed to print top-level help")?;
-        // Cargo prints help and exits 0 when invoked with no
-        // arguments.  Cabin matches that.
         return Ok(ExitCode::SUCCESS);
     };
     // The parsed `-Z` occurrences travel as one typed

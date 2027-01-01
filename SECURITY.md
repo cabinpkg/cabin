@@ -2,12 +2,13 @@
 
 ## Scope
 
-This policy covers the Cabin client - the Rust crates in this repository and the released
-`cabin` binaries - and the hosted registry service under `api/` (the Cloudflare Worker
-behind `registry.cabinpkg.com` plus its browser and API planes
-mounted on `cabinpkg.com` under `/api/*` - including authentication,
-publish/yank/verification APIs, and stored package data).
+This policy covers:
+
+- the Cabin client: the Rust crates in this repository and the released `cabin` binaries
+- the hosted registry under `api/`: the Cloudflare Worker that serves `registry.cabinpkg.com` and
+  `cabinpkg.com/api/*`, with its authentication, its publish, yank and verification APIs, and the
+  package data it stores
 
 ## Reporting a Vulnerability
 
-Please go to <https://github.com/cabinpkg/cabin/security/advisories/new> to report a vulnerability.
+Report a vulnerability at <https://github.com/cabinpkg/cabin/security/advisories/new>.

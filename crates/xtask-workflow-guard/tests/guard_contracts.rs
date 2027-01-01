@@ -335,7 +335,7 @@ fn migrations_pending_blocks_the_deploy_until_the_stamp_matches() {
 }
 
 /// The two ways a schema change reaches main without its apply - an
-/// already-applied file edited in place (#2256, #2260) and a new file -
+/// already-applied file edited in place and a new file -
 /// each fail a tree whose stamp matched before the change.
 #[test]
 fn a_migration_change_without_its_stamp_blocks_the_merge() {

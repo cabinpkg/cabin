@@ -16,13 +16,11 @@ pub const LOCK_FILENAME: &str = ".cabin-registry.lock";
 /// file itself stays on disk after release: unlinking it would race
 /// a concurrent acquirer that already opened the same path.
 ///
-/// Pre-1.0 protocol change: earlier Cabin releases signaled
-/// ownership by the file's mere existence and took no OS lock, so
-/// this version does not observe a publish running under one of
-/// them (the reverse direction is safe - an old publisher treats
-/// the persistent file as held).  Running two different Cabin
-/// versions against one registry concurrently is not a supported
-/// configuration.
+/// Do not publish to one registry with two different Cabin versions at
+/// the same time.  Cabin before 0.18.0 takes no OS lock: it creates the
+/// file, and treats one that exists as held.  This lock does not notice
+/// a publish that already runs under such a Cabin, so both could write
+/// at once.
 #[derive(Debug)]
 pub struct RegistryLock {
     _file: File,
