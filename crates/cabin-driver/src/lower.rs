@@ -7,13 +7,9 @@
 //! the IR, and the Ninja writer never spell a flag themselves - they
 //! call [`lower()`] (or [`compile_argv`] for the compilation database).
 
-#[cfg(test)]
-use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
-#[cfg(test)]
-use cabin_core::CStandard;
 use cabin_core::{
     CompilerKind, CxxStandard, FpContract, InstructionSet, LanguageStandard, OptLevel,
     SourceLanguage, Sysroot,
@@ -1541,8 +1537,7 @@ proof fn lemma_command_has_run(dialect: Dialect, compile: CompileAction, run: Se
     assert(w.subrange(front.len() + k, front.len() + k + run.len() as int) =~= run);
 }
 
-/// A run of the words of a compile's argv is a run of the words of
-/// its command, whatever the scanner or the wrapper puts in front.
+/// The same for a run given by what comes before and after it in the argv.
 proof fn lemma_command_run(
     dialect: Dialect,
     compile: CompileAction,
@@ -1555,13 +1550,8 @@ proof fn lemma_command_run(
     ensures
         has_run(compile_command_words(dialect, compile), run),
 {
-    let front = compile_front_words(compile);
-    let w = compile_command_words(dialect, compile);
-    assert(w =~= front + (pre + run + post));
-    lemma_run(front + pre, run, post);
-    assert(w =~= (front + pre) + run + post);
-    let k = (front + pre).len() as int;
-    assert(w.subrange(k, k + run.len()) == run);
+    lemma_run(pre, run, post);
+    lemma_command_has_run(dialect, compile, run);
 }
 
 /// The depfile of a GNU/Clang compile is the one the edge reads, and
@@ -2234,7 +2224,10 @@ proof fn lemma_run_join(x: Seq<Seq<char>>, y: Seq<Seq<char>>, run: Seq<Seq<char>
         has_run(x, run) || has_run(y, run) ==> has_run(x + y, run),
 {
     if has_run(x, run) {
-        lemma_run_right(x, y, run);
+        let k = choose|k: int|
+            0 <= k && k + run.len() <= x.len() && #[trigger] x.subrange(k, k + run.len() as int)
+                == run;
+        assert((x + y).subrange(k, k + run.len() as int) =~= x.subrange(k, k + run.len() as int));
     } else if has_run(y, run) {
         let k = choose|k: int|
             0 <= k && k + run.len() <= y.len() && #[trigger] y.subrange(k, k + run.len() as int)
@@ -2348,18 +2341,6 @@ proof fn lemma_regroup(
     assert(pre + a + b + c + d =~= pre + (a + b + c + d));
 }
 
-/// A run of `w` is a run of `w` followed by more words.
-proof fn lemma_run_right(w: Seq<Seq<char>>, x: Seq<Seq<char>>, run: Seq<Seq<char>>)
-    requires
-        has_run(w, run),
-    ensures
-        has_run(w + x, run),
-{
-    let k = choose|k: int|
-        0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run;
-    assert((w + x).subrange(k, k + run.len() as int) =~= w.subrange(k, k + run.len() as int));
-}
-
 /// The provider flags come right before `/std:`.
 pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
     ensures
@@ -2368,40 +2349,13 @@ pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
             words(compile.arguments.provider_flags@) + seq![msvc_std_text(compile.standard)],
         ),
 {
-    let args = compile.arguments;
-    let provider = words(args.provider_flags@);
-    let std = seq![msvc_std_text(compile.standard)];
-    let run = provider + std;
-    let a = msvc_driver_words(compile) + seq!["/nologo"@, "/utf-8"@, "/bigobj"@];
-    let p = a + provider + std;
-    assert(p.subrange(a.len() as int, a.len() + run.len() as int) =~= run);
-    let h1 = p + flag_if(language_of(compile.standard) is Cxx, "/EHsc"@);
-    lemma_run_right(p, flag_if(language_of(compile.standard) is Cxx, "/EHsc"@), run);
-    let zc = flag_if(language_of(compile.standard) is Cxx && args.zc_cplusplus, "/Zc:__cplusplus"@);
-    lemma_run_right(h1, zc, run);
-    let h2 = h1 + zc + seq![msvc_opt_text(args.opt_level)];
-    lemma_run_right(h1 + zc, seq![msvc_opt_text(args.opt_level)], run);
-    let h3 = h2 + flag_if(args.debug_info, "/Z7"@);
-    lemma_run_right(h2, flag_if(args.debug_info, "/Z7"@), run);
-    let h4 = h3 + flag_if(args.define_ndebug, "/DNDEBUG"@);
-    lemma_run_right(h3, flag_if(args.define_ndebug, "/DNDEBUG"@), run);
-    let head = h4 + flag_if(args.dynamic_runtime, "/MD"@);
-    lemma_run_right(h4, flag_if(args.dynamic_runtime, "/MD"@), run);
-    assert(head =~= msvc_compile_head_words(compile));
-    let r1 = head + msvc_compile_dep_words(compile);
-    lemma_run_right(head, msvc_compile_dep_words(compile), run);
-    let r2 = r1 + msvc_compile_include_words(compile);
-    lemma_run_right(r1, msvc_compile_include_words(compile), run);
-    let r3 = r2 + pch_option_words(Dialect::Msvc, compile.pch);
-    lemma_run_right(r2, pch_option_words(Dialect::Msvc, compile.pch), run);
-    let r4 = r3 + msvc_precompile_words(compile);
-    lemma_run_right(r3, msvc_precompile_words(compile), run);
-    let r5 = r4 + words(args.extra_flags@);
-    lemma_run_right(r4, words(args.extra_flags@), run);
-    lemma_run_right(r5, clang_cl_unit_words(compile), run);
-    let r6 = r5 + clang_cl_unit_words(compile);
-    lemma_run_right(r6, msvc_compile_mode_words(compile), run);
-    lemma_command_has_run(Dialect::Msvc, compile, run);
+    hide(compile_command_words);
+    let head = msvc_compile_head_words(compile);
+    let provider = words(compile.arguments.provider_flags@);
+    let std = msvc_std_text(compile.standard);
+    let k = msvc_driver_words(compile).len() as int + 3;
+    assert(head[k + provider.len()] == std);
+    lemma_argv_run(Dialect::Msvc, compile, head, k, provider + seq![std]);
 }
 
 /// The command names each header unit that clang-cl reads.
@@ -3031,19 +2985,8 @@ fn pch_option_flags(dialect: Dialect, compile: &CompileAction) -> (flags: Vec<St
     }
 }
 
-fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (word: String)
-    ensures
-        word@ == gnu_std_text(standard, gnu_extensions),
-{
-    if gnu_extensions {
-        prefixed("-std=gnu", iso_suffix(standard))
-    } else {
-        prefixed("-std=", standard.as_str())
-    }
-}
-
-/// The language mode recorded by a module collation, including the
-/// dialect even when the ISO and GNU modes report the same __cplusplus.
+/// The language mode that follows `-std=`.  A module collation records it,
+/// since the ISO and GNU modes can report the same `__cplusplus`.
 pub fn module_standard(standard: LanguageStandard, gnu_extensions: bool) -> (mode: String)
     ensures
         "-std="@ + mode@ == gnu_std_text(standard, gnu_extensions),
@@ -3097,7 +3040,8 @@ fn gnu_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     push_word(&mut command, path_str(&compile.compiler));
     push_all(&mut command, gnu_target_args(&compile.target, &compile.sysroot));
     push_all(&mut command, args.provider_flags.clone());
-    push_word(&mut command, gnu_std_string(compile.standard, compile.gnu_extensions).as_str());
+    let standard = module_standard(compile.standard, compile.gnu_extensions);
+    push_joined(&mut command, "-std=", standard.as_str());
     push_word(&mut command, args.opt_level.as_flag());
     if args.debug_info {
         push_word(&mut command, "-g");
@@ -3670,15 +3614,14 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
         None => unreachable!("the standard has a `/std:` flag"),
     }
     match compile.standard.language() {
-        SourceLanguage::Cxx => push_word(&mut command, "/EHsc"),
-        SourceLanguage::C => {}
-    }
-    // Without it `cl` defines `__cplusplus` as `199711L` whatever
-    // `/std:` selects, so a header that tests it takes its C++98
-    // branch on `cl` alone.
-    match compile.standard.language() {
-        SourceLanguage::Cxx => if args.zc_cplusplus {
-            push_word(&mut command, "/Zc:__cplusplus");
+        SourceLanguage::Cxx => {
+            push_word(&mut command, "/EHsc");
+            // Without it `cl` defines `__cplusplus` as `199711L` whatever
+            // `/std:` selects, so a header that tests it takes its C++98
+            // branch on `cl` alone.
+            if args.zc_cplusplus {
+                push_word(&mut command, "/Zc:__cplusplus");
+            }
         },
         SourceLanguage::C => {}
     }
@@ -4090,6 +4033,10 @@ fn lower_link(dialect: Dialect, link: &LinkAction, outputs: Vec<Utf8PathBuf>) ->
 
 #[cfg(test)]
 mod tests {
+    use camino::Utf8Path;
+
+    use cabin_core::CStandard;
+
     use super::*;
     use crate::action::{CompileArguments, PrecompiledHeader};
 
