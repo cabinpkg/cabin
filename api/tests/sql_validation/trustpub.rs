@@ -4,7 +4,7 @@
 use cabin_api_worker::{publication, sql, verify};
 use rusqlite::types::Value;
 
-use crate::common::{batch, count, migrated_connection};
+use crate::common::{changed, count, migrated_connection, text};
 
 #[test]
 fn used_jtis_refuse_null_and_replayed_ids() {
@@ -38,10 +38,9 @@ fn used_jtis_refuse_null_and_replayed_ids() {
 #[test]
 fn the_verifier_heartbeat_moves_with_a_stored_mint_only() {
     let conn = migrated_connection();
-    let text = |value: &str| Value::Text(value.to_owned());
     let exchange = |jti: &str, minute: u8| {
         let token = format!("token-{minute}");
-        batch(
+        changed(
             &conn,
             vec![
                 (
@@ -65,9 +64,6 @@ fn the_verifier_heartbeat_moves_with_a_stored_mint_only() {
                 ),
             ],
         )
-        .into_iter()
-        .map(|(changed, _)| changed)
-        .collect::<Vec<_>>()
     };
     let seen = || {
         conn.query_row(

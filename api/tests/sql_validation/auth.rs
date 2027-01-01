@@ -2,6 +2,7 @@
 //! bearer-token lookup, and the token shapes across kinds.
 
 use cabin_api_worker::sql;
+use rusqlite::OptionalExtension as _;
 
 use crate::common::{count, migrated_connection, resolve, sign_in};
 
@@ -211,11 +212,7 @@ fn auth_lookup(
         rusqlite::params![token_hash, now],
         |row| Ok((row.get(0)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )
-    .map(Some)
-    .or_else(|err| match err {
-        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-        other => Err(other),
-    })
+    .optional()
     .expect("auth lookup")
 }
 
@@ -947,11 +944,7 @@ fn session_user(conn: &rusqlite::Connection, account_id: &str, id: &str) -> Opti
         rusqlite::params!["github", account_id, id],
         |row| row.get(0),
     )
-    .map(Some)
-    .or_else(|err| match err {
-        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-        other => Err(other),
-    })
+    .optional()
     .expect("resolve session")
 }
 

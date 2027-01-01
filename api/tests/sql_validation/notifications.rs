@@ -5,26 +5,16 @@
 use cabin_api_worker::notifications::{
     ATTEMPTS, BACKOFF_MINUTES, PER_PASS, Round, SENT_META_KEY, account_created, mail,
 };
-use cabin_api_worker::quota::{SCOPE_GRANT_MAILS_PER_DAY, SCOPE_UNYANK_MAILS_PER_DAY};
-use cabin_api_worker::sql;
+use cabin_api_worker::quota::SCOPE_GRANT_MAILS_PER_DAY;
+use cabin_api_worker::{names, sql};
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    Limits, Op, accept, admit_new, authorize, batch, confirm, count, fresh_upload_id, invite,
-    migrated_connection, remove, resolve, revoke, rows, seed_scope_collision, sign_in,
-    sign_in_session, verify_beta,
+    Limits, Op, accept, admit_new, at, authorize, changed, confirm, count, document_changed,
+    fresh_upload_id, id, invite, migrated_connection, remove, resolve, revoke, rows,
+    seed_scope_collision, sign_in, sign_in_session, text, verify, verify_beta, yank_binds,
 };
-
-/// The time `minutes` after the first pass, as the cron's clock writes it.
-fn at(minutes: u32) -> String {
-    format!(
-        "2026-07-{:02}T{:02}:{:02}:00.000Z",
-        16 + minutes / 1440,
-        minutes % 1440 / 60,
-        minutes % 60
-    )
-}
 
 /// Signs a new account in and records the mail of its creation, as the
 /// sign-in's batch does; the account's user id.
@@ -140,10 +130,6 @@ fn delivery_state(conn: &Connection, minutes: u32) -> String {
     .expect("NOTIFICATION_DELIVERY_STATE")
 }
 
-fn text(value: &str) -> Value {
-    Value::Text(value.to_owned())
-}
-
 /// The batch `glue::publication::place_archive` records the archive of
 /// the seed's `beta/pkg@1.0.0#bb` with, at `minutes`; each statement's
 /// changed rows.
@@ -153,84 +139,39 @@ fn place_beta(conn: &Connection, minutes: u32) -> Vec<usize> {
 
 /// That batch for the revision `[scope, name, version, revision]`.
 fn place(conn: &Connection, revision: [&str; 4], minutes: u32) -> Vec<usize> {
-    let package = || vec![text(revision[0]), text(revision[1])];
-    let revision = || [package(), vec![text(revision[2]), text(revision[3])]].concat();
-    batch(
-        conn,
-        vec![
-            (
-                sql::MARK_REVISION_ARCHIVED,
-                [vec![text(&at(minutes))], revision()].concat(),
-            ),
-            (sql::ADVANCE_CATALOG_GENERATION, vec![]),
-            (sql::STAMP_PACKAGE_GENERATION, package()),
-            (
-                sql::RECORD_PUBLICATION_JOB,
-                [package(), vec![text(&at(minutes))]].concat(),
-            ),
-            (sql::NOTIFY_REVISION_PUBLISHED, revision()),
-        ],
-    )
-    .into_iter()
-    .map(|(changed, _)| changed)
-    .collect()
-}
-
-/// A user id as D1 binds it.
-fn real(user: i64) -> Value {
-    Value::Real(f64::from(i32::try_from(user).expect("a small id")))
-}
-
-/// The day's limit as D1 binds it.
-fn limit() -> Value {
-    Value::Real(f64::from(SCOPE_GRANT_MAILS_PER_DAY))
+    let binds: Vec<Value> = revision.into_iter().map(text).collect();
+    let now = at(minutes);
+    let archived = [vec![text(&now)], binds.clone()].concat();
+    let mut statements = vec![(sql::MARK_REVISION_ARCHIVED, archived)];
+    statements.extend(document_changed(revision[0], revision[1], &now));
+    statements.push((sql::NOTIFY_REVISION_PUBLISHED, binds));
+    changed(conn, statements)
 }
 
 /// The batch `user`'s yank (`yanked`) or un-yank of `scope/pkg@1.0.0`
 /// runs at `minutes`; each statement's changed rows.
 fn set_yanked(conn: &Connection, scope: &str, yanked: bool, user: i64, minutes: u32) -> Vec<usize> {
-    let package = || vec![text(scope), text("pkg")];
-    let flag = || Value::Real(f64::from(u8::from(yanked)));
+    let now = at(minutes);
     #[allow(clippy::cast_precision_loss)]
-    let token = authorize(conn, user as f64, scope, &at(minutes));
-    batch(
-        conn,
+    let token = authorize(conn, user as f64, scope, &now);
+    let flag = f64::from(u8::from(yanked)).into();
+    let mut statements = vec![(
+        sql::SET_VERSION_YANKED,
+        yank_binds(yanked, scope, user, &now, &token),
+    )];
+    statements.extend(document_changed(scope, "pkg", &now));
+    statements.push((
+        sql::NOTIFY_VERSION_YANK,
         vec![
-            (
-                sql::SET_VERSION_YANKED,
-                [
-                    vec![flag()],
-                    package(),
-                    vec![
-                        text("1.0.0"),
-                        text(&at(minutes)),
-                        limit(),
-                        real(user),
-                        Value::Real(f64::from(SCOPE_UNYANK_MAILS_PER_DAY)),
-                        text(&token),
-                    ],
-                ]
-                .concat(),
-            ),
-            (sql::ADVANCE_CATALOG_GENERATION, vec![]),
-            (sql::STAMP_PACKAGE_GENERATION, package()),
-            (
-                sql::RECORD_PUBLICATION_JOB,
-                [package(), vec![text(&at(minutes))]].concat(),
-            ),
-            (
-                sql::NOTIFY_VERSION_YANK,
-                [
-                    package(),
-                    vec![text("1.0.0"), flag(), real(user), text(&at(minutes))],
-                ]
-                .concat(),
-            ),
+            text(scope),
+            text("pkg"),
+            text("1.0.0"),
+            flag,
+            id(user),
+            text(&now),
         ],
-    )
-    .into_iter()
-    .map(|(changed, _)| changed)
-    .collect()
+    ));
+    changed(conn, statements)
 }
 
 /// Adds `member` to `fmtlib` with `role` through an invitation from
@@ -636,23 +577,8 @@ fn a_recipe_a_workflow_publishes_owes_the_scopes_backing_owner_one_mail() {
     };
     admit_new(&conn, &op, &Limits::of("operator"));
     assert_eq!(confirm(&conn, &op, &published_at, &at(2)), 1);
-    let verified = conn
-        .execute(
-            sql::MARK_REVISION_VERIFIED,
-            rusqlite::params![
-                at(3),
-                op.scope,
-                op.name,
-                op.version,
-                "cc",
-                published_at,
-                "cc"
-            ],
-        )
-        .expect("MARK_REVISION_VERIFIED");
-    assert_eq!(verified, 1);
-
     let zlib = [op.scope, op.name, op.version, op.revision];
+    assert_eq!(verify(&conn, zlib, &published_at, &at(3)), 1);
     assert_eq!(place(&conn, zlib, 15), [1; 5]);
     assert_eq!(place(&conn, zlib, 30), [0; 5], "recorded already");
     assert_eq!(
@@ -967,10 +893,10 @@ fn a_granted_claim_owes_its_account_one_mail() {
     // The claim's batch as the callback runs it, for a limit of one
     // scope an account.
     let claim_scope = |scope: &str, user: i64, minutes: u32| -> Vec<usize> {
-        let skeleton = || text(&cabin_api_worker::names::skeleton(scope));
+        let skeleton = || text(&names::skeleton(scope));
         let (scope, now) = (|| text(scope), || text(&at(minutes)));
         let limit = || Value::Real(1.0);
-        batch(
+        changed(
             &conn,
             vec![
                 (
@@ -980,26 +906,23 @@ fn a_granted_claim_owes_its_account_one_mail() {
                         text("github"),
                         text("7280970"),
                         now(),
-                        real(user),
+                        id(user),
                         limit(),
                         skeleton(),
                     ],
                 ),
                 (
                     sql::SEED_CLAIM_OWNER,
-                    vec![scope(), real(user), limit(), skeleton()],
+                    vec![scope(), id(user), limit(), skeleton()],
                 ),
                 (
                     sql::RECORD_SCOPE_CLAIM,
-                    vec![scope(), real(user), now(), limit(), skeleton()],
+                    vec![scope(), id(user), now(), limit(), skeleton()],
                 ),
-                (sql::RECORD_CLAIM_EVENT, vec![scope(), real(user), now()]),
-                (sql::NOTIFY_SCOPE_CLAIMED, vec![scope(), real(user), now()]),
+                (sql::RECORD_CLAIM_EVENT, vec![scope(), id(user), now()]),
+                (sql::NOTIFY_SCOPE_CLAIMED, vec![scope(), id(user), now()]),
             ],
         )
-        .into_iter()
-        .map(|(changed, _)| changed)
-        .collect()
     };
     let claims =
         "SELECT event, recipient, created_at FROM notifications WHERE kind = 'scope_claimed'";

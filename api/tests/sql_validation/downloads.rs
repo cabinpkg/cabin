@@ -49,20 +49,11 @@ fn download_counting_is_verified_only_and_scope_isolated() {
     assert_eq!(downloads("beta"), 0);
 
     // Yanked versions stay downloadable and keep counting.
-    let token = authorize(&conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z");
+    let now = "2026-07-16T00:00:00.000Z";
+    let token = authorize(&conn, 2.0, "alpha", now);
     conn.execute(
         sql::SET_VERSION_YANKED,
-        rusqlite::params![
-            1,
-            "alpha",
-            "pkg",
-            "1.0.0",
-            "2026-07-16T00:00:00.000Z",
-            30,
-            2,
-            90,
-            token
-        ],
+        rusqlite::params![1, "alpha", "pkg", "1.0.0", now, 30, 2, 90, token],
     )
     .expect("yank alpha");
     conn.execute(
