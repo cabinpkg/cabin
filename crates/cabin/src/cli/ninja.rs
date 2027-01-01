@@ -582,15 +582,6 @@ fn planned_package_of<'a>(
         .find(|candidate| planned.contains(*candidate))
 }
 
-/// Render the optional `-jN` token plus a trailing space for
-/// the status line; empty when `jobs` is `None`.
-pub(crate) fn ninja_jobs_echo(jobs: Option<cabin_core::BuildJobs>) -> String {
-    match jobs {
-        Some(j) => format!("-j{j} "),
-        None => String::new(),
-    }
-}
-
 thread_local! {
     static SHARING_THE_CPUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -634,17 +625,6 @@ fn ninja_load_arg() -> Option<String> {
             format!("-l{cpus}")
         }
     })
-}
-
-fn ninja_verbose_echo(verbose: bool) -> &'static str {
-    if verbose { "-v " } else { "" }
-}
-
-/// Ninja argv fragment: a single `-jN` token.  Backend-specific
-/// conversion lives here, at the call site that spawns Ninja, rather
-/// than in `cabin-core`'s [`cabin_core::BuildJobs`] model.
-pub(crate) fn ninja_jobs_arg(jobs: cabin_core::BuildJobs) -> std::ffi::OsString {
-    std::ffi::OsString::from(format!("-j{}", jobs.get()))
 }
 
 /// Inputs for [`invoke_ninja_and_report`]: everything needed to write
@@ -996,6 +976,16 @@ fn write_and_run(
     Ok((build_started.elapsed(), collection_due))
 }
 
+/// `command` as the verbose output shows it: its words with a space
+/// between them, unquoted.
+fn command_line(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(std::ffi::OsStr::to_string_lossy)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Run Ninja once, as [`write_and_run`] does.
 fn run_targets(
     req: &NinjaInvocationRequest<'_>,
@@ -1005,43 +995,26 @@ fn run_targets(
     targets: Option<&[&camino::Utf8Path]>,
     announced: &mut HashSet<String>,
 ) -> anyhow::Result<()> {
-    let ninja_verbose = req.reporter.verbosity().shows_verbose();
-    let mut named = String::new();
-    for target in targets.into_iter().flatten() {
-        named.push(' ');
-        named.push_str(target.as_str());
-    }
     let jobs = if req.plan_graph.needs_one_job() {
         cabin_core::BuildJobs::new(1).ok()
     } else {
         req.jobs
     };
-    let load = ninja_load_arg();
-    req.reporter.verbose(format_args!(
-        "cabin: invoking {} {}{}{}-C {} -f {manifest}{named}",
-        req.ninja.display(),
-        ninja_jobs_echo(jobs),
-        load.as_ref()
-            .map_or_else(String::new, |load| format!("{load} ")),
-        ninja_verbose_echo(ninja_verbose),
-        profile_build_root.display()
-    ));
-
     let mut ninja_cmd = std::process::Command::new(req.ninja);
     ninja_cmd.envs(ninja_env.iter().map(|(name, value)| (name, value)));
     cabin_env::without_registry_credentials(&mut ninja_cmd);
-    if let Some(jobs) = jobs {
-        ninja_cmd.arg(ninja_jobs_arg(jobs));
-    }
-    ninja_cmd.args(load);
-    if ninja_verbose {
+    ninja_cmd.args(jobs.map(|jobs| format!("-j{jobs}")));
+    ninja_cmd.args(ninja_load_arg());
+    if req.reporter.verbosity().shows_verbose() {
         ninja_cmd.arg("-v");
     }
-    let ninja_log = crate::trace::NinjaLog::snapshot(profile_build_root);
-    let build_started = std::time::Instant::now();
     ninja_cmd.arg("-C").arg(profile_build_root);
     ninja_cmd.args(["-f", manifest]);
     ninja_cmd.args(targets.into_iter().flatten());
+    req.reporter
+        .verbose(format_args!("cabin: invoking {}", command_line(&ninja_cmd)));
+    let ninja_log = crate::trace::NinjaLog::snapshot(profile_build_root);
+    let build_started = std::time::Instant::now();
     let run = run_ninja(
         &mut ninja_cmd,
         profile_build_root,

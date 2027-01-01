@@ -145,19 +145,37 @@ fn very_verbose_build_reports_the_archiver() {
 
 #[test]
 fn verbose_build_is_forwarded_to_ninja() {
-    let dir = TempDir::new().unwrap();
-    write_hello_project(dir.path());
-    let record = dir.path().join("ninja.log");
-    cabin()
-        .current_dir(dir.path())
-        .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
-        .env("CABIN_FAKE_NINJA_RECORD", &record)
-        .args(["b", "--verbose"])
-        .assert()
-        .success();
-    let invocations = read_fake_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    assert!(invocations[0].iter().any(|arg| arg == "-v"));
+    for (jobs, flags) in [(&[][..], &["-v"][..]), (&["-j", "2"], &["-j2", "-v"])] {
+        let dir = TempDir::new().unwrap();
+        write_hello_project(dir.path());
+        let record = dir.path().join("ninja.log");
+        let assertion = cabin()
+            .current_dir(dir.path())
+            .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
+            .env("CABIN_FAKE_NINJA_RECORD", &record)
+            .args(["b", "--verbose"])
+            .args(jobs)
+            .assert()
+            .success();
+        let invocations = read_fake_ninja_argvs(&record);
+        assert_eq!(invocations.len(), 1);
+        let (given, rest) = invocations[0].split_at(flags.len());
+        assert_eq!(given, flags);
+        // `-C`, the build directory, `-f` and the files.
+        let (directory, files) = rest.split_at(2);
+        assert_eq!((&*directory[0], &*files[0]), ("-C", "-f"));
+        // The line that announces the run shows what Ninja receives.  Paths
+        // are left out: a diagnostic masks parts that look like a token.
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        assert!(
+            stderr.lines().any(|line| {
+                line.starts_with("cabin: invoking ")
+                    && line.contains(&format!(" {} -C ", flags.join(" ")))
+                    && line.ends_with(&format!(" {}", files.join(" ")))
+            }),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
