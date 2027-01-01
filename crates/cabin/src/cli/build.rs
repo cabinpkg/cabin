@@ -2,9 +2,10 @@ use anyhow::bail;
 use cabin_build::{BuildError, ManifestTargetSelector};
 use cabin_core::TargetKind;
 
-use super::{BuildArgs, Reporter, Result, profile_descriptor};
+use super::{BuildArgs, Reporter, Result};
 use crate::cli::build_prep::{
     DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace,
+    report_finished,
 };
 use crate::cli::test::select_named_targets;
 
@@ -87,15 +88,7 @@ pub(super) fn build(
         reporter,
     )?;
 
-    reporter.status(
-        "Finished",
-        format_args!(
-            "`{}` profile [{}] target(s) in {:.2}s",
-            prepared.profile.name.as_str(),
-            profile_descriptor(&prepared.profile),
-            built.elapsed.as_secs_f64(),
-        ),
-    );
+    report_finished(&prepared, built.elapsed, reporter);
 
     Ok(())
 }
