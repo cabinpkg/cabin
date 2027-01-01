@@ -1,3 +1,4 @@
+use super::standard_compat::flat_contains;
 use super::*;
 
 /// Replace the tempdir path in `text` with `<TMPDIR>`, in both its
@@ -187,6 +188,29 @@ fn manifest_path_pointing_at_directory_emits_unreadable_diagnostic() {
         occurrences, 1,
         "expected one `{os_error}` occurrence (no chain dup), got {occurrences}: {stderr}"
     );
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
+    assert!(flat_contains(&stderr, name), "{stderr}");
+}
+
+/// No more than one byte over the limit is read, so the end of what was read
+/// can lie inside a character.
+#[test]
+fn a_manifest_that_is_no_text_is_unreadable_and_a_large_one_is_too_large() {
+    let dir = TempDir::new().unwrap();
+    let manifest = dir.child("cabin.toml");
+    let large = "é".repeat(1 << 20);
+    for (text, code) in [
+        (&b"[package]\nname = \"app\xe9\"\n"[..], "unreadable"),
+        (large.as_bytes(), "too_large"),
+    ] {
+        manifest.write_binary(text).unwrap();
+        cabin()
+            .args(["metadata", "--manifest-path"])
+            .arg(manifest.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!("cabin::manifest::{code}")));
+    }
 }
 
 #[test]

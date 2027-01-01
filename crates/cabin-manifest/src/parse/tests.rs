@@ -639,18 +639,21 @@ fn interface_range_tables_reject_invalid_shapes() {
     );
 
     // Range tables are interface-only.
-    let manifest = r#"
-            [package]
-            name = "foo"
-            version = "0.1.0"
-            cxx-standard = { min = "c++17", max = "c++20" }
-        "#;
-    let err = parse_project_err(manifest);
-    assert!(
-        err.to_string()
-            .contains("only valid on `interface-c-standard` / `interface-cxx-standard`"),
-        "unexpected error: {err}"
-    );
+    for (field, range, advice) in [
+        ("c-standard", r#"{ min = "c11" }"#, "interface-c-standard"),
+        (
+            "cxx-standard",
+            r#"{ min = "c++17", max = "c++20" }"#,
+            "only valid on `interface-c-standard` / `interface-cxx-standard`",
+        ),
+    ] {
+        let err = parse_project_err(&format!("{MINIMAL}\n{field} = {range}"));
+        assert!(err.to_string().contains(advice), "unexpected error: {err}");
+        assert_matches!(
+            err,
+            ManifestError::RangeOnImplementationStandard { field: named } if named == field
+        );
+    }
 
     // The marker and the bounds cannot be combined.
     let manifest = r#"
@@ -699,6 +702,56 @@ fn workspace_interface_defaults_accept_range_tables() {
             .contains("not valid on the `[workspace]` table"),
         "unexpected error: {err}"
     );
+}
+
+/// The root's table is where the shared interface standards are defined.
+#[test]
+fn workspace_interface_defaults_are_values_and_no_markers() {
+    use cabin_core::{CStandard, CxxStandard, InterfaceRequirement};
+    let standards = |c: &str, cxx: &str| {
+        parse_manifest_str(&format!(
+            "[workspace]\nmembers = []\ninterface-c-standard = {c}\ninterface-cxx-standard = {cxx}\n"
+        ))
+        .map(|parsed| {
+            let standards = parsed.workspace.unwrap().standards;
+            (
+                standards.interface_c_standard.unwrap(),
+                standards.interface_cxx_standard.unwrap(),
+            )
+        })
+    };
+    assert_eq!(
+        standards(r#""none""#, r#""c++17""#).unwrap(),
+        (InterfaceRequirement::None, requirement(CxxStandard::Cxx17))
+    );
+    assert_eq!(
+        standards(r#"{ min = "c99", max = "c17" }"#, r#""none""#).unwrap(),
+        (
+            InterfaceRequirement::Requirement(
+                cabin_core::StandardRequirement::bounded(CStandard::C99, Some(CStandard::C17))
+                    .unwrap()
+            ),
+            InterfaceRequirement::None
+        )
+    );
+    assert_eq!(
+        standards(r#""c11""#, r#"{ min = "c++14" }"#).unwrap(),
+        (requirement(CStandard::C11), requirement(CxxStandard::Cxx14))
+    );
+    let none = r#""none""#;
+    let marker = "{ workspace = true }";
+    for (c, cxx, wrong) in [
+        (marker, none, "interface-c-standard"),
+        (none, marker, "interface-cxx-standard"),
+    ] {
+        assert_matches!(
+            standards(c, cxx),
+            Err(ManifestError::WorkspaceMarkerOnWorkspaceTable { field }) if field == wrong
+        );
+    }
+    let marker = "{ workspace = false }";
+    assert!(standards(marker, none).is_err());
+    assert!(standards(none, marker).is_err());
 }
 
 #[test]
@@ -759,6 +812,68 @@ fn interface_standard_on_executable_like_targets_is_rejected() {
             "expected rejection naming `{field}` on `{kind}`, got: {message}"
         );
     }
+}
+
+/// The field is the only mistake.
+#[test]
+fn only_a_library_has_an_interface_standard() {
+    let manifest = |kind: &str, field: &str| {
+        format!(
+            r#"{MINIMAL}
+        cxx-standard = "c++17"
+
+        [target.app]
+        type = "{kind}"
+        sources = ["app.cc"]
+        {field}
+"#
+        )
+    };
+    let other_kinds = ["executable", "test", "example", "plugin"];
+    for kind in other_kinds {
+        parse_project(&manifest(kind, ""));
+    }
+    for (name, value) in [
+        ("interface-c-standard", "c11"),
+        ("interface-cxx-standard", "c++17"),
+    ] {
+        let field = format!("{name} = \"{value}\"");
+        parse_project(&manifest("library", &field));
+        for kind in other_kinds {
+            assert_matches!(
+                parse_project_err(&manifest(kind, &field)),
+                ManifestError::InterfaceFieldOnNonLibrary { target, kind: named, field }
+                    if target == "app" && named == kind && field == name
+            );
+        }
+    }
+}
+
+/// Nothing links a plugin, so it passes nothing on.
+#[test]
+fn a_plugin_has_no_public_dependency() {
+    let manifest = |public: bool| {
+        format!(
+            r#"{MINIMAL}
+        c-standard = "c11"
+
+        [target.lib]
+        type = "library"
+        sources = ["lib.c"]
+
+        [target.filter]
+        type = "plugin"
+        sources = ["filter.c"]
+        deps = [{{ name = "lib", public = {public} }}]
+"#
+        )
+    };
+    parse_project(&manifest(false));
+    assert_matches!(
+        parse_project_err(&manifest(true)),
+        ManifestError::InterfaceFieldOnNonLibrary { target, kind, field: "public" }
+            if target == "filter" && kind == "plugin"
+    );
 }
 
 #[test]
@@ -921,6 +1036,41 @@ fn compiled_language_without_standard_is_rejected() {
             assert_eq!(*field, "c-standard");
         }
         other => panic!("expected MissingLanguageStandard, got {other:?}"),
+    }
+}
+
+/// Whichever platform the manifest is read on.
+#[test]
+fn sources_of_one_platform_need_a_standard_too() {
+    for (standard, own, elsewhere, missing) in [
+        ("c-standard = \"c11\"", "main.c", "extra.cc", "cxx-standard"),
+        (
+            "cxx-standard = \"c++17\"",
+            "main.cc",
+            "extra.c",
+            "c-standard",
+        ),
+    ] {
+        for os in ["linux", "windows"] {
+            let err = parse_project_err(&format!(
+                r#"{MINIMAL}
+        {standard}
+
+        [target.app]
+        type = "executable"
+        sources = ["{own}"]
+
+        [target.'cfg(os = "{os}")'.sources]
+        app = ["{elsewhere}"]
+"#
+            ));
+            assert_matches!(
+                err,
+                ManifestError::MissingLanguageStandard { target, field, .. }
+                    if target == "app" && field == missing,
+                "{os}"
+            );
+        }
     }
 }
 
@@ -1143,6 +1293,89 @@ fn manifest_size_is_limited() {
     );
 }
 
+/// The place of an error in the text that is shown for it, what stands
+/// there, and its label.
+fn marked(err: &ManifestError) -> (usize, String, String) {
+    use miette::Diagnostic as _;
+    let label = err.labels().unwrap().next().unwrap();
+    let source = err.source_code().unwrap();
+    let marked = source.read_span(label.inner(), 0, 0).unwrap();
+    (
+        label.offset(),
+        String::from_utf8(marked.data().to_vec()).unwrap(),
+        label.label().unwrap().to_owned(),
+    )
+}
+
+/// The parser quotes the manifest, whose URLs may hold credentials.
+#[test]
+fn a_parse_error_marks_its_place_and_shows_no_credentials() {
+    let url = "https://mallory:sécret@example.com/app";
+    let text = format!("# {url}{MINIMAL}\nunknown-key = \"MIT\"\n");
+    let is_unknown = |reason: &str| {
+        for expected in ["unknown", "unknown-key"] {
+            assert!(names(reason).any(|word| word == expected), "{reason}");
+        }
+    };
+    let ManifestError::Toml(source) = parse_project_err(&text) else {
+        panic!("an unknown field is an error of the parser");
+    };
+    // In memory the error says it all.
+    let shown = source.to_string();
+    assert!(shown.contains("unknown-key = \"MIT\""), "{shown}");
+    is_unknown(&shown);
+
+    let err = |text: &str, source| {
+        let path = "app/cabin.toml".into();
+        ManifestError::TomlAt(Box::new(crate::error::ManifestParseError::from_toml(
+            path, text, source,
+        )))
+    };
+    let located = err(&text, source);
+    let renamed = located.located_at("cabin.toml of app 1.0.0".to_owned());
+    let (_, place, reason) = marked(&renamed);
+    assert!(place.starts_with("unknown-key"), "{place}");
+    is_unknown(&reason);
+    // The place is shown beside it.
+    assert!(!reason.contains("MIT"), "{reason}");
+    let shown = renamed.to_string();
+    assert!(shown.contains("cabin.toml of app 1.0.0"), "{shown}");
+    assert!(!shown.contains("app/cabin.toml"), "{shown}");
+    let ManifestError::TomlAt(renamed) = renamed else {
+        panic!("the kind of error stays");
+    };
+    assert_eq!(renamed.source_text.name(), "cabin.toml of app 1.0.0");
+    let excerpt = renamed.source_text.inner();
+    assert!(excerpt.contains("example.com/app"), "{excerpt}");
+    assert!(!excerpt.contains("cret"), "{excerpt}");
+    assert!(!excerpt.contains("mallory"), "{excerpt}");
+
+    // The line of the mistake itself, and the end of the file.
+    let text = format!("[package]\nrepository = \"{url}\n");
+    let ManifestError::Toml(source) = parse_project_err(&text) else {
+        panic!("an open string is an error of the parser");
+    };
+    let shown = source.to_string();
+    assert!(!shown.contains("cret"), "{shown}");
+    assert!(!shown.contains("mallory"), "{shown}");
+    let ManifestError::Toml(source) = parse_project_err("[package]\nname =") else {
+        panic!("a missing value is an error of the parser");
+    };
+    let located = err("[package]\nname =", source);
+    let place = marked(&located);
+    assert_eq!(marked(&located.located_at("elsewhere".to_owned())), place);
+
+    // The name of a key may hold them too.
+    let text = format!("[package]\n\"{url}\" = 1\n");
+    let ManifestError::Toml(source) = parse_project_err(&text) else {
+        panic!("an unknown field is an error of the parser");
+    };
+    let (_, _, reason) = marked(&err(&text, source));
+    assert!(reason.contains("example.com/app"), "{reason}");
+    assert!(!reason.contains("cret"), "{reason}");
+    assert!(!reason.contains("mallory"), "{reason}");
+}
+
 #[test]
 fn repeated_condition_text_is_limited() {
     use std::fmt::Write as _;
@@ -1160,6 +1393,39 @@ fn repeated_condition_text_is_limited() {
         parse_manifest_str(&manifest(17)),
         Err(ManifestError::RepeatedConditionsTooLarge { .. })
     );
+
+    // Each kind of entry counts, and so does each table.
+    let other = condition.replace('a', "b");
+    for (condition, entry) in [
+        (&condition, "dev-dependencies.dep = \"1\""),
+        (&condition, "build-dependencies.dep = \"1\""),
+        (&condition, "toolchain.cc = \"gcc\""),
+        (&condition, "profile.cflags = [\"-g\"]"),
+        (&condition, "profile.dev.cflags = [\"-g\"]"),
+        (&condition, "sources.lib = [\"lib.c\"]"),
+        (&condition, "interface-defines.lib = [\"LIB\"]"),
+        (&other, "dependencies.other = \"1\""),
+    ] {
+        let manifest = |entries: usize| {
+            format!(
+                r#"{}
+[target.'cfg({condition})']
+{entry}
+
+[target.lib]
+type = "library"
+c-standard = "c11"
+"#,
+                manifest(entries)
+            )
+        };
+        assert!(parse_manifest_str(&manifest(15)).is_ok(), "{entry}");
+        assert_matches!(
+            parse_manifest_str(&manifest(16)),
+            Err(ManifestError::RepeatedConditionsTooLarge { .. }),
+            "{entry}"
+        );
+    }
 }
 
 #[test]
@@ -1192,6 +1458,11 @@ fn invalid_semver_errors() {
     }
 }
 
+/// The words of a message, each name in one piece.
+fn names(message: &str) -> impl Iterator<Item = &str> {
+    message.split(|c: char| !matches!(c, '-' | '_') && !c.is_ascii_alphanumeric())
+}
+
 #[test]
 fn unknown_target_type_errors() {
     let manifest = r#"
@@ -1203,6 +1474,21 @@ fn unknown_target_type_errors() {
             type = "wasm_executable"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
+    let message = err.to_string();
+    for kind in [
+        "library",
+        "shared-library",
+        "plugin",
+        "header-only",
+        "executable",
+        "test",
+        "example",
+    ] {
+        assert!(
+            names(&message).any(|name| name == kind),
+            "{kind}: {message}"
+        );
+    }
     match err {
         ManifestError::UnknownTargetType { target, value } => {
             assert_eq!(target, "hello");
@@ -1603,6 +1889,10 @@ fn pure_workspace_rejects_package_level_tables() {
         ),
         ("[dependencies]\nfmt = \"^10\"", "[dependencies]"),
         ("[dev-dependencies]\nfmt = \"^10\"", "[dev-dependencies]"),
+        (
+            "[build-dependencies]\nfmt = \"^10\"",
+            "[build-dependencies]",
+        ),
         ("[features]\nextra = []", "[features]"),
     ] {
         let manifest = format!(
@@ -1619,6 +1909,53 @@ members = ["packages/*"]
             other => panic!("{table}: unexpected error {other:?}"),
         };
         assert_eq!(actual, expected, "{table}");
+        assert_eq!(
+            matches!(err, ManifestError::ProfileFlagsWithoutPackage { .. }),
+            expected.contains("profile"),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_workspace_without_a_package_has_no_conditional_package_table() {
+    for (table, entry) in [
+        ("dev-dependencies", r#"fmt = "^10""#),
+        ("build-dependencies", r#"fmt = "^10""#),
+        ("sources", r#"lib = ["a.c"]"#),
+    ] {
+        let err = parse_manifest_str(&format!(
+            r#"[workspace]
+members = ["packages/*"]
+
+[target.'cfg(os = "linux")'.{table}]
+{entry}
+"#
+        ))
+        .unwrap_err();
+        let ManifestError::PackageTableWithoutPackage { table: named } = &err else {
+            panic!("{table}: {err:?}");
+        };
+        assert_eq!(table_key(named), ["target", r#"cfg(os = "linux")"#, table]);
+    }
+}
+
+#[test]
+fn a_named_target_has_no_dependency_table() {
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        let err = parse_project_err(&format!(
+            r#"{MINIMAL}
+        [target.app]
+        type = "executable"
+
+        [target.app.{table}]
+        fmt = "^10"
+"#
+        ));
+        let ManifestError::TargetSpecificDependenciesNotSupported { section } = &err else {
+            panic!("{table}: {err:?}");
+        };
+        assert_eq!(table_key(section), ["target", "app", table]);
     }
 }
 
@@ -1627,6 +1964,14 @@ members = ["packages/*"]
 fn dotted_key(text: &str) -> Vec<String> {
     let keys = toml_edit::Key::parse(text).unwrap_or_default();
     keys.iter().map(|key| key.get().to_owned()).collect()
+}
+
+/// The same for a table header.
+fn table_key(header: &str) -> Vec<String> {
+    let key = header
+        .strip_prefix('[')
+        .and_then(|key| key.strip_suffix(']'));
+    dotted_key(key.unwrap_or_default())
 }
 
 #[test]
@@ -1646,8 +1991,7 @@ c-standard = "c17"
         let ManifestError::PackageTableWithoutPackage { table } = &err else {
             panic!("{name}: {err:?}");
         };
-        let key = table.strip_prefix('[').unwrap().strip_suffix(']').unwrap();
-        assert_eq!(dotted_key(key), ["target", name]);
+        assert_eq!(table_key(table), ["target", name]);
         let message = err.to_string();
         assert!(message.contains(table), "{message}");
         // That would be one of an array of tables.
@@ -1905,6 +2249,94 @@ fn parses_table_version_dependency() {
             assert!(!req.matches(&semver::Version::parse("2.0.0").unwrap()));
         }
         other => panic!("expected Version source, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_requirement_alone_sets_nothing_else() {
+    let bare = parse_project(&format!("{MINIMAL}\n[dependencies]\nfmt = \">=10, <11\""));
+    assert_eq!(
+        bare.dependencies,
+        [cabin_core::Dependency {
+            name: PackageName::new("fmt").unwrap(),
+            source: DependencySource::Version(semver::VersionReq::parse(">=10, <11").unwrap()),
+            kind: DependencyKind::Normal,
+            optional: false,
+            features: Vec::new(),
+            default_features: true,
+            condition: None,
+            ignore_interface_standard: false,
+            targets: std::collections::BTreeSet::new(),
+        }]
+    );
+    for same in [
+        r#"fmt = { version = ">=10, <11" }"#,
+        r#"fmt = "\u003E=10, \u003C11""#,
+    ] {
+        let package = parse_project(&format!("{MINIMAL}\n[dependencies]\n{same}"));
+        assert_eq!(package.dependencies, bare.dependencies, "{same}");
+    }
+}
+
+/// A package declares a name once per kind, whatever the conditions.
+#[test]
+fn a_condition_does_not_allow_a_second_declaration() {
+    let manifest = |condition: &str, table: &str| {
+        format!(
+            r#"{MINIMAL}
+        [{condition}dependencies]
+        fmt = "1"
+
+        [target.'cfg(os = "windows")'.{table}]
+        fmt = "2"
+"#
+        )
+    };
+    for first in ["", "target.'cfg(os = \"linux\")'."] {
+        assert_matches!(
+            parse_project_err(&manifest(first, "dependencies")),
+            ManifestError::Validation(ValidationError::DuplicateDependency {
+                name,
+                kind: DependencyKind::Normal,
+            }) if name == "fmt",
+            "{first}"
+        );
+        let package = parse_project(&manifest(first, "dev-dependencies"));
+        assert_eq!(package.dependencies.len(), 2, "{first}");
+    }
+}
+
+#[test]
+fn a_dependency_names_no_empty_feature() {
+    for table in ["dependencies", "target.'cfg(os = \"linux\")'.dependencies"] {
+        let err = parse_project_err(&format!(
+            "{MINIMAL}\n[{table}]\nfmt = {{ version = \"1\", features = [\"a\", \"\"] }}"
+        ));
+        assert_matches!(
+            err,
+            ManifestError::EmptyDependencyFeatureName { name } if name == "fmt",
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_value_of_the_wrong_type_is_told_what_can_stand_there() {
+    for (line, forms) in [
+        ("[dependencies]\nfmt = 10", &["string", "table"][..]),
+        (
+            "interface-cxx-standard = 20",
+            &["string", "workspace", "min"],
+        ),
+    ] {
+        let err = parse_project_err(&format!("{MINIMAL}\n{line}"));
+        assert_matches!(err, ManifestError::Toml(_), "{line}");
+        for form in forms {
+            assert!(
+                names(&err.to_string()).any(|name| name == *form),
+                "{form}: {err}"
+            );
+        }
     }
 }
 
@@ -2916,6 +3348,27 @@ fn target_cfg_invalid_predicate_yields_clear_error() {
 }
 
 #[test]
+fn a_target_key_is_a_condition_in_the_cfg_form_only() {
+    let package = parse_project(&format!(
+        r#"{MINIMAL}
+        [target.cfg]
+        type = "library"
+
+        [target.' cfg(os = "linux") '.dependencies]
+        fmt = "1"
+"#
+    ));
+    assert_eq!(package.targets[0].name.as_str(), "cfg");
+    let condition = package.dependencies[0].condition.as_ref().unwrap();
+    assert_eq!(condition.to_string(), r#"os = "linux""#);
+    for name in [r#"cfg(os = "linux""#, r#"cfg(os = "linux")s"#] {
+        let err = parse_project_err(&format!("{MINIMAL}\n[target.'{name}']\ntype = \"library\""));
+        let message = err.to_string().replace('\\', "");
+        assert!(message.contains(name), "{name}: {message}");
+    }
+}
+
+#[test]
 fn manifest_without_profile_tables_round_trips() {
     let package = parse_project(
         r#"
@@ -3034,6 +3487,33 @@ fn a_release_profile_may_hold_weak_frameworks_alone() {
     assert!(!build.is_empty());
 }
 
+/// An empty list has the same effect as none, but it was declared.
+#[test]
+fn an_empty_list_of_flags_is_an_override() {
+    let build = |line: &str| {
+        let package = parse_project(&format!("{MINIMAL}\n[profile.dev]\n{line}"));
+        let (_, profile) = package.profiles.into_iter().next().unwrap();
+        profile.build
+    };
+    assert_eq!(build("debug = false"), None);
+    for field in [
+        "defines",
+        "include-dirs",
+        "cflags",
+        "cxxflags",
+        "ldflags",
+        "link-libs",
+        "frameworks",
+        "weak-frameworks",
+    ] {
+        assert_eq!(
+            build(&format!("{field} = []")),
+            Some(cabin_core::ProfileFlags::default()),
+            "{field}"
+        );
+    }
+}
+
 /// In order, and raw flags as often as given.
 #[test]
 fn profiles_accept_lists_of_flags() {
@@ -3148,6 +3628,69 @@ fn conditional_toolchain_reaches_the_package_and_the_root_settings() {
     assert_eq!(conditional.len(), 1);
     assert_eq!(cxx(&conditional[0].toolchain).as_deref(), Some("g++"));
     assert_eq!(parsed.root_settings.toolchain, package.toolchain);
+}
+
+#[test]
+fn each_tool_keeps_its_condition_and_place() {
+    use cabin_core::ToolKind::{Archiver, CCompiler, CxxCompiler};
+    let package = parse_project(&format!(
+        r#"{MINIMAL}
+        [toolchain]
+        cc = "clang"
+        cxx = "clang++"
+        ar = "llvm-ar"
+
+        [target.'cfg(os = "windows")'.toolchain]
+        ar = "lib"
+
+        [target.'cfg(os = "freebsd")'.toolchain]
+
+        [target.'cfg(os = "linux")'.toolchain]
+        cxx = "g++"
+
+        [target.'cfg(family = "unix")'.toolchain]
+        cc = "gcc"
+"#
+    ));
+    let tools = |decl: &cabin_core::ToolchainDecl| {
+        [CCompiler, CxxCompiler, Archiver].map(|kind| decl.get(kind).cloned())
+    };
+    let names = |names: [&str; 3]| {
+        names.map(|name| (!name.is_empty()).then(|| cabin_core::ToolSpec::Name(name.to_owned())))
+    };
+    let toolchain = &package.toolchain;
+    assert_eq!(
+        tools(&toolchain.general),
+        names(["clang", "clang++", "llvm-ar"])
+    );
+    let conditional: Vec<_> = toolchain
+        .conditional
+        .iter()
+        .map(|it| (it.condition.to_string(), tools(&it.toolchain)))
+        .collect();
+    assert_eq!(
+        conditional,
+        [
+            (r#"os = "windows""#.to_owned(), names(["", "", "lib"])),
+            (r#"os = "linux""#.to_owned(), names(["", "g++", ""])),
+            (r#"family = "unix""#.to_owned(), names(["gcc", "", ""])),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_must_have_a_name() {
+    for table in ["toolchain", "target.'cfg(os = \"linux\")'.toolchain"] {
+        for tool in ["cc", "cxx", "ar"] {
+            for name in ["", "  "] {
+                assert_matches!(
+                    parse_project_err(&format!("{MINIMAL}\n[{table}]\n{tool} = \"{name}\"")),
+                    ManifestError::EmptyToolSpec,
+                    "{table} {tool} {name:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -3378,6 +3921,29 @@ fn target_named_profile_overlay_rejects_definition_and_unknown_fields() {
             message.contains(r#"[target.'cfg(os = "linux")'.profile.release-lto]"#),
             "{message}",
         );
+    }
+}
+
+#[test]
+fn a_conditional_flag_of_the_wrong_type_names_its_condition() {
+    for table in ["profile", "profile.dev"] {
+        for value in ["defines = 1", "link-libs = [1]"] {
+            let err = parse_project_err(&format!(
+                r#"{MINIMAL}
+        [target.'cfg(os = "linux")'.profile]
+        cflags = ["-g"]
+
+        [target.'cfg(family = "windows")'.{table}]
+        {value}
+"#
+            ));
+            assert_matches!(
+                err,
+                ManifestError::InvalidConditionalTargetTable { raw, .. }
+                    if raw == r#"cfg(family = "windows")"#,
+                "{table} {value}"
+            );
+        }
     }
 }
 
@@ -4126,6 +4692,54 @@ cxx-standard = { workspace = false }
     );
 }
 
+const STANDARD_FIELDS: [&str; 4] = [
+    "c-standard",
+    "cxx-standard",
+    "interface-c-standard",
+    "interface-cxx-standard",
+];
+
+/// Only `[package]` inherits from `[workspace]`, and `false` says nothing
+/// anywhere.
+#[test]
+fn a_standard_marker_is_true_and_stands_in_the_package() {
+    let manifest = |package: &str, target: &str| {
+        format!(
+            r#"{MINIMAL}
+        {package}
+
+        [target.lib]
+        type = "library"
+        {target}
+"#
+        )
+    };
+    for field in STANDARD_FIELDS {
+        let inherited = format!("{field} = {{ workspace = true }}");
+        let package = parse_project(&manifest(&inherited, ""));
+        assert_eq!(package.workspace_marker_field(), Some(field));
+        let err = parse_project_err(&manifest("", &inherited));
+        assert!(err.to_string().contains("[package]"), "{err}");
+        assert_matches!(
+            err,
+            ManifestError::WorkspaceStandardOnTarget { target, field: named }
+                if target == "lib" && named == field
+        );
+
+        let disabled = format!("{field} = {{ workspace = false }}");
+        for manifest in [manifest(&disabled, ""), manifest("", &disabled)] {
+            let err = parse_project_err(&manifest);
+            assert!(err.to_string().contains("workspace = false"), "{err}");
+            assert_matches!(
+                err,
+                ManifestError::WorkspaceStandardExplicitlyDisabled { field: named }
+                    if named == field,
+                "{manifest}"
+            );
+        }
+    }
+}
+
 #[test]
 fn workspace_table_standard_fields_parse_into_typed_defaults() {
     let parsed = parse_manifest_str(
@@ -4218,6 +4832,34 @@ fn package_upstream_is_parsed() {
         Utf8PathBuf::from("scripts/zconf.h.prebuilt")
     );
     assert_eq!(upstream.copies()[0].to(), Utf8PathBuf::from("zconf.h"));
+}
+
+#[test]
+fn package_upstream_copies_keep_their_order() {
+    let copy = |from: &str, to: &str| {
+        format!(
+            "\n        [[package.upstream.copy]]\n        from = \"{from}\"\n        to = \"{to}\"\n"
+        )
+    };
+    let package = parse_project(&format!(
+        "{UPSTREAM}{}{}",
+        copy("zconf.h", "include/zconf.h"),
+        copy("a.in", "a.h")
+    ));
+    let upstream = package.upstream.unwrap();
+    let copies: Vec<_> = upstream
+        .copies()
+        .iter()
+        .map(|copy| (copy.from().as_str(), copy.to().as_str()))
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            ("scripts/zconf.h.prebuilt", "zconf.h"),
+            ("zconf.h", "include/zconf.h"),
+            ("a.in", "a.h"),
+        ]
+    );
 }
 
 #[test]
@@ -5504,6 +6146,7 @@ fn conditional_lists_reach_named_targets_in_row_order() {
     );
     assert_matches!(
         parse_project_err(&manifest("n = []\n            m = []")),
-        ManifestError::ConditionalSourcesUnknownTarget { target, .. } if target == "m"
+        ManifestError::ConditionalSourcesUnknownTarget { condition, target, .. }
+            if condition.contains(r#"os = "macos""#) && target == "m"
     );
 }
