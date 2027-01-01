@@ -5072,49 +5072,6 @@ mod tests {
     }
 
     #[test]
-    fn gnu_dialect_spells_declared_standards() {
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
-        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
-        assert_eq!(lowered.command[1], "-std=c++20");
-
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::C(CStandard::C99);
-        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
-        assert_eq!(lowered.kind, LoweredActionKind::CompileC);
-        assert_eq!(lowered.command[1], "-std=c99");
-    }
-
-    #[test]
-    fn gnu_dialect_spells_gnu_extensions_from_the_iso_level() {
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
-        compile.gnu_extensions = true;
-        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
-        assert_eq!(lowered.command[1], "-std=gnu++20");
-
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::C(CStandard::C17);
-        compile.gnu_extensions = true;
-        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
-        assert_eq!(lowered.kind, LoweredActionKind::CompileC);
-        assert_eq!(lowered.command[1], "-std=gnu17");
-
-        for (standard, flag) in [
-            (LanguageStandard::C(CStandard::C89), "-std=gnu89"),
-            (LanguageStandard::C(CStandard::C23), "-std=gnu23"),
-            (LanguageStandard::Cxx(CxxStandard::Cxx98), "-std=gnu++98"),
-            (LanguageStandard::Cxx(CxxStandard::Cxx26), "-std=gnu++26"),
-        ] {
-            let mut compile = cxx_compile(CompileMode::Object);
-            compile.standard = standard;
-            compile.gnu_extensions = true;
-            let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
-            assert_eq!(lowered.command[1], flag);
-        }
-    }
-
-    #[test]
     fn driver_flags_use_the_expected_compiler_spellings() {
         use cabin_core::InstructionSet as Isa;
         let c = LanguageStandard::C;
@@ -5184,36 +5141,6 @@ mod tests {
         ] {
             assert_eq!(isa_flags(&[isa]), [flag]);
         }
-    }
-
-    #[test]
-    fn gnu_extensions_is_strictly_per_compile() {
-        let mut with_extensions = cxx_compile(CompileMode::Object);
-        with_extensions.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
-        with_extensions.gnu_extensions = true;
-        let mut without = cxx_compile(CompileMode::Object);
-        without.standard = LanguageStandard::Cxx(CxxStandard::Cxx17);
-        let lowered_with = lower(Dialect::GnuLike, &BuildAction::Compile(with_extensions));
-        let lowered_without = lower(Dialect::GnuLike, &BuildAction::Compile(without));
-        assert_eq!(lowered_with.command[1], "-std=gnu++20");
-        assert_eq!(lowered_without.command[1], "-std=c++17");
-    }
-
-    #[test]
-    fn msvc_dialect_spells_declared_standards() {
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
-        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(compile));
-        // `/std:` sits after `cl` `/nologo` `/utf-8` `/bigobj`.
-        assert_eq!(lowered.command[4], "/std:c++20");
-
-        let mut compile = cxx_compile(CompileMode::Object);
-        compile.standard = LanguageStandard::C(CStandard::C17);
-        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(compile));
-        assert_eq!(lowered.kind, LoweredActionKind::CompileC);
-        assert_eq!(lowered.command[4], "/std:c17");
-        assert!(!lowered.command.iter().any(|a| a == "/EHsc"));
-        assert!(lowered.command.iter().any(|a| a.starts_with("/Tc")));
     }
 
     #[test]
@@ -5349,46 +5276,24 @@ mod tests {
     /// The MSVC analogue of [`cxx_compile`], with MSVC-spelled
     /// escape-hatch flags and `cl` paths.
     fn msvc_cxx_compile(mode: CompileMode) -> CompileAction {
+        let gnu = cxx_compile(mode);
         CompileAction {
-            standard: LanguageStandard::Cxx(CxxStandard::Cxx17),
-            gnu_extensions: false,
             source: Utf8PathBuf::from("C:/src/main.cc"),
             object: Utf8PathBuf::from("C:/build/main.obj"),
-            mode,
             depfile: Some(Utf8PathBuf::from("C:/build/main.obj.d")),
-            clang_depfile: false,
-            module_response: None,
-            clang_cl: false,
             compiler: Utf8PathBuf::from("cl.exe"),
-            target: None,
-            sysroot: None,
-            compiler_wrapper: None,
             arguments: CompileArguments {
                 opt_level: OptLevel::O2,
                 debug_info: true,
                 define_ndebug: true,
                 include_dirs: vec![Utf8PathBuf::from("C:/include")],
                 system_include_dirs: vec![Utf8PathBuf::from("C:/dep/include")],
-                defines: strs(&["FOO=1"]),
-                instruction_sets: vec![],
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                pic: false,
-                dynamic_runtime: false,
                 zc_cplusplus: true,
-                enable_cxx_modules: false,
-                provider_flags: vec![],
                 extra_flags: strs(&["/W4"]),
+                ..gnu.arguments
             },
-            modules: None,
-            header_units: Vec::new(),
-            header_map: None,
-            pch: None,
-            flag_files: Vec::new(),
             description: "CXX C:/build/main.obj".to_owned(),
+            ..gnu
         }
     }
 
@@ -5904,27 +5809,6 @@ mod tests {
                 "/link",
                 "/SUBSYSTEM:CONSOLE",
                 "/DEBUG",
-            ])
-        );
-    }
-
-    #[test]
-    fn msvc_link_names_the_console_subsystem_without_ldflags() {
-        let action = BuildAction::Link(link_action(
-            "cl.exe",
-            &["C:/build/main.obj"],
-            "C:/build/app.exe",
-        ));
-        let lowered = lower(Dialect::Msvc, &action);
-        assert_eq!(
-            lowered.command,
-            strs(&[
-                "cl.exe",
-                "/nologo",
-                "C:/build/main.obj",
-                "/FeC:/build/app.exe",
-                "/link",
-                "/SUBSYSTEM:CONSOLE",
             ])
         );
     }
