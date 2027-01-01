@@ -119,8 +119,13 @@ fn a_native_build_with_a_foreign_clang_warns_and_passes_no_target() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let bin = TempDir::new().unwrap();
-    let banner = "clang version 17.0.6\nTarget: riscv64-unknown-linux-gnu\n";
-    let clang = fake_tool_with_output(bin.path(), "fake-clang++", banner, "", 0);
+    let foreign = if cfg!(target_arch = "riscv64") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "riscv64-unknown-linux-gnu"
+    };
+    let banner = format!("clang version 17.0.6\nTarget: {foreign}\n");
+    let clang = fake_tool_with_output(bin.path(), "fake-clang++", &banner, "", 0);
     let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
     // The fakes compile nothing, so only the plan is checked.
     cabin()
@@ -130,9 +135,9 @@ fn a_native_build_with_a_foreign_clang_warns_and_passes_no_target() {
         .arg("--ar")
         .arg(&ar)
         .assert()
-        .stderr(predicate::str::contains(
-            "builds for riscv64-unknown-linux-gnu, not the build machine",
-        ));
+        .stderr(predicate::str::contains(format!(
+            "builds for {foreign}, not the build machine"
+        )));
     dir.child("build/dev/compile_commands.json").assert(
         predicate::str::contains("fake-clang++").and(predicate::str::contains("\"--target").not()),
     );
