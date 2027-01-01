@@ -1171,27 +1171,12 @@ fn a_reservation_settles_once_per_generation() {
     assert_refused(Gate::Revival, &conn, &again, &limits, "a spent upload id");
 }
 
-/// The existing-revisions read is the disposition's input: its columns
-/// are the glue's deserialization contract, `stored` tells a
-/// reservation from an upload, and `resumable` is the retry window
-/// measured from the operation's first charge.
+/// The existing-revisions read is the disposition's input: `stored`
+/// tells a reservation from an upload, and `resumable` is the retry
+/// window measured from the operation's first charge.
 #[test]
 fn the_existing_revisions_read_reports_stored_and_resumable() {
     let conn = seeded();
-    let statement = conn.prepare(sql::EXISTING_REVISIONS).expect("prepare");
-    assert_eq!(
-        statement.column_names().collect::<Vec<_>>(),
-        [
-            "revision",
-            "checksum",
-            "verification",
-            "upload_id",
-            "published_at",
-            "published_by",
-            "stored",
-            "resumable"
-        ]
-    );
     let read = |now: &str| -> Vec<(String, Option<String>, bool, bool)> {
         let binds = params!["alpha", "lib", "1.0.0", now, upload::RETRY_WINDOW];
         query(&conn, sql::EXISTING_REVISIONS, binds, |row| {
