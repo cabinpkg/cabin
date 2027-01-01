@@ -136,12 +136,9 @@ bootAccountShell(async (shell) => {
         return;
     }
     setText(shell.root, "h1", packageName);
-    const slash = packageName.indexOf("/");
-    const scope = packageName.slice(0, slash);
-    const name = packageName.slice(slash + 1);
     const [detail, dependents] = await Promise.all([
-        getPackageDetail(browserFetch, scope, name),
-        getReverseDependencies(browserFetch, scope, name),
+        getPackageDetail(browserFetch, packageName),
+        getReverseDependencies(browserFetch, packageName),
     ]);
     const detailOutcome = asOutcome(detail);
     const dependentsOutcome = asOutcome(dependents);

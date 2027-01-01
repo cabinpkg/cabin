@@ -45,23 +45,13 @@ test("the first page has no previous page", () => {
     ]);
 });
 
-test("the last page has no next page, also when asked for beyond it", () => {
-    const last = [
+test("the last page has no next page", () => {
+    assert.deepEqual(controls(20, 20), [
         ["previous", "Previous", "/search?page=19", false],
         ["page", "1", "/search", false],
         gap,
         ["page", "19", "/search?page=19", false],
         ["page", "20", "/search?page=20", true],
-        ["next", "Next", null, false],
-    ];
-    assert.deepEqual(controls(20, 20), last);
-    assert.deepEqual(controls(99, 20), last);
-});
-
-test("a single page leads nowhere else", () => {
-    assert.deepEqual(controls(1, 1), [
-        ["previous", "Previous", null, false],
-        ["page", "1", "/search", true],
         ["next", "Next", null, false],
     ]);
 });

@@ -55,9 +55,10 @@ test("packages after the first page are browsable and searchable", () => {
     const state = parseSearchParams(
         new URL(next.href, "https://example.org").searchParams,
     );
-    assert.deepEqual(paginateItems(all, state.page, state.perPage).items, [
-        widget,
-    ]);
+    const last = paginateItems(all, state.page, state.perPage);
+    assert.deepEqual(last.items, [widget]);
+    // A page beyond the end is the last one.
+    assert.deepEqual(paginateItems(all, 99, perPage), last);
     assert.deepEqual(index.search("widgt"), [widget]);
     assert.deepEqual(index.search("b/widget"), [widget]);
     assert.deepEqual(index.search(widget.version), [widget]);

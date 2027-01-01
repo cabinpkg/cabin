@@ -211,25 +211,23 @@ export function searchPackages(
 export const PACKAGE_NAME_PATTERN =
     /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9][a-z0-9_-]*$/;
 
-// The scope and name ride the path unencoded: callers validate them
-// against the registry grammars first (percent-escapes would fail the
-// server's charset checks), exactly like the source viewer's route.
+// The name rides the path unencoded, since percent-escapes would fail the
+// server's charset checks: callers match it against PACKAGE_NAME_PATTERN
+// first, exactly like the source viewer's route.
 export function getPackageDetail(
     fetchFn: FetchLike,
-    scope: string,
-    name: string,
+    packageName: string,
 ): Promise<ApiResult<PackageDetail>> {
-    return request(fetchFn, `/api/v1/user/package/${scope}/${name}`);
+    return request(fetchFn, `/api/v1/user/package/${packageName}`);
 }
 
 export function getReverseDependencies(
     fetchFn: FetchLike,
-    scope: string,
-    name: string,
+    packageName: string,
 ): Promise<ApiResult<{ dependents: ReverseDependent[] }>> {
     return request(
         fetchFn,
-        `/api/v1/user/package/${scope}/${name}/reverse-dependencies`,
+        `/api/v1/user/package/${packageName}/reverse-dependencies`,
     );
 }
 
