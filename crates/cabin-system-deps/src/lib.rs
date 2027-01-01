@@ -449,10 +449,17 @@ pub fn probe_system_dependency(
 /// Classify `--cflags` tokens into the typed flag buckets: `-I`
 /// directories split into the plain and system include lists (see
 /// [`SystemDependencyFlags`]), everything else passed through as
-/// compile args.  Include dirs dedupe by exact value across both
-/// buckets while preserving first-seen order.  `Err(detail)` reports
-/// a malformed shape (a trailing `-I` with no path) for the caller
-/// to wrap into [`PkgConfigError::MalformedOutput`].
+/// compile args.  Include dirs dedupe as paths across both buckets
+/// while preserving first-seen order.  `Err(detail)` reports a
+/// malformed shape (a trailing `-I` with no path) for the caller to
+/// wrap into [`PkgConfigError::MalformedOutput`].
+///
+/// Outside Verus: [`Utf8PathBuf`]'s equality has no specification.
+/// Assumed is that it compares components, so that repeated and trailing
+/// slashes make no difference.
+/// `classify_knows_a_default_search_dir_with_extra_slashes` covers it, and
+/// `classify_keeps_default_search_dirs_in_plain_include_bucket` that other
+/// directories stay apart.
 fn classify_cflag_tokens(tokens: Vec<String>) -> Result<SystemDependencyFlags, &'static str> {
     let mut flags = SystemDependencyFlags::default();
     let mut seen_include_dirs: BTreeSet<Utf8PathBuf> = BTreeSet::new();
