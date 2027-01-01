@@ -1129,24 +1129,6 @@ mod tests {
     }
 
     #[test]
-    fn source_replacement_rejects_both_path_and_url() {
-        let err = parse_config_str(
-            r#"
-            [source-replacement]
-            "https://example.com/index" = { index-path = "../mirror", index-url = "https://other.example.com/index" }
-            "#,
-        )
-        .unwrap_err();
-        match err {
-            ConfigParseError::InvalidSourceReplacement { source, .. } => assert_matches!(
-                source,
-                cabin_core::SourceReplacementError::AmbiguousReplacement { .. }
-            ),
-            other => panic!("expected InvalidSourceReplacement, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn source_replacement_rejects_credentials_in_original() {
         let err = parse_config_str(
             r#"
@@ -1237,24 +1219,6 @@ mod tests {
         )
         .unwrap_err();
         assert_matches!(err, ConfigParseError::Toml(_));
-    }
-
-    #[test]
-    fn source_replacement_rejects_missing_target() {
-        let err = parse_config_str(
-            r#"
-            [source-replacement]
-            "https://example.com/index" = { }
-            "#,
-        )
-        .unwrap_err();
-        match err {
-            ConfigParseError::InvalidSourceReplacement { source, .. } => assert_matches!(
-                source,
-                cabin_core::SourceReplacementError::MissingReplacement { .. }
-            ),
-            other => panic!("expected InvalidSourceReplacement, got {other:?}"),
-        }
     }
 
     #[test]

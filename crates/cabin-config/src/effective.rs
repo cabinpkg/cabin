@@ -16,7 +16,7 @@ use cabin_core::{
     SourceLocator, SourceReplacementEntry, SourceReplacementSettings, ToolSpec, Verbosity,
 };
 
-use crate::parse::{ParsedConfig, ParsedGc, ParsedRegistry};
+use crate::parse::{ParsedGc, ParsedRegistry};
 use crate::source::{ConfigSource, LoadedConfigFile, SourcedValue};
 
 /// Fully merged config consumed by the rest of the workspace.
@@ -279,11 +279,6 @@ pub fn merge_loaded_files(loaded: Vec<LoadedConfigFile>) -> EffectiveConfig {
     effective
 }
 
-fn apply_file(effective: &mut EffectiveConfig, file: &LoadedConfigFile) {
-    let base = file.path.parent().map_or_default(Utf8Path::to_path_buf);
-    apply_parsed(effective, file.source, &base, &file.parsed, file);
-}
-
 fn apply_gc(gc: &mut EffectiveGc, parsed: &ParsedGc, source: ConfigSource) {
     if let Some(auto) = parsed.auto {
         gc.auto = Some(SourcedValue::new(auto, source));
@@ -297,13 +292,9 @@ fn apply_gc(gc: &mut EffectiveGc, parsed: &ParsedGc, source: ConfigSource) {
 }
 
 #[allow(clippy::too_many_lines)] // one independent merge per config table
-fn apply_parsed(
-    effective: &mut EffectiveConfig,
-    source: ConfigSource,
-    base: &Utf8Path,
-    parsed: &ParsedConfig,
-    file: &LoadedConfigFile,
-) {
+fn apply_file(effective: &mut EffectiveConfig, file: &LoadedConfigFile) {
+    let base = file.path.parent().unwrap_or(Utf8Path::new(""));
+    let (source, parsed) = (file.source, &file.parsed);
     if let Some(reg) = &parsed.registry {
         effective.registry.source = Some(match reg {
             ParsedRegistry::Path(path) => EffectiveRegistrySource::Path(SourcedValue::new(

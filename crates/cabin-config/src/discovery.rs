@@ -287,6 +287,27 @@ mod tests {
         Box::new(move |k| map.get(k).cloned())
     }
 
+    /// Only these variables name configuration.
+    fn env_inputs(items: &[(&'static str, &str)]) -> ConfigDiscoveryInputs<'static> {
+        ConfigDiscoveryInputs {
+            workspace: None,
+            env: env_with(items),
+            xdg_user_config_home: None,
+        }
+    }
+
+    /// Only the workspace at `root` names configuration.
+    fn workspace_inputs(root: &Path) -> ConfigDiscoveryInputs<'_> {
+        ConfigDiscoveryInputs {
+            workspace: Some(WorkspaceLayout {
+                root_dir: root,
+                is_workspace_root: true,
+            }),
+            env: env_with(&[]),
+            xdg_user_config_home: None,
+        }
+    }
+
     fn write_config(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join(".cabin").join("config.toml");
         assert_fs::fixture::ChildPath::new(&path)
@@ -313,11 +334,7 @@ mod tests {
 
     #[test]
     fn no_config_env_short_circuits_discovery() {
-        let inputs = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_NO_CONFIG", "1")]),
-            xdg_user_config_home: None,
-        };
+        let inputs = env_inputs(&[("CABIN_NO_CONFIG", "1")]);
         let report = discover_config_files(&inputs).unwrap();
         assert!(report.loaded_files.is_empty());
         assert!(report.disabled_by_env);
@@ -326,20 +343,12 @@ mod tests {
     #[test]
     fn no_config_env_accepts_documented_spellings_case_insensitively() {
         for value in ["YES", "on", "True"] {
-            let inputs = ConfigDiscoveryInputs {
-                workspace: None,
-                env: env_with(&[("CABIN_NO_CONFIG", value)]),
-                xdg_user_config_home: None,
-            };
+            let inputs = env_inputs(&[("CABIN_NO_CONFIG", value)]);
             let report = discover_config_files(&inputs).unwrap();
             assert!(report.disabled_by_env, "expected truthy: {value:?}");
         }
         for value in ["0", "FALSE", "no", ""] {
-            let inputs = ConfigDiscoveryInputs {
-                workspace: None,
-                env: env_with(&[("CABIN_NO_CONFIG", value)]),
-                xdg_user_config_home: None,
-            };
+            let inputs = env_inputs(&[("CABIN_NO_CONFIG", value)]);
             let report = discover_config_files(&inputs).unwrap();
             assert!(!report.disabled_by_env, "expected falsy: {value:?}");
         }
@@ -347,11 +356,7 @@ mod tests {
 
     #[test]
     fn no_config_env_rejects_unknown_spellings() {
-        let inputs = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_NO_CONFIG", "maybe")]),
-            xdg_user_config_home: None,
-        };
+        let inputs = env_inputs(&[("CABIN_NO_CONFIG", "maybe")]);
         let err = discover_config_files(&inputs).unwrap_err();
         match err {
             ConfigError::InvalidBoolEnv {
@@ -377,14 +382,7 @@ mod tests {
         ] {
             let project = TempDir::new().unwrap();
             write_config(project.path(), table);
-            let inputs = ConfigDiscoveryInputs {
-                workspace: Some(WorkspaceLayout {
-                    root_dir: project.path(),
-                    is_workspace_root: true,
-                }),
-                env: env_with(&[]),
-                xdg_user_config_home: None,
-            };
+            let inputs = workspace_inputs(project.path());
             let refused = matches!(
                 discover_config_files(&inputs),
                 Err(ConfigError::NetworkPath { .. })
@@ -405,11 +403,7 @@ mod tests {
             "#,
             )
             .unwrap();
-        let inputs = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_CONFIG", config.path().to_str().unwrap())]),
-            xdg_user_config_home: None,
-        };
+        let inputs = env_inputs(&[("CABIN_CONFIG", config.path().to_str().unwrap())]);
         let report = discover_config_files(&inputs).unwrap();
         assert!(!report.disabled_by_env);
         assert_eq!(report.loaded_files.len(), 1);
@@ -423,11 +417,7 @@ mod tests {
     fn explicit_config_path_missing_yields_clear_error() {
         let dir = TempDir::new().unwrap();
         let missing = dir.child("missing.toml").to_path_buf();
-        let inputs = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_CONFIG", missing.to_str().unwrap())]),
-            xdg_user_config_home: None,
-        };
+        let inputs = env_inputs(&[("CABIN_CONFIG", missing.to_str().unwrap())]);
         let err = discover_config_files(&inputs).unwrap_err();
         match err {
             ConfigError::ExplicitConfigRead {
@@ -450,11 +440,7 @@ mod tests {
             "#,
             )
             .unwrap();
-        let inputs = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_CONFIG_HOME", cabin_dir.path().to_str().unwrap())]),
-            xdg_user_config_home: None,
-        };
+        let inputs = env_inputs(&[("CABIN_CONFIG_HOME", cabin_dir.path().to_str().unwrap())]);
         let report = discover_config_files(&inputs).unwrap();
         assert_eq!(report.loaded_files.len(), 1);
         assert_eq!(report.loaded_files[0].source, ConfigSource::User);
@@ -559,14 +545,7 @@ mod tests {
             profile = "release"
             "#,
         );
-        let inputs = ConfigDiscoveryInputs {
-            workspace: Some(WorkspaceLayout {
-                root_dir: workspace.path(),
-                is_workspace_root: true,
-            }),
-            env: env_with(&[]),
-            xdg_user_config_home: None,
-        };
+        let inputs = workspace_inputs(workspace.path());
         let report = discover_config_files(&inputs).unwrap();
         assert_eq!(report.loaded_files.len(), 1);
         assert_eq!(report.loaded_files[0].source, ConfigSource::Workspace);
@@ -645,14 +624,7 @@ mod tests {
     fn parse_failure_includes_path_in_error() {
         let workspace = TempDir::new().unwrap();
         write_config(workspace.path(), "this is not toml = == ===");
-        let inputs = ConfigDiscoveryInputs {
-            workspace: Some(WorkspaceLayout {
-                root_dir: workspace.path(),
-                is_workspace_root: true,
-            }),
-            env: env_with(&[]),
-            xdg_user_config_home: None,
-        };
+        let inputs = workspace_inputs(workspace.path());
         let err = discover_config_files(&inputs).unwrap_err();
         let message = crate::error::error_chain(&err);
         assert!(
@@ -693,14 +665,7 @@ mod tests {
             cxx = "clang++"
             "#,
         );
-        let inputs = ConfigDiscoveryInputs {
-            workspace: Some(WorkspaceLayout {
-                root_dir: workspace.path(),
-                is_workspace_root: true,
-            }),
-            env: env_with(&[]),
-            xdg_user_config_home: None,
-        };
+        let inputs = workspace_inputs(workspace.path());
         let err = discover_config_files(&inputs).unwrap_err();
         let message = crate::error::error_chain(&err);
         assert!(
@@ -720,14 +685,7 @@ mod tests {
                 "[trust]\n".to_owned()
             };
             let path = write_config(project.path(), &body);
-            let inputs = ConfigDiscoveryInputs {
-                workspace: Some(WorkspaceLayout {
-                    root_dir: project.path(),
-                    is_workspace_root: true,
-                }),
-                env: env_with(&[]),
-                xdg_user_config_home: None,
-            };
+            let inputs = workspace_inputs(project.path());
             let err = discover_config_files(&inputs).unwrap_err();
             assert_matches!(
                 &err,
@@ -773,11 +731,7 @@ mod tests {
             xdg_user_config_home: Some(home_xdg_config_home(home.path())),
         };
         assert_eq!(discover_config_files(&user).unwrap().loaded_files.len(), 1);
-        let explicit = ConfigDiscoveryInputs {
-            workspace: None,
-            env: env_with(&[("CABIN_CONFIG", explicit.to_str().unwrap())]),
-            xdg_user_config_home: None,
-        };
+        let explicit = env_inputs(&[("CABIN_CONFIG", explicit.to_str().unwrap())]);
         assert_eq!(
             discover_config_files(&explicit).unwrap().loaded_files.len(),
             1
@@ -816,14 +770,7 @@ mod tests {
             token = "secret"
             "#,
         );
-        let inputs = ConfigDiscoveryInputs {
-            workspace: Some(WorkspaceLayout {
-                root_dir: workspace.path(),
-                is_workspace_root: true,
-            }),
-            env: env_with(&[]),
-            xdg_user_config_home: None,
-        };
+        let inputs = workspace_inputs(workspace.path());
         let err = discover_config_files(&inputs).unwrap_err();
         let message = crate::error::error_chain(&err);
         assert!(
