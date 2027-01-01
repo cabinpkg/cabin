@@ -2090,13 +2090,14 @@ fn features_invalid_name_errors() {
             [features]
             "foo/bar" = []
         "#;
-    match parse_manifest_str(manifest).unwrap_err() {
-        ManifestError::Validation(ValidationError::InvalidConfigName { kind, value }) => {
-            assert_eq!(kind, "feature");
-            assert_eq!(value, "foo/bar");
-        }
-        other => panic!("expected InvalidConfigName, got {other:?}"),
-    }
+    let refused = parse_manifest_str(manifest).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            ManifestError::Validation(ValidationError::InvalidFeatureName(name)) if name == "foo/bar"
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

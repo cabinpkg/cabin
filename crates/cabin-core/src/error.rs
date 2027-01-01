@@ -146,11 +146,11 @@ pub enum ValidationError {
     DuplicateDependency { name: String, kind: DependencyKind },
 
     // ---- Features ----------------------------------------------
-    #[error("{0} name must not be empty")]
-    EmptyConfigName(&'static str),
+    #[error("feature name must not be empty")]
+    EmptyFeatureName,
 
-    #[error("invalid {kind} name {value:?}")]
-    InvalidConfigName { kind: &'static str, value: String },
+    #[error("invalid feature name {0:?}")]
+    InvalidFeatureName(String),
 
     #[error("the feature name {0:?} is reserved")]
     ReservedFeatureName(String),

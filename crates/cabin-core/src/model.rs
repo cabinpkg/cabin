@@ -3429,10 +3429,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            ValidationError::InvalidConfigName {
-                kind: "feature",
-                value: "dep:openssl".into(),
-            }
+            ValidationError::InvalidFeatureName("dep:openssl".into())
         );
     }
 

@@ -634,29 +634,48 @@ impl Condition {
     /// leaf.  Used by the manifest layer to reject feature
     /// conditions on dependency tables (where they would be
     /// circular) while allowing them on flag tables.
-    #[verifier::loop_isolation(false)]
     pub fn references_feature(&self) -> (found: bool)
         ensures
             found == mentions(*self, true),
+    {
+        self.references(true)
+    }
+
+    /// Whether this condition references any compiler leaf
+    /// (`cc` / `cxx` / `cc_version` / `cxx_version`).  Used to reject
+    /// compiler conditions where no detected compiler is available:
+    /// dependency tables and index entries, toolchain selection, and
+    /// conditional sources.
+    pub fn references_compiler(&self) -> (found: bool)
+        ensures
+            found == mentions(*self, false),
+    {
+        self.references(false)
+    }
+
+    /// Whether a leaf tests a feature, or else a compiler.
+    #[verifier::loop_isolation(false)]
+    fn references(&self, feature: bool) -> (found: bool)
+        ensures
+            found == mentions(*self, feature),
         decreases self,
     {
         match self {
-            Condition::Feature(_) => true,
-            Condition::KeyValue { .. }
-            | Condition::CompilerFamily { .. }
-            | Condition::CompilerVersionReq { .. } => false,
+            Condition::Feature(_) => feature,
+            Condition::CompilerFamily { .. } | Condition::CompilerVersionReq { .. } => !feature,
+            Condition::KeyValue { .. } => false,
             Condition::All(items) | Condition::Any(items) => {
                 for item in iter: items
                     invariant
-                        forall|j: int| 0 <= j < iter.index() ==> !mentions(#[trigger] items@[j], true),
+                        forall|j: int| 0 <= j < iter.index() ==> !mentions(#[trigger] items@[j], feature),
                 {
-                    if item.references_feature() {
+                    if item.references(feature) {
                         return true;
                     }
                 }
                 false
             }
-            Condition::Not(inner) => inner.references_feature(),
+            Condition::Not(inner) => inner.references(feature),
         }
     }
 
@@ -750,35 +769,6 @@ impl Condition {
                 None
             }
             Condition::Not(inner) => inner.undeclared_feature(listed),
-        }
-    }
-
-    /// Whether this condition references any compiler leaf
-    /// (`cc` / `cxx` / `cc_version` / `cxx_version`).  Used to reject
-    /// compiler conditions where no detected compiler is available:
-    /// dependency tables and index entries, toolchain selection, and
-    /// conditional sources.
-    #[verifier::loop_isolation(false)]
-    pub fn references_compiler(&self) -> (found: bool)
-        ensures
-            found == mentions(*self, false),
-        decreases self,
-    {
-        match self {
-            Condition::CompilerFamily { .. } | Condition::CompilerVersionReq { .. } => true,
-            Condition::KeyValue { .. } | Condition::Feature(_) => false,
-            Condition::All(items) | Condition::Any(items) => {
-                for item in iter: items
-                    invariant
-                        forall|j: int| 0 <= j < iter.index() ==> !mentions(#[trigger] items@[j], false),
-                {
-                    if item.references_compiler() {
-                        return true;
-                    }
-                }
-                false
-            }
-            Condition::Not(inner) => inner.references_compiler(),
         }
     }
 }

@@ -541,8 +541,16 @@ pub enum ProfileResolutionError {
 /// Panics if the inheritance walk somehow produces an empty chain or a
 /// non-built-in root, which cannot happen because the selected name is always
 /// pushed before the loop can break and the loop only breaks at a built-in.
-/// The two `unreachable!` arms (a built-in with `inherits`, or a custom profile
-/// without it) are likewise excluded up front by `validate_definitions`.
+/// A custom profile without `inherits` is likewise excluded up front by
+/// `validate_definitions`.
+///
+/// Outside Verus, which has no specification of the order of strings, so
+/// none of a map or set of [`ProfileName`]s.  This assumes that
+/// `validate_definitions` refuses a built-in with `inherits` and a custom
+/// profile without, and that `seen` notices a name that comes back, which ends
+/// the walk.  `builtin_with_inherits_is_rejected`,
+/// `custom_without_inherits_is_rejected` and `inheritance_cycle_is_detected`
+/// cover these.
 pub fn resolve_profile(
     selection: &ProfileSelection,
     definitions: &BTreeMap<ProfileName, ProfileDefinition>,
@@ -553,8 +561,7 @@ pub fn resolve_profile(
     let mut seen: BTreeSet<ProfileName> = BTreeSet::new();
     let mut cursor = selection.name.clone();
 
-    // Walk `inherits` links until `cursor` names a built-in; after
-    // `validate_definitions`, only built-ins lack `inherits`.
+    // `validate_definitions` lets no built-in declare `inherits`.
     loop {
         if !seen.insert(cursor.clone()) {
             // Cycle: render the chain ending at the offending name.
@@ -564,24 +571,13 @@ pub fn resolve_profile(
         }
         chain.push(cursor.clone());
 
-        if let Some(def) = definitions.get(&cursor) {
-            match (cursor.as_builtin(), &def.inherits) {
-                (Some(_), None) => break,
-                (None, Some(parent)) => {
-                    cursor = parent.clone();
-                    continue;
-                }
-                (Some(_), Some(_)) => {
-                    unreachable!("validate_definitions rejects `inherits` on built-ins")
-                }
-                (None, None) => {
-                    unreachable!("validate_definitions rejects custom profiles without `inherits`")
-                }
-            }
-        }
-
         if cursor.as_builtin().is_some() {
             break;
+        }
+        if let Some(def) = definitions.get(&cursor) {
+            let parent = def.inherits.clone();
+            cursor = parent.expect("`validate_definitions` requires `inherits` here");
+            continue;
         }
 
         let name = cursor.as_str().to_owned();

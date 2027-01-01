@@ -915,16 +915,13 @@ fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
 /// Identifier grammar for feature names.
 pub(crate) fn validate_feature_identifier(name: &str) -> Result<(), ValidationError> {
     if name.is_empty() {
-        return Err(ValidationError::EmptyConfigName("feature"));
+        return Err(ValidationError::EmptyFeatureName);
     }
     let bad = name
         .chars()
         .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
     if bad {
-        return Err(ValidationError::InvalidConfigName {
-            kind: "feature",
-            value: name.to_owned(),
-        });
+        return Err(ValidationError::InvalidFeatureName(name.to_owned()));
     }
     Ok(())
 }
@@ -1064,13 +1061,15 @@ mod tests {
     #[test]
     fn features_reject_invalid_name() {
         for name in ["foo/bar", "foo.bar", "foo:bar", "foo bar", "foo+bar", "é"] {
-            match feats(&[], &[(name, &[])]).validate() {
-                Err(ValidationError::InvalidConfigName { kind, value }) => {
-                    assert_eq!((kind, value.as_str()), ("feature", name));
-                }
-                other => panic!("{name:?}: {other:?}"),
-            }
+            assert_eq!(
+                feats(&[], &[(name, &[])]).validate(),
+                Err(ValidationError::InvalidFeatureName(name.to_owned()))
+            );
         }
+        assert_eq!(
+            feats(&[], &[("", &[])]).validate(),
+            Err(ValidationError::EmptyFeatureName)
+        );
     }
 
     /// The inputs of a package that declares nothing, built with `dev`.
