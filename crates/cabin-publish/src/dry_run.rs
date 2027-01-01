@@ -1,23 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use cabin_core::PackageName;
-use cabin_package::write_staged;
+use cabin_package::{PackagedArtifact, write_staged};
 
 use crate::error::PublishError;
 
 /// Result of a publish dry run.
-///
-/// `registry_modified` is always `false`; it exists so the JSON report
-/// carries the same `registry_modified` key as the file-registry
-/// publish report.
 #[derive(Debug, Clone)]
 pub struct DryRunReport {
-    pub name: PackageName,
-    pub version: semver::Version,
-    pub archive_path: PathBuf,
-    pub metadata_path: PathBuf,
-    pub checksum: cabin_core::Checksum,
-    pub registry_modified: bool,
+    pub artifact: PackagedArtifact,
     /// Non-rejecting standard-compatibility lint messages (PL2) the
     /// CLI prints to stderr.  A staging-only dry-run runs PL1/PL2 only.
     pub warnings: Vec<String>,
@@ -52,12 +42,7 @@ pub fn write_dry_run(
     let standards_check_skipped = !staged.metadata.standards.is_empty();
     let artifact = write_staged(staged, output_dir)?;
     Ok(DryRunReport {
-        name: artifact.name,
-        version: artifact.version,
-        archive_path: artifact.archive_path,
-        metadata_path: artifact.metadata_path,
-        checksum: artifact.checksum,
-        registry_modified: false,
+        artifact,
         warnings,
         standards_check_skipped,
     })
@@ -93,12 +78,12 @@ license = "MIT"
             .unwrap();
         let out = dir.child("dist");
         let report = dry_run(manifest.path(), out.path()).unwrap();
-        assert_eq!(report.name.as_str(), "fmtlib/fmt");
-        assert_eq!(report.version.to_string(), "10.2.1");
-        assert!(report.archive_path.is_file());
-        assert!(report.metadata_path.is_file());
-        assert!(report.checksum.as_str().starts_with("sha256:"));
-        assert!(!report.registry_modified);
+        let artifact = report.artifact;
+        assert_eq!(artifact.name.as_str(), "fmtlib/fmt");
+        assert_eq!(artifact.version.to_string(), "10.2.1");
+        assert!(artifact.archive_path.is_file());
+        assert!(artifact.metadata_path.is_file());
+        assert!(artifact.checksum.as_str().starts_with("sha256:"));
     }
 
     #[test]
@@ -117,7 +102,7 @@ license = "MIT"
         let out = dir.child("dist");
         let first = dry_run(manifest.path(), out.path()).unwrap();
         let second = dry_run(manifest.path(), out.path()).unwrap();
-        assert_eq!(first.checksum, second.checksum);
+        assert_eq!(first.artifact.checksum, second.artifact.checksum);
     }
 
     /// The staging dry-run rehearses a publish, so a bare name fails
@@ -198,7 +183,7 @@ license = "MIT"
                 ))
                 .unwrap();
             dry_run(manifest.path(), dir.child("dist").path())
-                .map(|report| report.name.as_str().to_owned())
+                .map(|report| report.artifact.name.as_str().to_owned())
         };
         assert_eq!(run("cabin-ports/lib", upstream).unwrap(), "cabin-ports/lib");
         for name in ["cabin-ports/lib", "fmtlib/lib"] {

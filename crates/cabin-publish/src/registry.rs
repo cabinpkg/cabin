@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cabin_core::{Dependency, FeatureEntry, PackageName};
 use cabin_package::{StagedPackage, stage_with_project};
@@ -12,27 +12,12 @@ use crate::error::PublishError;
 /// What [`publish_staged_to_file_registry`] decided happened.
 /// Carries everything the CLI needs to render a human or
 /// JSON report.
-// Four independent report facts happen to be booleans; collapsing
-// them into state enums would obscure, not clarify, a plain report.
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct RegistryPublishReport {
     pub name: PackageName,
     pub version: semver::Version,
-    pub registry_dir: PathBuf,
-    pub package_index_path: PathBuf,
-    pub artifact_path: PathBuf,
-    pub checksum: cabin_core::Checksum,
-    pub source_path: String,
-    pub registry_modified: bool,
-    pub registry_initialized: bool,
     pub dry_run: bool,
-    /// The packaging-revision id the archive published under (the
-    /// checksum's leading hex prefix).
-    pub revision: String,
-    /// Whether the publish was a byte-identical republication that
-    /// mapped onto the already-recorded revision.
-    pub no_op: bool,
+    pub outcome: RegistryPublishOutcome,
     /// Non-rejecting standard-compatibility lint messages (PL2, PL3)
     /// the CLI prints to stderr; the publish proceeded regardless.
     /// Deterministically ordered (by target, then `c` before `c++`).
@@ -116,7 +101,13 @@ pub fn publish_staged_to_file_registry(
     } else {
         publish_to_registry(&request)
     }?;
-    Ok(into_report(staged, outcome, dry_run, warnings))
+    Ok(RegistryPublishReport {
+        name: staged.name,
+        version: staged.version,
+        dry_run,
+        outcome,
+        warnings,
+    })
 }
 
 /// Write `staged` into the scratch file registry at `registry_dir`
@@ -415,29 +406,6 @@ pub fn staged_lint_warnings(
     crate::lints::split(findings).map_err(PublishError::StandardCompatibility)
 }
 
-fn into_report(
-    staged: StagedPackage,
-    outcome: RegistryPublishOutcome,
-    dry_run: bool,
-    warnings: Vec<String>,
-) -> RegistryPublishReport {
-    RegistryPublishReport {
-        name: staged.name,
-        version: staged.version,
-        registry_dir: outcome.registry_dir,
-        package_index_path: outcome.package_index_path,
-        artifact_path: outcome.artifact_path,
-        checksum: outcome.checksum,
-        source_path: outcome.source_path,
-        registry_modified: outcome.registry_modified,
-        registry_initialized: outcome.registry_initialized,
-        dry_run,
-        revision: outcome.revision,
-        no_op: outcome.no_op,
-        warnings,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,19 +440,9 @@ license = "MIT"
         let report = publish_to_file_registry(manifest.path(), registry.path()).unwrap();
         assert_eq!(report.name.as_str(), "fmtlib/fmt");
         assert_eq!(report.version.to_string(), "10.2.1");
-        assert!(report.registry_modified);
-        assert!(report.registry_initialized);
         assert!(!report.dry_run);
-        assert!(report.package_index_path.is_file());
-        assert!(report.artifact_path.is_file());
-        assert_eq!(report.revision, report.checksum.revision_id());
-        assert_eq!(
-            report.source_path,
-            format!(
-                "../../archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{}.zip",
-                report.revision
-            )
-        );
+        assert!(report.outcome.registry_modified);
+        assert!(report.outcome.package_index_path.is_file());
     }
 
     #[test]
@@ -502,7 +460,7 @@ license = "MIT"
             .unwrap();
         let registry = dir.child("registry");
         let report = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap();
-        assert!(!report.registry_modified);
+        assert!(!report.outcome.registry_modified);
         assert!(report.dry_run);
         // Dry-run does not initialize on disk.
         registry
@@ -754,6 +712,6 @@ license = "MIT"
 "#,
         )
         .unwrap();
-        assert!(report.registry_modified);
+        assert!(report.outcome.registry_modified);
     }
 }

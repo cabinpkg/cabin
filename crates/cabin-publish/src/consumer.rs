@@ -94,8 +94,7 @@ pub fn generated_consumer(
         CStandard::C11,
         msvc.then_some(CStandard::C11),
         &has_test,
-    )?
-    .map(|(level, lowest)| (level.level_str(), lowest.map(StandardLevel::level_str)));
+    )?;
     let cxx_levels = levels(
         "main.cc",
         "C++",
@@ -104,8 +103,7 @@ pub fn generated_consumer(
         CxxStandard::Cxx17,
         msvc.then_some(CxxStandard::Cxx14),
         &has_test,
-    )?
-    .map(|(level, lowest)| (level.level_str(), lowest.map(StandardLevel::level_str)));
+    )?;
 
     let mut manifest = format!("[package]\nname = \"{GENERATED_CONSUMER}\"\nversion = \"0.0.0\"\n");
     for (target, levels) in [("c", c_levels), ("cxx", cxx_levels)] {
@@ -171,7 +169,7 @@ fn levels<S: StandardLevel>(
     default: S,
     floor: Option<S>,
     has_test: impl Fn(&str) -> bool,
-) -> Result<Option<(S, Option<S>)>, PublishError> {
+) -> Result<Option<(&'static str, Option<&'static str>)>, PublishError> {
     if links.is_empty() {
         if has_test(file) {
             return Err(PublishError::UnusedConsumerTest {
@@ -204,7 +202,10 @@ fn levels<S: StandardLevel>(
         .lower_bound()
         .map(|min| floor.map_or(min, |floor| min.max(floor)))
         .filter(|lowest| *lowest < level);
-    Ok(Some((level, lowest)))
+    Ok(Some((
+        level.level_str(),
+        lowest.map(StandardLevel::level_str),
+    )))
 }
 
 #[cfg(test)]

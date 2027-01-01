@@ -39,6 +39,8 @@ pub struct RegistryPublishOutcome {
     pub registry_initialized: bool,
     pub source_path: String,
     pub checksum: cabin_core::Checksum,
+    /// The packaging revision of the archive: the leading hex digits of
+    /// `checksum`.
     pub revision: String,
     pub no_op: bool,
 }
