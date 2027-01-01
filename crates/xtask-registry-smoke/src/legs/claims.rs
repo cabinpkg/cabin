@@ -9,7 +9,7 @@
 //! checks that cookie survives.  The claim flow carries only fetch
 //! metadata and the state cookie its start set.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
 use xtask_registry_admin::display;
 
@@ -249,24 +249,30 @@ pub(crate) fn start(
 /// The sealed state cookie that the last request, to `path`, set and the
 /// state in its authorize redirect.
 pub(crate) fn started(smoke: &Smoke, path: &str) -> Result<(String, String)> {
-    let block = text(&smoke.headers);
-    let state = state_value(&location_value(&block));
+    flow_start(&text(&smoke.headers))
+        .map_err(|missing| anyhow!("{path} {missing}: {}", capture(&smoke.headers)))
+}
+
+/// The value of the state cookie that `block` sets for the callback and
+/// the state in its redirect, or the one that it lacks.
+///
+/// Outside Verus: this decides by searches in a `str`, such as
+/// `str::contains`, which vstd does not specify.  Assumed is that they
+/// find the text they are given.
+/// `a_flow_starts_with_a_state_and_a_cookie_for_the_callback` covers each
+/// refusal.
+fn flow_start(block: &str) -> Result<(String, String), &'static str> {
+    let state = state_value(&location_value(block));
     if state.is_empty() {
-        bail!(
-            "{path} answered no redirect with a state: {}",
-            capture(&smoke.headers)
-        );
+        return Err("answered no redirect with a state");
     }
-    let cookie = state_cookie_value(&block);
+    let cookie = state_cookie_value(block);
     // This tool sends the cookie whatever its path is; a browser does not.
-    let sent = grep_lines(&block, STATE_COOKIE)
+    let sent = grep_lines(block, STATE_COOKIE)
         .iter()
         .any(|line| line.contains("; Path=/api/auth/callback;"));
     if cookie.is_empty() || !sent {
-        bail!(
-            "{path} set no state cookie for the callback: {}",
-            capture(&smoke.headers)
-        );
+        return Err("set no state cookie for the callback");
     }
     Ok((cookie, state))
 }
@@ -593,6 +599,34 @@ mod tests {
     fn the_claim_cookie_value_stops_at_the_first_attribute() {
         assert_eq!(state_cookie_value(BLOCK), "sealed.value");
         assert_eq!(state_cookie_value("HTTP/1.1 200 OK\r\n\r\n"), "");
+    }
+
+    #[test]
+    fn a_flow_starts_with_a_state_and_a_cookie_for_the_callback() {
+        assert_eq!(
+            flow_start(BLOCK),
+            Ok(("sealed.value".to_owned(), "00ff1234".to_owned()))
+        );
+        let no_state = "answered no redirect with a state";
+        let no_cookie = "set no state cookie for the callback";
+        for (text, other, missing) in [
+            ("location: ", "x-location: ", no_state),
+            ("&state=00ff1234", "", no_state),
+            ("set-cookie: ", "x-cookie: ", no_cookie),
+            ("cabin_oauth_state=", "cabin_session=", no_cookie),
+            ("sealed.value", "", no_cookie),
+            ("Path=/api/auth/callback;", "Path=/api/auth;", no_cookie),
+            (
+                "Path=/api/auth/callback;",
+                "Path=/api/auth/callback/x;",
+                no_cookie,
+            ),
+            (" Path=/api/auth/callback;", "", no_cookie),
+        ] {
+            let block = BLOCK.replace(text, other);
+            assert_ne!(block, BLOCK, "{text}");
+            assert_eq!(flow_start(&block), Err(missing), "{text} -> {other}");
+        }
     }
 
     #[test]
