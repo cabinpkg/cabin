@@ -2736,4 +2736,268 @@ mod tests {
         let err = mock.client(Some(minted)).revoke_session().unwrap_err();
         assert_matches!(err, RegistryApiError::SessionRefused { .. });
     }
+
+    // -----------------------------------------------------------------
+    // Answers that a route does not expect
+    // -----------------------------------------------------------------
+
+    /// In an hour, with milliseconds that are not zero.
+    fn expires_at() -> String {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        let then = Duration::from_secs(now.as_secs() + 3600) + Duration::from_millis(123);
+        humantime::format_rfc3339_millis(std::time::SystemTime::UNIX_EPOCH + then).to_string()
+    }
+
+    const PUBLISHING_TOKEN: &str = "cabin_tp_pVpVpVpVpVpVpVpVpVpVpVpVpVpVpVpVpVpVpVp";
+
+    /// An operation of each route that changes something.
+    type Mutation = fn(&MockApi) -> Result<(), RegistryApiError>;
+
+    const MUTATIONS: [Mutation; 6] = [
+        |mock| publish(mock).map(drop),
+        |mock| set_yanked(mock, false),
+        |mock| {
+            let minted = Token::parse(PUBLISHING_TOKEN).unwrap();
+            mock.client(Some(minted)).revoke_trusted_publishing()
+        },
+        |mock| {
+            let minted = Token::parse(SESSION_TOKEN).unwrap();
+            mock.client(Some(minted)).revoke_session()
+        },
+        |mock| exchange_trusted_publishing(&mock.url, "header.payload.signature").map(drop),
+        |mock| exchange_login_session(&mock.url, "gho_secret1").map(drop),
+    ];
+
+    fn set_yanked(mock: &MockApi, yanked: bool) -> Result<(), RegistryApiError> {
+        let api = mock.client(Some(token()));
+        api.set_yanked("fmtlib/fmt", &version("10.2.1-rc.1"), yanked)
+    }
+
+    #[test]
+    fn mutations_keep_the_path_of_the_api_url() {
+        for base in ["/base", "/base/"] {
+            let mut mock = MockApi::respond_with(500, "");
+            mock.url.push_str(base);
+            for (mutate, path) in MUTATIONS.into_iter().zip([
+                "packages/fmtlib/fmt/10.2.1",
+                "packages/fmtlib/fmt/10.2.1-rc.1/yank",
+                "trusted_publishing/tokens",
+                "sessions/tokens",
+                "trusted_publishing/tokens",
+                "sessions/tokens",
+            ]) {
+                mutate(&mock).unwrap_err();
+                let requests: Vec<_> = mock.captured.try_iter().collect();
+                assert!(!requests.is_empty(), "{path}");
+                for request in requests {
+                    assert_eq!(request.path, format!("/base/api/v1/{path}"));
+                }
+            }
+        }
+    }
+
+    /// No route answers `202`, which does not say what was done.
+    #[test]
+    fn a_202_is_not_taken_for_a_success() {
+        // Each exchange would take one of them with the status it expects.
+        for minted in [SESSION_TOKEN, PUBLISHING_TOKEN] {
+            let grant = format!(r#"{{"token":"{minted}","expires_at":"{}"}}"#, expires_at());
+            let mock = MockApi::respond_with(202, grant);
+            for mutate in MUTATIONS {
+                assert_matches!(
+                    mutate(&mock),
+                    Err(RegistryApiError::ServerError { status: 202, .. })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_login_session_keeps_the_milliseconds_of_its_expiry() {
+        let expires_at = expires_at();
+        let grant = format!(r#"{{"token":"{SESSION_TOKEN}","expires_at":"{expires_at}"}}"#);
+        let mock = MockApi::respond_with(200, grant);
+        let session = exchange_login_session(&mock.url, "gho_secret1").unwrap();
+        assert_eq!(session.expires_at, expires_at);
+    }
+
+    /// What a request was not built for does not hear of it.
+    #[test]
+    fn no_mutation_follows_a_redirect() {
+        let elsewhere = MockApi::respond_with(200, "");
+        for status in [301, 302, 303, 307, 308] {
+            for location in [elsewhere.url.as_str(), "/elsewhere"] {
+                let body = r#"{"errors":[{"detail":"moved"}]}"#;
+                let mock = MockApi::respond_with_headers(status, body, &[("Location", location)]);
+                for mutate in MUTATIONS {
+                    assert_matches!(
+                        mutate(&mock),
+                        Err(RegistryApiError::ServerError { status: shown, .. }) if shown == status
+                    );
+                    assert_eq!(mock.captured.try_iter().count(), 1, "{status} {location}");
+                }
+            }
+        }
+        assert!(elsewhere.captured.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_mutation_that_gets_no_answer_is_a_transport_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // It closes each connection, and ends with the test process.
+        std::thread::spawn(move || listener.incoming().for_each(drop));
+        let mut silent = MockApi::respond_with(200, "");
+        silent.url = url;
+        for mutate in MUTATIONS {
+            assert_matches!(mutate(&silent), Err(RegistryApiError::Transport { .. }));
+        }
+    }
+
+    #[test]
+    fn each_mutation_reports_when_to_try_again() {
+        let coded = |code| format!(r#"{{"errors":[{{"detail":"too often","code":"{code}"}}]}}"#);
+        let [_, unyank, _, _, exchange, sign_in] = MUTATIONS;
+        for (body, mutations) in [
+            (String::new(), &MUTATIONS[..]),
+            (coded("rate_limited"), &[exchange, sign_in]),
+            // A scope's limit is one of un-yanks.
+            (coded("scope_rate_limited"), &[unyank]),
+        ] {
+            let mock = MockApi::respond_with_headers(429, body, &[("Retry-After", "17")]);
+            for mutate in mutations {
+                assert_matches!(
+                    mutate(&mock),
+                    Err(RegistryApiError::RateLimited {
+                        retry_after_secs: Some(17)
+                    })
+                );
+            }
+        }
+    }
+
+    /// The advice on scopes is for a token, and here is none.
+    #[test]
+    fn a_403_without_a_token_is_not_put_down_to_a_token() {
+        for (body, expected) in [
+            (
+                r#"{"errors":[{"detail":"not from here"}]}"#,
+                Some("not from here"),
+            ),
+            ("", None),
+        ] {
+            let mock = MockApi::respond_with(403, body);
+            let refused = mock
+                .client(None)
+                .set_yanked("fmtlib/fmt", &version("10.2.1"), true)
+                .unwrap_err();
+            let message = refused.to_string();
+            assert!(!message.contains("scope"), "{message}");
+            assert_matches!(
+                refused,
+                RegistryApiError::ServerError { status: 403, detail }
+                    if detail.as_deref() == expected
+            );
+        }
+    }
+
+    /// Whichever of several errors is shown.
+    #[test]
+    fn the_code_of_an_error_is_not_put_on_another() {
+        let quota = r#"{"detail":"too much","code":"quota_storage"}"#;
+        let plain = r#"{"detail":"no scope"}"#;
+        for errors in [[quota, plain], [plain, quota]] {
+            let body = format!(r#"{{"errors":[{}]}}"#, errors.join(","));
+            match publish(&MockApi::respond_with(403, body)).unwrap_err() {
+                RegistryApiError::QuotaExceeded { detail } => assert_eq!(detail, "too much"),
+                RegistryApiError::Forbidden { detail, .. } => {
+                    assert_eq!(detail.as_deref(), Some("no scope"));
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_without_a_body_is_told_by_its_status() {
+        for status in [400, 500] {
+            let refused = set_yanked(&MockApi::respond_with(status, ""), true).unwrap_err();
+            let message = refused.to_string();
+            assert!(message.contains(&status.to_string()), "{message}");
+            assert_matches!(
+                (status, refused),
+                (400, RegistryApiError::BadRequest { detail: None })
+                    | (
+                        500,
+                        RegistryApiError::ServerError {
+                            status: 500,
+                            detail: None
+                        }
+                    )
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_that_authorizes_no_device_is_a_device_flow_error() {
+        let whole = r#"{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
+        for (status, body) in [
+            (200, r#"{"device_code":"dc-1"}"#),
+            (200, "<html>"),
+            (404, whole),
+            (500, whole),
+        ] {
+            let mock = MockApi::respond_with(status, body);
+            assert_matches!(
+                request_device_authorization(&mock.url, "Ov23xTest").map(drop),
+                Err(RegistryApiError::GithubDeviceFlow { .. })
+            );
+        }
+    }
+
+    /// One more poll is made when exactly the lifetime has passed.
+    #[test]
+    fn poll_device_token_polls_until_the_lifetime_has_passed() {
+        let pending = || (200, r#"{"error":"authorization_pending"}"#.to_owned());
+        let grant = r#"{"access_token":"gho_late","token_type":"bearer"}"#;
+        let granted = || (200, grant.to_owned());
+        // Hours, so that the real time that the test takes does not count.
+        let authorization = authorization(50_000, 100_000);
+        for (answers, in_time) in [
+            (vec![pending(), granted()], true),
+            (vec![pending(), pending(), granted()], false),
+        ] {
+            let json = [("Content-Type", "application/json")];
+            let mock = MockApi::respond_with_script(answers, &json);
+            match poll_device_token(&mock.url, "Ov23xTest", &authorization, |_| ()) {
+                Ok(token) => assert!(in_time && token == "gho_late", "{token}"),
+                Err(RegistryApiError::GithubDeviceFlow { message }) => {
+                    assert!(!in_time && message.contains("expired"), "{message}");
+                }
+                Err(other) => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(mock.captured.try_iter().count(), 2);
+        }
+    }
+
+    #[test]
+    fn fetch_github_actions_jwt_repeats_no_refused_request() {
+        for (status, repeated) in [(503, true), (403, false)] {
+            let mock = MockApi::respond_with(status, "");
+            let request_url = format!("{}/token?api-version=2", mock.url);
+            assert_matches!(
+                fetch_github_actions_jwt(&request_url, "runner-request-token", "cabinpkg.com"),
+                Err(RegistryApiError::GithubOidc { .. })
+            );
+            let requests: Vec<_> = mock.captured.try_iter().collect();
+            assert!(!requests.is_empty());
+            assert_eq!(requests.len() > 1, repeated, "{status}");
+            for request in requests {
+                assert_eq!(request.method, "GET");
+                assert_eq!(request.path, "/token?api-version=2&audience=cabinpkg.com");
+                let bearer = request.authorization.as_deref();
+                assert_eq!(bearer, Some("Bearer runner-request-token"));
+            }
+        }
+    }
 }
