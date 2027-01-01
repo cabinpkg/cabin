@@ -333,8 +333,8 @@ pub enum VerifyError {
     /// The listing's metadata document is not the shape the registry
     /// stores (the registry validated it at publish, so this is an
     /// infrastructure fault, not a hostile archive).
-    #[error("the canonical metadata is not the shape the registry stores: missing {0}")]
-    MalformedMetadata(&'static str),
+    #[error("the canonical metadata is not the shape the registry stores: missing metadata object")]
+    MalformedMetadata,
     /// The listing entry's revision id is not its checksum's leading
     /// hex prefix.  The registry derives one from the other, so a row
     /// that disagrees with itself is corrupt registry state and no
@@ -404,12 +404,8 @@ pub fn inspect_bytes(
         });
     }
 
-    let scanned = match scan::scan_archive(archive, limits) {
-        scan::ScanOutcome::Manifest { bytes, files } => Ok((bytes, files)),
-        scan::ScanOutcome::Reject(reason) => Err(reason),
-    };
     verdict::judge(
-        scanned,
+        scan::scan_archive(archive, limits),
         |(manifest, files)| {
             let checksum = cabin_core::Checksum::of_bytes(archive);
             let package = consistency::check(manifest, files, pending, &checksum)?;

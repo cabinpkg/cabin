@@ -255,29 +255,9 @@ fn extract_archive(
     );
     let Err(err) = extracted else { return Ok(()) };
     Err(match err {
-        // `Io` covers real filesystem faults, a gzip/deflate stream
-        // that would not decode (the extractor's copy loop maps a
-        // mid-stream read failure to `Io` on the destination file),
-        // and an entry name the filesystem cannot materialize (a
-        // 256-byte component passes the extractor's 256-byte *path*
-        // cap but exceeds `NAME_MAX`).  Split on the error kind: a
-        // decode failure surfaces as `UnexpectedEof` / `InvalidData`
-        // / `InvalidInput` and an unmaterializable name as
-        // `InvalidFilename` - none of which a local read or write of
-        // a well-named complete file can produce - and both are
-        // deterministic given the pinned bytes (the digest already
-        // matched), so they are defects rather than environmental
-        // failures.
-        ArtifactError::Io { path, source } => match source.kind() {
-            io::ErrorKind::UnexpectedEof
-            | io::ErrorKind::InvalidData
-            | io::ErrorKind::InvalidInput => {
-                MaterializeDefect::ArchiveInvalid(Some("stream")).into()
-            }
-            io::ErrorKind::InvalidFilename => {
-                MaterializeDefect::ArchiveInvalid(Some("file name")).into()
-            }
-            _ => MaterializeError::Io { path, source },
+        ArtifactError::Io { path, source } => match archive_fault(source.kind()) {
+            Some(detail) => MaterializeDefect::ArchiveInvalid(Some(detail)).into(),
+            None => MaterializeError::Io { path, source },
         },
         ArtifactError::MissingStripPrefix { .. } => {
             MaterializeDefect::ArchiveInvalid(Some("strip prefix")).into()
@@ -288,6 +268,34 @@ fn extract_archive(
         // interpreted as declared.
         _ => MaterializeDefect::ArchiveInvalid(None).into(),
     })
+}
+
+/// What is wrong with the archive when its extraction fails with
+/// [`ArtifactError::Io`] of this `kind`; `None` when the filesystem is
+/// at fault.
+///
+/// `Io` covers real filesystem faults, a gzip/deflate stream that
+/// would not decode (the extractor's copy loop maps a mid-stream read
+/// failure to `Io` on the destination file), and an entry name the
+/// filesystem cannot hold (a 256-byte component passes the extractor's
+/// 256-byte *path* cap but exceeds `NAME_MAX`).  A decode failure
+/// surfaces as `UnexpectedEof` / `InvalidData` / `InvalidInput`, and a
+/// name or whole path that is too long as `InvalidFilename`.  A local
+/// read or write of a complete file with a usable path gives none of
+/// them, and another attempt at the same destination would fail the same
+/// way, so they are defects rather than environmental failures.
+///
+/// Outside Verus: it has no specification for [`io::ErrorKind`].
+/// `archive_faults_are_told_from_filesystem_faults` covers this.
+#[must_use]
+pub fn archive_fault(kind: io::ErrorKind) -> Option<&'static str> {
+    match kind {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => {
+            Some("stream")
+        }
+        io::ErrorKind::InvalidFilename => Some("file name"),
+        _ => None,
+    }
 }
 
 fn apply_declared_patches(
@@ -793,6 +801,28 @@ mod tests {
                 assert_eq!(fs::read(dest.join(path)).unwrap(), b"", "{path}");
             }
             assert_eq!(fs::read(dest.join("config.h")).unwrap(), b"upstream\n");
+        }
+    }
+
+    /// A defect is terminal and a fault of the filesystem is retried, so
+    /// neither may pass for the other.
+    #[test]
+    fn archive_faults_are_told_from_filesystem_faults() {
+        use io::ErrorKind::{
+            InvalidData, InvalidFilename, InvalidInput, NotFound, Other, PermissionDenied,
+            StorageFull, UnexpectedEof,
+        };
+        for (kind, fault) in [
+            (UnexpectedEof, Some("stream")),
+            (InvalidData, Some("stream")),
+            (InvalidInput, Some("stream")),
+            (InvalidFilename, Some("file name")),
+            (NotFound, None),
+            (PermissionDenied, None),
+            (StorageFull, None),
+            (Other, None),
+        ] {
+            assert_eq!(archive_fault(kind), fault, "{kind}");
         }
     }
 

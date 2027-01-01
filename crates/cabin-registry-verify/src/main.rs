@@ -20,10 +20,11 @@
 //! renders no verdict at all.  Exit 2 is an operational failure
 //! with no verdict: the caller must leave the version pending.
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use cabin_registry_verify::{PendingVersion, Verdict, inspect, limits_from_env, names};
+use serde::de::DeserializeOwned;
 
 fn main() -> ExitCode {
     match run() {
@@ -48,15 +49,15 @@ fn run() -> Result<(), String> {
         let [corpus] = rest else {
             return Err(USAGE.into());
         };
-        return advise(&PathBuf::from(second), &PathBuf::from(corpus));
+        return advise(Path::new(second), Path::new(corpus));
     }
     let upstream = match rest {
         [] => None,
-        [flag, path] if flag == "--upstream" => Some(PathBuf::from(path)),
+        [flag, path] if flag == "--upstream" => Some(Path::new(path)),
         _ => return Err(USAGE.into()),
     };
-    let archive = PathBuf::from(first);
-    let entry = PathBuf::from(second);
+    let archive = Path::new(first);
+    let entry = Path::new(second);
 
     // Lossy conversion feeds a non-Unicode value into the integer
     // parse, which reports it as invalid instead of silently using
@@ -66,13 +67,9 @@ fn run() -> Result<(), String> {
     })
     .map_err(|err| err.to_string())?;
 
-    let entry_bytes = std::fs::read(&entry)
-        .map_err(|err| format!("failed to read {}: {err}", entry.display()))?;
-    let pending: PendingVersion = serde_json::from_slice(&entry_bytes)
-        .map_err(|err| format!("failed to parse {}: {err}", entry.display()))?;
+    let pending: PendingVersion = read_json(entry)?;
 
-    let verdict =
-        inspect(&archive, &pending, &limits, upstream.as_deref()).map_err(|err| err.to_string())?;
+    let verdict = inspect(archive, &pending, &limits, upstream).map_err(|err| err.to_string())?;
     let rendered = match verdict {
         Verdict::Verified => serde_json::json!({ "verdict": "verified" }),
         Verdict::Rejected(reasons) => serde_json::json!({
@@ -84,17 +81,19 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|err| format!("failed to parse {}: {err}", path.display()))
+}
+
 /// The advisory mode: needs the listing entry and the corpus only,
 /// never the archive bytes - malformed inputs are operational
 /// failures (exit 2, the version stays pending), never verdicts.
-fn advise(entry: &PathBuf, corpus: &PathBuf) -> Result<(), String> {
-    let read = |path: &PathBuf| {
-        std::fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))
-    };
-    let pending: PendingVersion = serde_json::from_slice(&read(entry)?)
-        .map_err(|err| format!("failed to parse {}: {err}", entry.display()))?;
-    let corpus_value: names::Corpus = serde_json::from_slice(&read(corpus)?)
-        .map_err(|err| format!("failed to parse {}: {err}", corpus.display()))?;
+fn advise(entry: &Path, corpus: &Path) -> Result<(), String> {
+    let pending: PendingVersion = read_json(entry)?;
+    let corpus: names::Corpus = read_json(corpus)?;
     let Some((scope, name)) = pending.name.split_once('/') else {
         return Err(format!(
             "listing entry name {:?} is not a canonical <scope>/<name>",
@@ -102,7 +101,7 @@ fn advise(entry: &PathBuf, corpus: &PathBuf) -> Result<(), String> {
         ));
     };
 
-    let findings = names::advise(scope, name, &corpus_value);
+    let findings = names::advise(scope, name, &corpus);
     let rendered = if findings.is_empty() {
         serde_json::json!({ "advice": "proceed" })
     } else {

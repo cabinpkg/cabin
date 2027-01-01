@@ -2206,6 +2206,25 @@ fn a_recipe_holding_any_other_file_is_rejected() {
     );
 }
 
+/// A 256-byte file name passes the scan but exceeds `NAME_MAX`: the
+/// recipe is rejected, as another attempt would fail the same way.
+#[test]
+fn a_recipe_with_an_unmaterializable_filename_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let (upstream, hex) = default_upstream(&dir);
+    provenance_staged(&dir, &hex);
+    let manifest = fs::read_to_string(dir.child("pkg/cabin.toml").path()).unwrap();
+    let (archive, pending) = hand_pending(
+        &dir,
+        &[
+            Entry::deflated("cabin.toml", manifest.as_bytes()),
+            Entry::deflated(&"a".repeat(256), b"x\n"),
+        ],
+        &manifest,
+    );
+    assert_upstream_rejected(&archive, &pending, &upstream, Reason::ArchiveInvalid);
+}
+
 #[test]
 fn upstream_copy_source_missing_is_rejected() {
     let dir = TempDir::new().unwrap();

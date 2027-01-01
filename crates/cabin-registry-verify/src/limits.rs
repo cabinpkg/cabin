@@ -44,24 +44,13 @@ verus! {
 
 impl Limits {
     /// The defaults.
-    pub closed spec fn shipped() -> Self {
+    pub open(crate) spec fn shipped() -> Self {
         Limits {
             ratio_cap: RATIO_CAP,
             abs_cap_bytes: ABS_CAP_BYTES,
             max_entries: cabin_package::archive::MAX_ENTRIES,
             max_path_len: cabin_package::archive::MAX_PATH_BYTES,
         }
-    }
-
-    pub(crate) proof fn lemma_shipped()
-        ensures
-            Self::shipped() == (Limits {
-                ratio_cap: RATIO_CAP,
-                abs_cap_bytes: ABS_CAP_BYTES,
-                max_entries: cabin_package::archive::MAX_ENTRIES,
-                max_path_len: cabin_package::archive::MAX_PATH_BYTES,
-            }),
-    {
     }
 }
 

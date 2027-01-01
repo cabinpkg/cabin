@@ -117,9 +117,9 @@ impl Recipe {
     /// The first of `files` that is not the recipe's: its manifest, a
     /// patch the manifest declares, or a root build script.
     #[must_use]
-    pub fn foreign<'a>(&self, files: &'a [String]) -> Option<&'a str> {
+    pub fn foreign<'a>(&self, files: impl IntoIterator<Item = &'a String>) -> Option<&'a str> {
         files
-            .iter()
+            .into_iter()
             .map(String::as_str)
             .find(|file| !is_own(&self.upstream, file))
     }

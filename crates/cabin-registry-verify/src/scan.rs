@@ -49,35 +49,23 @@ use names::{Names, folds_to, named_as, parted, reads};
 
 use crate::{Limits, Reason};
 
-/// What the structure pass concluded.
-pub(crate) enum ScanOutcome {
-    /// Structure is sound; the embedded manifest bytes plus the
-    /// entry paths (so the consistency pass can
-    /// check the manifest's declared sources are present and the
-    /// upstream pass can hold a recipe to its own files).
-    Manifest {
-        bytes: Vec<u8>,
-        files: Contents,
-    },
-    Reject(Reason),
-}
-
-/// Inspect the archive `bytes`.  Every parse failure is a verdict, not
-/// an error: a container that will not parse in the strict profile is
-/// a hostile or corrupt archive.  What `parse` is given depends on its
-/// arguments alone, as `steady` asks.
-pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> ScanOutcome {
+/// Inspect the archive `bytes`.  If its structure is sound, returns the
+/// embedded manifest's bytes and the entry paths (so the consistency
+/// pass can check the manifest's declared sources are present and the
+/// upstream pass can hold a recipe to its own files).  Every parse
+/// failure is a verdict, not an operational error: a container that
+/// will not parse in the strict profile is a hostile or corrupt
+/// archive.  What `parse` is given depends on its arguments alone, as
+/// `steady` asks.
+pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> Result<(Vec<u8>, Contents), Reason> {
     let text = |name: &[u8]| std::str::from_utf8(name).ok().map(str::to_owned);
-    match parse(
+    parse(
         bytes,
         limits,
         text,
         cabin_core::upstream::collision_fold,
         decode_entry,
-    ) {
-        Ok((bytes, files)) => ScanOutcome::Manifest { bytes, files },
-        Err(reason) => ScanOutcome::Reject(reason),
-    }
+    )
 }
 
 verus! {

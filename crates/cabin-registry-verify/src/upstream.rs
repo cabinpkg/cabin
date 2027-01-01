@@ -22,9 +22,9 @@
 //! hardened extractor bounds every dimension of the upstream archive.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
+use cabin_artifact::materialize::archive_fault;
 use cabin_artifact::recipe::{Recipe, RecipeError};
 use cabin_artifact::{
     ArtifactError, MaterializeDefect, MaterializeError, SafeExtractOptions, safe_extract_zip,
@@ -96,29 +96,17 @@ fn rebuild(
     };
     match safe_extract_zip(&zip, &dir, options) {
         Ok(()) => {}
-        // The scan accepted these bytes, so nothing but the
-        // filesystem should fail here; a decode failure is the
-        // archive's all the same (`materialize_upstream` splits its
-        // extraction errors the same way).
-        Err(ArtifactError::Io { path, source })
-            if !matches!(
-                source.kind(),
-                io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::InvalidData
-                    | io::ErrorKind::InvalidInput
-                    | io::ErrorKind::InvalidFilename
-            ) =>
-        {
+        // The scan accepted these bytes, so they should decode.  If
+        // they do not, or a name is one the filesystem cannot hold,
+        // that is the archive's fault.
+        Err(ArtifactError::Io { path, source }) if archive_fault(source.kind()).is_none() => {
             return Err(VerifyError::Io { path, source });
         }
         Err(_) => return Ok(Some(Reason::ArchiveInvalid)),
     }
-    let rebuilt = Recipe::load(&dir).and_then(|recipe| {
-        let names: Vec<String> = files.iter().cloned().collect();
-        match recipe.foreign(&names) {
-            Some(file) => Err(RecipeError::ForeignFile(file.to_owned())),
-            None => recipe.rebuild(upstream_archive, &scratch.join("tree")),
-        }
+    let rebuilt = Recipe::load(&dir).and_then(|recipe| match recipe.foreign(files) {
+        Some(file) => Err(RecipeError::ForeignFile(file.to_owned())),
+        None => recipe.rebuild(upstream_archive, &scratch.join("tree")),
     });
     match rebuilt {
         Ok(()) => Ok(None),
@@ -234,11 +222,8 @@ mod tests {
         assert_matches!(outcome, Ok(Some(Reason::UpstreamChecksumMismatch)));
     }
 
-    /// Pin the `MaterializeDefect` → `Reason` mapping: every detail
-    /// string the shared pipeline emits surfaces verbatim as the
-    /// documented stable reason.  The pipeline's own tests prove
-    /// each defect fires; the integration suite proves them
-    /// end-to-end through real archives.
+    /// Each `MaterializeDefect` is rejected for the documented reason,
+    /// with the same detail.
     #[test]
     fn materialize_defects_map_to_stable_reasons() {
         assert_eq!(

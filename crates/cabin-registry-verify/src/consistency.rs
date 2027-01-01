@@ -49,7 +49,7 @@ pub(crate) fn check(
     let stored = pending
         .metadata
         .as_object()
-        .ok_or(VerifyError::MalformedMetadata("metadata object"))?;
+        .ok_or(VerifyError::MalformedMetadata)?;
 
     // The embedded manifest must parse as a publishable single
     // package under the same rules `cabin package` enforces before
