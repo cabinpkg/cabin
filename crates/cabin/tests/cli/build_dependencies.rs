@@ -3,16 +3,129 @@
 
 use super::*;
 
+/// The configuration of a file registry, which keeps its index entries
+/// apart from its archives.
+const REGISTRY_CONFIG: &str =
+    r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#;
+
+/// Write the C program `app`, which uses no package but the build
+/// dependency that `entry` declares.
+fn write_app(app: &Path, entry: &str) {
+    write(
+        app,
+        "cabin.toml",
+        &format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[build-dependencies]
+{entry}
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+"#
+        ),
+    );
+    write(app, "src/main.c", "int main(void) { return 0; }\n");
+}
+
+/// The manifest of `package`, which holds the C program `gen`.
+fn gen_manifest(package: &str, version: &str) -> String {
+    format!(
+        r#"[package]
+name = "{package}"
+version = "{version}"
+license = "MIT"
+c-standard = "c11"
+
+[target.gen]
+type = "executable"
+sources = ["src/main.c"]
+"#
+    )
+}
+
+/// Archive the package `gen` in the file registry at `index` and return
+/// the archive's checksum.
+fn archive_gen(index: &Path, version: &str, source: &str) -> String {
+    make_archive(
+        &index.join(format!("archives/gen/gen-{version}.zip")),
+        &[
+            ("cabin.toml", &gen_manifest("gen", version)),
+            ("src/main.c", source),
+        ],
+    )
+}
+
+/// The source of a C program that uses the library of `acme/lib`.
+const CALLS_LIB: &str =
+    "int lib_value(void);\nint main(void) { return lib_value() == 7 ? 0 : 1; }\n";
+
+/// Write the manifest of the C program `app`, which uses the library of
+/// `acme/lib`, its dependency with the requirement `lib`.
+fn write_app_manifest(app: &Path, lib: &str) {
+    write(
+        app,
+        "cabin.toml",
+        &format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+"acme/lib" = {lib}
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["acme/lib"]
+"#
+        ),
+    );
+}
+
+/// Publish the package of one C source to the registry `<dir>/registry`.
+fn publish(dir: &Path, name: &str, manifest: &str, source: &str) {
+    let package = dir.join(name);
+    write(&package, "cabin.toml", manifest);
+    write(&package, "src/main.c", source);
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(package.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(dir.join("registry"))
+        .assert()
+        .success();
+}
+
+/// `cabin <args>` in `project`, with its packages from `index` and their
+/// archives in `cache`.
+fn cabin_with_index(project: &Path, args: &[&str], index: &Path, cache: &Path) -> Command {
+    let mut command = cabin();
+    command
+        .current_dir(project)
+        .args(args)
+        .arg("--index-path")
+        .arg(index)
+        .arg("--cache-dir")
+        .arg(cache);
+    command
+}
+
 /// `util` built with feature `loud` returns "HELLO", without it
 /// "hello".  `gen` links `util` with `loud` and writes a C source
 /// returning `util`'s greeting; `app` links `util` without `loud` and
 /// uses `gen` as a build dependency.  `app-generated` compiles that
 /// source once `generated` is enabled.
 pub(crate) fn write_generator_project(root: &Path) {
-    let root = assert_fs::fixture::ChildPath::new(root);
-    root.child("util/cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "util/cabin.toml",
+        r#"[package]
 name = "util"
 version = "0.1.0"
 c-standard = "c11"
@@ -28,25 +141,27 @@ include-dirs = ["include"]
 [target.'cfg(feature = "loud")'.profile]
 defines = ["UTIL_LOUD=1"]
 "#,
-        )
-        .unwrap();
-    root.child("util/include/util.h")
-        .write_str("const char *util_greeting(void);\n")
-        .unwrap();
-    root.child("util/src/util.c")
-        .write_str(
-            r#"#include <util.h>
+    );
+    write(
+        root,
+        "util/include/util.h",
+        "const char *util_greeting(void);\n",
+    );
+    write(
+        root,
+        "util/src/util.c",
+        r#"#include <util.h>
 #ifdef UTIL_LOUD
 const char *util_greeting(void) { return "HELLO"; }
 #else
 const char *util_greeting(void) { return "hello"; }
 #endif
 "#,
-        )
-        .unwrap();
-    root.child("gen/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        root,
+        "gen/cabin.toml",
+        r#"[package]
 name = "gen"
 version = "0.1.0"
 c-standard = "c11"
@@ -59,11 +174,11 @@ type = "executable"
 sources = ["src/main.c"]
 deps = ["util:util"]
 "#,
-        )
-        .unwrap();
-    root.child("gen/src/main.c")
-        .write_str(
-            r#"#include <stdio.h>
+    );
+    write(
+        root,
+        "gen/src/main.c",
+        r#"#include <stdio.h>
 #include <util.h>
 int main(int argc, char **argv) {
     FILE *out;
@@ -72,11 +187,11 @@ int main(int argc, char **argv) {
     return fclose(out) != 0;
 }
 "#,
-        )
-        .unwrap();
-    root.child("app/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        root,
+        "app/cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 c-standard = "c11"
@@ -102,29 +217,28 @@ sources = ["src/generated_main.cc", "generated/generated.c"]
 deps = ["util:util"]
 required-features = ["generated"]
 "#,
-        )
-        .unwrap();
-    root.child("app/src/main.cc")
-        .write_str(
-            r#"#include <cstdio>
+    );
+    write(
+        root,
+        "app/src/main.cc",
+        r#"#include <cstdio>
 extern "C" {
 #include <util.h>
 }
 int main() { std::puts(util_greeting()); }
 "#,
-        )
-        .unwrap();
-    root.child("app/src/generated_main.cc")
-        .write_str(
-            r#"#include <cstdio>
+    );
+    write(
+        root,
+        "app/src/generated_main.cc",
+        r#"#include <cstdio>
 extern "C" const char *generated(void);
 extern "C" {
 #include <util.h>
 }
 int main() { std::printf("%s %s\n", generated(), util_greeting()); }
 "#,
-        )
-        .unwrap();
+    );
 }
 
 /// Run the build-context generator `gen` from `build_root` (the
@@ -199,10 +313,10 @@ fn build_dependencies_build_for_the_build_machine_with_their_own_features() {
 /// executable `gated`, and a test.  `app`'s build-dependency entry on
 /// `tools` lists `targets`.
 fn write_targeted_tools_project(root: &Path, targets: &str) {
-    let root = assert_fs::fixture::ChildPath::new(root);
-    root.child("tools/cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "tools/cabin.toml",
+        r#"[package]
 name = "tools"
 version = "0.1.0"
 c-standard = "c11"
@@ -234,36 +348,22 @@ type = "test"
 sources = ["src/gen.c"]
 deps = ["helper"]
 "#,
-        )
-        .unwrap();
-    root.child("tools/src/helper.c")
-        .write_str("int helper(void) { return 0; }\n")
-        .unwrap();
-    root.child("tools/src/gen.c")
-        .write_str("int helper(void);\nint main(void) { return helper(); }\n")
-        .unwrap();
-    root.child("tools/src/broken.c")
-        .write_str("this is not C\n")
-        .unwrap();
-    root.child("app/cabin.toml")
-        .write_str(&format!(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[build-dependencies]
-tools = {{ path = "../tools", targets = {targets} }}
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-"#
-        ))
-        .unwrap();
-    root.child("app/src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
+    write(
+        root,
+        "tools/src/helper.c",
+        "int helper(void) { return 0; }\n",
+    );
+    write(
+        root,
+        "tools/src/gen.c",
+        "int helper(void);\nint main(void) { return helper(); }\n",
+    );
+    write(root, "tools/src/broken.c", "this is not C\n");
+    write_app(
+        &root.join("app"),
+        &format!(r#"tools = {{ path = "../tools", targets = {targets} }}"#),
+    );
 }
 
 /// `targets` narrows the build machine to the listed targets and what
@@ -297,27 +397,31 @@ fn build_dependency_targets_union_across_edges() {
     ] {
         let dir = TempDir::new().unwrap();
         write_targeted_tools_project(dir.path(), r#"["gen"]"#);
-        let root = assert_fs::fixture::ChildPath::new(dir.path());
-        let tools = std::fs::read_to_string(root.child("tools/cabin.toml").path()).unwrap();
-        root.child("tools/cabin.toml")
-            .write_str(&format!(
+        let root = dir.path();
+        let tools = fs::read_to_string(root.join("tools/cabin.toml")).unwrap();
+        write(
+            root,
+            "tools/cabin.toml",
+            &format!(
                 r#"{tools}
 [target.gen2]
 type = "executable"
 sources = ["src/gen2.cc"]
 cxx-standard = "c++17"
 "#
-            ))
-            .unwrap();
-        root.child("tools/src/gen2.cc")
-            .write_str("#include <string>\nint main() { return std::string(\"x\").size() == 1 ? 0 : 1; }\n")
-            .unwrap();
+            ),
+        );
+        write(
+            root,
+            "tools/src/gen2.cc",
+            "#include <string>\nint main() { return std::string(\"x\").size() == 1 ? 0 : 1; }\n",
+        );
         // The default targets include `broken`: make it build.
-        root.child("tools/src/broken.c")
-            .write_str("int main(void) { return 0; }\n")
-            .unwrap();
-        root.child("mid/cabin.toml")
-            .write_str(&format!(
+        write(root, "tools/src/broken.c", "int main(void) { return 0; }\n");
+        write(
+            root,
+            "mid/cabin.toml",
+            &format!(
                 r#"[package]
 name = "mid"
 version = "0.1.0"
@@ -330,12 +434,10 @@ tools = {{ path = "../tools"{mid_targets} }}
 type = "library"
 sources = ["src/mid.c"]
 "#
-            ))
-            .unwrap();
-        root.child("mid/src/mid.c")
-            .write_str("int mid(void) { return 0; }\n")
-            .unwrap();
-        let app_manifest = std::fs::read_to_string(root.child("app/cabin.toml").path()).unwrap();
+            ),
+        );
+        write(root, "mid/src/mid.c", "int mid(void) { return 0; }\n");
+        let app_manifest = fs::read_to_string(root.join("app/cabin.toml")).unwrap();
         let app_manifest = if via_build_edge {
             app_manifest.replace(
                 "[build-dependencies]",
@@ -355,9 +457,7 @@ mid = { path = "../mid" }
                     "sources = [\"src/main.c\"]\ndeps = [\"mid\"]",
                 )
         };
-        root.child("app/cabin.toml")
-            .write_str(&app_manifest)
-            .unwrap();
+        write(root, "app/cabin.toml", &app_manifest);
         let app = dir.path().join("app");
         cabin().current_dir(&app).arg("build").assert().success();
         let built = app.join("build/dev/build-machine/packages/tools");
@@ -376,21 +476,9 @@ mid = { path = "../mid" }
 fn metadata_reports_build_dependency_targets() {
     let dir = TempDir::new().unwrap();
     write_targeted_tools_project(dir.path(), r#"["gen", "helper"]"#);
-    let output = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let app = value["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "app")
-        .unwrap();
+    let metadata = run_metadata(&dir.path().join("app/cabin.toml"));
     assert_eq!(
-        app["dependencies"][0]["targets"],
+        package_in(&metadata, "app")["dependencies"][0]["targets"],
         serde_json::json!(["gen", "helper"])
     );
 }
@@ -422,76 +510,40 @@ fn two_projects_build_two_versions_of_one_build_tool() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let index = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index.join("config.json"))
-        .write_str("{\"schema\":2,\"kind\":\"file-registry\",\"packages\":\"packages\",\"archives\":\"archives\"}\n")
-        .unwrap();
-    let mut versions = Vec::new();
-    for major in ["1", "2"] {
+    write(&index, "config.json", REGISTRY_CONFIG);
+    let versions = ["1", "2"].map(|major| {
         let version = format!("{major}.0.0");
-        let checksum = make_archive(
-            &index.join(format!("archives/gen/gen-{version}.zip")),
-            &[
-                (
-                    "cabin.toml",
-                    &format!(
-                        r#"[package]
-name = "gen"
-version = "{version}"
-license = "MIT"
-c-standard = "c11"
-
-[target.gen]
-type = "executable"
-sources = ["src/main.c"]
-"#
-                    ),
-                ),
-                (
-                    "src/main.c",
-                    &format!(
-                        "#include <stdio.h>\nint main(void) {{ puts(\"{major}\"); return 0; }}\n"
-                    ),
-                ),
-            ],
-        );
+        let source =
+            format!("#include <stdio.h>\nint main(void) {{ puts(\"{major}\"); return 0; }}\n");
+        let checksum = archive_gen(&index, &version, &source);
         let revision = &checksum[..16];
-        versions.push(format!(
-            "\"{version}\": {{\"license\": \"MIT\", \"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-{version}.zip\", \"format\": \"zip\"}}}}}}}}"
-        ));
-    }
-    assert_fs::fixture::ChildPath::new(index.join("packages/gen.json"))
-        .write_str(&format!(
-            "{{\"schema\": 1, \"name\": \"gen\", \"versions\": {{{}}}}}\n",
-            versions.join(", ")
-        ))
-        .unwrap();
+        format!(
+            r#"
+    "{version}": {{
+      "license": "MIT",
+      "dependencies": {{}},
+      "yanked": false,
+      "revision": "{revision}",
+      "revisions": {{
+        "{revision}": {{
+          "checksum": "sha256:{checksum}",
+          "published-at": "2026-01-01T00:00:00Z",
+          "source": {{ "type": "archive", "path": "../archives/gen/gen-{version}.zip", "format": "zip" }}
+        }}
+      }}
+    }}"#
+        )
+    });
+    let versions = versions.join(",");
+    write(
+        &index,
+        "packages/gen.json",
+        &format!(r#"{{ "schema": 1, "name": "gen", "versions": {{{versions} }} }}"#),
+    );
     for major in ["1", "2"] {
-        let proj = assert_fs::fixture::ChildPath::new(dir.path().join(format!("proj{major}")));
-        proj.child("cabin.toml")
-            .write_str(&format!(
-                r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[build-dependencies]
-gen = "{major}.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-"#
-            ))
-            .unwrap();
-        proj.child("src/main.c")
-            .write_str("int main(void) { return 0; }\n")
-            .unwrap();
-        cabin()
-            .current_dir(proj.path())
-            .args(["build", "--index-path"])
-            .arg(&index)
-            .arg("--cache-dir")
-            .arg(dir.path().join("cache"))
+        let project = dir.path().join(format!("proj{major}"));
+        write_app(&project, &format!(r#"gen = "{major}.0.0""#));
+        cabin_with_index(&project, &["build"], &index, &dir.path().join("cache"))
             .assert()
             .success();
     }
@@ -510,10 +562,12 @@ sources = ["src/main.c"]
 #[test]
 fn links_uniqueness_applies_per_context() {
     let dir = TempDir::new().unwrap();
-    let root = assert_fs::fixture::ChildPath::new(dir.path());
+    let root = dir.path();
     for name in ["za", "zb"] {
-        root.child(format!("{name}/cabin.toml"))
-            .write_str(&format!(
+        write(
+            root,
+            &format!("{name}/cabin.toml"),
+            &format!(
                 r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -524,20 +578,20 @@ type = "library"
 sources = ["src/z.c"]
 links = "z"
 "#
-            ))
-            .unwrap();
+            ),
+        );
     }
-    root.child("gen/cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "gen/cabin.toml",
+        r#"[package]
 name = "gen"
 version = "0.1.0"
 
 [dependencies]
 zb = { path = "../zb" }
 "#,
-        )
-        .unwrap();
+    );
     let app_manifest = |extra: &str| {
         format!(
             r#"[package]
@@ -552,18 +606,18 @@ gen = {{ path = "../gen" }}
 "#
         )
     };
-    root.child("app/cabin.toml")
-        .write_str(&app_manifest(""))
-        .unwrap();
+    write(root, "app/cabin.toml", &app_manifest(""));
     cabin()
         .current_dir(dir.path().join("app"))
         .arg("fetch")
         .assert()
         .success();
 
-    root.child("app/cabin.toml")
-        .write_str(&app_manifest("zb = { path = \"../zb\" }\n"))
-        .unwrap();
+    write(
+        root,
+        "app/cabin.toml",
+        &app_manifest("zb = { path = \"../zb\" }\n"),
+    );
     cabin()
         .current_dir(dir.path().join("app"))
         .arg("fetch")
@@ -594,8 +648,10 @@ fn registry_build_dependencies_claim_links_in_their_own_context() {
             r#", "standards": { "targets": { "zlib": {} } }, "links": { "zlib": "z" }"#,
         ),
     ] {
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
+        write(
+            &index,
+            &format!("{name}.json"),
+            &format!(
                 r#"{{
   "schema": 1,
   "name": "{name}",
@@ -603,12 +659,13 @@ fn registry_build_dependencies_claim_links_in_their_own_context() {
     "1.0.0": {{ "license": "MIT", "dependencies": {{ {deps} }}, "yanked": false{links} }}
   }}
 }}"#
-            ))
-            .unwrap();
+            ),
+        );
     }
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "app/cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 
@@ -618,8 +675,7 @@ zlib = ">=1"
 [build-dependencies]
 gen = ">=1"
 "#,
-        )
-        .unwrap();
+    );
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
@@ -637,77 +693,38 @@ fn registry_build_dependencies_are_locked_vendored_and_built_offline() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let index = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index.join("config.json"))
-        .write_str("{\"schema\":2,\"kind\":\"file-registry\",\"packages\":\"packages\",\"archives\":\"archives\"}\n")
-        .unwrap();
-    let checksum = make_archive(
-        &index.join("archives/gen/gen-1.0.0.zip"),
-        &[
-            (
-                "cabin.toml",
-                r#"[package]
-name = "gen"
-version = "1.0.0"
-license = "MIT"
-c-standard = "c11"
-
-[target.gen]
-type = "executable"
-sources = ["src/main.c"]
-"#,
-            ),
-            ("src/main.c", "int main(void) { return 0; }\n"),
-        ],
+    write(&index, "config.json", REGISTRY_CONFIG);
+    let checksum = archive_gen(&index, "1.0.0", "int main(void) { return 0; }\n");
+    write_index_entry(
+        &index.join("packages"),
+        "gen",
+        "1.0.0",
+        "{}",
+        &checksum,
+        "../archives/gen/gen-1.0.0.zip",
     );
-    let revision = &checksum[..16];
-    assert_fs::fixture::ChildPath::new(index.join("packages/gen.json"))
-        .write_str(&format!(
-            "{{\"schema\": 1, \"name\": \"gen\", \"versions\": {{\"1.0.0\": {{\"license\": \"MIT\", \"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-1.0.0.zip\", \"format\": \"zip\"}}}}}}}}}}}}\n"
-        ))
-        .unwrap();
-    let proj = assert_fs::fixture::ChildPath::new(dir.path().join("proj"));
-    proj.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
+    let project = dir.path().join("proj");
+    write_app(&project, r#"gen = "1.0.0""#);
 
-[build-dependencies]
-gen = "1.0.0"
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-"#,
-        )
-        .unwrap();
-    proj.child("src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-
-    cabin()
-        .current_dir(proj.path())
-        .args(["vendor", "vendor", "--index-path"])
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
+    let cache = dir.path().join("cache");
+    cabin_with_index(&project, &["vendor", "vendor"], &index, &cache)
         .assert()
         .success();
-    let lockfile = fs::read_to_string(proj.path().join("cabin.lock")).unwrap();
+    let lockfile = fs::read_to_string(project.join("cabin.lock")).unwrap();
     assert!(lockfile.contains("name = \"gen\""), "{lockfile}");
-    assert!(proj.path().join("vendor/packages/gen.json").is_file());
+    assert!(project.join("vendor/packages/gen.json").is_file());
 
     fs::remove_dir_all(&index).unwrap();
-    cabin()
-        .current_dir(proj.path())
-        .args(["build", "--offline", "--locked", "--index-path", "vendor"])
-        .arg("--cache-dir")
-        .arg(dir.path().join("vendor-cache"))
-        .assert()
-        .success();
+    cabin_with_index(
+        &project,
+        &["build", "--offline", "--locked"],
+        Path::new("vendor"),
+        &dir.path().join("vendor-cache"),
+    )
+    .assert()
+    .success();
     assert!(
-        proj.path()
+        project
             .join("build/dev/build-machine/packages/gen")
             .join(host_exe("gen"))
             .is_file()
@@ -722,33 +739,14 @@ fn a_published_package_brings_its_build_dependencies() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let registry = dir.path().join("registry");
-    let publish = |name: &str, manifest: &str, source: &str| {
-        let root = assert_fs::fixture::ChildPath::new(dir.path().join(name));
-        root.child("cabin.toml").write_str(manifest).unwrap();
-        root.child("src/main.c").write_str(source).unwrap();
-        cabin()
-            .args(["publish", "--no-verify", "--manifest-path"])
-            .arg(root.path().join("cabin.toml"))
-            .arg("--registry-dir")
-            .arg(&registry)
-            .assert()
-            .success();
-    };
     publish(
+        dir.path(),
         "gen",
-        r#"[package]
-name = "acme/gen"
-version = "1.0.0"
-license = "MIT"
-c-standard = "c11"
-
-[target.gen]
-type = "executable"
-sources = ["src/main.c"]
-"#,
+        &gen_manifest("acme/gen", "1.0.0"),
         "int main(void) { return 0; }\n",
     );
     publish(
+        dir.path(),
         "lib",
         r#"[package]
 name = "acme/lib"
@@ -768,36 +766,14 @@ sources = ["src/main.c"]
     let entry = fs::read_to_string(registry.join("packages/acme/lib.json")).unwrap();
     assert!(entry.contains("\"build-dependencies\""), "{entry}");
 
-    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
-    app.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[dependencies]
-"acme/lib" = "^1"
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-deps = ["acme/lib"]
-"#,
-        )
-        .unwrap();
-    app.child("src/main.c")
-        .write_str("int lib_value(void);\nint main(void) { return lib_value() == 7 ? 0 : 1; }\n")
-        .unwrap();
-    cabin()
-        .current_dir(app.path())
-        .args(["build", "--index-path"])
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
+    let app = &dir.path().join("app");
+    write_app_manifest(app, r#""^1""#);
+    write(app, "src/main.c", CALLS_LIB);
+    let cache = dir.path().join("cache");
+    cabin_with_index(app, &["build"], &registry, &cache)
         .assert()
         .success();
-    let lockfile = fs::read_to_string(app.path().join("cabin.lock")).unwrap();
+    let lockfile = fs::read_to_string(app.join("cabin.lock")).unwrap();
     assert!(
         lockfile.contains("name = \"acme/gen\"\nversion = \"1.0.0\""),
         "{lockfile}"
@@ -809,23 +785,19 @@ deps = ["acme/lib"]
 
     // The vendored index keeps the edge: an offline build resolves the
     // same graph from it.
-    cabin()
-        .current_dir(app.path())
-        .args(["vendor", "vendor", "--index-path"])
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
+    cabin_with_index(app, &["vendor", "vendor"], &registry, &cache)
         .assert()
         .success();
-    assert!(app.path().join("vendor/packages/acme/gen.json").is_file());
+    assert!(app.join("vendor/packages/acme/gen.json").is_file());
     fs::remove_dir_all(&registry).unwrap();
-    cabin()
-        .current_dir(app.path())
-        .args(["build", "--offline", "--locked", "--index-path", "vendor"])
-        .arg("--cache-dir")
-        .arg(dir.path().join("vendor-cache"))
-        .assert()
-        .success();
+    cabin_with_index(
+        app,
+        &["build", "--offline", "--locked"],
+        Path::new("vendor"),
+        &dir.path().join("vendor-cache"),
+    )
+    .assert()
+    .success();
 }
 
 /// A published package's optional build dependency is resolved,
@@ -836,19 +808,8 @@ fn a_published_packages_optional_build_dependency_follows_its_feature() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let registry = dir.path().join("registry");
-    let publish = |name: &str, manifest: &str, source: &str| {
-        let root = assert_fs::fixture::ChildPath::new(dir.path().join(name));
-        root.child("cabin.toml").write_str(manifest).unwrap();
-        root.child("src/main.c").write_str(source).unwrap();
-        cabin()
-            .args(["publish", "--no-verify", "--manifest-path"])
-            .arg(root.path().join("cabin.toml"))
-            .arg("--registry-dir")
-            .arg(&registry)
-            .assert()
-            .success();
-    };
     publish(
+        dir.path(),
         "lib",
         r#"[package]
 name = "acme/lib"
@@ -869,63 +830,27 @@ sources = ["src/main.c"]
         "int lib_value(void) { return 7; }\n",
     );
 
-    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
-    let write_app = |lib: &str| {
-        app.child("cabin.toml")
-            .write_str(&format!(
-                r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[dependencies]
-"acme/lib" = {lib}
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-deps = ["acme/lib"]
-"#
-            ))
-            .unwrap();
-    };
-    app.child("src/main.c")
-        .write_str("int lib_value(void);\nint main(void) { return lib_value() == 7 ? 0 : 1; }\n")
-        .unwrap();
-    let build = || {
-        let mut cmd = cabin();
-        cmd.current_dir(app.path())
-            .args(["build", "--index-path"])
-            .arg(&registry)
-            .arg("--cache-dir")
-            .arg(dir.path().join("cache"));
-        cmd.assert()
-    };
-    let lockfile = || fs::read_to_string(app.path().join("cabin.lock")).unwrap();
+    let app = &dir.path().join("app");
+    write(app, "src/main.c", CALLS_LIB);
+    let cache = dir.path().join("cache");
+    let build = || cabin_with_index(app, &["build"], &registry, &cache).assert();
+    let lockfile = || fs::read_to_string(app.join("cabin.lock")).unwrap();
 
     let without = r#""^1""#;
-    write_app(without);
+    write_app_manifest(app, without);
     build().success();
     assert!(!lockfile().contains("acme/gen"), "{}", lockfile());
-    assert!(!app.path().join("build/dev/build-machine").exists());
+    assert!(!app.join("build/dev/build-machine").exists());
 
-    write_app(r#"{ version = "^1", features = ["codegen"] }"#);
+    write_app_manifest(app, r#"{ version = "^1", features = ["codegen"] }"#);
     build()
         .failure()
         .stderr(predicate::str::contains("acme/gen"));
 
     publish(
+        dir.path(),
         "gen",
-        r#"[package]
-name = "acme/gen"
-version = "1.0.0"
-license = "MIT"
-c-standard = "c11"
-
-[target.gen]
-type = "executable"
-sources = ["src/main.c"]
-"#,
+        &gen_manifest("acme/gen", "1.0.0"),
         "int main(void) { return 0; }\n",
     );
     build().success();
@@ -934,11 +859,11 @@ sources = ["src/main.c"]
         "{}",
         lockfile()
     );
-    assert!(app.path().join("build/dev/build-machine").is_dir());
+    assert!(app.join("build/dev/build-machine").is_dir());
 
     // The pin outlives a build without the feature.
     let lock = lockfile();
-    write_app(without);
+    write_app_manifest(app, without);
     build().success();
     assert_eq!(lockfile(), lock);
 }
@@ -965,10 +890,11 @@ pub(crate) fn link_program(ninja: &str, tail: &str) -> String {
 fn build_machine_executables_pick_the_link_driver_their_closure_needs() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let root = assert_fs::fixture::ChildPath::new(dir.path().join("a project"));
-    root.child("tools/cabin.toml")
-        .write_str(
-            r#"[package]
+    let root = &dir.path().join("a project");
+    write(
+        root,
+        "tools/cabin.toml",
+        r#"[package]
 name = "tools"
 version = "0.1.0"
 c-standard = "c11"
@@ -993,41 +919,26 @@ type = "executable"
 sources = ["src/cxxgen.c"]
 deps = ["cxxhelp"]
 "#,
-        )
-        .unwrap();
-    root.child("tools/src/chelp.c")
-        .write_str("int chelp(void) { return 0; }\n")
-        .unwrap();
-    root.child("tools/src/cgen.c")
-        .write_str("int chelp(void);\nint main(void) { return chelp(); }\n")
-        .unwrap();
-    root.child("tools/src/cxxhelp.cc")
-        .write_str("#include <string>\nextern \"C\" int cxxhelp(void) { return static_cast<int>(std::string(\"x\").size()) - 1; }\n")
-        .unwrap();
-    root.child("tools/src/cxxgen.c")
-        .write_str("int cxxhelp(void);\nint main(void) { return cxxhelp(); }\n")
-        .unwrap();
-    root.child("app/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[build-dependencies]
-tools = { path = "../tools" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-"#,
-        )
-        .unwrap();
-    root.child("app/src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = root.path().join("app/cabin.toml");
-    let build_dir = root.path().join("build dir");
+    );
+    write(root, "tools/src/chelp.c", "int chelp(void) { return 0; }\n");
+    write(
+        root,
+        "tools/src/cgen.c",
+        "int chelp(void);\nint main(void) { return chelp(); }\n",
+    );
+    write(
+        root,
+        "tools/src/cxxhelp.cc",
+        "#include <string>\nextern \"C\" int cxxhelp(void) { return static_cast<int>(std::string(\"x\").size()) - 1; }\n",
+    );
+    write(
+        root,
+        "tools/src/cxxgen.c",
+        "int cxxhelp(void);\nint main(void) { return cxxhelp(); }\n",
+    );
+    write_app(&root.join("app"), r#"tools = { path = "../tools" }"#);
+    let manifest = root.join("app/cabin.toml");
+    let build_dir = root.join("build dir");
     cabin()
         .args(["build", "--manifest-path"])
         .arg(&manifest)
@@ -1068,10 +979,11 @@ sources = ["src/main.c"]
 fn a_build_machine_compile_failure_fails_the_build() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let root = assert_fs::fixture::ChildPath::new(dir.path());
-    root.child("gen/cabin.toml")
-        .write_str(
-            r#"[package]
+    let root = dir.path();
+    write(
+        root,
+        "gen/cabin.toml",
+        r#"[package]
 name = "gen"
 version = "0.1.0"
 c-standard = "c11"
@@ -1080,30 +992,9 @@ c-standard = "c11"
 type = "executable"
 sources = ["src/main.c"]
 "#,
-        )
-        .unwrap();
-    root.child("gen/src/main.c")
-        .write_str("this is not C\n")
-        .unwrap();
-    root.child("app/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-
-[build-dependencies]
-gen = { path = "../gen" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-"#,
-        )
-        .unwrap();
-    root.child("app/src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
+    write(root, "gen/src/main.c", "this is not C\n");
+    write_app(&root.join("app"), r#"gen = { path = "../gen" }"#);
     let output = cabin()
         .current_dir(dir.path().join("app"))
         .arg("build")
