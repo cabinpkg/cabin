@@ -314,8 +314,18 @@ pub(crate) fn edge_violations(
             // manifest section travels on the violation so the
             // remedies name the table resolution actually read.
             let selected = package_edge(tid, &edge.to, consumer_target.kind.is_dev_only(), req);
-            let edge_ignored = selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard);
-            let override_section = selected.map(section_of);
+            let context = |language, consumer_field| ViolationContext {
+                language,
+                consumer_field,
+                consumer_index,
+                consumer_tid: tid,
+                edge,
+                ignored: selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard),
+                override_section: selected.map(section_of),
+                nodes: &nodes,
+                sites: &sites,
+                req,
+            };
             // D13's conjunction ranges over the languages the
             // consumer compiles, but for one the edge leaves out; an
             // absent effective standard for a compiled language is a
@@ -329,18 +339,7 @@ pub(crate) fn edge_violations(
                     .satisfied_by(consumer.standard)
             {
                 violations.push(classified_violation(
-                    &ViolationContext {
-                        language: SourceLanguage::C,
-                        consumer_field: "c-standard",
-                        consumer_index,
-                        consumer_tid: tid,
-                        edge,
-                        ignored: edge_ignored,
-                        override_section: override_section.clone(),
-                        nodes: &nodes,
-                        sites: &sites,
-                        req,
-                    },
+                    &context(SourceLanguage::C, "c-standard"),
                     consumer.standard,
                     consumer.source,
                     effective[dep_index].c.requirement,
@@ -357,18 +356,7 @@ pub(crate) fn edge_violations(
                     .satisfied_by(consumer.standard)
             {
                 violations.push(classified_violation(
-                    &ViolationContext {
-                        language: SourceLanguage::Cxx,
-                        consumer_field: "cxx-standard",
-                        consumer_index,
-                        consumer_tid: tid,
-                        edge,
-                        ignored: edge_ignored,
-                        override_section: override_section.clone(),
-                        nodes: &nodes,
-                        sites: &sites,
-                        req,
-                    },
+                    &context(SourceLanguage::Cxx, "cxx-standard"),
                     consumer.standard,
                     consumer.source,
                     effective[dep_index].cxx.requirement,
@@ -578,26 +566,20 @@ fn declaration_sites(sites: &NodeSites) -> DeclarationSites {
 
 /// The consumer-side [`DeclSite`] for the violated language's
 /// effective compile standard.
-fn consumer_site(
-    source: LanguageStandardSource,
-    field: &'static str,
-    consumer_index: usize,
-    nodes: &[TargetNode],
-    pkg: &cabin_workspace::WorkspacePackage,
-) -> DeclSite {
-    let manifest_path = nodes[consumer_index].manifest_path.clone();
+fn consumer_site(context: &ViolationContext<'_, '_>, source: LanguageStandardSource) -> DeclSite {
+    let field = context.consumer_field;
+    let own = |scope| DeclSite {
+        manifest_path: context.nodes[context.consumer_index].manifest_path.clone(),
+        scope,
+        field,
+    };
+    let (package, target) = context.consumer_tid;
     match source {
-        LanguageStandardSource::Target => DeclSite {
-            manifest_path,
-            scope: DeclScope::Target(target_name_of(&nodes[consumer_index].name)),
-            field,
-        },
-        LanguageStandardSource::Package => DeclSite {
-            manifest_path,
-            scope: DeclScope::Package,
-            field,
-        },
-        LanguageStandardSource::Workspace => workspace_site(field, pkg),
+        LanguageStandardSource::Target => own(DeclScope::Target(target.clone())),
+        LanguageStandardSource::Package => own(DeclScope::Package),
+        LanguageStandardSource::Workspace => {
+            workspace_site(field, &context.req.graph.packages[*package])
+        }
     }
 }
 
@@ -611,14 +593,6 @@ fn workspace_site(field: &'static str, pkg: &cabin_workspace::WorkspacePackage) 
         scope: DeclScope::Workspace,
         field,
     }
-}
-
-/// The `target` half of a `package:target` display name.
-fn target_name_of(display: &str) -> String {
-    display
-        .split_once(':')
-        .map_or(display, |(_, target)| target)
-        .to_owned()
 }
 
 /// The shared, per-edge context of one violation record.
@@ -733,13 +707,7 @@ fn classified_violation<S: StandardLevel>(
         consumer: format_target_id(context.consumer_tid, context.req.graph),
         language: context.language,
         consumer_standard: consumer_level.level_str(),
-        consumer_site: consumer_site(
-            consumer_source,
-            context.consumer_field,
-            context.consumer_index,
-            context.nodes,
-            &context.req.graph.packages[context.consumer_tid.0],
-        ),
+        consumer_site: consumer_site(context, consumer_source),
         dependency: context.nodes[*primary
             .path
             .first()
