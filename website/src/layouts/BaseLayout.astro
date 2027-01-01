@@ -23,7 +23,7 @@ const {
     canonicalPath,
     contentClass = "",
     searchMode,
-    typeahead = true,
+    typeahead,
 } = Astro.props;
 
 const pageTitle = title.includes(SITE_NAME) ? title : `${title} | ${SITE_NAME}`;
