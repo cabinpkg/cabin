@@ -11,14 +11,17 @@
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
-#[cfg(verus_only)]
-use cabin_core::language_standard::{language_of, lemma_c_levels_are_a_chain};
 use cabin_core::{
     ArchiverKind, CStandard, CompilerKind, CxxStandard, FpContract, LanguageStandard,
-    ResolvedLanguageStandards, ResolvedToolchain, SourceLanguage, ToolKind,
+    ResolvedLanguageStandards, ResolvedToolchain, SourceLanguage, Target, ToolKind,
     ToolchainDetectionReport, classify_source, effective_c, validate_ar_for_backend,
     validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
     validate_cxx_standards, validate_fp_contract_off,
+};
+#[cfg(verus_only)]
+use cabin_core::{
+    language_standard::{effective, language_of, lemma_c_levels_are_a_chain},
+    source_language::{c_extension, extension},
 };
 use cabin_driver::BuildAction;
 #[cfg(verus_only)]
@@ -27,11 +30,14 @@ use cabin_driver::{
     lower::fp_contract_off,
 };
 use cabin_workspace::PackageGraph;
+use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_set_inv};
 
 use crate::error::BuildError;
+#[cfg(verus_only)]
+use crate::trusted::borrowed;
 
 /// The set of language standards a build's compiles request, per
 /// language.  A language's set is empty iff no compile of that
@@ -133,6 +139,63 @@ pub fn requested_standards_of(graph: &crate::BuildGraph) -> (requested: Requeste
     RequestedStandards { c, cxx, fp_contract_off }
 }
 
+/// One of `sources` is a C source.
+spec fn holds_c(sources: Seq<Utf8PathBuf>) -> bool {
+    exists|i: int| 0 <= i < sources.len() && c_extension(extension(borrowed(&#[trigger] sources[i])))
+}
+
+fn any_c(sources: &[Utf8PathBuf]) -> (found: bool)
+    ensures found == holds_c(sources@),
+{
+    for source in seen: sources
+        invariant
+            forall|i: int| 0 <= i < seen.index() ==> !c_extension(extension(borrowed(&#[trigger] sources@[i]))),
+    {
+        if matches!(classify_source(source.as_path()), Some(SourceLanguage::C)) {
+            assert(c_extension(extension(borrowed(&sources@[seen.index() as int]))));
+            return true;
+        }
+    }
+    false
+}
+
+/// `target` declares a C source, on whatever platform.
+spec fn declares_c(target: Target) -> bool {
+    holds_c(target.sources@) || exists|i: int| 0 <= i < target.conditional_sources@.len()
+        && holds_c((#[trigger] target.conditional_sources@[i]).sources@)
+}
+
+fn any_declared_c(target: &Target) -> (found: bool)
+    ensures found == declares_c(*target),
+{
+    if any_c(&target.sources) {
+        return true;
+    }
+    for row in seen: &target.conditional_sources
+        invariant
+            forall|i: int| 0 <= i < seen.index() ==> !holds_c((#[trigger] target.conditional_sources@[i]).sources@),
+    {
+        if any_c(&row.sources) {
+            assert(holds_c(target.conditional_sources@[seen.index() as int].sources@));
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `target` declares a C source and has a C standard to compile it
+/// by.  A dev-only target counts only if `include_dev`.
+fn compiles_c(target: &Target, package: ResolvedLanguageStandards, include_dev: bool) -> (yes: bool)
+    ensures
+        yes == {
+            &&& include_dev || !(target.kind is Test || target.kind is Example)
+            &&& effective(package.c, target.language.c_standard) is Some
+            &&& declares_c(*target)
+        },
+{
+    (include_dev || !target.kind.is_dev_only()) && effective_c(&package, target).is_some() && any_declared_c(target)
+}
+
 } // verus!
 
 /// Whether a target of a `selected` package declares a C source and has
@@ -141,6 +204,10 @@ pub fn requested_standards_of(graph: &crate::BuildGraph) -> (requested: Requeste
 /// validation: it cannot know which targets the plan will reach.
 /// Dev-only targets (`test` / `example`) count only for packages in
 /// `dev_for`, mirroring dev-dependency activation.
+///
+/// Outside Verus, to which a [`PackageGraph`] is opaque: which targets
+/// are asked, and with which standards.  The `c_source_detection` tests
+/// cover it.  The answer for one target is proved.
 #[must_use]
 pub fn declares_c_sources<S: BuildHasher>(
     graph: &PackageGraph,
@@ -154,13 +221,10 @@ pub fn declares_c_sources<S: BuildHasher>(
         };
         let resolved = standards.get(idx).copied().unwrap_or_default();
         let include_dev = dev_for.contains(pkg.package.name.as_str());
-        pkg.package.targets.iter().any(|target| {
-            (include_dev || !target.kind.is_dev_only())
-                && effective_c(&resolved, target).is_some()
-                && target
-                    .declared_sources()
-                    .any(|source| classify_source(source) == Some(SourceLanguage::C))
-        })
+        let targets = &pkg.package.targets;
+        targets
+            .iter()
+            .any(|target| compiles_c(target, resolved, include_dev))
     })
 }
 
@@ -547,12 +611,12 @@ mod tests {
     use super::*;
     use cabin_core::{
         ArchiverIdentity, ArchiverKind, CompilerCapabilities, CompilerIdentity, CompilerKind,
-        CompilerVersion, Package, PackageName, ResolvedTool, ResolvedToolchain,
-        StandardDeclaration, Target, TargetKind, TargetName, ToolDetection, ToolKind, ToolSource,
-        ToolSpec, derive_ar_capabilities, derive_cxx_capabilities,
+        CompilerVersion, LanguageStandardSource, Package, PackageName, ResolvedStandard,
+        ResolvedTool, ResolvedToolchain, StandardDeclaration, TargetKind, TargetName,
+        ToolDetection, ToolKind, ToolSource, ToolSpec, derive_ar_capabilities,
+        derive_cxx_capabilities,
     };
     use cabin_workspace::{PackageKind, WorkspacePackage};
-    use camino::Utf8PathBuf;
     use std::assert_matches;
 
     fn requested(c: &[CStandard], cxx: &[CxxStandard]) -> RequestedStandards {
@@ -873,6 +937,32 @@ mod tests {
         assert!(!declares(&[1]));
         assert!(!declares(&[2]));
         assert!(declares(&[0, 1]));
+    }
+
+    #[test]
+    fn c_source_detection_asks_every_target_with_its_package_standard() {
+        let mut graph = graph_of(&[
+            (TargetKind::Library, "a.c", None),
+            (TargetKind::Library, "b.cc", None),
+        ]);
+        // Only the second target of package 1 has a C source.
+        let a = graph.packages[0].package.targets[0].clone();
+        graph.packages[1].package.targets.push(a);
+        let declares = |with_standard: usize| {
+            let c11 = ResolvedStandard {
+                standard: CStandard::C11,
+                source: LanguageStandardSource::Package,
+            };
+            let c11 = ResolvedLanguageStandards {
+                c: Some(c11),
+                cxx: None,
+            };
+            let standards = HashMap::from([(with_standard, c11)]);
+            declares_c_sources(&graph, &BTreeSet::from([1]), &standards, &BTreeSet::new())
+        };
+        assert!(declares(1));
+        // Another package's standard does not count.
+        assert!(!declares(0));
     }
 
     #[test]
