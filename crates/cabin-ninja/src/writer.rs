@@ -2168,18 +2168,18 @@ mod tests {
         BuildAction::Compile(c)
     }
 
-    fn archive_action() -> BuildAction {
-        BuildAction::Archive(ArchiveAction {
+    fn archive() -> ArchiveAction {
+        ArchiveAction {
             archiver: Utf8PathBuf::from("/usr/bin/ar"),
             windows_rsp_quoting: false,
             output: Utf8PathBuf::from("/abs/build/libfoo.a"),
             inputs: vec![Utf8PathBuf::from("/abs/build/main.o")],
             description: "AR /abs/build/libfoo.a".into(),
-        })
+        }
     }
 
-    fn link_action() -> BuildAction {
-        BuildAction::Link(LinkAction {
+    fn link() -> LinkAction {
+        LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/g++"),
             clang_cl: false,
             target: None,
@@ -2196,7 +2196,7 @@ mod tests {
             rerun_stamp: None,
             flag_files: Vec::new(),
             description: "LINK /abs/build/hello".into(),
-        })
+        }
     }
 
     fn syntax_check_action() -> BuildAction {
@@ -2253,7 +2253,11 @@ mod tests {
     #[test]
     fn renders_all_three_rule_kinds() {
         let body = render(&graph_with(
-            vec![compile_action(), archive_action(), link_action()],
+            vec![
+                compile_action(),
+                BuildAction::Archive(archive()),
+                BuildAction::Link(link()),
+            ],
             vec![Utf8PathBuf::from("/abs/build/hello")],
         ))
         .unwrap();
@@ -2264,16 +2268,6 @@ mod tests {
         assert!(body.contains("rule cxx_compile"));
         assert!(body.contains("rule cxx_archive"));
         assert!(body.contains("rule link_executable"));
-    }
-
-    #[test]
-    fn includes_default_targets() {
-        let body = render(&graph_with(
-            vec![compile_action()],
-            vec![Utf8PathBuf::from("/abs/build/main.o")],
-        ))
-        .unwrap();
-        assert!(body.contains("default /abs/build/main.o"));
     }
 
     #[test]
@@ -2585,19 +2579,19 @@ build lib: cxx_archive
 
     #[test]
     fn link_edge_uses_link_rule() {
-        let body = render(&graph_with(vec![link_action()], vec![])).unwrap();
+        let body = render(&graph_with(vec![BuildAction::Link(link())], vec![])).unwrap();
         assert!(body.contains("build /abs/build/hello: link_executable /abs/build/main.o"));
     }
 
     #[test]
     fn archive_edge_uses_archive_rule() {
-        let body = render(&graph_with(vec![archive_action()], vec![])).unwrap();
+        let body = render(&graph_with(vec![BuildAction::Archive(archive())], vec![])).unwrap();
         assert!(body.contains("build /abs/build/libfoo.a: cxx_archive /abs/build/main.o"));
         assert!(
             body.contains("command = /opt/cabin/bin/cabin recreate $out -- $archivecmd\n"),
             "{body}"
         );
-        let msvc = render(&msvc_graph_with(vec![archive_action()])).unwrap();
+        let msvc = render(&msvc_graph_with(vec![BuildAction::Archive(archive())])).unwrap();
         assert!(
             msvc.contains("command = /opt/cabin/bin/cabin recreate $out -- $archivecmd\n"),
             "{msvc}"
@@ -2794,7 +2788,10 @@ build lib: cxx_archive
     fn a_compile_without_a_command_line_aborts_render() {
         let unspellable = compile_with(|compile| compile.gnu_extensions = true);
         assert_matches!(
-            render(&msvc_graph_with(vec![unspellable, link_action()])),
+            render(&msvc_graph_with(vec![
+                unspellable,
+                BuildAction::Link(link())
+            ])),
             Err(NinjaError::Unlowerable(
                 cabin_driver::Unlowerable::MsvcGnuExtensions
             ))
@@ -2810,29 +2807,27 @@ build lib: cxx_archive
             c.arguments.extra_flags.push("bad\0flag".into());
         });
         let unsupported = compile_with(|c| c.gnu_extensions = true);
-        let bad_description = compile_with(|c| c.description.push('\n'));
-        assert_matches!(
-            render(&msvc_graph_with(vec![
-                bad_description,
-                bad_argument.clone()
-            ])),
-            Err(NinjaError::ValueHasNewline(_))
-        );
-        let graph = msvc_graph_with(vec![compile_action(), bad_argument, unsupported]);
-        assert_matches!(
-            render(&graph),
-            Err(NinjaError::UnquotableArgument(arg)) if arg == "bad\0flag"
-        );
+        let bad_description = compile_with(|c| c.description.push_str("\n  rule injected"));
+        for graph in [|actions| graph_with(actions, vec![]), msvc_graph_with] {
+            assert_matches!(
+                render(&graph(vec![bad_description.clone(), bad_argument.clone()])),
+                Err(NinjaError::ValueHasNewline(_))
+            );
+            let actions = vec![compile_action(), bad_argument.clone(), unsupported.clone()];
+            assert_matches!(
+                render(&graph(actions)),
+                Err(NinjaError::UnquotableArgument(arg)) if arg == "bad\0flag"
+            );
+        }
     }
 
     #[test]
     fn an_empty_path_aborts_render() {
         // Spelled as nothing, it would vanish from the edge unnoticed.
-        let mut archive = archive_action();
-        let BuildAction::Archive(inner) = &mut archive else {
-            unreachable!("archive_action builds an archive");
-        };
-        inner.inputs.push(Utf8PathBuf::new());
+        let archive = BuildAction::Archive(ArchiveAction {
+            inputs: vec!["/abs/build/main.o".into(), Utf8PathBuf::new()],
+            ..archive()
+        });
         assert_matches!(
             render(&graph_with(vec![archive], vec![])),
             Err(NinjaError::EmptyPath)
@@ -2842,17 +2837,6 @@ build lib: cxx_archive
         assert_matches!(
             render(&graph_with(vec![compile_action()], defaults)),
             Err(NinjaError::EmptyPath)
-        );
-    }
-
-    #[test]
-    fn newline_in_description_aborts_render() {
-        let act = compile_with(|c| c.description = "CXX foo.o\n  rule injected".into());
-        let err = render(&graph_with(vec![act], vec![])).unwrap_err();
-        assert_matches!(
-            err,
-            NinjaError::ValueHasNewline(_),
-            "expected ValueHasNewline, got {err:?}"
         );
     }
 
@@ -3081,37 +3065,6 @@ build lib: cxx_archive
     }
 
     #[test]
-    fn render_propagates_unquotable_argument_error() {
-        let act = compile_with(|c| c.arguments.extra_flags.push("evil\0arg".into()));
-        let err = render(&graph_with(vec![act], vec![])).unwrap_err();
-        assert_matches!(
-            err,
-            NinjaError::UnquotableArgument(_),
-            "expected UnquotableArgument, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn write_build_ninja_creates_file_with_rendered_body() {
-        let dir = assert_fs::TempDir::new().unwrap();
-        let path = dir.path().join("build.ninja");
-        let graph = graph_with(
-            vec![compile_action()],
-            vec![Utf8PathBuf::from("/abs/build/main.o")],
-        );
-        write_build_ninja(
-            dir.path(),
-            &path,
-            &graph,
-            Path::new("/opt/cabin/bin/cabin"),
-            "{}",
-        )
-        .unwrap();
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(body, render(&graph).unwrap());
-    }
-
-    #[test]
     fn write_build_ninja_replaces_existing_contents() {
         let dir = assert_fs::TempDir::new().unwrap();
         let path = dir.path().join("build.ninja");
@@ -3146,8 +3099,8 @@ build lib: cxx_archive
                 c_compile,
                 syntax_check_action(),
                 assemble,
-                archive_action(),
-                link_action(),
+                BuildAction::Archive(archive()),
+                BuildAction::Link(link()),
             ],
             vec![],
         );
@@ -3413,7 +3366,7 @@ build lib: cxx_archive
                 identity,
             )
         };
-        write(&graph("a.h", archive_action()), "gcc 13").unwrap();
+        write(&graph("a.h", BuildAction::Archive(archive())), "gcc 13").unwrap();
         std::fs::write(root.join(EMPTY_HEADER), "damaged").unwrap();
         let before = read();
 
@@ -3422,7 +3375,7 @@ build lib: cxx_archive
         assert_matches!(refused, Err(NinjaError::EmptyPath));
         assert_eq!(read(), before);
 
-        write(&graph("c.h", archive_action()), "gcc 14").unwrap();
+        write(&graph("c.h", BuildAction::Archive(archive())), "gcc 14").unwrap();
         for (file, (now, before)) in files.iter().zip(read().iter().zip(&before)) {
             assert!(*file == "build.ninja" || now != before, "{file}");
         }
@@ -3433,11 +3386,13 @@ build lib: cxx_archive
         let dir = assert_fs::TempDir::new().unwrap();
         let path = dir.path().join("build.ninja");
         let runner = Path::new("/opt/cabin/bin/cabin");
-        let graph = graph_with(vec![compile_action()], vec![]);
+        let graph = graph_with(vec![compile_action()], vec!["/abs/build/main.o".into()]);
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
         let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let read = || std::fs::read_to_string(&path).unwrap();
 
         assert!(write_build_ninja(dir.path(), &path, &graph, runner, "{}").unwrap());
+        assert_eq!(read(), render(&graph).unwrap());
         std::fs::File::options()
             .write(true)
             .open(&path)
@@ -3447,18 +3402,16 @@ build lib: cxx_archive
         assert!(!write_build_ninja(dir.path(), &path, &graph, runner, "{}").unwrap());
         assert_eq!(modified(), old);
 
-        let changed = graph_with(vec![compile_action(), link_action()], vec![]);
+        let changed = graph_with(vec![compile_action(), BuildAction::Link(link())], vec![]);
         assert!(write_build_ninja(dir.path(), &path, &changed, runner, "{}").unwrap());
         assert!(modified() > old);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            render(&changed).unwrap()
-        );
+        assert_eq!(read(), render(&changed).unwrap());
     }
 
     #[test]
     fn pipe_in_a_path_expands_from_the_file_level_variable() {
-        let body = render(&graph_with(vec![], vec![Utf8PathBuf::from("/abs/a|b")])).unwrap();
+        let defaults = vec![Utf8PathBuf::from("/abs/a|b")];
+        let body = render(&graph_with(vec![compile_action()], defaults)).unwrap();
         assert!(body.contains("\npipe = |\n"), "{body}");
         assert!(body.contains("default /abs/a${pipe}b\n"), "{body}");
     }
@@ -3526,10 +3479,10 @@ build lib: cxx_archive
 
     #[test]
     fn the_inline_limit_counts_bytes_of_the_quoted_command() {
-        let mut action = link_action();
-        if let BuildAction::Link(link) = &mut action {
-            link.inputs.push("many bytes/é.o".into());
-        }
+        let action = BuildAction::Link(LinkAction {
+            inputs: vec!["/abs/build/main.o".into(), "many bytes/é.o".into()],
+            ..link()
+        });
         let edge = cabin_driver::lower(Dialect::GnuLike, &action).unwrap();
         let runner = ["/opt/cabin/bin/cabin", "discard", "/abs/build/hello", "--"];
         let argv = [runner.map(str::to_owned).as_slice(), &edge.command].concat();
@@ -3544,10 +3497,10 @@ build lib: cxx_archive
 
     #[test]
     fn the_host_quotes_the_gnu_archiver_with_or_without_a_response_file() {
-        let mut action = archive_action();
-        if let BuildAction::Archive(ar) = &mut action {
-            ar.archiver = r"tools\ar".into();
-        }
+        let action = BuildAction::Archive(ArchiveAction {
+            archiver: r"tools\ar".into(),
+            ..archive()
+        });
         let graph = graph_with(vec![action], vec![]);
         for limit in [0, usize::MAX] {
             let body = render_with_inline_limit(&graph, Path::new("cabin"), limit).unwrap();
@@ -3566,16 +3519,13 @@ build lib: cxx_archive
     #[test]
     fn long_archive_and_link_commands_pass_arguments_in_a_response_file() {
         let archive = BuildAction::Archive(ArchiveAction {
-            archiver: Utf8PathBuf::from("/usr/bin/ar"),
-            windows_rsp_quoting: false,
-            output: Utf8PathBuf::from("/abs/build/libfoo.a"),
             inputs: vec![
                 Utf8PathBuf::from("/abs/build/a b.o"),
                 Utf8PathBuf::from("/abs/build/it's\\\"$x.o"),
             ],
-            description: "AR /abs/build/libfoo.a".into(),
+            ..archive()
         });
-        let graph = graph_with(vec![archive, link_action()], vec![]);
+        let graph = graph_with(vec![archive, BuildAction::Link(link())], vec![]);
         assert!(!render(&graph).unwrap().contains("rspfile"));
 
         let body = render_with_inline_limit(&graph, Path::new("/opt/cabin/bin/cabin"), 0).unwrap();
@@ -3604,9 +3554,8 @@ build lib: cxx_archive
         let archive = BuildAction::Archive(ArchiveAction {
             archiver: Utf8PathBuf::from("/usr/bin/llvm-ar"),
             windows_rsp_quoting: true,
-            output: Utf8PathBuf::from("/abs/build/libfoo.a"),
             inputs: vec![Utf8PathBuf::from("/abs/build/a b.o")],
-            description: "AR /abs/build/libfoo.a".into(),
+            ..archive()
         });
         let body = render_with_inline_limit(
             &graph_with(vec![archive], vec![]),
@@ -3792,7 +3741,7 @@ build lib: cxx_archive
 
     #[test]
     fn windows_msvc_substitutes_only_the_first_complete_input_run() {
-        let action = archive_action();
+        let action = BuildAction::Archive(archive());
         let bindings = |inputs: &[Utf8PathBuf], args: &[&str]| {
             let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
             response_file_bindings(
@@ -3852,24 +3801,15 @@ build lib: cxx_archive
         });
         let link = BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("C:/VC/cl.exe"),
-            clang_cl: false,
-            target: None,
-            sysroot: None,
             output: Utf8PathBuf::from("C:/b/$app.exe"),
-            produces: cabin_driver::LinkOutput::Executable,
-            rpath: Vec::new(),
-            rpath_link: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("C:/b/main.obj"),
                 Utf8PathBuf::from("C:/b/foo.lib"),
             ],
             arguments: vec!["/DEBUG".into()],
             link_libs: vec!["ws2_32".into()],
-            frameworks: vec![],
-            weak_frameworks: vec![],
-            rerun_stamp: None,
-            flag_files: Vec::new(),
             description: "LINK C:/b/$app.exe".into(),
+            ..link()
         });
         let body = render_with_inline_limit(
             &msvc_graph_with(vec![archive, link]),
@@ -3906,8 +3846,8 @@ build lib: cxx_archive
     fn a_command_longer_than_the_documented_length_goes_into_a_response_file() {
         let longest = if cfg!(windows) { 24 } else { 120 } * 1024;
         for (action, file) in [
-            (archive_action(), "@/abs/build/libfoo.a+.rsp"),
-            (link_action(), "@/abs/build/hello+.rsp"),
+            (BuildAction::Archive(archive()), "@/abs/build/libfoo.a+.rsp"),
+            (BuildAction::Link(link()), "@/abs/build/hello+.rsp"),
         ] {
             let command = |padding: usize| {
                 let long = format!("/abs/{}.o", "x".repeat(padding));
@@ -3936,12 +3876,12 @@ build lib: cxx_archive
 
     #[test]
     fn a_link_that_clang_cl_would_garble_is_refused_on_windows() {
-        let BuildAction::Link(mut link) = link_action() else {
-            unreachable!("link_action builds a link");
-        };
-        link.clang_cl = true;
-        link.inputs = vec!["C:/b/\u{4e0a}.obj".into()];
-        let graph = msvc_graph_with(vec![BuildAction::Link(link)]);
+        let link = BuildAction::Link(LinkAction {
+            clang_cl: true,
+            inputs: vec!["C:/b/\u{4e0a}.obj".into()],
+            ..link()
+        });
+        let graph = msvc_graph_with(vec![link]);
         let render = |limit| render_with_inline_limit(&graph, Path::new("cabin"), limit);
         if cfg!(windows) {
             assert_matches!(
