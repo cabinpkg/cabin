@@ -393,7 +393,8 @@ fn evaluate_lints(
 /// The publish-time standard-compatibility lints over a staged
 /// package and a caller-supplied baseline of already-published
 /// versions: PL1/PL2 from the resolved manifest, PL3 against the
-/// baseline.  The file-registry path reads its baseline with
+/// baseline; the warnings are ordered by target name, C before C++.
+/// The file-registry path reads its baseline with
 /// `cabin_registry_file::read_published_standards`; the experimental
 /// remote publish path feeds the versions fetched from the
 /// registry's package index document, so both flows run the
@@ -412,6 +413,12 @@ pub fn staged_lint_warnings(
         &staged.metadata.standards,
         published,
     ));
+    // `c` sorts before `c++`.
+    //
+    // Outside Verus, which has no order for strings: the specification of
+    // `slice::sort_by` needs a proof that the order is total.
+    // `warnings_are_listed_by_target_then_c_before_cxx` covers it.
+    findings.sort_by(|a, b| (&a.target, a.language).cmp(&(&b.target, b.language)));
     crate::lints::split(findings).map_err(PublishError::StandardCompatibility)
 }
 
@@ -508,6 +515,56 @@ license = "MIT"
         registry
             .child("config.json")
             .assert(predicates::path::missing());
+    }
+
+    /// The undeclared interfaces are found before the narrowed ones.  Each
+    /// target has one of both, in another language than the other target.
+    #[test]
+    fn warnings_are_listed_by_target_then_c_before_cxx() {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.child("package/cabin.toml");
+        let registry = dir.child("registry");
+        let publish = |version: &str, year: &str| {
+            manifest
+                .write_str(&format!(
+                    r#"[package]
+name = "acme/demo"
+version = "{version}"
+license = "MIT"
+
+[target.first]
+type = "header-only"
+c-standard = "c17"
+cxx-standard = "c++17"
+interface-c-standard = "c{year}"
+
+[target.second]
+type = "header-only"
+c-standard = "c17"
+cxx-standard = "c++17"
+interface-cxx-standard = "c++{year}"
+"#
+                ))
+                .unwrap();
+            publish_to_file_registry(manifest.path(), registry.path())
+                .unwrap()
+                .warnings
+        };
+        publish("1.0.0", "11");
+        let warnings = publish("1.0.1", "17");
+        let expected = [
+            ("first", "c11"),
+            ("first", "`interface-cxx-standard`"),
+            ("second", "`interface-c-standard`"),
+            ("second", "c++11"),
+        ];
+        assert_eq!(warnings.len(), expected.len(), "{warnings:#?}");
+        for (warning, (target, about)) in warnings.iter().zip(expected) {
+            assert!(
+                warning.contains(target) && warning.contains(about),
+                "{warnings:#?}"
+            );
+        }
     }
 
     /// Both file-registry workflows fire the bare-name gate right
