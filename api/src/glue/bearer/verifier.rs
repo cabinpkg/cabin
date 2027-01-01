@@ -11,7 +11,7 @@ use crate::error;
 use crate::glue::publication::{place_archives, result};
 use crate::glue::{
     MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, error_response, has_verify_scope, js_int,
-    json_response, json_response_with_status, now_epoch_ms, now_iso8601,
+    json_response, now_iso8601, now_secs,
 };
 use crate::{alerts, notifications, sql, trustpub, verify};
 
@@ -252,14 +252,11 @@ pub(super) async fn verdict_authn(
     let Some(jwt) = auth::bearer_token(&header) else {
         return refused("the authorization header is not a bearer credential");
     };
-    // Worker clocks are epoch milliseconds; the verifier takes seconds.
-    #[allow(clippy::cast_possible_truncation)]
-    let now_secs = (now_epoch_ms() / 1000.0) as i64;
     let claims = match trustpub::verify(
         jwt,
         &trustpub::GithubJwks::from_env(env),
         trustpub::VERIFIER_AUDIENCE,
-        now_secs,
+        now_secs().cast_signed(),
     )
     .await
     {
@@ -398,8 +395,7 @@ pub(super) async fn verdict_response(
     if changed && resulting == verify::Status::Verified {
         place_archives(env, db).await;
     }
-    json_response_with_status(
-        200,
+    json_response(
         &serde_json::json!({
             "ok": true,
             "name": format!("{scope}/{name}"),

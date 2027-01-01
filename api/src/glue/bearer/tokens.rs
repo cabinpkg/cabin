@@ -11,7 +11,7 @@ use crate::auth::{self, AuthContext};
 use crate::error;
 use crate::glue::{
     MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, error_response, github_id_allowed,
-    iso8601_from_ms, js_int, json_response, now_epoch_ms, private_alpha_response, unauthorized,
+    iso8601_from_ms, js_int, json_response, now_secs, private_alpha_response, unauthorized,
     write_gate,
 };
 use crate::{session_tokens, sql, trustpub, web_glue};
@@ -91,14 +91,11 @@ pub(super) async fn trustpub_exchange_response(
         return refused("malformed body".to_owned());
     };
 
-    // Worker clocks are epoch milliseconds; the verifier takes seconds.
-    #[allow(clippy::cast_possible_truncation)]
-    let now_secs = (now_epoch_ms() / 1000.0) as i64;
     let claims = match trustpub::verify(
         &jwt,
         &trustpub::GithubJwks::from_env(env),
         trustpub::DEFAULT_AUDIENCE,
-        now_secs,
+        now_secs().cast_signed(),
     )
     .await
     {

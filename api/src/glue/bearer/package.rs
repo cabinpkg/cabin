@@ -12,10 +12,10 @@ use crate::auth::{AuthContext, Scope};
 use crate::error;
 use crate::glue::publication::{document_changed, result};
 use crate::glue::{
-    CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, consume_one,
+    CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, consume_one, count,
     error_body_response, error_response, error_response_with_code, governor_refusal_response,
-    iso8601_from_ms, js_int, json_response_with_status, non_negative, now_epoch_ms, now_iso8601,
-    unauthorized, write_gate,
+    iso8601_from_ms, js_int, json_response, json_response_with_status, non_negative, now_epoch_ms,
+    now_iso8601, unauthorized, write_gate,
 };
 use crate::governor::{OpPool, secs_to_next_utc_day};
 use crate::governor_client::{self, Gate};
@@ -237,13 +237,10 @@ fn clock() -> worker::Result<(String, String)> {
 /// that does not exist has no members, so the caller's uniform refusal
 /// needs no separate existence check.
 async fn is_scope_member(db: &D1Database, scope: &str, user_id: i64) -> worker::Result<bool> {
-    let membership: CountRecord = db
+    let membership = db
         .prepare(sql::SCOPE_MEMBERSHIP)
-        .bind(&[scope.into(), js_int(user_id)])?
-        .first(None)
-        .await?
-        .ok_or_else(|| worker::Error::RustError("empty COUNT(*) result".to_owned()))?;
-    Ok(membership.n > 0)
+        .bind(&[scope.into(), js_int(user_id)])?;
+    Ok(count(membership).await? > 0)
 }
 
 /// The refusal for a guarded write that changed nothing because the
@@ -257,13 +254,10 @@ async fn lapsed_authority(
     user_id: i64,
     now: &str,
 ) -> worker::Result<Option<Response>> {
-    let token: CountRecord = db
+    let token = db
         .prepare(sql::LIVE_TOKEN)
-        .bind(&[token_id.into(), now.into()])?
-        .first(None)
-        .await?
-        .ok_or_else(|| worker::Error::RustError("empty COUNT(*) result".to_owned()))?;
-    if token.n == 0 {
+        .bind(&[token_id.into(), now.into()])?;
+    if count(token).await? == 0 {
         return unauthorized(env).map(Some);
     }
     if !is_scope_member(db, scope, user_id).await? {
@@ -377,8 +371,7 @@ pub(super) async fn yank_response(
     }
     // The resulting state, plus whether this request changed it (the
     // idempotent no-op reports `changed: false`).
-    json_response_with_status(
-        200,
+    json_response(
         &serde_json::json!({ "ok": true, "yanked": yanked, "changed": changed }).to_string(),
     )
 }
@@ -449,7 +442,7 @@ impl UploadUsageRecord {
             .then(|| non_negative(self.retry_after_secs));
         error_body_response(
             429,
-            error::envelope_with_fields(
+            &error::envelope_with_fields(
                 &denial.detail(archive_bytes, &self.reset_at),
                 denial.code(),
                 denial.fields(&self.reset_at),
@@ -615,8 +608,7 @@ async fn attempt(
 
 /// The `200` of a publish that had nothing left to do.
 fn no_op(revision: &str, status: verify::Status) -> worker::Result<Option<Response>> {
-    json_response_with_status(
-        200,
+    json_response(
         &serde_json::json!({
             "ok": true,
             "no_op": true,

@@ -19,8 +19,8 @@ use worker::{
 };
 
 use crate::glue::{
-    CountRecord, batch_result, changed_rows, env_or, github_id_allowed, js_int, non_negative,
-    now_iso8601, oidc_admitted,
+    batch_result, changed_rows, count, env_or, github_id_allowed, js_int, non_negative,
+    now_iso8601, now_secs, oidc_admitted,
 };
 use crate::routes::{
     CLAIM_DENIED_REDIRECT, CLAIM_GRANTED_REDIRECT, LOGIN_DENIED_ACCOUNT_AGE_PREFIX,
@@ -769,26 +769,19 @@ async fn claimed_scope_names(db: &D1Database) -> worker::Result<Vec<String>> {
 /// Whether the scope is already claimed: the claim callback's
 /// permanence check.
 async fn scope_exists(db: &D1Database, scope: &str) -> worker::Result<bool> {
-    let record: Option<CountRecord> = db
-        .prepare(sql::SCOPE_EXISTS)
-        .bind(&[scope.into()])?
-        .first(None)
-        .await?;
-    Ok(record.is_some_and(|record| record.n > 0))
+    Ok(count(db.prepare(sql::SCOPE_EXISTS).bind(&[scope.into()])?).await? > 0)
 }
 
 /// Whether the user holds the `owner` role in the scope: the gate on
 /// every membership-management endpoint.
 async fn scope_owner(db: &D1Database, scope: &str, user_id: i64) -> worker::Result<bool> {
-    let record: Option<CountRecord> = db
+    let ownership = db
         .prepare(sql::SCOPE_OWNER_MEMBERSHIP)
-        .bind(&[scope.into(), js_int(user_id)])?
-        .first(None)
-        .await?;
-    Ok(record.is_some_and(|record| record.n > 0))
+        .bind(&[scope.into(), js_int(user_id)])?;
+    Ok(count(ownership).await? > 0)
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct UsageRecord {
     stored_bytes: i64,
     upload_bytes_today: i64,
@@ -815,29 +808,15 @@ async fn usage(db: &D1Database, user: UserRecord) -> worker::Result<Response> {
         .bind(&[js_int(user.user_id), day_prefix.into()])?
         .first(None)
         .await?;
-    let usage_record = usage_record.unwrap_or(UsageRecord {
-        stored_bytes: 0,
-        upload_bytes_today: 0,
-        uploads_today: 0,
-        verified_count: 0,
-        pending_count: 0,
-        rejected_count: 0,
-    });
-    let package_record: Option<CountRecord> = db
-        .prepare(sql::USER_CREATED_PACKAGE_COUNT)
-        .bind(&[js_int(user.user_id)])?
-        .first(None)
-        .await?;
-    let claim_record: Option<CountRecord> = db
-        .prepare(sql::USER_SCOPE_CLAIM_COUNT)
-        .bind(&[js_int(user.user_id)])?
-        .first(None)
-        .await?;
+    let usage_record = usage_record.unwrap_or_default();
+    let account = [js_int(user.user_id)];
+    let packages = count(db.prepare(sql::USER_CREATED_PACKAGE_COUNT).bind(&account)?).await?;
+    let scope_claims = count(db.prepare(sql::USER_SCOPE_CLAIM_COUNT).bind(&account)?).await?;
     let usage = user_api::UsageInfo {
         quotas: quota::quotas_for_class(&user.quota_class),
         quota_class: user.quota_class,
-        package_count: non_negative(package_record.map_or(0, |record| record.n)),
-        scope_claims: non_negative(claim_record.map_or(0, |record| record.n)),
+        package_count: non_negative(packages),
+        scope_claims: non_negative(scope_claims),
         stored_bytes: non_negative(usage_record.stored_bytes),
         upload_bytes_today: non_negative(usage_record.upload_bytes_today),
         uploads_today: non_negative(usage_record.uploads_today),
@@ -940,12 +919,10 @@ async fn search(req: &Request, db: &D1Database) -> worker::Result<Response> {
 /// reverse-dependencies routes, so their authenticated 404s are
 /// identical by construction.
 async fn package_visible(db: &D1Database, scope: &str, name: &str) -> worker::Result<bool> {
-    let record: Option<CountRecord> = db
+    let verified = db
         .prepare(sql::HAS_VERIFIED_VERSION)
-        .bind(&[scope.into(), name.into()])?
-        .first(None)
-        .await?;
-    Ok(record.is_some_and(|record| record.n > 0))
+        .bind(&[scope.into(), name.into()])?;
+    Ok(count(verified).await? > 0)
 }
 
 #[derive(Deserialize)]
@@ -1369,14 +1346,10 @@ async fn invite_scope_member(
 
 /// The `429` of a change the scope's daily limit refused at `now`.
 fn scope_rate_limited(now: &str) -> worker::Result<Response> {
-    let denial = &quota::SCOPE_RATE_LIMITED;
-    let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
-        .with_status(denial.status);
-    response.headers_mut().set(
-        "retry-after",
-        &governor::secs_to_next_utc_day(now).to_string(),
-    )?;
-    Ok(response)
+    json_denial(
+        &quota::SCOPE_RATE_LIMITED,
+        governor::secs_to_next_utc_day(now),
+    )
 }
 
 /// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`:
@@ -1613,12 +1586,9 @@ async fn remove_scope_member(
     if !scope_owner(db, scope, user_id).await? {
         return json_error(403, error::SCOPE_OWNER_REQUIRED);
     }
-    let Some((target_user_id, existing_role)) = member_state(db, scope, github_id).await? else {
+    let Some((target_user_id, Some(_))) = member_state(db, scope, github_id).await? else {
         return json_response(&user_api::member_change_json(github_id, false));
     };
-    if existing_role.is_none() {
-        return json_response(&user_api::member_change_json(github_id, false));
-    }
     let now = now_iso8601();
     let removal = [
         scope.into(),
@@ -1960,6 +1930,10 @@ fn json_error(status: u16, detail: &str) -> worker::Result<Response> {
 /// ([`breaker::governor_refusal`]) with the session plane's headers.
 fn source_read_refusal(refusal: Option<&governor::Refusal>) -> worker::Result<Response> {
     let (denial, retry_after_secs) = breaker::governor_refusal(refusal, false);
+    json_denial(&denial, retry_after_secs)
+}
+
+fn json_denial(denial: &quota::Denial, retry_after_secs: u64) -> worker::Result<Response> {
     let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
         .with_status(denial.status);
     response
@@ -2002,8 +1976,4 @@ pub(crate) fn random_bytes<const N: usize>() -> worker::Result<[u8; N]> {
 
 fn url_encode(value: &str) -> String {
     String::from(worker::js_sys::encode_uri_component(value))
-}
-
-fn now_secs() -> u64 {
-    worker::Date::now().as_millis() / 1000
 }

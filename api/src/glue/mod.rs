@@ -348,6 +348,14 @@ pub(crate) struct CountRecord {
     pub(crate) n: i64,
 }
 
+/// The number that a `SELECT COUNT(*) AS n` answers with.
+pub(crate) async fn count(statement: worker::D1PreparedStatement) -> worker::Result<i64> {
+    let record: Option<CountRecord> = statement.first(None).await?;
+    record
+        .map(|record| record.n)
+        .ok_or_else(|| worker::Error::RustError("empty COUNT(*) result".to_owned()))
+}
+
 /// Clamps a D1 aggregate to zero; the counters can never really go
 /// negative.
 pub(crate) fn non_negative(value: i64) -> u64 {
@@ -394,12 +402,7 @@ async fn service_mode(env: &Env, db: &D1Database) -> worker::Result<breaker::Mod
 /// ladder and blocks writes too.
 async fn write_gate(env: &Env, db: &D1Database) -> worker::Result<Option<Response>> {
     if service_mode(env, db).await? >= breaker::Mode::WritesBlocked {
-        return Ok(Some(error_response_with_code(
-            breaker::OVER_BUDGET_STATUS,
-            breaker::OVER_BUDGET_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
-        )?));
+        return over_budget_response(breaker::OVER_BUDGET_DETAIL).map(Some);
     }
     Ok(None)
 }
@@ -410,14 +413,18 @@ async fn write_gate(env: &Env, db: &D1Database) -> worker::Result<Option<Respons
 /// the breaker itself.
 async fn read_gate(env: &Env, db: &D1Database, exempt: bool) -> worker::Result<Option<Response>> {
     if breaker::read_gate_refuses(service_mode(env, db).await.ok(), exempt) {
-        return Ok(Some(error_response_with_code(
-            breaker::OVER_BUDGET_STATUS,
-            breaker::OVER_BUDGET_READS_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
-        )?));
+        return over_budget_response(breaker::OVER_BUDGET_READS_DETAIL).map(Some);
     }
     Ok(None)
+}
+
+fn over_budget_response(detail: &str) -> worker::Result<Response> {
+    error_response_with_code(
+        breaker::OVER_BUDGET_STATUS,
+        detail,
+        breaker::OVER_BUDGET_CODE,
+        Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
+    )
 }
 
 /// Renders a governor gate refusal for the Bearer plane
@@ -553,7 +560,7 @@ fn json_response_with_status(status: u16, body: &str) -> worker::Result<Response
 }
 
 fn error_response(status: u16, detail: &str) -> worker::Result<Response> {
-    error_body_response(status, error::envelope(detail), None)
+    json_response_with_status(status, &error::envelope(detail))
 }
 
 fn error_response_with_code(
@@ -564,7 +571,7 @@ fn error_response_with_code(
 ) -> worker::Result<Response> {
     error_body_response(
         status,
-        error::envelope_with_code(detail, code),
+        &error::envelope_with_code(detail, code),
         retry_after_secs,
     )
 }
@@ -572,13 +579,10 @@ fn error_response_with_code(
 /// An error response from an already-rendered envelope.
 fn error_body_response(
     status: u16,
-    envelope: String,
+    envelope: &str,
     retry_after_secs: Option<u64>,
 ) -> worker::Result<Response> {
-    let mut response = Response::ok(envelope)?.with_status(status);
-    response
-        .headers_mut()
-        .set("content-type", "application/json")?;
+    let mut response = json_response_with_status(status, envelope)?;
     if let Some(secs) = retry_after_secs {
         response
             .headers_mut()
@@ -603,11 +607,13 @@ fn now_epoch_ms() -> f64 {
     worker::Date::now().as_millis() as f64
 }
 
+/// Unix epoch seconds.
+pub(crate) fn now_secs() -> u64 {
+    worker::Date::now().as_millis() / 1000
+}
+
 pub(crate) fn now_iso8601() -> String {
-    worker::js_sys::Date::new_0()
-        .to_iso_string()
-        .as_string()
-        .unwrap_or_default()
+    iso8601_from_ms(worker::Date::now().as_millis())
 }
 
 /// Epoch milliseconds in the shape [`now_iso8601`] writes.
