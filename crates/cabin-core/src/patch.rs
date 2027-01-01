@@ -19,7 +19,6 @@
 //! into the package graph.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use camino::Utf8PathBuf;
 
@@ -95,12 +94,6 @@ impl PatchProvenance {
             PatchProvenance::Manifest => "manifest".to_owned(),
             PatchProvenance::Config(source) => source.as_key().to_owned(),
         }
-    }
-}
-
-impl fmt::Display for PatchProvenance {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.as_key())
     }
 }
 

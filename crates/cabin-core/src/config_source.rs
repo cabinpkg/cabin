@@ -10,8 +10,6 @@
 //! populate the matching variant and the metadata serializer renders
 //! the stable kebab-case form.
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 use vstd::prelude::verus_verify;
 
@@ -64,12 +62,6 @@ impl ConfigValueSource {
             ConfigValueSource::Env => "env",
             ConfigValueSource::Cli => "cli",
         }
-    }
-}
-
-impl fmt::Display for ConfigValueSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_key())
     }
 }
 

@@ -151,7 +151,7 @@ impl Default for TargetStandards {
 }
 
 /// The wire format of [`TargetStandards`].
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTarget {
     #[serde(

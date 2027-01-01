@@ -62,12 +62,6 @@ impl FromIterator<ExperimentalFeature> for ExperimentalFeatures {
     }
 }
 
-impl fmt::Display for ExperimentalFeature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 impl std::str::FromStr for ExperimentalFeature {
     type Err = UnknownExperimentalFeature;
 

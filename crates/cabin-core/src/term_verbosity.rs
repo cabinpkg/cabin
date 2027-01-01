@@ -134,12 +134,6 @@ impl Verbosity {
     }
 }
 
-impl fmt::Display for Verbosity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// A `CABIN_TERM_VERBOSE` / `CABIN_TERM_QUIET` value Cabin rejects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerbosityEnvError {

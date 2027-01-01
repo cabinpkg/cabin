@@ -200,12 +200,6 @@ impl UpstreamFormat {
     }
 }
 
-impl fmt::Display for UpstreamFormat {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// One declarative file placement applied to the extracted upstream
 /// tree: copy `from` to `to`, both validated non-empty safe relative
 /// paths so neither can escape the source root.  A static

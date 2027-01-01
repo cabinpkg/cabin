@@ -1098,12 +1098,6 @@ impl IncompatibleStandards {
     }
 }
 
-impl std::fmt::Display for IncompatibleStandards {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// An `incompatible-standards` value that is neither `allow` nor
 /// `fallback`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -559,11 +559,10 @@ mod consumer_standards_tests {
     /// consumer standard; enabling its feature counts it.
     #[test]
     fn feature_gated_target_does_not_lower_consumer_until_enabled() {
-        let features = Features::new(
-            Vec::new(),
-            [("legacy".to_owned(), Vec::new())].into_iter().collect(),
-        )
-        .unwrap();
+        let features = Features {
+            features: [("legacy".to_owned(), Vec::new())].into(),
+            ..Features::default()
+        };
         let workspace = graph(vec![member_with_features(
             "app",
             vec![

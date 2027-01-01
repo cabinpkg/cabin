@@ -3,15 +3,13 @@
 use std::fmt;
 
 use camino::Utf8PathBuf;
-use serde::{Deserialize, Serialize};
 
 /// Discovery origin of a config file.
 ///
 /// Recorded on every [`LoadedConfigFile`] so `cabin metadata` can
 /// report exactly which files contributed to the merged
 /// [`crate::EffectiveConfig`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfigSource {
     /// Per-user config file under the user config directory.
     User,

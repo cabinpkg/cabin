@@ -2737,14 +2737,13 @@ fn package_with_features(
     dependencies: Vec<Dependency>,
     features: &[&str],
 ) -> Package {
-    let features = cabin_core::Features::new(
-        Vec::new(),
-        features
+    let features = cabin_core::Features {
+        features: features
             .iter()
             .map(|f| ((*f).to_owned(), Vec::new()))
             .collect(),
-    )
-    .unwrap();
+        ..cabin_core::Features::default()
+    };
     Package::with_config(cabin_core::PackageConfigInput {
         name: pkg_name(name),
         version: version(),
@@ -10002,11 +10001,10 @@ fn optional_dep_graph(targets: Vec<CoreTarget>, declaration: Dependency) -> Pack
         Vec::new(),
     )
     .unwrap();
-    let features = cabin_core::Features::new(
-        Vec::new(),
-        [("with-lib".to_owned(), vec!["dep:lib".to_owned()])].into(),
-    )
-    .unwrap();
+    let features = cabin_core::Features {
+        features: [("with-lib".to_owned(), vec!["dep:lib".to_owned()])].into(),
+        ..cabin_core::Features::default()
+    };
     let app = Package::with_config(cabin_core::PackageConfigInput {
         name: pkg_name("app"),
         version: version(),
@@ -10154,7 +10152,10 @@ fn disabled_optional_dependency_fix_follows_where_features_come_from() {
     let mut graph = graph;
     let features = |name: &str, entries: &[&str]| {
         let entries = entries.iter().map(|&entry| entry.to_owned()).collect();
-        cabin_core::Features::new(Vec::new(), [(name.to_owned(), entries)].into()).unwrap()
+        cabin_core::Features {
+            features: [(name.to_owned(), entries)].into(),
+            ..cabin_core::Features::default()
+        }
     };
     graph.packages[0].package.features = features("fancy", &[]);
     graph.packages[1].package.features = features("with-fancy", &["lib/fancy"]);

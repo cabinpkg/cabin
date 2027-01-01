@@ -684,12 +684,6 @@ fn validate_target_include_dirs(target: &Target) -> Result<(), ValidationError> 
     Ok(())
 }
 
-impl AsRef<str> for PackageName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
 impl std::fmt::Display for PackageName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -781,12 +775,6 @@ impl TargetName {
 }
 
 } // verus!
-
-impl AsRef<str> for TargetName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
 
 impl std::fmt::Display for TargetName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3396,11 +3384,10 @@ mod tests {
     fn project_accepts_required_feature_declared_in_features_table() {
         let mut gated = target("tls", TargetKind::Library, &[]);
         gated.required_features = vec!["ssl".into()];
-        let features = Features::new(
-            Vec::new(),
-            [("ssl".to_owned(), Vec::new())].into_iter().collect(),
-        )
-        .unwrap();
+        let features = Features {
+            features: [("ssl".to_owned(), Vec::new())].into(),
+            ..Features::default()
+        };
         let package = Package::with_config(PackageConfigInput {
             name: pkg("hello"),
             version: version(),
