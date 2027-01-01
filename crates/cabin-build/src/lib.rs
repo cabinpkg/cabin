@@ -1,12 +1,17 @@
-//! Backend-independent build planning for Cabin.
+//! Backend-independent build planning for Cabin, and the build
+//! directory the plan writes to.
 //!
-//! This crate consumes a workspace package graph plus a resolved C/C++
-//! toolchain (from `cabin-toolchain`) and produces a [`BuildGraph`] - a
-//! list of compile, assemble, archive, and link actions plus the
-//! metadata needed to write a Clang-style compilation database.
-//!
+//! [`planner`] turns a workspace package graph plus a resolved C/C++
+//! toolchain into a [`BuildGraph`]: compile, assemble, archive, and link
+//! actions plus the metadata needed to write a Clang-style compilation
+//! database.
 //! The graph is backend-agnostic: `cabin-ninja` serializes it as
-//! `build.ninja` + `compile_commands.json`.
+//! `build.ninja` + `compile_commands.json`.  [`check`] rewrites it for
+//! `cabin check`, and [`validate`] refuses a toolchain that cannot run it.
+//!
+//! [`layout`] names the paths of the build directory, [`owner`] claims
+//! it, and [`clean`] and [`gc`] remove from it.  [`link_diagnostics`]
+//! explains a failed build from its output.
 
 #![allow(
     clippy::too_many_lines,

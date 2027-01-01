@@ -21,21 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cabin_driver::Dialect;
 
-use crate::layout::{PLUGIN_DIR, SHARED_LIBRARY_DIR};
-
-/// Parsed picture of one failing link action.  Only the *first*
-/// failure ninja reports is extracted; secondary failures in a
-/// parallel build are not surfaced (the user fixes one, re-runs,
-/// gets the next).
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct LinkFailure {
-    /// Package name owning the target, derived from the
-    /// `/packages/<package>/` segment cabin's planner embeds in
-    /// every output path.
-    pub package: String,
-    /// Target name - the binary or library that failed to link.
-    pub target: String,
-}
+use crate::layout::{OBJECT_DIR, PLUGIN_DIR, SHARED_LIBRARY_DIR};
 
 /// What the dep walk in the loaded workspace tells us about a
 /// failing target.  Built by the CLI from the loaded `PackageGraph`
@@ -51,25 +37,23 @@ pub struct TargetDepInfo {
     pub target_deps: BTreeSet<String>,
 }
 
-/// Diagnostic shape.  The CLI calls [`render`] to format it.
+/// Dependencies that the failing target's package declares and the
+/// target's `deps =` does not link.  The CLI calls [`render`] to format
+/// it.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub enum LinkDiagnostic {
-    /// The package declares one or more dependencies the failing
-    /// target's `deps =` doesn't link.
-    DeclaredButUnlinked {
-        package: String,
-        target: String,
-        /// Every declared name absent from `target.deps`, sorted, with
-        /// the manifest table declaring it.
-        unlinked: Vec<(String, String)>,
-        /// Which action exposed the gap.
-        step: FailedStep,
-    },
+pub struct LinkDiagnostic {
+    package: String,
+    target: String,
+    /// Every declared name absent from `target.deps`, sorted, with the
+    /// manifest table declaring it.
+    unlinked: Vec<(String, String)>,
+    /// Which action exposed the gap.
+    step: FailedStep,
 }
 
 /// The failing action behind a [`LinkDiagnostic`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum FailedStep {
+enum FailedStep {
     /// The link (or archive) action.
     Link,
     /// A compile that could not find an included header.
@@ -109,7 +93,7 @@ where
         if unlinked.is_empty() {
             return None;
         }
-        return Some(LinkDiagnostic::DeclaredButUnlinked {
+        return Some(LinkDiagnostic {
             package,
             target,
             unlinked,
@@ -146,7 +130,7 @@ pub fn render(diag: &LinkDiagnostic) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let LinkDiagnostic::DeclaredButUnlinked {
+    let LinkDiagnostic {
         package,
         target,
         unlinked,
@@ -192,23 +176,6 @@ Add the dep to the target:
 // Parsing
 // -------------------------------------------------------------
 
-/// Parse Ninja's captured `output` for the first recognizable failed
-/// action.
-/// Returns the failing target's candidate identities (package +
-/// target name) in the order [`diagnose`] tries them: per
-/// `/packages/` anchor, the bare reading first, then - when the path
-/// is deep enough - the scoped `<scope>/<name>` reading.  A
-/// three-component `<scope>/<name>/<file>` output has only the scoped
-/// reading, since a bare package writes there only under `obj/`.  The
-/// caller resolves the ambiguity against the loaded workspace.
-pub fn parse_link_failure_candidates(output: &str, dialect: Dialect) -> Vec<LinkFailure> {
-    find_failed_target(output, dialect)
-        .map_or_default(|(candidates, _)| candidates)
-        .into_iter()
-        .map(|(_, package, target)| LinkFailure { package, target })
-        .collect()
-}
-
 /// Recover the declared target name from a link-action output
 /// filename by inverting [`Dialect::static_library_name`] and
 /// [`Dialect::executable_name`]:
@@ -235,6 +202,7 @@ fn extract_target_name(filename: &str, dialect: Dialect) -> &str {
 }
 
 /// One `(step, package, target)` reading of a failed action's path.
+/// `target` is the name the manifest declares.
 type Reading = (FailedStep, String, String);
 
 /// Find the first `FAILED:` line in Ninja's output and pull the
@@ -252,6 +220,11 @@ type Reading = (FailedStep, String, String);
 /// bare package writes nothing at that depth; a deeper tail is an
 /// object file, or a shared library or plugin in the directory named
 /// after its target ([`SHARED_LIBRARY_DIR`], [`PLUGIN_DIR`]).
+///
+/// Only the first failure that names such an output is read: the user
+/// fixes one, runs again, and gets the next.  Its readings come in the
+/// order [`diagnose`] tries them: per `/packages/` anchor, the bare one
+/// first, then the scoped `<scope>/<name>` one if the path is deep enough.
 fn find_failed_target(output: &str, dialect: Dialect) -> Option<(Vec<Reading>, bool)> {
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
@@ -318,10 +291,10 @@ fn readings(tail: &[&str], dialect: Dialect) -> Vec<Reading> {
         [scope, name, file] => link(format!("{scope}/{name}"), file),
         _ => {
             let mut candidates = Vec::new();
-            if tail[1] == "obj" {
+            if tail[1] == OBJECT_DIR {
                 candidates.push(compile(tail[0].to_owned(), tail[2]));
             }
-            if tail.len() >= 5 && tail[2] == "obj" {
+            if tail.len() >= 5 && tail[2] == OBJECT_DIR {
                 candidates.push(compile(format!("{}/{}", tail[0], tail[1]), tail[3]));
             }
             let loaded = |dir: &str| dir == SHARED_LIBRARY_DIR || dir == PLUGIN_DIR;
@@ -361,17 +334,25 @@ mod tests {
 
     // ---- parser ---------------------------------------------------
 
+    /// The readings of the first failed action, in the order tried.
+    fn readings_of(output: &str, dialect: Dialect) -> Vec<Reading> {
+        find_failed_target(output, dialect).map_or_default(|(readings, _)| readings)
+    }
+
+    /// The link action of `target` in `package`.
+    fn link(package: &str, target: &str) -> Reading {
+        (FailedStep::Link, package.to_owned(), target.to_owned())
+    }
+
     #[test]
     fn parses_macos_failed_line() {
         let stderr = r"FAILED: [code=1] /abs/build/dev/packages/mytest/mytest
 /usr/bin/c++ ...
 ";
-        let failure = parse_link_failure_candidates(stderr, Dialect::GnuLike)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(failure.package, "mytest");
-        assert_eq!(failure.target, "mytest");
+        assert_eq!(
+            readings_of(stderr, Dialect::GnuLike)[0],
+            link("mytest", "mytest")
+        );
     }
 
     /// A static-library archive failure emits the wrapped
@@ -382,12 +363,10 @@ mod tests {
     #[test]
     fn parses_linux_failed_line_with_library_wrapper() {
         let stderr = "FAILED: build/dev/packages/mylib/libmylib.a\n/usr/bin/ar ...\n";
-        let failure = parse_link_failure_candidates(stderr, Dialect::GnuLike)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(failure.package, "mylib");
-        assert_eq!(failure.target, "mylib");
+        assert_eq!(
+            readings_of(stderr, Dialect::GnuLike)[0],
+            link("mylib", "mylib")
+        );
     }
 
     /// A shared library is built in the directory named after its
@@ -411,12 +390,8 @@ mod tests {
                 "mylib",
             ),
         ] {
-            let failures = parse_link_failure_candidates(&format!("{line}\nld ...\n"), dialect);
-            let [failure] = failures.as_slice() else {
-                panic!("one reading of {line}: {failures:?}");
-            };
-            assert_eq!(failure.package, package);
-            assert_eq!(failure.target, "core");
+            let readings = readings_of(&format!("{line}\nld ...\n"), dialect);
+            assert_eq!(readings, [link(package, "core")], "{line}");
         }
     }
 
@@ -428,12 +403,10 @@ mod tests {
         let stderr = r"FAILED: build\dev\packages\mytest\mytest.exe
 link.exe ...
 ";
-        let failure = parse_link_failure_candidates(stderr, Dialect::Msvc)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(failure.package, "mytest");
-        assert_eq!(failure.target, "mytest");
+        assert_eq!(
+            readings_of(stderr, Dialect::Msvc)[0],
+            link("mytest", "mytest")
+        );
     }
 
     /// `--build-dir` may itself contain a `packages` segment
@@ -442,12 +415,10 @@ link.exe ...
     #[test]
     fn anchors_on_last_packages_segment() {
         let stderr = "FAILED: /tmp/packages/out/dev/packages/realpkg/realtarget\nld: ...\n";
-        let failure = parse_link_failure_candidates(stderr, Dialect::GnuLike)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(failure.package, "realpkg");
-        assert_eq!(failure.target, "realtarget");
+        assert_eq!(
+            readings_of(stderr, Dialect::GnuLike)[0],
+            link("realpkg", "realtarget")
+        );
     }
 
     /// A dot in a target name (`tool.v2`) is not an extension: the
@@ -455,12 +426,10 @@ link.exe ...
     #[test]
     fn preserves_target_names_with_internal_dots() {
         let stderr = "FAILED: build/dev/packages/mypkg/tool.v2\nld: ...\n";
-        let failure = parse_link_failure_candidates(stderr, Dialect::GnuLike)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(failure.package, "mypkg");
-        assert_eq!(failure.target, "tool.v2");
+        assert_eq!(
+            readings_of(stderr, Dialect::GnuLike)[0],
+            link("mypkg", "tool.v2")
+        );
     }
 
     /// GCC/Clang names outputs `lib<name>.a` (libraries) and `<name>`
@@ -478,12 +447,10 @@ link.exe ...
             "shim.lib",
         ] {
             let stderr = format!("FAILED: build/dev/packages/mypkg/{name}\nld: ...\n");
-            let failure = parse_link_failure_candidates(&stderr, Dialect::GnuLike)
-                .into_iter()
-                .next()
-                .unwrap();
-            assert_eq!(failure.package, "mypkg");
-            assert_eq!(failure.target, name);
+            assert_eq!(
+                readings_of(&stderr, Dialect::GnuLike)[0],
+                link("mypkg", name)
+            );
         }
     }
 
@@ -501,20 +468,17 @@ link.exe ...
             ("libfoo.a", "libfoo.a"),
         ] {
             let stderr = format!("FAILED: build\\dev\\packages\\mypkg\\{file}\nlink.exe ...\n");
-            let failure = parse_link_failure_candidates(&stderr, Dialect::Msvc)
-                .into_iter()
-                .next()
-                .unwrap();
-            assert_eq!(failure.package, "mypkg");
-            assert_eq!(failure.target, target, "{file}");
+            assert_eq!(
+                readings_of(&stderr, Dialect::Msvc)[0],
+                link("mypkg", target),
+                "{file}"
+            );
         }
     }
 
     #[test]
     fn no_failed_line_returns_none() {
-        assert!(
-            parse_link_failure_candidates("ninja: no work to do\n", Dialect::GnuLike).is_empty()
-        );
+        assert_eq!(readings_of("ninja: no work to do\n", Dialect::GnuLike), []);
     }
 
     // ---- diagnose ------------------------------------------------
@@ -536,7 +500,7 @@ ld: symbol(s) not found for architecture arm64
             Some(deps(&["zlib"], &[]))
         })
         .unwrap();
-        let LinkDiagnostic::DeclaredButUnlinked {
+        let LinkDiagnostic {
             package,
             target,
             unlinked,
@@ -553,13 +517,9 @@ ld: symbol(s) not found for architecture arm64
     #[test]
     fn parses_scoped_failed_line_as_the_scoped_package() {
         let stderr = "FAILED: build/dev/packages/fmtlib/fmt/demo\nld: ...\n";
-        let candidates = parse_link_failure_candidates(stderr, Dialect::GnuLike);
         assert_eq!(
-            candidates,
-            vec![LinkFailure {
-                package: "fmtlib/fmt".to_owned(),
-                target: "demo".to_owned(),
-            }]
+            readings_of(stderr, Dialect::GnuLike),
+            [link("fmtlib/fmt", "demo")]
         );
     }
 
@@ -578,7 +538,7 @@ ld: symbol(s) not found for architecture arm64
                 .then(|| deps(&["zlib"], &[]))
         })
         .unwrap();
-        let LinkDiagnostic::DeclaredButUnlinked {
+        let LinkDiagnostic {
             package, target, ..
         } = diag;
         assert_eq!(package, "fmtlib/fmt");
@@ -595,7 +555,7 @@ ld: symbol(s) not found for architecture arm64
             (pkg == "app" && target == "app").then(|| deps(&["zlib"], &[]))
         })
         .unwrap();
-        let LinkDiagnostic::DeclaredButUnlinked { target, .. } = diag;
+        let LinkDiagnostic { target, .. } = diag;
         assert_eq!(target, "app");
     }
 
@@ -639,7 +599,7 @@ ld: symbol(s) not found for architecture arm64
                 Some(info.clone())
             })
             .unwrap();
-            let LinkDiagnostic::DeclaredButUnlinked { unlinked, .. } = &diag;
+            let LinkDiagnostic { unlinked, .. } = &diag;
             assert_eq!(unlinked, &normal(&["fmt", "spdlog", "zlib"]));
         }
     }
@@ -648,7 +608,7 @@ ld: symbol(s) not found for architecture arm64
 
     #[test]
     fn render_declared_but_unlinked_names_target_and_dep() {
-        let diag = LinkDiagnostic::DeclaredButUnlinked {
+        let diag = LinkDiagnostic {
             package: "mytest".into(),
             target: "mytest".into(),
             unlinked: normal(&["zlib"]),
@@ -666,7 +626,7 @@ ld: symbol(s) not found for architecture arm64
     /// entry.
     #[test]
     fn render_names_the_table_declaring_each_dep() {
-        let diag = LinkDiagnostic::DeclaredButUnlinked {
+        let diag = LinkDiagnostic {
             package: "app".into(),
             target: "app_test".into(),
             unlinked: vec![
@@ -701,7 +661,7 @@ src/main.cc:1:10: fatal error: 'kit.h' file not found
         let diag = diagnose_compile(output, Dialect::GnuLike).unwrap();
         assert_eq!(
             diag,
-            LinkDiagnostic::DeclaredButUnlinked {
+            LinkDiagnostic {
                 package: "app".into(),
                 target: "app".into(),
                 unlinked: normal(&["kit"]),
@@ -721,7 +681,7 @@ src/main.c:1:10: fatal error: kit.h: No such file or directory
             (pkg == "acme/app" && target == "demo").then(|| deps(&["kit"], &[]))
         })
         .unwrap();
-        let LinkDiagnostic::DeclaredButUnlinked {
+        let LinkDiagnostic {
             package, target, ..
         } = diag;
         assert_eq!(package, "acme/app");
@@ -796,7 +756,7 @@ src/lib.cc:1:10: fatal error: 'kit.h' file not found
 
     #[test]
     fn render_missing_header_points_at_the_include_path() {
-        let diag = LinkDiagnostic::DeclaredButUnlinked {
+        let diag = LinkDiagnostic {
             package: "app".into(),
             target: "app".into(),
             unlinked: normal(&["kit"]),

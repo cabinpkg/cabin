@@ -81,10 +81,8 @@ pub struct CleanRequest<'a> {
 /// remove.
 #[derive(Debug, Clone)]
 pub struct CleanPlan {
-    /// Resolved build directory the plan operates against.
-    pub build_dir: PathBuf,
-    /// Sorted, existing paths to remove.  Each entry lives
-    /// inside `build_dir` (see [`plan_clean`]'s contract).
+    /// Sorted, existing paths to remove.  Each lives inside the
+    /// request's `build_dir`.
     pub removals: Vec<PathBuf>,
 }
 
@@ -252,10 +250,7 @@ pub fn plan_clean(req: &CleanRequest<'_>) -> Result<CleanPlan, CleanError> {
     existing.sort();
     existing.dedup();
 
-    Ok(CleanPlan {
-        build_dir: req.build_dir.to_path_buf(),
-        removals: existing,
-    })
+    Ok(CleanPlan { removals: existing })
 }
 
 /// Remove every path in `plan.removals`.
