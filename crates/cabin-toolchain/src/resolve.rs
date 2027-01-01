@@ -35,8 +35,15 @@ use cabin_core::{
     ConditionalToolchainDecl, ResolvedTool, ResolvedToolchain, TargetPlatform, ToolKind,
     ToolSource, ToolSpec, ToolchainDecl, ToolchainResolutionError, ToolchainSettings,
 };
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
-use crate::path_search::{clang_cl_suffix, find_with_exe_suffix, search_path, split_exe};
+#[cfg(verus_only)]
+use crate::path_search::clang_cl_name;
+use crate::path_search::{
+    clang_cl_suffix, find_with_exe_suffix, is_clang_cl, search_path, split_exe,
+};
 
 /// Deterministic environment lookup the resolver consults for
 /// `CC` / `CXX` / `AR` / `PATH`.  Production callers wrap
@@ -394,13 +401,28 @@ fn msvc_style(name: &str) -> bool {
         .unwrap_or(name)
         .to_ascii_lowercase();
     let stem = split_exe(&file).0;
-    // Distributions version the LLVM tools: `clang-cl-18`, `llvm-lib-18`.
     let unversioned = stem
         .rsplit_once('-')
         .filter(|(_, version)| version.bytes().all(|b| b.is_ascii_digit()))
         .map_or(stem, |(name, _)| name);
-    matches!(unversioned, "cl" | "clang-cl" | "lib" | "llvm-lib")
+    is_msvc_tool(stem, unversioned)
 }
+
+verus! {
+
+/// Whether the compiler that leads the default tools, or one of those
+/// defaults, is an MSVC-style tool.  `stem` is its lowercase name without
+/// `.exe`, and `unversioned` that name without a last `-` that only ASCII
+/// digits, or nothing, follow: `cl` for `cl-19`.
+fn is_msvc_tool(stem: &str, unversioned: &str) -> (yes: bool)
+    ensures
+        yes == (clang_cl_name(stem.spec_bytes()) || unversioned@ == "cl"@ || unversioned@ == "lib"@
+            || unversioned@ == "llvm-lib"@),
+{
+    is_clang_cl(stem) || unversioned == "cl" || unversioned == "lib" || unversioned == "llvm-lib"
+}
+
+} // verus!
 
 fn reject_unsupported_compiler(
     kind: ToolKind,
@@ -1037,5 +1059,46 @@ mod tests {
             resolve_toolchain(&make_inputs(&selection, &manifest, &host, env, existing)).unwrap();
         assert_eq!(r.cc.unwrap().path, abs("/bin/gcc.exe"));
         assert_eq!(r.ar.path, abs("/bin/ar.exe"));
+    }
+
+    /// There is no `llvm-lib` with the same suffix, so the defaults are
+    /// tried, MSVC's first.
+    #[cfg(windows)]
+    #[test]
+    fn a_clang_cl_of_any_suffix_archives_with_an_msvc_tool() {
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("clang-cl-18.1".into())),
+            ..Default::default()
+        };
+        let manifest = ToolchainSettings::default();
+        let host = host();
+        let env = fake_env(&[("PATH", "/bin")]);
+        let existing = path_set(&[
+            "/bin/clang-cl-18.1.exe",
+            "/bin/lib.exe",
+            "/bin/llvm-lib.exe",
+            "/bin/llvm-ar.exe",
+            "/bin/ar.exe",
+        ]);
+        let r =
+            resolve_toolchain(&make_inputs(&selection, &manifest, &host, env, existing)).unwrap();
+        assert_eq!(r.cc.unwrap().path, abs("/bin/clang-cl-18.1.exe"));
+        assert_eq!(r.ar.path, abs("/bin/lib.exe"));
+    }
+
+    #[test]
+    fn clang_cl_speaks_the_msvc_dialect_under_any_suffix() {
+        for name in [
+            "clang-cl",
+            "clang-cl.exe",
+            "/llvm/clang-cl-18.1",
+            "clang-cl-18-rc1",
+            "Clang-CL-next.exe",
+        ] {
+            assert!(msvc_style(name), "{name}");
+        }
+        for name in ["clang-18", "clang-clx"] {
+            assert!(!msvc_style(name), "{name}");
+        }
     }
 }
