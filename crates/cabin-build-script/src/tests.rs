@@ -1,8 +1,10 @@
 //! The build script these tests run is this test binary itself, which
 //! Cabin starts as it starts any script: with no arguments, so every
 //! test runs again inside the confinement.  There [`Fixture::new`]
-//! returns `None`, which ends each test at once, and [`script`] alone
-//! acts, as the `CABIN_SDK_ACTION` it is passed says.
+//! returns `None`, which ends a test that needs a fixture, and
+//! [`script`] acts as the `CABIN_SDK_ACTION` it is passed says.  A test
+//! without a fixture runs there too, unless [`script`] ends the process
+//! first, and the script fails if that test does.
 
 use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
@@ -559,7 +561,8 @@ fn a_damaged_record_of_a_run_is_not_reused() {
     assert!(load(&script).is_some());
 }
 
-/// Else a changed output could keep the time of the one before.
+/// A run restores the times of the last outputs only if their identity
+/// is the recorded one, so each of these has to change it.
 #[test]
 fn outputs_differ_by_name_content_and_time() {
     let output = |name: &str, digest: &str, secs| {
@@ -600,8 +603,8 @@ fn a_named_input_is_compared_by_its_content() {
     date(&table, time);
     assert_ne!(key("src/table.def"), before);
 
-    // What a named link leads to is the input, and of a link below that
-    // only where it leads.
+    // The input is what a named link leads to.  Of a link below that, only
+    // where it leads counts.
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -637,7 +640,8 @@ fn a_variable_is_told_from_one_with_a_longer_name_and_a_shorter_value() {
     assert_ne!(key("CABIN_SDK_A", "BC"), key("CABIN_SDK_AB", "C"));
 }
 
-/// Else the key of the same files would change with the file system.
+/// A file system lists a directory in an order of its own, and the key
+/// of the same files must not depend on it.
 #[test]
 fn files_are_read_by_name_up_to_the_first_error() {
     let Some(fixture) = Fixture::new("") else {
@@ -665,7 +669,8 @@ fn files_are_read_by_name_up_to_the_first_error() {
     assert_eq!(seen, expected);
 }
 
-/// The build directory may lie behind a link, which the plan names.
+/// The build directory may lie behind a symlink.  The script is told the
+/// resolved path, and the plan names the files through the symlink.
 #[cfg(unix)]
 #[test]
 fn what_a_script_reports_is_spelled_as_the_build_spells_its_directory() {
@@ -1894,8 +1899,8 @@ fn a_library_is_told_by_every_machine_it_holds() {
     let refused = crate::library::check("library", &path, false, "x86_64").unwrap_err();
     assert_matches!(refused, Invalid::Machine { .. });
 
-    // The targets with pointers of 32 bits, `x86_64-unknown-linux-gnux32` and
-    // `aarch64-unknown-linux-gnu_ilp32`, have the machine of the others.
+    // `x86_64-unknown-linux-gnux32` and `aarch64-unknown-linux-gnu_ilp32`
+    // have 32-bit pointers and the ELF machine of x86_64 and aarch64.
     fs::write(temp.path().join("z.o"), elf(2, 62)).unwrap();
     let names = "z.o/\n\n";
     let mut thin = format!("!<thin>\n{}{names}", member("//", names.len()));

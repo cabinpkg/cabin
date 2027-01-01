@@ -167,7 +167,7 @@ mod tests {
 
     /// The retry hint degrades to "later" without a usable
     /// `Retry-After` and pluralizes correctly ("in 1 second", not
-    /// "1 seconds" - live-verified wording).
+    /// "1 seconds").
     #[test]
     fn retry_hints_degrade_and_pluralize() {
         assert_eq!(with_retry("x", None), "x; try again later");

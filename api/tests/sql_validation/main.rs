@@ -10,8 +10,8 @@
 //!
 //! Semantics `prepare` cannot check - in-statement guards, the
 //! `changes()` and `last_insert_rowid()` couplings - are executed by the
-//! tests in the per-domain modules, grouped by `src/sql/` statement
-//! domain; the every-statement guarantee stays here, global.
+//! tests in the other modules, most of them grouped by `src/sql/`
+//! statement domain; the every-statement guarantee stays here, global.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod admission;

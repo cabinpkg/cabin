@@ -1251,7 +1251,7 @@ mod tests {
 
     #[test]
     fn a_body_arrives_whole_through_small_reads() {
-        // Some of the chunks of 64 KiB that the thread reads ahead.
+        // Several of the 64 KiB chunks that the thread reads ahead.
         let body: Vec<u8> = (0..=250).cycle().take(200_000).collect();
         let mut reader = pumped(std::io::Cursor::new(body.clone()), soon()).unwrap();
         let (mut arrived, mut part) = (Vec::new(), [0; 7]);
