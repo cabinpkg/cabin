@@ -607,6 +607,7 @@ mod tests {
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{SignatureEncoding as _, Signer as _};
     use rsa::traits::PublicKeyParts as _;
+    use rusqlite::OptionalExtension as _;
     use serde_json::{Value, json};
     use std::cell::Cell;
     use std::future::Future;
@@ -1429,11 +1430,7 @@ mod tests {
             rusqlite::params![token_hash, now],
             |row| Ok((row.get(2)?, row.get(3)?, row.get(4)?)),
         )
-        .map(Some)
-        .or_else(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
+        .optional()
         .expect("auth lookup")
     }
 
@@ -1712,11 +1709,7 @@ mod tests {
             .query_row(sql::VERIFIER_BACKING_USER, ["0"], |row| {
                 row.get::<_, i64>(0)
             })
-            .map(Some)
-            .or_else(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(other),
-            })
+            .optional()
             .expect("the lookup runs");
         assert_eq!(missing, None);
 

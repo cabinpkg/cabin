@@ -1226,6 +1226,19 @@ mod tests {
 
     const UPSTREAM_SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
 
+    /// Validates a ports recipe with this `upstream` table.
+    fn admit_upstream(upstream: &str) -> Result<VersionMetadata, &'static str> {
+        let body = upstream_metadata_json(upstream);
+        validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes())
+    }
+
+    /// [`admit_upstream`] of a valid zip upstream with `members` added.
+    fn admit_zip_upstream(members: &str) -> Result<VersionMetadata, &'static str> {
+        admit_upstream(&format!(
+            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", {members}}}"#
+        ))
+    }
+
     /// A recipe is what declares `upstream`, and only the ports scope
     /// publishes one; any scope publishes an ordinary source archive.
     #[test]
@@ -1278,7 +1291,7 @@ mod tests {
 
     #[test]
     fn validate_metadata_accepts_upstream_provenance() {
-        let body = upstream_metadata_json(&format!(
+        let parsed = admit_upstream(&format!(
             r#"{{
     "url": "https://example.com/fmt-1.0.0.tar.gz",
     "checksum": "sha256:{UPSTREAM_SHA}",
@@ -1286,9 +1299,8 @@ mod tests {
     "strip-prefix": "fmt-1.0.0",
     "copy": [{{"from": "support/config.h.in", "to": "config.h"}}]
   }}"#
-        ));
-        let parsed =
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        ))
+        .unwrap();
         let upstream = parsed.upstream.expect("upstream parsed");
         assert_eq!(upstream.url, "https://example.com/fmt-1.0.0.tar.gz");
         assert_eq!(upstream.strip_prefix.as_deref(), Some("fmt-1.0.0"));
@@ -1297,10 +1309,10 @@ mod tests {
 
     #[test]
     fn validate_metadata_accepts_minimal_upstream() {
-        let body = upstream_metadata_json(&format!(
+        admit_upstream(&format!(
             r#"{{"url": "https://example.com/fmt.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip"}}"#
-        ));
-        validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        ))
+        .unwrap();
     }
 
     #[test]
@@ -1312,11 +1324,11 @@ mod tests {
             "https:///fmt.tar.gz",
             "ftp://example.com/fmt.tar.gz",
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "tar.gz"}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_upstream(&format!(
+                    r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "tar.gz"}}"#
+                ))
+                .unwrap_err(),
                 INVALID_UPSTREAM_URL,
                 "url: {url}"
             );
@@ -1333,11 +1345,11 @@ mod tests {
             "sha512:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
             "sha256:9A93B2B7DFDAC77CEBA5A558A580E74667DD6FEDE4585B91EEFB60F03B72DF23",
         ] {
-            let body = upstream_metadata_json(&format!(
+            let upstream = format!(
                 r#"{{"url": "https://example.com/a.zip", "checksum": "{checksum}", "format": "zip"}}"#
-            ));
+            );
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_upstream(&upstream).unwrap_err(),
                 INVALID_UPSTREAM_CHECKSUM,
                 "checksum: {checksum}"
             );
@@ -1347,11 +1359,11 @@ mod tests {
     #[test]
     fn validate_metadata_rejects_unsupported_upstream_formats() {
         for format in ["tar.xz", "7z", ""] {
-            let body = upstream_metadata_json(&format!(
+            let upstream = format!(
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "{format}"}}"#
-            ));
+            );
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_upstream(&upstream).unwrap_err(),
                 UNSUPPORTED_UPSTREAM_FORMAT,
                 "format: {format}"
             );
@@ -1363,11 +1375,8 @@ mod tests {
         // `a\\b` is the JSON-escaped spelling of a literal `a\b`.
         let overlong = "a".repeat(255);
         for prefix in ["", ".", "..", "a/b", r"a\\b", overlong.as_str()] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "strip-prefix": "{prefix}"}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""strip-prefix": "{prefix}""#)).unwrap_err(),
                 INVALID_UPSTREAM_STRIP_PREFIX,
                 "prefix: {prefix}"
             );
@@ -1382,11 +1391,9 @@ mod tests {
             ("", "a"),
             ("a/../../b", "a"),
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{from}", "to": "{to}"}}]}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""copy": [{{"from": "{from}", "to": "{to}"}}]"#))
+                    .unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copy: {from} -> {to}"
             );
@@ -1403,11 +1410,9 @@ mod tests {
             ("a", "a"),
             ("README", "readme"),
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{from}", "to": "{to}"}}]}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""copy": [{{"from": "{from}", "to": "{to}"}}]"#))
+                    .unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copy: {from} -> {to}"
             );
@@ -1420,11 +1425,9 @@ mod tests {
             "a".repeat(256),
             format!("{}/{}", "d".repeat(200), "f".repeat(60)),
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{path}", "to": "b"}}]}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""copy": [{{"from": "{path}", "to": "b"}}]"#))
+                    .unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "path len {}",
                 path.len()
@@ -1435,11 +1438,11 @@ mod tests {
     #[test]
     fn validate_metadata_rejects_overlong_upstream_urls() {
         let url = format!("https://example.com/{}", "a".repeat(2048));
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip"}}"#
-        ));
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_upstream(&format!(
+                r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip"}}"#
+            ))
+            .unwrap_err(),
             INVALID_UPSTREAM_URL
         );
     }
@@ -1448,11 +1451,11 @@ mod tests {
     fn validate_metadata_rejects_copy_source_overlong_under_prefix() {
         let prefix = "p".repeat(200);
         let from = "f".repeat(60);
-        let body = upstream_metadata_json(&format!(
+        let upstream = format!(
             r#"{{"url": "https://example.com/a.tar.gz", "checksum": "sha256:{UPSTREAM_SHA}", "format": "tar.gz", "strip-prefix": "{prefix}", "copy": [{{"from": "{from}", "to": "b"}}]}}"#
-        ));
+        );
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_upstream(&upstream).unwrap_err(),
             INVALID_UPSTREAM_COPY_PATH
         );
     }
@@ -1465,11 +1468,8 @@ mod tests {
             r#"[{"from": "a", "to": "generated"}, {"from": "b", "to": "generated/config.h"}]"#,
             r#"[{"from": "a", "to": "generated/config.h"}, {"from": "b", "to": "generated"}]"#,
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": {copies}}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""copy": {copies}"#)).unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copies: {copies}"
             );
@@ -1481,12 +1481,9 @@ mod tests {
         let steps: Vec<String> = (0..=MAX_UPSTREAM_COPY_STEPS)
             .map(|i| format!(r#"{{"from": "src/{i}.h", "to": "{i}.h"}}"#))
             .collect();
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{copies}]}}"#,
-            copies = steps.join(",")
-        ));
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_zip_upstream(&format!(r#""copy": [{copies}]"#, copies = steps.join(",")))
+                .unwrap_err(),
             TOO_MANY_UPSTREAM_COPIES
         );
     }
@@ -1494,10 +1491,10 @@ mod tests {
     #[test]
     fn validate_metadata_gates_upstream_copy_fill_tables() {
         let admit = |fill: &str| {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "v.h.in", "to": "v.h", "fill": {fill}}}]}}"#
-            ));
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).map(|_| ())
+            admit_zip_upstream(&format!(
+                r#""copy": [{{"from": "v.h.in", "to": "v.h", "fill": {fill}}}]"#
+            ))
+            .map(|_| ())
         };
         let at_caps = (0..MAX_UPSTREAM_FILL_KEYS)
             .map(|i| {
@@ -1546,11 +1543,11 @@ mod tests {
 
     #[test]
     fn validate_metadata_accepts_upstream_patches() {
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": ["patches/0001-fix-msvc-build.patch"], "copy": [{{"from": "scripts/config.h.prebuilt", "to": "config.h"}}]}}"#
-        ));
-        let parsed =
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed = admit_zip_upstream(
+            r#""patches": ["patches/0001-fix-msvc-build.patch"],
+               "copy": [{"from": "scripts/config.h.prebuilt", "to": "config.h"}]"#,
+        )
+        .unwrap();
         let upstream = parsed.upstream.expect("upstream block parsed");
         assert_eq!(upstream.patches, ["patches/0001-fix-msvc-build.patch"]);
     }
@@ -1570,11 +1567,8 @@ mod tests {
             overlong_component.as_str(),
             overlong_path.as_str(),
         ] {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": [{patch:?}]}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(&format!(r#""patches": [{patch:?}]"#)).unwrap_err(),
                 INVALID_UPSTREAM_PATCH_PATH,
                 "{patch:?}"
             );
@@ -1624,11 +1618,8 @@ mod tests {
             r#""patches": ["patches/a.patch", "patches"]"#,
         ];
         for case in cases {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", {case}}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(case).unwrap_err(),
                 INVALID_UPSTREAM_PATCH_PATH,
                 "{case}"
             );
@@ -1640,23 +1631,24 @@ mod tests {
         let entries: Vec<String> = (0..=MAX_UPSTREAM_PATCH_FILES)
             .map(|i| format!(r#""patches/{i}.patch""#))
             .collect();
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": [{patches}]}}"#,
-            patches = entries.join(",")
-        ));
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_zip_upstream(&format!(
+                r#""patches": [{patches}]"#,
+                patches = entries.join(",")
+            ))
+            .unwrap_err(),
             TOO_MANY_UPSTREAM_PATCHES
         );
     }
 
     #[test]
     fn validate_metadata_accepts_upstream_empty_files() {
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": ["patches/0001-fix.patch"], "empty-files": ["cabin/config.h"], "copy": [{{"from": "scripts/config.h.prebuilt", "to": "config.h"}}]}}"#
-        ));
-        let parsed =
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed = admit_zip_upstream(
+            r#""patches": ["patches/0001-fix.patch"],
+               "empty-files": ["cabin/config.h"],
+               "copy": [{"from": "scripts/config.h.prebuilt", "to": "config.h"}]"#,
+        )
+        .unwrap();
         let upstream = parsed.upstream.expect("upstream block parsed");
         assert_eq!(upstream.empty_files, ["cabin/config.h"]);
     }
@@ -1676,42 +1668,20 @@ mod tests {
             r#""empty-files": ["cabin.toml"]"#,
         ];
         for case in cases {
-            let body = upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", {case}}}"#
-            ));
             assert_eq!(
-                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_zip_upstream(case).unwrap_err(),
                 INVALID_UPSTREAM_EMPTY_FILE_PATH,
                 "{case}"
             );
         }
 
-        let body = |count: usize| {
+        let admit = |count: usize| {
             let entries: Vec<String> = (0..count).map(|i| format!(r#""{i}.h""#)).collect();
-            upstream_metadata_json(&format!(
-                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "empty-files": [{entries}]}}"#,
-                entries = entries.join(",")
-            ))
+            admit_zip_upstream(&format!(r#""empty-files": [{}]"#, entries.join(",")))
         };
-        assert!(
-            validate_metadata(
-                "cabin-ports",
-                "fmt",
-                "1.0.0",
-                REV,
-                body(MAX_UPSTREAM_EMPTY_FILES).as_bytes()
-            )
-            .is_ok()
-        );
+        assert!(admit(MAX_UPSTREAM_EMPTY_FILES).is_ok());
         assert_eq!(
-            validate_metadata(
-                "cabin-ports",
-                "fmt",
-                "1.0.0",
-                REV,
-                body(MAX_UPSTREAM_EMPTY_FILES + 1).as_bytes()
-            )
-            .unwrap_err(),
+            admit(MAX_UPSTREAM_EMPTY_FILES + 1).unwrap_err(),
             TOO_MANY_UPSTREAM_EMPTY_FILES
         );
     }
@@ -1720,21 +1690,15 @@ mod tests {
     fn validate_metadata_rejects_unknown_upstream_fields() {
         // Unknown future syntax falls through deny_unknown_fields as
         // the generic non-canonical 400, mirroring the client parser.
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "mirror": "x"}}"#
-        ));
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_zip_upstream(r#""mirror": "x""#).unwrap_err(),
             METADATA_NOT_CANONICAL
         );
 
         // The pre-rename `sha256` key is one of those unknown fields,
         // not a special case.
-        let body = upstream_metadata_json(&format!(
-            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "sha256": "{UPSTREAM_SHA}"}}"#
-        ));
         assert_eq!(
-            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            admit_zip_upstream(&format!(r#""sha256": "{UPSTREAM_SHA}""#)).unwrap_err(),
             METADATA_NOT_CANONICAL
         );
     }
