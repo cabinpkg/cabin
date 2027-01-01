@@ -1045,10 +1045,8 @@ fn misspelled_standard_field_hits_generic_unknown_field_path() {
 
 #[test]
 fn executable_accepts_mixed_c_and_cpp_sources() {
-    // Target kinds describe artifact role only; the parser
-    // accepts both C/C++ source extensions under any
-    // executable / library / test / example target.  Source-
-    // language classification is per-file in the planner.
+    // A target's kind says nothing about the language of its
+    // sources: each file's extension does.
     let manifest = r#"
             [package]
             name = "exe"
@@ -2622,10 +2620,9 @@ fn same_package_name_across_different_kinds_is_allowed() {
 
 #[test]
 fn dev_dependency_path_dependency_is_accepted_in_metadata() {
-    // Dev deps with `path = "..."` are declaration-only for
-    // ordinary commands; we accept them at parse time and surface
-    // them through `package.dependencies` so `cabin metadata`
-    // lists them (`cabin test` activates them as graph edges).
+    // A dev dependency becomes a graph edge only where a command
+    // activates it.  The parser keeps it in `package.dependencies`
+    // either way, so `cabin metadata` lists it.
     let package = parse_project(
         r#"
             [package]

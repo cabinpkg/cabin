@@ -51,9 +51,9 @@ fn without_userinfo(raw: &str) -> Option<String> {
     ))
 }
 
-/// `text`, a TOML file or an error that quotes its lines, with `*` for the
-/// `user:password` of its URLs and for its registry tokens.  Each byte is
-/// replaced by one, so byte offsets stay right.
+/// `text`, such as a TOML file or an error that quotes its lines, with `*`
+/// for the `user:password` of its URLs and for its registry tokens.  Each
+/// byte is replaced by one, so byte offsets stay right.
 ///
 /// The text need not be valid TOML, and a quote or a `#` in the password can
 /// be the mistake.  So nothing here relies on where a string or a URL ends:

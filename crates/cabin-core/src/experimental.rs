@@ -17,10 +17,10 @@ use std::fmt;
 /// One recognized experimental feature, as accepted by `-Z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExperimentalFeature {
-    /// `-Z remote-registry`: the experimental remote-registry
-    /// *mutation* surfaces (`cabin publish --index-url`,
-    /// `cabin yank`); see `docs/remote-registry.md`.  Reads are
-    /// stable and unaffected by the flag.
+    /// `-Z remote-registry`: the commands that change a remote
+    /// registry (`docs/remote-registry.md` names them), a dry run with
+    /// `--index-url` included.  Reads are stable and unaffected by the
+    /// flag.
     RemoteRegistry,
 }
 

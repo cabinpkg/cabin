@@ -2,8 +2,7 @@
 //! requirement's comparators allow.
 //!
 //! `semver::VersionReq` only accepts comma-separated comparator
-//! lists.  Cabin manifests and index entries follow the
-//! npm-flavored form where space and comma are both accepted.
+//! lists.  Cabin also accepts a space between two comparators.
 
 use vstd::prelude::*;
 

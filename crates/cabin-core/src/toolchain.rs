@@ -1,11 +1,12 @@
 //! Typed C/C++ toolchain selection model.
 //!
-//! Cabin builds C/C++ packages with three external tools - a C
-//! compiler, a C++ compiler, and a static-library archiver.  The
+//! Cabin builds C/C++ packages with external tools: a C compiler, a
+//! C++ compiler, or both, and a static-library archiver.  The
 //! selection is explicit, deterministic, and auditable: every
-//! component owns a typed model in this module, and the resolver
-//! in `cabin-toolchain` produces one [`ResolvedToolchain`] per
-//! build.
+//! component owns a typed model in this module.  A
+//! [`ResolvedToolchain`] holds the tools that build for one platform,
+//! so a `--target` build that also builds for the build machine has
+//! one for each.  The resolver in `cabin-toolchain` produces them.
 //!
 //! This module owns *data only*.  PATH lookup, env reading, and
 //! filesystem checks live in `cabin-toolchain`.  Manifest parsing
@@ -59,7 +60,9 @@ impl ToolKind {
         }
     }
 
-    /// The environment variable that chooses the tool.
+    /// The environment variable that chooses the tool.  Under
+    /// `--target`, the build machine's tools have variables of their
+    /// own (`docs/toolchains.md`, "Environment variables").
     pub fn env_var(self) -> &'static str {
         match self {
             ToolKind::CCompiler => "CC",
@@ -83,7 +86,7 @@ impl fmt::Display for ToolKind {
 pub enum ToolSource {
     /// Set by a CLI flag (`--cc`, `--cxx`, `--ar`).
     Cli,
-    /// Set by an environment variable (`CC`, `CXX`, `AR`).
+    /// Set by an environment variable (e.g., `CC`).
     Env,
     /// Set by `[toolchain]` in the user-level config file.
     UserConfig,
@@ -101,11 +104,8 @@ pub enum ToolSource {
     ManifestConditional,
     /// Set by the workspace-root `[toolchain]` table.
     Manifest,
-    /// Auto-detected from PATH using Cabin's documented fallback
-    /// list (`c++` / `clang++` / `g++` for the C++ compiler, `cc` /
-    /// `clang` / `gcc` for the C compiler, `ar` for the archiver; on
-    /// Windows, `cl` replaces `c++` and `cc`, and the archiver list is
-    /// `lib` / `llvm-lib` / `llvm-ar` / `ar`).
+    /// Found by Cabin itself, since nothing names the tool.
+    /// `docs/toolchains.md`, "Tool kinds", has the lookup rules.
     Default,
 }
 
@@ -275,10 +275,8 @@ impl ResolvedTool {
     }
 }
 
-/// Stable lower-case label for a [`ToolSource`].  Used by the
-/// `cabin metadata` JSON view and the build-configuration
-/// fingerprint summary so callers do not have to redefine the
-/// label in two places.
+/// Stable lower-case label for a [`ToolSource`] in machine-readable
+/// output.  A diagnostic uses `source_label` instead.
 pub(crate) fn tool_source_label(source: ToolSource) -> &'static str {
     match source {
         ToolSource::Cli => "cli",
@@ -293,9 +291,8 @@ pub(crate) fn tool_source_label(source: ToolSource) -> &'static str {
     }
 }
 
-/// Fully-resolved C/C++ toolchain.
-///
-/// The build planner reads `cxx`, `cc`, and `ar` directly.
+/// The C/C++ tools that build for one platform, each resolved to a
+/// file that exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct ResolvedToolchain {
@@ -363,16 +360,16 @@ pub enum ToolchainResolutionError {
         spec: String,
         selected_from: ToolSource,
     },
-    /// No tool was specified and the built-in fallback list also
-    /// failed.
+    /// Nothing names the tool, and Cabin found none by itself
+    /// ([`ToolSource::Default`]).
     #[error("no usable {label} found on PATH; set {env_var} or add `{key} = ...` under [toolchain]",
         label = kind.human_label(),
         env_var = kind.env_var(),
         key = kind.as_key()
     )]
     NoDefault { kind: ToolKind },
-    /// Neither a C nor a C++ compiler was specified, and neither
-    /// fallback list resolved.
+    /// Nothing names a C or a C++ compiler, and Cabin found neither by
+    /// itself.
     #[error(
         "no usable C or C++ compiler found on PATH; set CC or CXX, or add `cc = ...` or `cxx = ...` under [toolchain]"
     )]
@@ -399,8 +396,9 @@ pub enum ToolchainResolutionError {
         path: Utf8PathBuf,
         selected_from: ToolSource,
     },
-    /// A resolved tool path, or a `CC` / `CXX` / `AR` value, is not
-    /// valid UTF-8.  Cabin's toolchain model assumes UTF-8 paths.
+    /// A resolved tool path, or the value of the environment variable
+    /// that names the tool, is not valid UTF-8.  Cabin's toolchain
+    /// model assumes UTF-8 paths.
     #[error(
         "resolved {label} path `{path}` is not valid UTF-8",
         label = kind.human_label(),

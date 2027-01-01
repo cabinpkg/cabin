@@ -259,7 +259,7 @@ impl CompilerIdentity {
         }
     }
 
-    /// Compact JSON view used by `cabin metadata`.
+    /// Compact JSON view for machine-readable output.
     pub fn as_json(&self) -> serde_json::Value {
         identity_json(
             self.kind.as_key(),

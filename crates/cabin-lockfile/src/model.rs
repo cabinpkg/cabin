@@ -39,7 +39,8 @@ pub(crate) fn read_supported<T, F: FnOnce() -> T>(version: u32, read: F) -> (bod
 /// not included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lockfile {
-    /// Schema version (currently always [`LOCKFILE_VERSION`]).
+    /// Schema version; [`crate::validate::validate`] accepts only
+    /// [`LOCKFILE_VERSION`].
     pub version: u32,
     /// Resolved registry packages, in file order after parsing;
     /// [`crate::io::render_lockfile`] writes them sorted by name.
@@ -77,13 +78,13 @@ impl Lockfile {
     }
 }
 
-/// The only `source` value a locked package supports today.  The
-/// parser rejects anything else, so the typed model carries no
-/// source field; the renderer emits this constant verbatim.
+/// The only `source` value of a locked package.  The parser rejects
+/// anything else, so the typed model carries no source field; the
+/// renderer emits this constant verbatim.
 pub const PACKAGE_SOURCE_INDEX: &str = "index";
 
-/// The only patch `kind` value supported today (local path
-/// patches).  Same contract as [`PACKAGE_SOURCE_INDEX`].
+/// The only patch `kind` value, for a patch by local path.  Same
+/// contract as [`PACKAGE_SOURCE_INDEX`].
 pub const PATCH_KIND_PATH: &str = "path";
 
 /// One resolved package recorded in the lockfile.

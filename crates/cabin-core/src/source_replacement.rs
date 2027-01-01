@@ -1,11 +1,10 @@
 //! Typed source-replacement model.
 //!
-//! A *source replacement* redirects one supported index source
-//! to another supported index source for the duration of one
-//! Cabin invocation.  The mapping is local config policy - it
-//! never enters published package metadata, never affects the
-//! resolver for downstream consumers, and only swaps existing
-//! source kinds (local filesystem index, sparse-HTTP index).
+//! A *source replacement* redirects one index source
+//! ([`SourceLocator`]) to another for the duration of one Cabin
+//! invocation.  The mapping is local config policy - it never enters
+//! published package metadata and never affects the resolver for
+//! downstream consumers.
 //!
 //! Public syntax (config-only):
 //!

@@ -4,8 +4,7 @@ use super::capabilities::{ArchiverCapabilities, Capability, CompilerCapabilities
 use super::identity::{ArchiverIdentity, CompilerIdentity};
 
 /// Whole-toolchain detection report for one
-/// [`crate::ResolvedToolchain`].  The CLI threads it into the planner
-/// and the metadata view.
+/// [`crate::ResolvedToolchain`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[vstd::prelude::verus_verify]
 pub struct ToolchainDetectionReport {

@@ -554,9 +554,8 @@ impl LanguageStandard {
     }
 
     /// The `/std:` value `cl.exe` accepts for this standard, when a
-    /// stable one exists.  `None` marks the MSVC-dialect gaps
-    /// (C89/C99/C23, C++98/11/26); the MSVC lowering refuses
-    /// those, which the planner records as violations.
+    /// stable one exists.  The MSVC lowering refuses a standard
+    /// without one, which the planner records as a violation.
     #[verus_spec(spelling =>
         ensures
             spelling.is_some() == msvc_has_std(self),
@@ -730,9 +729,8 @@ impl<S: StandardLevel> StandardRequirement<S> {
     }
 }
 
-// Hand-rolled so every wire format (manifest-independent JSON:
-// canonical metadata, index entries, summaries) enforces the
-// `min <= max` invariant on read.
+// Hand-rolled so that a requirement read from any document satisfies
+// the `min <= max` invariant.
 impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for StandardRequirement<S> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -894,8 +892,7 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for InterfaceReq
 /// consumer sees the `Package`, and a marker that survives past
 /// the loader is a workspace invariant violation.  Marker
 /// semantics deliberately split by consumer: `.is_some()`-based
-/// relevance checks (`imposes_requirement`,
-/// `find_standard_flag_conflicts`, `is_empty`) count an
+/// relevance checks, such as `imposes_requirement`, count an
 /// unresolved marker as a declaration, while the `*_value()`
 /// accessors treat it as absent - both cases are unreachable
 /// post-loader under the rewrite invariant.
@@ -1574,7 +1571,9 @@ impl Clone for StandardFlagConflict {
 
 verus! {
 
-/// The three standard selectors in a manifest-derived flag list.
+/// Whether a manifest-derived flag has a prefix that selects a language
+/// standard.  Another flag that selects one, such as `-ansi`, is not
+/// found.
 spec fn standard_token(flag: String) -> bool {
     let bytes = vstd::utf8::encode_utf8(flag@);
     ||| b"-std="@.is_prefix_of(bytes)

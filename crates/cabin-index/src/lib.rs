@@ -1,4 +1,5 @@
-//! Local JSON package index for Cabin.
+//! JSON package index for Cabin: its format, and the loader of an
+//! index in a directory.
 //!
 //! The on-disk index format is a directory containing one JSON
 //! document per published package (`<name>.json`, or
@@ -11,7 +12,8 @@
 //! This crate owns that format.  It loads the JSON files,
 //! validates them, and exposes a typed [`PackageIndex`], read one
 //! package at a time by name with [`FileIndex`] so a resolution reads
-//! only the documents it needs.
+//! only the documents it needs.  An index served over HTTP has the same
+//! documents, which [`parse_package_entry`] reads one by one.
 //! Resolution against the index lives in `cabin-resolver`.
 
 pub mod error;

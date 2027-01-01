@@ -10,10 +10,10 @@
 //!
 //! The declaration is a pinned HTTPS archive, an algorithm-prefixed
 //! checksum (`sha256:<hex>`), an optional single-component strip
-//! prefix, and declarative file-to-file copy steps.  It is
-//! *published* metadata, so the URL is restricted to credential-free
-//! HTTPS and the archive format is declared explicitly instead of
-//! inferred from the URL.
+//! prefix, and declarative changes to the extracted tree: copied
+//! files, empty files, and patches.  It is *published* metadata, so
+//! the URL is restricted to credential-free HTTPS and the archive
+//! format is declared explicitly instead of inferred from the URL.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -145,9 +145,9 @@ pub const MAX_COPY_STEPS: usize = 16;
 pub const MAX_PATCH_FILES: usize = 16;
 
 /// Cap on `empty-files` entries, matching [`MAX_COPY_STEPS`]: each is
-/// a file and its directories created in the tree on the verifier's
-/// runner, and real recipes need one or two (a generated `config.h`
-/// whose values the manifest defines instead).
+/// a file and its directories created in the rebuilt tree, and real
+/// recipes need one or two (a generated `config.h` whose values the
+/// manifest defines instead).
 pub const MAX_EMPTY_FILES: usize = 16;
 
 /// Byte cap on one declared patch file's contents.  Enforced at
@@ -353,10 +353,11 @@ fn safe_copy_path(field: &'static str, value: String) -> Result<Utf8PathBuf, Ups
 
 /// Fold a path for collision comparison: canonical decomposition
 /// (NFD), Unicode lowercasing, uppercasing and lowercasing again,
-/// then NFC.  The one fold every collision check of archive, patch
-/// and copy paths compares names by.  It equates the spellings a
-/// default macOS file system gives one file while Linux keeps two,
-/// which a tree could never extract the same on both:
+/// then NFC.  Every check that the paths of an archive, of its patches or
+/// of a rebuilt tree do not collide although their spellings differ must
+/// use this fold.  It equates the spellings a default macOS file system
+/// gives one file while Linux keeps two, which a tree could never extract
+/// the same on both:
 ///
 /// - `README` and `readme`: lowercasing.
 /// - `\u{17f}` (long s) and `s`, `\u{df}` and `ss`, `\u{3c2}` (final

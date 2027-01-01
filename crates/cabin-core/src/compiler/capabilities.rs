@@ -89,7 +89,7 @@ pub struct CompilerCapabilities {
 pub struct ArchiverCapabilities {
     /// Accepts the `crs` mode flags (the planner's archive form).
     pub ar_crs: Capability,
-    /// Produces a `.a` static library archive.
+    /// Can produce a static library.
     pub static_library_output: Capability,
 }
 

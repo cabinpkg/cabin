@@ -1,7 +1,7 @@
 //! Typed compiler / tool identity and capability model.
 //!
 //! The `ResolvedToolchain` (see [`crate::toolchain`]) says *which*
-//! tools the user picked; this module says *what those tools are*
+//! tools a build uses; this module says *what those tools are*
 //! and *what they can do*.  The detector in `cabin-toolchain::detect`
 //! runs `--version` against each resolved tool, hands the output to
 //! the pure parsers in this module, and assembles a typed

@@ -5,18 +5,10 @@
 //! 1. [`effective_locked`] applies the [`ResolveMode`] visibility
 //!    rules to the caller-supplied lockfile map.
 //! 2. [`preflight_root_dependencies`] walks the root's direct
-//!    dependencies and emits the targeted [`ResolveError`]
-//!    variants whose messages are sharper than a generic
-//!    `PubGrub` derivation tree:
-//! * `UnknownPackage`
-//! * `NoMatchingVersion`
-//! * `AllMatchingVersionsYanked`
-//! * `LockfileMissingPackage`
-//! * every `Locked*` variant except `LockedVersionLacksFeature`
-//!   (raised by the provider) for the root's direct dependencies
-//!   (via [`validate_locked_root_dependency`])
-//! * `UnknownFeature` for a root feature request no in-range
-//!   version declares.
+//!    dependencies and feature requests, and emits the targeted
+//!    [`ResolveError`] variants whose messages are sharper than a
+//!    generic `PubGrub` derivation tree.  The provider raises
+//!    `LockedVersionLacksFeature`, for the root's requests too.
 
 use std::collections::BTreeMap;
 

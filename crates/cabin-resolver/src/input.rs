@@ -36,9 +36,11 @@ pub struct ResolveInput {
     /// solvability under either value.
     pub incompatible_standards: IncompatibleStandards,
     /// The workspace consumer's effective compile levels (per
-    /// language, the minimum across workspace member targets).  Used
-    /// only for `Fallback` ordering; `{ c: None, cxx: None }` (the
-    /// default) makes every candidate rank as undeclared, so
+    /// language, the minimum over the local targets that
+    /// `PackageGraph::consumer_standards` in `cabin-workspace`
+    /// counts).  Used only under `Fallback`, to order the candidates
+    /// and to report what that held back; `{ c: None, cxx: None }`
+    /// (the default) makes every candidate rank as undeclared, so
     /// `Fallback` reduces to `Allow`.
     pub consumer_standards: ConsumerStandards,
     /// Declared `links` claims of the local packages the caller
@@ -72,9 +74,8 @@ pub struct ResolveInput {
     /// Names that a `[patch]` supplies.  The solver treats them like
     /// any local package; the caller tells their registry edges apart.
     pub patched_packages: BTreeSet<PackageName>,
-    /// Whether `index` holds only the metadata read so far, as Cabin's
-    /// file and sparse HTTP sources load it.  A name missing from such
-    /// an index fails with
+    /// Whether `index` holds only the metadata read so far.  A name
+    /// missing from such an index fails with
     /// [`ResolveError::MetadataNeeded`](crate::ResolveError::MetadataNeeded)
     /// so the caller can fetch it and resolve again; otherwise a
     /// missing name is a package with no versions.
@@ -137,10 +138,11 @@ pub struct LinkDomain {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedVersion {
     pub version: semver::Version,
-    /// The packaging-revision pin recorded in the lockfile.  In
-    /// `Locked` mode, for an index version that has revisions, the
-    /// resolver fails when the pin is `None` or no revision carries
-    /// it; a version without revisions skips the check.
+    /// The packaging-revision pin recorded in the lockfile.  When the
+    /// solution takes the package from the index, every mode that keeps
+    /// the pin fails if the index lists revisions of `version` and none
+    /// carries it, whichever version is selected.  `Locked` mode also
+    /// fails if the index lists revisions and the pin is `None`.
     pub checksum: Option<cabin_core::Checksum>,
 }
 
@@ -151,8 +153,11 @@ pub enum ResolveMode {
     /// Default.  Try the locked version first; fall back to the newest
     /// compatible non-yanked version if the locked one no longer
     /// satisfies the current constraints.  A locked version stays a
-    /// candidate after it is yanked.  One that this Cabin cannot read
-    /// fails the run instead, unless nothing needs the package.
+    /// candidate after it is yanked.  The run fails instead when the
+    /// solution takes the package from the index, and the index no
+    /// longer lists the locked version, or lists revisions of it
+    /// without the pinned one ([`LockedVersion::checksum`]), or this
+    /// Cabin cannot read it.
     PreferLocked,
     /// Strict mode.  Locked versions must exactly satisfy every
     /// constraint encountered during resolution; any deviation is a

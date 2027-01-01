@@ -3,12 +3,11 @@
 //! variables, config files, manifest declarations, and built-in
 //! defaults.
 //!
-//! `cabin metadata` reports every effective setting paired with one
-//! of these labels so users can audit a build without re-deriving
-//! the precedence by hand.  Crates that produce effective values
-//! (cabin's orchestration layer; cabin-config's merge layer)
-//! populate the matching variant and the metadata serializer renders
-//! the stable kebab-case form.
+//! `cabin metadata` reports a setting together with its label, so
+//! that users can audit a build without re-deriving the precedence
+//! by hand.  Crates that produce effective values populate the
+//! matching variant and the metadata serializer renders the stable
+//! kebab-case form.
 
 use std::fmt;
 
@@ -28,8 +27,7 @@ use vstd::prelude::verus_verify;
 pub enum ConfigValueSource {
     /// Hard-coded in Cabin (e.g., the default `dev` profile).
     BuiltinDefault,
-    /// Declared in the package manifest (e.g.,
-    /// `[profile.<name>]`).
+    /// Declared in the package manifest.
     Manifest,
     /// Declared in the user-level config file.
     UserConfig,
@@ -40,11 +38,10 @@ pub enum ConfigValueSource {
     PackageConfig,
     /// Declared in the file pointed at by `CABIN_CONFIG`.
     ExplicitConfig,
-    /// Provided through an environment variable (e.g., `CC`,
-    /// `CABIN_COMPILER_WRAPPER`).
+    /// Provided through an environment variable (e.g.,
+    /// `CABIN_BUILD_JOBS`).
     Env,
-    /// Provided through a CLI flag (e.g., `--profile`,
-    /// `--cxx`).
+    /// Provided through a CLI flag (e.g., `--jobs`).
     Cli,
 }
 

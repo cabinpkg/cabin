@@ -14,8 +14,7 @@
 //! Parsing and evaluation are pure, deterministic, and
 //! side-effect-free.
 //!
-//! The platform keys - `os`, `arch`, `family`, `env`, `abi`,
-//! `endian`, `target` - are listed by the [`ConditionKey`] enum.
+//! The platform keys are the variants of [`ConditionKey`].
 //! `feature = "..."` evaluates against the owning package's
 //! enabled-feature set, and the compiler keys - `cc`, `cxx`,
 //! `cc_version`, `cxx_version` - evaluate against the *detected*
@@ -56,8 +55,8 @@ use crate::config::DEFAULT_FEATURE_KEY;
 #[verus_verify]
 pub enum Condition {
     /// `key = "value"`.  The key is restricted to the
-    /// [`ConditionKey`] set; the value is a free-form ASCII
-    /// string interpreted by [`evaluate`](Self::evaluate).
+    /// [`ConditionKey`] set; the value is any string without a `"`,
+    /// interpreted by [`evaluate`](Self::evaluate).
     KeyValue { key: ConditionKey, value: String },
     /// `feature = "name"`.  Evaluates against the *enabled-feature
     /// set of the package the condition belongs to*, not the
@@ -74,8 +73,8 @@ pub enum Condition {
     /// not run (fail-soft commands) or the slot is unresolved, the
     /// detected family counts as `unknown`, which is matchable.
     /// Compiler conditions are accepted on profile flag tables
-    /// only; the manifest layer rejects them on dependency,
-    /// toolchain, and sources tables, which evaluate platform-only.
+    /// only; the manifest layer rejects them on every other table with
+    /// an entry, since that is evaluated platform-only.
     CompilerFamily {
         slot: CompilerSlot,
         family: crate::compiler::CompilerKind,
@@ -384,13 +383,12 @@ impl Condition {
     /// those inputs and the condition's AST - no global state, no
     /// environment lookup, no I/O.
     ///
-    /// Contexts that carry no feature information (every
-    /// dependency-gating call) use
+    /// Contexts that carry no feature information use
     /// [`ConditionContext::platform_only`]; this is
     /// correct-by-construction because a feature-referencing `cfg`
-    /// is rejected on dependency tables at manifest-load time, so a
-    /// `Feature` leaf can only be reached here through a flag table
-    /// that threaded the real enabled-feature set in.
+    /// is rejected at load time on every other table with an entry, so
+    /// a `Feature` leaf decides something only on a flag table, whose
+    /// evaluation gets the real enabled-feature set.
     pub fn evaluate(&self, ctx: &ConditionContext<'_>) -> bool {
         // The version test accepts any requirement text and any
         // numeric components. A parse error is a non-match.
@@ -419,7 +417,7 @@ pub open spec fn field(key: ConditionKey, p: TargetPlatform) -> Seq<char> {
     }
 }
 
-/// Truth of a platform-only `cfg` on the seven supplied values.
+/// Truth of a platform-only `cfg` on the values of `p`.
 pub open spec fn applies(c: Condition, p: TargetPlatform) -> bool
     recommends
         platform_only(c),
@@ -631,9 +629,8 @@ impl Condition {
     }
 
     /// Whether this condition references any `feature = "..."`
-    /// leaf.  Used by the manifest layer to reject feature
-    /// conditions on dependency tables (where they would be
-    /// circular) while allowing them on flag tables.
+    /// leaf.  Of the tables that have entries, only a flag table
+    /// accepts one; on a dependency table it would be circular.
     pub fn references_feature(&self) -> (found: bool)
         ensures
             found == mentions(*self, true),
@@ -642,10 +639,9 @@ impl Condition {
     }
 
     /// Whether this condition references any compiler leaf
-    /// (`cc` / `cxx` / `cc_version` / `cxx_version`).  Used to reject
-    /// compiler conditions where no detected compiler is available:
-    /// dependency tables and index entries, toolchain selection, and
-    /// conditional sources.
+    /// (`cc` / `cxx` / `cc_version` / `cxx_version`).  Of the tables
+    /// that have entries, only a flag table accepts one; every other
+    /// condition is evaluated without a detected compiler.
     pub fn references_compiler(&self) -> (found: bool)
         ensures
             found == mentions(*self, false),
@@ -869,8 +865,8 @@ impl CompilerSlot {
     }
 }
 
-/// Recognized target-condition keys.  Anything else is rejected
-/// at parse time.
+/// The platform keys of a condition.  `feature` and the compiler
+/// keys are variants of [`Condition`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[verus_verify]
 pub enum ConditionKey {
@@ -938,10 +934,9 @@ impl FromStr for ConditionKey {
 /// Normalized description of a host/target platform (os, arch,
 /// family, env, abi, endian, target) - one input to
 /// [`Condition::evaluate`], not the evaluation context itself
-/// (see [`ConditionContext`]).  Each field is a stable,
-/// normalized lowercase string; unknown values flow through as
-/// the literal `unknown`, which is matchable in `cfg(...)`
-/// expressions.
+/// (see [`ConditionContext`]).  Each field is a stable, normalized
+/// string.  A value that Cabin cannot tell is the literal `unknown`,
+/// which is matchable in `cfg(...)` expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct TargetPlatform {
@@ -1334,11 +1329,10 @@ fn normalize_family(raw: &str, os: &str) -> String {
 }
 
 fn normalize_env(os: &str) -> String {
-    // The host environment cannot be detected from the Rust
-    // standard library alone.  We map the obvious cases so users
-    // can write `cfg(env = "gnu")` etc., and fall back to
-    // `unknown` everywhere else so unsupported queries are
-    // explicit rather than silently false.
+    // The Rust standard library does not tell the build machine's
+    // environment.  Each of these systems gets its usual one, so that
+    // users can write `cfg(env = "gnu")`, and any other gets `unknown`,
+    // which a condition can match.
     match os {
         "linux" => "gnu".to_owned(),
         "macos" | "ios" => "apple".to_owned(),
@@ -1350,12 +1344,11 @@ fn normalize_env(os: &str) -> String {
 /// Evaluation context for [`Condition::evaluate`].  Bundles the
 /// platform, the owning package's enabled-feature set, and
 /// the detected compiler identities so each leaf kind reads the
-/// input it is defined over.  Platform-only call sites (dependency
-/// gating, toolchain selection, conditional sources) use
-/// [`ConditionContext::platform_only`]; compiler identities are
-/// attached only on the flag-resolution path, the only place
-/// compiler-referencing leaves are reachable (the manifest layer
-/// rejects them elsewhere).
+/// input it is defined over.  Flag resolution attaches the features
+/// and the compiler identities, since only a flag table may refer to
+/// them (the manifest layer rejects such a leaf on every other table
+/// that has entries).  Every other condition is evaluated with
+/// [`ConditionContext::platform_only`].
 #[derive(Debug, Clone, Copy)]
 #[verus_verify]
 pub struct ConditionContext<'a> {
@@ -1364,7 +1357,8 @@ pub struct ConditionContext<'a> {
     /// Detected C compiler identity, when detection has run and
     /// resolved a C compiler.
     pub cc: Option<&'a crate::compiler::CompilerIdentity>,
-    /// Detected C++ compiler identity, when detection has run.
+    /// Detected C++ compiler identity, when detection has run and
+    /// resolved a C++ compiler.
     pub cxx: Option<&'a crate::compiler::CompilerIdentity>,
 }
 
@@ -1377,9 +1371,10 @@ exec static EMPTY_FEATURES: BTreeSet<String>
 }
 
 impl<'a> ConditionContext<'a> {
-    /// Evaluate without features or detected compilers. The manifest
-    /// and index loaders reject both kinds of predicate on dependencies.
-    /// Toolchain selection and conditional sources have the same restriction.
+    /// Evaluate without features or detected compilers.  Only a flag
+    /// table may depend on either: the manifest loader rejects such a
+    /// predicate on every other table with an entry, and the index
+    /// loader on dependencies.
     pub fn platform_only(platform: &'a TargetPlatform) -> (ctx: Self)
         ensures
             ctx.platform == platform,
@@ -1512,12 +1507,12 @@ pub enum ConditionParseError {
 /// entry's `target`, a downloaded package's `cabin-metadata.json`).
 /// Uncapped, a few hundred KB of `not(` exhausts the stack and aborts the
 /// process instead of reporting a parse error.  Real predicates nest two
-/// or three levels, so this leaves wide margin.  It also bounds the
-/// recursive walks over a parsed tree - `evaluate`, `Display`, the derived
-/// traits, and the compiler's `Drop` glue - because the parser is the only
-/// in-tree source of a combinator.  The recursive variants are public, so
-/// that is a property of the callers, not of the type: a new constructor
-/// that nests conditions has to bound its own depth.
+/// or three levels, so this leaves wide margin.  It also bounds every
+/// recursive walk over a parsed tree, the compiler's `Drop` glue
+/// included, because the parser is the only in-tree source of a
+/// combinator.  The recursive variants are public, so that is a
+/// property of the callers, not of the type: a new constructor that
+/// nests conditions has to bound its own depth.
 const MAX_CONDITION_DEPTH: usize = 32;
 
 struct Parser<'a> {

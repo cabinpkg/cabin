@@ -5,10 +5,8 @@
 //! the `[build] jobs` config key.  Every layer's raw input parses
 //! through this module, so every consumer sees the same validated value.
 //!
-//! Crate boundaries: the type lives in `cabin-core` because several
-//! crates carry it (config, CLI, `cabin-tidy`).  Conversion of
-//! [`BuildJobs`] into a tool's argv fragment belongs to the call site
-//! that spawns that tool.
+//! Conversion of [`BuildJobs`] into a tool's argv fragment belongs to
+//! the call site that spawns that tool.
 
 use std::num::NonZeroU32;
 use std::str::FromStr;

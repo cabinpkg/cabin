@@ -32,8 +32,9 @@ pub fn read_lockfile(path: impl AsRef<Path>) -> Result<Lockfile, LockfileError> 
 /// unexpected fields, and [`LockfileError::UnsupportedVersion`] before
 /// any field-level diagnosis.  Propagates conversion errors while
 /// building the model ([`LockfileError::InvalidPackageName`],
-/// [`LockfileError::InvalidVersion`], [`LockfileError::InvalidChecksum`],
-/// [`LockfileError::UnknownSource`],
+/// [`LockfileError::InvalidVersion`],
+/// [`LockfileError::VersionBuildMetadata`],
+/// [`LockfileError::InvalidChecksum`], [`LockfileError::UnknownSource`],
 /// [`LockfileError::UnknownPatchKind`],
 /// [`LockfileError::UnknownSourceLocatorKind`]) and any structural error
 /// from [`validate`].
@@ -388,12 +389,11 @@ struct RawLockfile {
     #[serde(default, rename = "package")]
     packages: Vec<RawPackage>,
     /// Local-policy patch entries recorded for stale-detection
-    /// under `--locked`.  Default-empty so old lockfiles parse
-    /// cleanly without modification.
+    /// under `--locked`.  Absent when no patch was active.
     #[serde(default, rename = "patch")]
     patches: Vec<RawPatch>,
-    /// Source-replacement entries for the same reason.  Defaults
-    /// to empty.
+    /// Source-replacement entries for the same reason.  Absent when
+    /// none was active.
     #[serde(default, rename = "source-replacement")]
     source_replacements: Vec<RawSourceReplacement>,
 }

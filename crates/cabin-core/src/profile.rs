@@ -10,10 +10,10 @@
 //!   optimization, assertions off.
 //!
 //! Manifests may declare additional `[profile.<name>]` tables to
-//! override the built-in defaults or to add custom presets that
-//! `inherit` from one of the built-ins.  Resolution merges
-//! parents-first and is fully typed; `cabin-build` and `cabin`
-//! consume a [`ResolvedProfile`] directly and never see raw TOML.
+//! override the built-in defaults or to add custom presets, each of
+//! which inherits from another profile.  Resolution merges
+//! parents-first and is fully typed: a build reads the
+//! [`ResolvedProfile`] and never sees raw TOML.
 //!
 //! This module owns the *model and the resolver*.  Manifest parsing
 //! lives in `cabin-manifest`; CLI flag handling lives in
@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vstd::prelude::*;
 
-/// One of the two profiles Cabin always provides without any
-/// manifest declaration.
+/// A profile that Cabin always provides without any manifest
+/// declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuiltinProfile {
     Dev,
@@ -220,14 +220,17 @@ impl OptLevel {
 
 /// Validated profile name.
 ///
-/// Profile names appear in three places: the manifest TOML key
-/// (`[profile.<name>]`), the CLI flag (`--profile <name>`), and
-/// the on-disk build directory layout
+/// A profile name is a TOML key (`[profile.<name>]`), a command-line
+/// value (`--profile <name>`), and a directory of the build layout
 /// (`<build_dir>/<profile>/...`).  The grammar below is the
-/// intersection of those three constraints so a single value can
-/// flow through all of them without per-stage re-validation.
-/// It is the same on every host, so a manifest that works on one
-/// platform names the same directories on every other.
+/// intersection of what those allow, so a single value can flow
+/// through all of them without per-stage re-validation.  The grammar is
+/// the same on every host, so a manifest that works on one platform names
+/// the same directories on every other.
+///
+/// Some names that fit the grammar still cannot name a `[profile.<name>]`
+/// table: a key of `[profile]` itself, such as `defines`, and a name that
+/// differs from another profile's only in letter case.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(remote = "ProfileName", into = "String")]
 #[verus_verify]
@@ -246,7 +249,9 @@ impl ProfileName {
     /// - it does not end with `.`, which Windows drops from a path
     ///   component, so `dev.` would name the `dev` directory;
     /// - it is not a reserved Windows device name (`CON`, `NUL`,
-    ///   `COM1`, ...) in any letter case, with or without an extension.
+    ///   `COM1`, ...) in any letter case, with or without an extension;
+    /// - its last extension does not start with `gch`, in any letter
+    ///   case, as that of a precompiled header of GCC does.
     ///
     /// # Errors
     /// Returns [`InvalidProfileName`], naming the rule `value` breaks.
@@ -258,7 +263,7 @@ impl ProfileName {
         Ok(Self(value))
     }
 
-    /// Construct a [`ProfileName`] for one of Cabin's two built-ins.
+    /// Construct a [`ProfileName`] for one of Cabin's built-ins.
     /// Built-in names are guaranteed valid so this never fails.
     pub fn builtin(profile: BuiltinProfile) -> Self {
         Self(profile.as_str().to_owned())
@@ -368,8 +373,8 @@ pub struct ProfileSelection {
 }
 
 impl ProfileSelection {
-    /// Default selection when neither `--profile` nor `--release`
-    /// is supplied - the `dev` built-in.
+    /// The selection of the `dev` built-in, for when nothing names a
+    /// profile.
     pub fn default_dev() -> Self {
         Self {
             name: ProfileName::builtin(BuiltinProfile::Dev),
@@ -426,10 +431,9 @@ pub struct ResolvedProfile {
 }
 
 impl ResolvedProfile {
-    /// Compact JSON view used by `cabin metadata` and by the
-    /// `configuration` object of `cabin explain build-config --format
-    /// json`.  Field order matches the struct declaration order so the
-    /// output shape is stable.
+    /// Compact JSON view for machine-readable output.  Field order
+    /// matches the struct declaration order so the output shape is
+    /// stable.
     pub fn as_json(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.name.as_str(),
@@ -518,13 +522,11 @@ pub enum ProfileResolutionError {
 ///
 /// - **Scalar fields** (`opt-level`, `debug`, `assertions`) use
 ///   **replacement** - root first, child later, later wins.
-/// - **Array fields** in
-///   [`ProfileDefinition::build`] (`cflags`, `cxxflags`,
-///   `ldflags`, `defines`, `include-dirs`) use **append**, root →
-///   selected. [`crate::build_flags::resolve_build_flags`] applies
-///   them from [`ResolvedProfile::inherits_chain`] and the original
-///   definitions so named target overlays can be interleaved after
-///   each step.
+/// - **Array fields** of [`ProfileDefinition::build`] use **append**,
+///   root → selected. [`crate::build_flags::resolve_build_flags`]
+///   applies them from [`ResolvedProfile::inherits_chain`] and the
+///   original definitions so named target overlays can be interleaved
+///   after each step.
 ///
 /// # Errors
 /// Returns a [`ProfileResolutionError`] when the definitions or selection are
@@ -688,7 +690,7 @@ fn validate_definitions(
 }
 
 /// Every profile name a definition set makes selectable, sorted:
-/// the two built-ins plus every manifest-declared name.
+/// the built-ins plus every manifest-declared name.
 pub fn available_profile_names(
     definitions: &BTreeMap<ProfileName, ProfileDefinition>,
 ) -> Vec<ProfileName> {

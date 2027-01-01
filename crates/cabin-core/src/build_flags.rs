@@ -44,8 +44,10 @@ pub struct ProfileFlags {
     /// is either `"NAME"` (defines without a value) or
     /// `"NAME=value"` (defines with an explicit value).  Parse time
     /// rejects an empty entry, one with no name (`"=value"`) and one
-    /// with a control character; the planner emits `-DNAME` /
-    /// `-DNAME=value` directly.
+    /// with a control character.  Of the entries for one macro only the
+    /// last counts.  It reaches the compiler as written, after the
+    /// compiler's own flag (`-D`, or `/D` for MSVC), unless a definition
+    /// that takes precedence replaces it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<String>,
     /// Additional include directories.  Paths are validated at
@@ -75,10 +77,10 @@ pub struct ProfileFlags {
     /// library names (e.g. `"pthread"`, `"dl"`, `"m"`).  Unlike
     /// `ldflags` - which are raw, unvalidated, and applied only to
     /// the declaring package's own link - `link_libs` are validated
-    /// safe library names that **propagate** to the final link of
-    /// every executable whose link reaches this package, emitted as
-    /// `-l<name>` after the archives so GNU `ld`'s
-    /// left-to-right resolution finds them.  Because they are
+    /// safe library names that **propagate** to every link that
+    /// reaches a target of this package, spelled for the linker
+    /// (`-l<name>`, or `<name>.lib` for MSVC) and after the archives
+    /// so GNU `ld`'s left-to-right resolution finds them.  Because they are
     /// validated (no leading `-`, no path separators, no spaces)
     /// they cannot inject linker flags, so they are kept even for
     /// untrusted (registry) packages.
@@ -332,11 +334,10 @@ pub struct ResolvedProfileFlags {
     /// `.C`).
     pub cxxflags: Vec<String>,
     pub ldflags: Vec<String>,
-    /// Validated bare system-library names that propagate to the
-    /// link of every executable depending on this package.  The
-    /// build planner walks the dependency closure, collects these,
-    /// and emits `-l<name>` (after the archives) on the consumer's
-    /// link command.
+    /// Validated bare system-library names that propagate to every
+    /// link that reaches a target of this package.  The build planner
+    /// collects them over what the link depends on, and the driver
+    /// spells them after the archives.
     pub link_libs: Vec<String>,
     /// Validated Apple framework names that propagate like
     /// `link_libs`, emitted as `-framework <name>`.
@@ -372,7 +373,7 @@ impl ResolvedProfileFlags {
 }
 
 impl ResolvedProfileFlags {
-    /// Compact JSON view used by `cabin metadata`.
+    /// Compact JSON view for machine-readable output.
     pub fn as_json(&self) -> serde_json::Value {
         serde_json::json!({
             "defines": self.defines,
@@ -404,12 +405,11 @@ impl ResolvedProfileFlags {
 /// [`crate::ConditionContext`] inputs Cabin uses elsewhere keeps
 /// the cfg semantics consistent with target dependencies.
 ///
-/// `package_trusted` says whether `package` comes from code the
-/// user controls - the workspace root, a member, or a `path`
-/// dependency.  When it is `false` (a registry / downloaded
-/// dependency) the `cflags` / `cxxflags` / `ldflags` arrays that
-/// `package` declares for its own sources are dropped from every
-/// package-owned layer: those arrays are
+/// `package_trusted` says whether `package` is local code, which the
+/// user controls (`PackageKind::Local` in `cabin-workspace`).  When it
+/// is `false` (a registry / downloaded dependency) the `cflags` /
+/// `cxxflags` / `ldflags` arrays that `package` declares for its own
+/// sources are dropped from every package-owned layer: those arrays are
 /// unvalidated and a `-fplugin=` / `-B<dir>` / `-specs=` /
 /// `-Xclang -load` / `-fuse-ld=<path>` entry would make the
 /// compiler or linker execute attacker-supplied code at build
@@ -651,8 +651,8 @@ pub(crate) enum IncludeDirEscape {
     Parent,
 }
 
-/// The shape check the `[profile]` layer and `[target.<name>]`
-/// validation share; each words its own error.
+/// The shape check of a path that must stay inside the package; each
+/// caller words its own error.
 pub(crate) fn include_dir_escape(dir: &Utf8Path) -> Option<IncludeDirEscape> {
     if dir.is_absolute() {
         return Some(IncludeDirEscape::Absolute);

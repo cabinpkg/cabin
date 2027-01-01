@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use cabin_core::escape_control_chars;
 use thiserror::Error;
 
-/// Errors produced while loading a local JSON package index.
+/// Errors produced while loading a JSON package index.
 #[derive(Debug, Error)]
 pub enum IndexError {
     #[error("failed to read index entry {path}", path = path.display())]
@@ -28,16 +28,13 @@ pub enum IndexError {
     },
 
     #[error(
-        "index file {path} declares package {declared:?} but the filename stem is {expected:?}",
+        "index file {path} declares package {declared:?} but its path names package {expected:?}",
         path = path.display()
     )]
     NameMismatch {
         path: PathBuf,
         declared: String,
-        /// The name the entry was expected to declare.  For the file
-        /// loader this is the filename stem; for the HTTP fetcher it
-        /// is the requested package name.  Kept transport-neutral so
-        /// the HTTP caller does not carry file-loader vocabulary.
+        /// The package name the entry was read for.
         expected: String,
     },
 
@@ -115,7 +112,7 @@ pub enum IndexError {
     },
 
     #[error(
-        "unsupported source format {value:?} for package {package:?} version {version}; only `zip` is currently supported"
+        "unsupported source format {value:?} for package {package:?} version {version}; this Cabin reads only `zip`"
     )]
     UnsupportedSourceFormat {
         package: String,

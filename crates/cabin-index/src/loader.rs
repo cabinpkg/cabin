@@ -17,19 +17,13 @@ use crate::walk::walk_dependencies;
 
 /// How to interpret a `source.path` value when parsing one
 /// `<name>.json` file.
-///
-/// `cabin-index`'s file loader uses [`SourceContext::LocalDir`] (the
-/// package file's parent directory) to resolve relative paths into
-/// absolute filesystem paths. `cabin-index-http` uses
-/// [`SourceContext::HttpUrl`] (the package metadata URL) to resolve
-/// against an HTTP base.  Both feed [`parse_package_entry`].
 pub enum SourceContext<'a> {
     /// Resolve relative `source.path` values against this filesystem
     /// directory; produce [`SourceLocation::LocalPath`].
     LocalDir(&'a Path),
-    /// Caller-supplied resolver.  Used by the HTTP loader to convert
-    /// `source.path` strings into absolute URLs without coupling
-    /// `cabin-index` to a URL parser.
+    /// Caller-supplied resolver that turns a `source.path` string into
+    /// an absolute URL, so that `cabin-index` needs no URL parser;
+    /// produces [`SourceLocation::HttpUrl`].
     HttpUrl(&'a dyn Fn(&str) -> Result<String, IndexError>),
 }
 
@@ -510,10 +504,11 @@ impl EntryContext<'_> {
     }
 
     /// Parse and validate the packaging-revision axis: the `revision`
-    /// pointer plus the `revisions` map.  Both are absent together (a
-    /// resolver-only fixture that cannot be materialized) or present
-    /// together.  An unreadable superseded revision is set apart with
-    /// its reason; an unreadable current one makes the version so.
+    /// pointer plus the `revisions` map.  The map must list what the
+    /// pointer names, and be empty or absent without one (the version
+    /// resolves, but cannot be fetched).  An unreadable superseded
+    /// revision is set apart with its reason; an unreadable current one
+    /// makes the version so.
     ///
     /// That split hangs on whether `serde` reads a value, which Verus has
     /// no model of; `revision_resolution_loads_and_selects` covers it.
@@ -893,8 +888,8 @@ struct RawVersion<'a> {
     #[serde(default)]
     yanked: bool,
     /// Current packaging-revision id; must name a `revisions` key.
-    /// Absent (with an empty `revisions`) only in resolver-only
-    /// fixtures.
+    /// Absent (with an empty `revisions`) for a version without
+    /// archives.
     #[serde(default)]
     revision: Option<String>,
     /// Current and superseded packaging revisions, keyed by revision
@@ -1046,8 +1041,8 @@ struct RawRegistryConfig {
     packages: String,
     #[serde(default, rename = "archives")]
     _archives: String,
-    /// `auth-required`: every request to this registry except
-    /// `config.json` must carry `Authorization: Bearer <token>`.
+    /// `auth-required`: whether HTTP requests to the origin of this
+    /// index need a token, other than the one for `config.json` itself.
     /// Accepted for schema compatibility (an explicit `null` is still
     /// rejected) but unused on the local read path, like `archives`.
     #[serde(default, rename = "auth-required", deserialize_with = "present_field")]
@@ -2337,7 +2332,7 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // registry config fields (`auth-required` / `api`)
+    // hosted-registry fields of `config.json`
     // -------------------------------------------------------------------
 
     /// Write a registry root whose `config.json` carries the given
@@ -2414,8 +2409,8 @@ mod tests {
         }
     }
 
-    /// `deny_unknown_fields` still holds around the two recognized
-    /// registry-auth fields.
+    /// `deny_unknown_fields` still holds beside the hosted-registry
+    /// fields.
     #[test]
     fn unknown_config_field_is_still_rejected() {
         let dir = TempDir::new().unwrap();

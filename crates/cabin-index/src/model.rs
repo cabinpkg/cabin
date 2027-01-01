@@ -66,10 +66,10 @@ impl IndexEntry {
     /// The published version that `rank`, given each and whether it is
     /// yanked, puts first.  `rank` rules a version out with `None`.
     ///
-    /// All it and the ranks of its two callers decide is which version is
-    /// higher, by the order of `semver`, which Verus has no model of; the
-    /// CLI tests `info_shows_the_newest_release_or_the_named_version` and
-    /// `a_version_left_out_as_unreadable_is_reported` cover it.
+    /// It and the ranks of its callers compare versions by the order of
+    /// `semver`, which Verus has no model of; the CLI tests
+    /// `info_shows_the_newest_release_or_the_named_version` and
+    /// `a_version_left_out_as_unreadable_is_reported` cover them.
     fn choose(
         &self,
         rank: impl Fn(&semver::Version, bool) -> Option<(bool, semver::Version)>,
@@ -210,9 +210,11 @@ pub struct VersionMetadata {
     /// yanked version only when the lockfile already pins it.
     pub yanked: bool,
     /// The current packaging revision's id: the entry the registry
-    /// serves when no lockfile pins another revision.  `None` for
-    /// resolver-only fixtures that carry no `revisions` map (such a
-    /// version cannot be materialized).
+    /// serves when no lockfile pins another revision.  Where this Cabin
+    /// cannot read that revision, a pinned one takes its place here and
+    /// in [`Self::checksum`] and [`Self::source`].  `None` for a version
+    /// without `revisions`, such as a local package's: it resolves, but
+    /// cannot be fetched.
     pub revision: Option<String>,
     /// Current and superseded packaging revisions, keyed by
     /// revision id (the leading
@@ -224,10 +226,9 @@ pub struct VersionMetadata {
     /// and why.  Only a lockfile that pins one of them needs it.
     pub unreadable_revisions: BTreeMap<String, String>,
     /// Digest of the *current* revision's archive - derived by the
-    /// loader from [`Self::revisions`] for the many consumers that
-    /// only ever want the served revision.  `None` exactly when
-    /// `revisions` is empty.  Revision-aware consumers (locked
-    /// validation, fetch-by-pin, vendor) consult the map.
+    /// loader from [`Self::revisions`] for consumers that only want
+    /// the served revision.  `None` exactly when `revisions` is empty.
+    /// A consumer that honors a lockfile's pin consults the map.
     pub checksum: Option<cabin_core::Checksum>,
     /// Where the *current* revision's source archive lives - the same
     /// loader-derived convenience as [`Self::checksum`].  Already
@@ -283,9 +284,8 @@ pub struct VersionMetadata {
     pub links: BTreeMap<String, String>,
     /// Declared `[package.upstream]` provenance, typed.  Inert for
     /// resolution and fetching - a recipe is rebuilt from what its
-    /// own manifest pins, never from this field; the registry's
-    /// external verifier consumes it.  `None` for entries that
-    /// declare none.
+    /// own manifest pins, never from this field.  `None` for entries
+    /// that declare none.
     pub upstream: Option<cabin_core::UpstreamProvenance>,
     /// Declared `[package] license` SPDX expression of the current
     /// revision, as published and not validated by this reader.
@@ -436,10 +436,8 @@ pub enum SourceKind {
 /// so the same `IndexEntry` shape can come from a directory on disk
 /// or from a sparse HTTP registry.
 ///
-/// The local-filesystem variant is what `cabin-index`'s file loader
-/// returns; the HTTP variant is what `cabin-index-http` returns after
-/// resolving relative `source.path` values against the package metadata
-/// URL.
+/// A relative `source.path` is already resolved here, as the
+/// [`SourceContext`](crate::SourceContext) of the load says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceLocation {
     /// Absolute filesystem path.

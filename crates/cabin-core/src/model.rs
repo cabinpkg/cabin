@@ -357,10 +357,9 @@ pub open spec fn path_safe_name(bytes: Seq<u8>) -> bool {
 /// (a) a single filesystem path component on every supported
 /// host OS (no separator, not `.` or `..`), (b) a single
 /// sparse-HTTP URL path segment, and (c) a fragment of an artifact
-/// filename.  It guards [`TargetName`], pkg-config module names (such
-/// as `glib-2.0` or `SDL2`), and the
-/// sparse-HTTP index client, which re-vets each `/`-separated part
-/// of a package name.  Package names themselves use the stricter
+/// filename.  [`TargetName`] follows it, and so do names that Cabin
+/// takes from elsewhere, such as a pkg-config module's (`glib-2.0`,
+/// `SDL2`).  Package names themselves use the stricter
 /// [`is_valid_package_base_name`] and [`is_valid_package_scope`]
 /// grammars, both subsets of this one.
 ///
@@ -818,9 +817,8 @@ impl From<TargetName> for String {
 /// driver from the direct and transitive source-language closure
 /// (C++ if any object is C++, otherwise C).
 ///
-/// The string representations are stable: they are written by the manifest
-/// parser, surfaced by `cabin metadata`, and consumed by the build graph
-/// planner.
+/// The string representations are stable: manifests and the output of
+/// `cabin metadata` hold them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(remote = "TargetKind")]
 #[verus_verify]
@@ -978,9 +976,8 @@ impl TargetKind {
 
     /// Whether this kind is a *development-only* target - a target
     /// that exists to support workspace development but is not part
-    /// of the package's public surface.  Production callers use this
-    /// to decide whether dev-dependencies should be activated and
-    /// whether the target may be run by `cabin test`.
+    /// of the package's public surface.  Such a target may use the
+    /// package's dev-dependencies.
     #[verus_spec(yes => ensures yes == (self is Test || self is Example))]
     pub const fn is_dev_only(self) -> bool {
         matches!(self, Self::Test | Self::Example)
@@ -1018,10 +1015,10 @@ pub struct TargetDep {
     /// [`Target::deps`] for why this is a `String`, not a
     /// [`TargetName`].
     pub reference: String,
-    /// Whether this edge re-exports the dependency's consumer
-    /// interface (include directories, interface definitions and
-    /// standards) to the target's own consumers.  A private edge
-    /// applies it to this target's compiles only.
+    /// Whether this edge re-exports what the dependency offers its
+    /// consumers, such as include directories and C++ modules, to the
+    /// target's own consumers.  A private edge applies it to this
+    /// target's compiles only.
     pub public: bool,
 }
 
@@ -2187,20 +2184,18 @@ pub struct Package {
     /// package may add its own defines / include dirs / extra args.
     ///
     /// The raw compiler / linker flag arrays (`cflags` / `cxxflags`
-    /// / `ldflags`) are honored only for local packages - the
-    /// workspace root, its members, and `path` dependencies.  They
-    /// are dropped for registry dependencies during flag resolution
-    /// (see `resolve_build_flags`), because they are unvalidated and
-    /// could otherwise smuggle build-time code-execution options
-    /// such as `-fplugin=`. `defines` and `include_dirs` are
-    /// validated and kept for every package.
+    /// / `ldflags`) are honored only for local packages, which the
+    /// user controls.  They are dropped for registry dependencies
+    /// during flag resolution (see `resolve_build_flags`), because they
+    /// are unvalidated and could otherwise smuggle build-time
+    /// code-execution options such as `-fplugin=`.  The other arrays
+    /// are validated and kept for every package.
     #[serde(default, skip_serializing_if = "ProfileSettings::is_empty")]
     pub build: ProfileSettings,
-    /// `[package]`-level `c-standard` / `cxx-standard` /
-    /// `interface-c-standard` / `interface-cxx-standard`
-    /// declarations.  Honored for every package kind - unlike the
-    /// raw flag escape hatches, a typed standard is a bounded
-    /// correctness requirement, so registry packages keep theirs.
+    /// `[package]`-level language settings, such as `cxx-standard`.
+    /// Honored for every package kind - unlike the raw flag escape
+    /// hatches, a typed standard is a bounded correctness requirement,
+    /// so registry packages keep theirs.
     #[serde(default, skip_serializing_if = "LanguageStandardSettings::is_empty")]
     pub language: LanguageStandardSettings,
     /// Workspace-root `[build] compiler-wrapper` declaration.  In any
@@ -2209,9 +2204,9 @@ pub struct Package {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiler_wrapper: Option<CompilerWrapperRequest>,
     /// `[patch]` declarations on the workspace-root manifest.  The
-    /// workspace loader refuses them in every other manifest, and
-    /// `cabin package` refuses to archive a manifest with a non-empty
-    /// `[patch]` table.
+    /// workspace loader refuses them in every other package that it
+    /// loads, and `cabin package` refuses to archive a manifest with a
+    /// non-empty `[patch]` table.
     /// Patches are *local development policy*, not package
     /// metadata.
     #[serde(default, skip_serializing_if = "PatchManifestSettings::is_empty")]
@@ -2383,37 +2378,12 @@ impl Package {
     }
 
     /// Build a validated [`Package`] with `[features]` declarations
-    /// attached. `cabin-manifest` calls this after parsing the
-    /// `[features]` table.
+    /// attached.
     ///
     /// # Errors
-    /// Returns the [`ValidationError`] of the first failing check:
-    /// [`ValidationError::DuplicateTargetName`] or
-    /// [`ValidationError::TargetNamesDifferOnlyInCase`] for target
-    /// names equal, or equal up to ASCII case;
-    /// [`ValidationError::TargetIncludeDirIsAbsolute`] or
-    /// [`ValidationError::TargetIncludeDirHasParent`] for a target
-    /// include directory that is absolute or rooted, or has a `..`
-    /// component;
-    /// [`ValidationError::TargetControlCharacter`] for a control character
-    /// in a target's define, include directory or precompiled header;
-    /// [`ValidationError::InstructionSetsForUnknownSource`] for an
-    /// `instruction-sets` key that is not a declared C or C++ source;
-    /// [`ValidationError::InvalidHeaderUnitPath`],
-    /// [`ValidationError::UnknownHeaderUnitImporter`],
-    /// [`ValidationError::HeaderUnitsInModuleInterface`] or
-    /// [`ValidationError::HeaderUnitsAfterPrecompiledHeader`] for an
-    /// invalid path or importer in `header-units`;
-    /// [`ValidationError::InvalidLinksValue`],
-    /// [`ValidationError::LinksOnNonLibraryTarget`], or
-    /// [`ValidationError::DuplicateTargetLinks`] for an invalid
-    /// `links` value, a claim on a non-linkable target, or a
-    /// duplicate claim;
-    /// [`ValidationError::DuplicateDependency`] for a duplicate
-    /// dependency within a kind;
-    /// any error from validating the
-    /// `[features]` table; or [`ValidationError::UnknownRequiredFeature`]
-    /// for a target's `required-features`.
+    /// Returns the [`ValidationError`] of the first failing check.  The
+    /// targets are checked first, then the dependencies, the
+    /// `[features]` table, and the targets' `required-features`.
     pub fn with_config(input: PackageConfigInput) -> Result<Self, ValidationError> {
         let PackageConfigInput {
             name,
@@ -2477,12 +2447,8 @@ impl Package {
     }
 }
 
-/// Bundled inputs for [`Package::with_config`].
-///
-/// `cabin-manifest` builds this from the parsed `cabin.toml` and hands
-/// it to [`Package::with_config`].  Threading inputs through one struct
-/// keeps `with_config` callable across the workspace without a fixed
-/// positional argument order.
+/// Bundled inputs for [`Package::with_config`], so that a caller names
+/// each one instead of relying on an argument order.
 #[derive(Debug, Clone)]
 pub struct PackageConfigInput {
     /// `package.name` from the manifest.

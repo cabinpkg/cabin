@@ -57,8 +57,8 @@ pub(crate) struct RawManifest {
     /// after the base and inherited layers.  The parser converts each
     /// `[profile.<name>]` to a `cabin_core::ProfileDefinition`.
     /// Only the workspace root manifest's `[profile.<name>]` tables
-    /// apply; the workspace loader rejects them on member and
-    /// path-dependency manifests so a single workspace key cannot mean
+    /// apply; the workspace loader rejects them in every other local
+    /// package that it loads, so a single workspace key cannot mean
     /// different things in different members, and ignores a registry
     /// package's.
     #[serde(default, deserialize_with = "optional_table")]
@@ -67,14 +67,16 @@ pub(crate) struct RawManifest {
     #[serde(default, deserialize_with = "optional_table")]
     pub(crate) build: Option<RawBuild>,
     /// `[toolchain]` - explicit C/C++ tool selection.  Honored
-    /// only on the workspace root manifest; rejected on member
-    /// manifests so a single build invocation cannot silently use
+    /// only on the workspace root manifest; a table with an entry is
+    /// rejected in every other local package that the workspace loader
+    /// loads and ignored in a registry dependency, so a single build
+    /// invocation cannot silently use
     /// different compilers in different packages.
     #[serde(default, deserialize_with = "optional_table")]
     pub(crate) toolchain: Option<RawToolchain>,
     /// `[patch]` - local patch / override declarations.
     /// Workspace-root only - the workspace loader rejects
-    /// patches on member manifests.  Patches are local
+    /// patches in every other package that it loads.  Patches are local
     /// development policy and never enter published metadata.
     #[serde(default)]
     pub(crate) patch: BTreeMap<String, Table<RawPatch>>,
@@ -205,10 +207,9 @@ pub(crate) struct RawPatch {
 /// (`"s"` / `"z"`); `cabin_core::OptLevel`'s deserialiser handles
 /// both shapes.
 ///
-/// Flag fields (`cflags`, `cxxflags`, `ldflags`, `defines`,
-/// `include-dirs`, `link-libs`, `frameworks`, `weak-frameworks`) are
-/// `Option<Vec<...>>` so the parser can tell whether the table declares any of them;
-/// with none, `ProfileDefinition::build` is `None`.  Declared lists
+/// The flag fields are `Option<Vec<...>>` so the parser can tell
+/// whether the table declares any of them; with none,
+/// `ProfileDefinition::build` is `None`.  Declared lists
 /// are appended after the inherited layers by
 /// `cabin_core::resolve_build_flags`; an empty list adds nothing and
 /// does not clear inherited values.
@@ -365,8 +366,8 @@ pub(crate) struct RawTarget {
     /// table by `cabin_core::Package::with_config`.
     #[serde(default, rename = "required-features")]
     pub(crate) required_features: Vec<String>,
-    /// Per-target language standard overrides.  Interface fields are
-    /// rejected on executable-like kinds by the parser.
+    /// Per-target language standard overrides.  The parser accepts
+    /// interface fields on library-like kinds only.
     #[serde(default, rename = "c-standard")]
     pub(crate) c_standard: Option<RawStandardField>,
     #[serde(default, rename = "cxx-standard")]

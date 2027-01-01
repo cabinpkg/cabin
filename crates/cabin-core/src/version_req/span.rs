@@ -2,8 +2,8 @@
 //!
 //! `means` gives the meaning of each operator for release versions, by
 //! component, and Verus proves that [`span`] agrees with it on every one.
-//! What a span holds of pre-releases and builds is for its users: the
-//! resolver's ranges and the bounds given to pkg-config.
+//! The proof does not cover pre-releases and builds: what a span holds of
+//! them is for its users.
 
 use super::caret_upper_bound;
 use vstd::prelude::*;

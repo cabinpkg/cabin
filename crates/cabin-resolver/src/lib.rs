@@ -1,6 +1,6 @@
-//! Local dependency resolver for Cabin.
+//! Dependency resolver for Cabin.
 //!
-//! Wraps `PubGrub` as the solving engine over a local
+//! Wraps `PubGrub` as the solving engine over a loaded
 //! [`cabin_index::PackageIndex`].  The public surface is intentionally
 //! Cabin-native ([`ResolveInput`], [`ResolveOutput`], [`ResolveError`]);
 //! `PubGrub` is an implementation detail and does not appear in the
@@ -76,12 +76,16 @@ pub fn select_locked_revisions(input: &ResolveInput, index: &mut PackageIndex) {
 /// # Errors
 /// Returns [`ResolveError::UnsupportedVersionRequirement`] when a root
 /// requirement uses a `semver::Op` this release cannot translate, and
-/// propagates the targeted preflight variants (`UnknownPackage`,
-/// `NoMatchingVersion`, `AllMatchingVersionsYanked`, `LockfileMissingPackage`,
-/// and the `Locked*` variants) from `preflight_root_dependencies`.  When
-/// `PubGrub` reports no solution it returns [`ResolveError::Conflict`]; any
+/// propagates the targeted variants of `preflight_root_dependencies`,
+/// such as `UnknownPackage` and `NoMatchingVersion`.  When `PubGrub`
+/// reports no solution it returns [`ResolveError::Conflict`]; any
 /// provider-side [`ResolveError`] surfaced while choosing versions,
 /// retrieving dependencies, or cancelling is bubbled back unchanged.
+/// In every mode that keeps a lockfile pin, it is an error when the
+/// solution takes the package from the index, and the index no longer
+/// lists the locked version, or lists revisions of it without the
+/// pinned one ([`LockedVersion::checksum`]), or this Cabin cannot read
+/// it.
 /// Returns [`ResolveError::MetadataNeeded`] when a lazy index lacks
 /// metadata the solve reached, and [`ResolveError::LinksCollision`]
 /// when two packages of one link domain claim the same `links`
@@ -98,10 +102,8 @@ pub fn resolve(input: &ResolveInput, index: &PackageIndex) -> Result<ResolveOutp
 /// Identical selection to [`resolve`] - the `Fallback` tiering still
 /// orders candidates - but the returned `held_back` is always empty.
 /// [`resolve`] populates that report by running a second `Allow`-mode
-/// solve to diff against; callers that only consume `packages`
-/// (build/run/test/vendor, which read the resolved graph into a
-/// lockfile and never render the report) call this to skip that extra
-/// solve.
+/// solve to diff against; callers that only consume `packages` call
+/// this to skip that extra solve.
 ///
 /// # Errors
 /// Same as [`resolve`].
@@ -234,9 +236,9 @@ fn resolve_once(input: &ResolveInput, index: &PackageIndex) -> Result<ResolveOut
         }
     }
     // Post-resolution `links` uniqueness, per link domain.  Runs here -
-    // not in `resolve` - so `resolve_packages` (build/run/test/vendor)
-    // enforces it too, and before any lockfile is written from this
-    // output.  Without the caller's domains the target domain is
+    // not in `resolve` - so `resolve_packages` enforces it too, and
+    // before any lockfile is written from this output.  Without the
+    // caller's domains the target domain is
     // everything the root requires: the solution holds exactly the
     // packages active edges reach.
     let (target, mut build) = match &input.link_domains {
@@ -367,9 +369,8 @@ fn resolved_claims<'a>(
 ///
 /// Reports the lexicographically first colliding identity with its
 /// full sorted claimant list, so the diagnostic is deterministic.
-/// Exposed for the CLI's no-versioned-deps fast path, which skips
-/// resolution entirely but must still validate the local claims
-/// against each other.
+/// Exposed for a caller that has nothing to resolve but must still
+/// validate its local claims against each other.
 ///
 /// # Errors
 /// Returns [`ResolveError::LinksCollision`] naming the shared
@@ -2742,8 +2743,7 @@ mod tests {
         assert_matches!(err, ResolveError::LinksCollision { links, .. } if links == "z");
     }
 
-    /// The check runs on the lean `resolve_packages` path too - the
-    /// one build/run/test/vendor use.
+    /// The check runs on the lean `resolve_packages` path too.
     #[test]
     fn links_collision_fires_on_resolve_packages() {
         let mut index = build_index(vec![

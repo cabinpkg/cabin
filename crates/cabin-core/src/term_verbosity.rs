@@ -1,19 +1,8 @@
 //! Typed model for Cabin's terminal-output verbosity.
 //!
-//! Mirrors Cargo's `-q` / `-v` / `-vv` user surface as a four-state
-//! enum: [`Verbosity::Quiet`], [`Verbosity::Normal`],
-//! [`Verbosity::Verbose`], and [`Verbosity::VeryVerbose`].  The
-//! enum lives in `cabin-core` so the CLI parser, the config
-//! layer, and the status reporter share one parsing rule and one
-//! error wording.
-//!
-//! Parsing entry points:
-//! - [`Verbosity::from_verbose_count`] maps the `-v` repetition count;
-//! - [`Verbosity::parse_bool_env`] reads `CABIN_TERM_VERBOSE`
-//!   and `CABIN_TERM_QUIET`;
-//! - [`Verbosity::from_config_pair`] turns the two booleans
-//!   `term.verbose` and `term.quiet` into a single typed value
-//!   and rejects the both-true combination.
+//! [`Verbosity`] lives in `cabin-core` so that every layer that can set
+//! the level, and the status reporter that obeys it, share its meaning
+//! and its parsing rules.
 
 use std::fmt;
 
@@ -97,10 +86,11 @@ impl Verbosity {
         }
     }
 
-    /// Combine the two config booleans `term.verbose` and
-    /// `term.quiet` into a single verbosity.  Returns
-    /// `Ok(None)` when neither is `true` so callers can fall through
-    /// to the next layer in the precedence chain.
+    /// Combine the `verbose` and the `quiet` boolean of one layer,
+    /// such as `term.verbose` and `term.quiet` of the config, into a
+    /// single verbosity.  Returns `Ok(None)` when neither is `true` so
+    /// callers can fall through to the next layer in the precedence
+    /// chain.
     ///
     /// # Errors
     /// Returns [`InvalidVerbosityCombination`] when both `verbose` and `quiet`
@@ -117,11 +107,11 @@ impl Verbosity {
         }
     }
 
-    /// Parse a verbosity from a single env-var value.  Used by
-    /// `CABIN_TERM_VERBOSE` and `CABIN_TERM_QUIET`: the documented
-    /// truthy spellings (`1`, `true`, `yes`, `on`, case-insensitive)
-    /// opt in; the falsy spellings (empty, `0`, `false`, `no`,
-    /// `off`, case-insensitive) opt out.
+    /// Parse the boolean value of an environment variable such as
+    /// `CABIN_TERM_VERBOSE`: the documented truthy spellings (`1`,
+    /// `true`, `yes`, `on`, case-insensitive) opt in; the falsy
+    /// spellings (empty, `0`, `false`, `no`, `off`, case-insensitive)
+    /// opt out.
     ///
     /// # Errors
     /// Returns [`VerbosityEnvError`] when `raw` matches none of the
@@ -173,9 +163,8 @@ impl fmt::Display for VerbosityEnvError {
 
 impl std::error::Error for VerbosityEnvError {}
 
-/// Returned by [`Verbosity::from_config_pair`] when a single
-/// config file sets both `term.verbose = true` and
-/// `term.quiet = true`.
+/// Returned by [`Verbosity::from_config_pair`] when one layer sets
+/// both `verbose` and `quiet` to `true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidVerbosityCombination;
 
