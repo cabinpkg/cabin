@@ -1622,6 +1622,39 @@ members = ["packages/*"]
     }
 }
 
+/// The keys of a dotted key, in whichever quotes, or none for a text that is no
+/// key.
+fn dotted_key(text: &str) -> Vec<String> {
+    let keys = toml_edit::Key::parse(text).unwrap_or_default();
+    keys.iter().map(|key| key.get().to_owned()).collect()
+}
+
+#[test]
+fn a_target_without_a_package_is_named_by_its_table() {
+    for name in ["app", "app.cli"] {
+        let err = parse_manifest_str(&format!(
+            r#"[workspace]
+members = ["packages/*"]
+
+[target.'{name}']
+type = "executable"
+sources = ["main.c"]
+c-standard = "c17"
+"#
+        ))
+        .unwrap_err();
+        let ManifestError::PackageTableWithoutPackage { table } = &err else {
+            panic!("{name}: {err:?}");
+        };
+        let key = table.strip_prefix('[').unwrap().strip_suffix(']').unwrap();
+        assert_eq!(dotted_key(key), ["target", name]);
+        let message = err.to_string();
+        assert!(message.contains(table), "{message}");
+        // That would be one of an array of tables.
+        assert!(!message.contains(&format!("[{table}")), "{message}");
+    }
+}
+
 #[test]
 fn parses_workspace_with_root_project() {
     let manifest = r#"
@@ -3261,6 +3294,35 @@ fn target_named_profile_overlay_rejects_invalid_profile_name() {
         "#,
     );
     assert_matches!(err, ManifestError::InvalidProfileName(_));
+}
+
+#[test]
+fn the_message_on_inheritance_quotes_the_names_in_its_tables() {
+    let err = parse_project_err(
+        r#"
+            [package]
+            name = "app"
+            version = "0.1.0"
+
+            [target."cfg(os = \"ci's\")".profile.'release.lto']
+            inherits = "release"
+        "#,
+    );
+    let message = err.to_string();
+    let mut tables = Vec::new();
+    let mut rest = message.as_str();
+    while let Some((_, header)) = rest.split_once('[') {
+        // Two brackets, as around an array of tables, leave one in the key.
+        let (key, after) = header.split_once(']').unwrap();
+        tables.push(dotted_key(key));
+        rest = after;
+    }
+    for table in [
+        &["profile", "release.lto"][..],
+        &["target", "cfg(os = \"ci's\")", "profile", "release.lto"],
+    ] {
+        assert!(tables.iter().any(|one| one == table), "{message}");
+    }
 }
 
 #[test]

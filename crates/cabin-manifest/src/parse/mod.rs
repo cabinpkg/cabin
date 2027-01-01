@@ -414,9 +414,10 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
             patches,
         })?)
     } else {
-        // No [package]: a buildable [target.*] table has no package to belong to.
-        if !target.is_empty() {
-            return Err(ManifestError::EmptyManifest);
+        if let Some(name) = target.keys().next() {
+            return Err(ManifestError::PackageTableWithoutPackage {
+                table: format!("[target.{}]", toml_edit::Key::new(name)),
+            });
         }
         reject_package_tables_without_package(
             &build_decl,
