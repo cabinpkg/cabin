@@ -394,7 +394,7 @@ pub(crate) fn emit_link_diagnostic_if_applicable(run: &NinjaRun, req: &NinjaInvo
 /// the probe builds or cannot run, like the link hint.
 fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root: &std::path::Path) {
     use cabin_build::BuildAction;
-    use cabin_toolchain::{Answer, Check, Execution, ProbeRequest, ProbeToolchain, Step};
+    use cabin_toolchain::{ProcessRunner, Rejection, Step, SysrootProbe, probe_sysroot};
 
     // Ninja runs every command from the profile root.
     let Some(dir) = camino::Utf8Path::from_path(profile_build_root) else {
@@ -420,30 +420,20 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
         }) else {
             continue;
         };
-        let toolchain = ProbeToolchain {
-            dialect: req.plan_graph.dialect,
-            clang_cl: compile.clang_cl,
+        let probe = SysrootProbe {
+            sysroot,
             compiler: &link.linker,
             target: link.target.as_deref(),
-            sysroot: Some(sysroot),
-            env: &[],
-            dir,
-            execution: Execution::Unavailable,
-        };
-        let request = ProbeRequest {
             standard: compile.standard,
             gnu_extensions: compile.gnu_extensions,
-            check: Check::Links("int main(void) { return 0; }\n".to_owned()),
             // Not to write over the files this compile kept.
             arguments: cabin_build::saved_temps::arguments_without_name(compile.clone()),
             link_flags: link.arguments.clone(),
-            link_libs: Vec::new(),
         };
-        let answer = cabin_toolchain::probe(&toolchain, &request, &cabin_toolchain::ProcessRunner);
         let language = compile.standard.language().human_label();
         let sysroot = &sysroot.path;
-        match answer {
-            Ok(Answer::No { step, output }) => {
+        match probe_sysroot(&probe, dir, &ProcessRunner) {
+            Ok(Some(Rejection { step, output })) => {
                 let outcome = if step == Step::Compile {
                     format!("does not compile against the configured sysroot {sysroot}")
                 } else {
@@ -454,7 +444,7 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
                     output.trim_end()
                 ));
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(error) => {
                 let error = anyhow::Error::new(error);
                 tracing::debug!(error = %format_args!("{error:#}"), "the sysroot probe could not run");
