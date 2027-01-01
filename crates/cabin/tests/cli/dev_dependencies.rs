@@ -756,7 +756,10 @@ deps = ["devkit"]
         .arg("--build-dir")
         .arg(dir.path().join("build-ordinary"))
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains(
+            r#"references unknown dependency "devkit""#,
+        ));
 }
 
 #[test]

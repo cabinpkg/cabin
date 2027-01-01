@@ -465,7 +465,7 @@ fn dry_run_against_registry_does_not_mutate() {
         .get_output()
         .clone();
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("dry-run") || stdout.contains("dry run"));
+    assert!(stdout.contains("Publish dry-run for fmtlib/fmt 10.2.1 against file registry"));
     assert!(stdout.contains("No registry was modified"));
     assert!(!registry.join("config.json").exists());
     assert!(!registry.join("packages").exists());
@@ -1163,7 +1163,8 @@ fn a_bad_manifest_fails_the_batch_before_any_publish() {
         .arg("--registry-dir")
         .arg(&registry)
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains(host_path("bad/cabin.toml")));
 
     assert!(
         !registry.join("packages/fmtlib/fmt.json").exists(),

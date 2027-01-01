@@ -8,15 +8,6 @@ fn missing_manifest_command(dir: &TempDir) -> Command {
     cmd
 }
 
-fn stderr_with_color(value: &str) -> String {
-    let dir = TempDir::new().unwrap();
-    let assertion = missing_manifest_command(&dir)
-        .args(["--color", value])
-        .assert()
-        .failure();
-    String::from_utf8_lossy(&assertion.get_output().stderr).into_owned()
-}
-
 #[test]
 fn unknown_cli_color_is_rejected_before_dispatch() {
     let dir = TempDir::new().unwrap();
@@ -169,35 +160,18 @@ fn automatic_color_keeps_piped_diagnostics_plain() {
 }
 
 #[test]
-fn color_always_styles_diagnostics() {
-    let stderr = stderr_with_color("always");
-    assert!(
-        stderr.contains(ESC),
-        "expected styled diagnostic: {stderr:?}"
-    );
-    assert!(stderr.contains("cabin::workspace::manifest_not_found"));
-}
-
-#[test]
-fn color_never_keeps_diagnostics_plain() {
-    let stderr = stderr_with_color("never");
-    assert!(
-        !stderr.contains(ESC),
-        "expected plain diagnostic: {stderr:?}"
-    );
-    assert!(stderr.contains("cabin::workspace::manifest_not_found"));
-}
-
-#[test]
 fn cli_color_overrides_the_environment() {
     let dir = TempDir::new().unwrap();
-    let assertion = missing_manifest_command(&dir)
-        .args(["--color", "always"])
-        .env("CABIN_TERM_COLOR", "never")
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(stderr.contains(ESC), "CLI color did not win: {stderr:?}");
+    for (color, environment, styled) in [("always", "never", true), ("never", "always", false)] {
+        let assertion = missing_manifest_command(&dir)
+            .args(["--color", color])
+            .env("CABIN_TERM_COLOR", environment)
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        assert_eq!(stderr.contains(ESC), styled, "--color {color}: {stderr:?}");
+        assert!(stderr.contains("cabin::workspace::manifest_not_found"));
+    }
 }
 
 #[test]

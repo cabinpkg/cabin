@@ -510,22 +510,30 @@ fn ninja_rebuilds_when_cxxflags_change() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let build_dir = dir.path().join("build");
-    cabin()
-        .current_dir(dir.path())
-        .env("CXXFLAGS", "-DFIRST_BUILD")
-        .args(["build", "--build-dir"])
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let first = std::fs::read_to_string(build_dir.join("dev").join("build.ninja")).unwrap();
-    cabin()
-        .current_dir(dir.path())
-        .env("CXXFLAGS", "-DSECOND_BUILD")
-        .args(["build", "--build-dir"])
-        .arg(&build_dir)
-        .assert()
-        .success();
-    let second = std::fs::read_to_string(build_dir.join("dev").join("build.ninja")).unwrap();
+    let build = |flag: &str| {
+        let assertion = cabin()
+            .current_dir(dir.path())
+            .env("CXXFLAGS", flag)
+            .args(["-v", "build", "--build-dir"])
+            .arg(&build_dir)
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).into_owned();
+        let ninja = std::fs::read_to_string(build_dir.join("dev").join("build.ninja")).unwrap();
+        (ninja, stderr)
+    };
+    let (first, _) = build("-DFIRST_BUILD");
+    let (_, unchanged) = build("-DFIRST_BUILD");
+    assert!(
+        idle(&unchanged),
+        "the same flag must not rebuild: {unchanged}"
+    );
+    let (second, changed) = build("-DSECOND_BUILD");
+    // Ninja runs verbosely, so it prints the command it runs.
+    assert!(
+        changed.contains("-DSECOND_BUILD"),
+        "a changed flag must recompile: {changed}",
+    );
     assert!(
         first.contains("-DFIRST_BUILD") && !first.contains("-DSECOND_BUILD"),
         "first build.ninja should pin the first flag value",
@@ -628,74 +636,37 @@ fn fake_tidy_path() -> std::path::PathBuf {
     workspace_test_bin("cabin-tidy-fake-tidy")
 }
 
-/// `cabin fmt` must ignore the build-flag environment, so a
-/// malformed `CXXFLAGS` cannot block it.
+/// The scaffold, clean and format commands do not read the build-flag
+/// environment, so a malformed value cannot stop them.
 #[test]
-fn cabin_fmt_unaffected_by_build_flag_env() {
-    // The exit status depends on whether `clang-format` is on
-    // PATH, so only stderr is asserted.
+fn new_init_clean_and_fmt_ignore_the_build_flag_env() {
     let dir = TempDir::new().unwrap();
-    write_hello_project(dir.path());
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("CXXFLAGS", "'never parsed")
-        .arg("fmt")
-        .arg("--check")
-        .assert();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        !stderr.contains("CXXFLAGS"),
-        "cabin fmt must not parse CXXFLAGS: {stderr}",
-    );
-}
-
-/// `cabin clean`, `cabin new`, `cabin init` are workspace /
-/// scaffold commands that must not be affected by build
-/// flags.
-#[test]
-fn cabin_new_unaffected_by_build_flag_env() {
-    let dir = TempDir::new().unwrap();
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("CXXFLAGS", "'unterminated")
-        .args(["new", "demo", "--bin"])
-        .assert();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        !stderr.contains("CXXFLAGS"),
-        "cabin new must not parse CXXFLAGS: {stderr}",
-    );
-}
-
-#[test]
-fn cabin_init_unaffected_by_build_flag_env() {
-    let dir = TempDir::new().unwrap();
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("CPPFLAGS", "'unterminated")
-        .args(["init", "--bin"])
-        .assert();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        !stderr.contains("CPPFLAGS"),
-        "cabin init must not parse CPPFLAGS: {stderr}",
-    );
-}
-
-#[test]
-fn cabin_clean_unaffected_by_build_flag_env() {
-    let dir = TempDir::new().unwrap();
-    write_hello_project(dir.path());
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("LDFLAGS", "-L/lib\\")
-        .arg("clean")
-        .assert();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        !stderr.contains("LDFLAGS"),
-        "cabin clean must not parse LDFLAGS: {stderr}",
-    );
+    dir.child("fresh").create_dir_all().unwrap();
+    for (cwd, args, variable, value) in [
+        (
+            "",
+            &["new", "demo", "--bin"][..],
+            "CXXFLAGS",
+            "'unterminated",
+        ),
+        ("fresh", &["init", "--bin"], "CPPFLAGS", "'unterminated"),
+        ("demo", &["clean"], "LDFLAGS", "-L/lib\\"),
+        ("demo", &["fmt"], "CXXFLAGS", "'never parsed"),
+        ("demo", &["fmt", "--check"], "CXXFLAGS", "'never parsed"),
+    ] {
+        let assertion = cabin()
+            .current_dir(dir.path().join(cwd))
+            .env("CABIN_FMT", workspace_test_bin("cabin-fmt-fake-formatter"))
+            .env(variable, value)
+            .args(args)
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        assert!(
+            !stderr.contains(variable),
+            "cabin {args:?} must not parse {variable}: {stderr}",
+        );
+    }
 }
 
 /// `cabin metadata --format json` must stay parseable JSON

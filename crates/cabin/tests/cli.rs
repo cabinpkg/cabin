@@ -1692,6 +1692,7 @@ fn metadata_records_versioned_dependency() {
     let deps = app["dependencies"].as_array().unwrap();
     assert_eq!(deps.len(), 1);
     assert_eq!(deps[0]["name"], "fmt");
+    assert_eq!(deps[0]["dependency_kind"], "normal");
     assert_eq!(deps[0]["kind"], "version");
     assert!(
         deps[0]["requirement"]

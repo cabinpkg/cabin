@@ -60,7 +60,7 @@ fn jobs_zero_is_rejected_at_cli() {
         "diagnostic should mention 'positive integer':\n{stderr}"
     );
     assert!(
-        stderr.contains('0'),
+        stderr.contains("'0'"),
         "diagnostic should echo the offending value:\n{stderr}"
     );
 }

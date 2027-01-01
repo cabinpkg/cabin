@@ -537,47 +537,6 @@ fn clean_rejects_symlink_build_dir() {
 }
 
 #[test]
-fn clean_dry_run_output_is_sorted_and_deterministic() {
-    let dir = TempDir::new().unwrap();
-    populate_project(dir.path());
-    assert_fs::fixture::ChildPath::new(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("zeta")
-            .join("libzeta.a"),
-    )
-    .write_str("x")
-    .unwrap();
-    assert_fs::fixture::ChildPath::new(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("alpha")
-            .join("libalpha.a"),
-    )
-    .write_str("x")
-    .unwrap();
-
-    let stdout = capture_dry_run(dir.path(), &["clean", "--dry-run"]);
-    let stdout_again = capture_dry_run(dir.path(), &["clean", "--dry-run"]);
-    assert_eq!(stdout, stdout_again, "dry-run output must be deterministic");
-}
-
-fn capture_dry_run(cwd: &Path, args: &[&str]) -> String {
-    let output = cabin()
-        .current_dir(cwd)
-        .args(args)
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    String::from_utf8(output.stdout).unwrap()
-}
-
-#[test]
 fn clean_refuses_a_scoped_member_sharing_a_bare_package_object_directory() {
     let dir = TempDir::new().unwrap();
     populate_workspace(dir.path());

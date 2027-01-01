@@ -6,57 +6,6 @@
 // This module's tests drive Unix-only shell-script fakes.
 #[cfg(unix)]
 use super::*;
-#[cfg(unix)]
-#[cfg(unix)]
-#[test]
-fn metadata_reports_detected_clang_identity() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let cxx = fake_tool_with_output(
-        bin.path(),
-        "fake-clang++",
-        r"clang version 17.0.6
-Target: x86_64-unknown-linux-gnu
-Thread model: posix
-",
-        "",
-        0,
-    );
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--cxx"])
-        .arg(&cxx)
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let detected = &value["toolchain"]["detected"];
-    assert_eq!(detected["cxx"]["identity"]["kind"].as_str(), Some("clang"));
-    assert_eq!(
-        detected["cxx"]["identity"]["version"].as_str(),
-        Some("17.0.6")
-    );
-    assert!(
-        detected["cxx"]["capabilities"]["gcc_style_flags"]["supported"]
-            .as_bool()
-            .unwrap()
-    );
-    assert_eq!(detected["ar"]["identity"]["kind"].as_str(), Some("ar"));
-}
 
 #[cfg(unix)]
 #[test]
@@ -203,28 +152,6 @@ Thread model: posix
         "",
         0,
     );
-    let ar = fake_tool_with_output(bin.path(), "fake-ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--cxx"])
-        .arg(&cxx)
-        .args(["--ar"])
-        .arg(&ar)
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).into_owned();
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-
-    let cxx_str = cxx.to_string_lossy().into_owned();
-    let ar_str = ar.to_string_lossy().into_owned();
-    let detected = serde_json::to_string_pretty(&value["toolchain"]["detected"]).unwrap();
-    let detected = detected.replace(&cxx_str, "<CXX>").replace(&ar_str, "<AR>");
-
     let expected = r#"{
   "cxx": {
     "path": "<CXX>",
@@ -272,5 +199,32 @@ Thread model: posix
     }
   }
 }"#;
-    assert_eq!(detected, expected);
+
+    // The archiver is the one that `--ar` names, whose banner and not
+    // its file name says what it is, or the one on `PATH`.  The first
+    // case has no `ar` on `PATH` that could be asked instead.
+    for (name, source) in [("my-archiver", "cli"), ("ar", "default")] {
+        let ar = fake_tool_with_output(bin.path(), name, "GNU ar (GNU Binutils) 2.40\n", "", 0);
+        let mut cmd = cabin();
+        cmd.args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .arg("--cxx")
+            .arg(&cxx)
+            .env("PATH", bin.path())
+            .env_remove("CXX")
+            .env_remove("CC")
+            .env_remove("AR");
+        if source == "cli" {
+            cmd.arg("--ar").arg(&ar);
+        }
+        let assertion = cmd.assert().success();
+        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).into_owned();
+        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let detected = serde_json::to_string_pretty(&value["toolchain"]["detected"]).unwrap();
+        let detected = detected
+            .replace(cxx.to_str().unwrap(), "<CXX>")
+            .replace(ar.to_str().unwrap(), "<AR>");
+        assert_eq!(detected, expected, "the archiver is {name}");
+        assert_eq!(value["toolchain"]["tools"]["ar"]["source"], source);
+    }
 }
