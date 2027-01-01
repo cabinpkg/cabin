@@ -601,8 +601,8 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
         .success()
         .stderr(predicate::str::contains(RAN));
 
-    // What a run that never finished left goes when the next build
-    // starts, whether or not the package is still one.
+    // The next build removes what an unfinished run left, also for a
+    // package that is gone.
     let left = dir
         .path()
         .join("build/dev/packages/gone/.build-script/out/kept");
@@ -1405,8 +1405,8 @@ int main(void) { puts(lib_made()); return 0; }
 /// library and the executable of its registry build dependencies:
 /// from a file registry, again with no network and the lockfile
 /// fixed, from an HTTP registry's vendored copy, and from that
-/// registry into an empty cache.  `include` does not list the script, which is archived
-/// regardless.
+/// registry into an empty cache.  `include` does not list the script,
+/// which is archived regardless.
 #[test]
 fn a_published_packages_build_script_runs_for_its_dependents() {
     require_c_and_cxx_build_tools();

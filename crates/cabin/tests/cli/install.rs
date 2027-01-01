@@ -1028,8 +1028,9 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     let record = record(&root);
     assert!(record.contains(r#""registry""#), "{record}");
 
-    // Its author's profiles have no effect in a dependency.  To install
-    // the package without them would drop them silently.
+    // A package's own profiles have no effect when it is a dependency, so
+    // the project still builds.  An install refuses the package, since
+    // ignoring the profiles would drop them silently.
     rewrite(embed.path().join("cabin.toml"), "0.2.0", "0.3.0");
     rewrite(
         embed.path().join("cabin.toml"),

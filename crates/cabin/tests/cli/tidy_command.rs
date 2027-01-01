@@ -137,9 +137,9 @@ include-dirs = ["include"]
     assert!(normalize(&db).contains("helper/include"), "{db}");
 }
 
-/// `cabin tidy` must analyze `test` and `example` sources, plus
-/// default-buildable ones. `cabin fmt` already formats
-/// those files; tidy must match its surface.
+/// `cabin tidy` analyzes the sources of `test` and `example` targets
+/// too, and not only those that a default build compiles.  `cabin fmt`
+/// formats them as well.
 #[test]
 fn tidy_analyses_test_and_example_sources() {
     let dir = TempDir::new().unwrap();

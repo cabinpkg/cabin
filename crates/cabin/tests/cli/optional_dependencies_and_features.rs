@@ -720,8 +720,9 @@ with-lib = ["dep:lib"]"#,
 
 /// Gating the consumer on the enabling feature is the valid way to
 /// keep the dependency optional: the default build skips the gated
-/// target and builds its ungated sibling, and the existing
-/// explicit-selection and all-gated errors are unchanged.
+/// target and builds its ungated sibling.  Without the feature, selecting
+/// the gated target by name, or building when every target is gated, is
+/// an error.
 #[test]
 fn gated_consumer_of_an_optional_dependency_is_skipped_by_default() {
     require_cxx_build_tools();

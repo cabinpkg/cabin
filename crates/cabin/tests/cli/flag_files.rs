@@ -172,8 +172,8 @@ fn a_flag_file_that_is_older_or_gone_builds_again() {
     assert!(idle.contains("ninja: no work to do."), "{idle}");
 }
 
-/// The driver here links and then fails, as one does whose linker the system
-/// ended.  The program that it wrote is newer than all that it is made of.
+/// The driver here links and then fails, as a driver does when the system
+/// kills its linker.  The program that it leaves is newer than all its inputs.
 #[cfg(unix)]
 #[test]
 fn a_program_that_a_failed_link_left_is_linked_again() {
@@ -225,7 +225,8 @@ int main(void) {
 }
 "#,
     );
-    // Only the link has the answer, so only it runs again for another one.
+    // Only the link command has the answer, so another answer runs only the
+    // link again.
     let answer = |value: u32| {
         write(
             dir,
@@ -273,8 +274,8 @@ ldflags = ["-DANSWER={value}", "../../answer.c"]
     assert!(idle.contains("ninja: no work to do."), "{idle}");
 }
 
-/// GNU linkers take such a script from the first directory that has it.  The
-/// last one here has the program, which is called like the script.
+/// GNU linkers take a version script from the first search directory that has
+/// it.  The last one here holds the program, which has the script's name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_linker_script_that_a_search_finds_links_again() {
@@ -401,8 +402,8 @@ int main() { std::printf("%d\n", choice()); }
             let (stdout, _) = printed(&cabin_in(choice, age, "run").success());
             assert_eq!(stdout, format!("{choice}\n"), "{cxx}");
         };
-        // The first file comes back with its time, as only a stamp that both
-        // commands share can tell.
+        // The first file comes back with its old time.  Only a stamp that both
+        // commands share shows that the check read another one since.
         prints("1", 1);
         cabin_in("2", 2, "check").success();
         prints("1", 1);

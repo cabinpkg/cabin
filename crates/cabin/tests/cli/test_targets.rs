@@ -117,8 +117,8 @@ sources = ["src/x.cc"]
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    // Wording is stable: enumerate the supported kinds so the
-    // user can correct the typo without reading docs.
+    // The message lists the supported kinds, so that the user can correct
+    // the typo without reading docs.
     assert!(
         stderr.contains("\"test\"")
             && stderr.contains("\"library\"")

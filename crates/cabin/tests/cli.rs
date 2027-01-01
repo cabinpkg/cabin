@@ -498,7 +498,8 @@ fn stamp_writes_witness_only_on_command_success() {
         !fail_stamp.exists(),
         "witness must not be created when the command fails"
     );
-    // One that stays, here a directory, would pass for that of a success.
+    // A witness that cannot be removed, here a directory, would pass for
+    // that of a successful command.
     stamp(dir.path(), "--definitely-not-a-real-flag")
         .failure()
         .stderr(unremovable);
@@ -540,8 +541,8 @@ fn discard_removes_the_file_of_a_failed_command_only() {
     assert!(!output.exists());
 }
 
-/// Taken for a missing one, it would leave the compile without a record
-/// of the headers it read.
+/// If Cabin took the depfile for a missing one, the compile would leave
+/// no record of the headers that it read.
 #[cfg(unix)]
 #[test]
 fn a_depfile_that_cannot_be_read_fails_the_compile() {
@@ -937,23 +938,11 @@ fn new_verbose_lists_created_files() {
     assert!(target.join("cabin.toml").exists());
 }
 
-// ---------------------------------------------------------------------------
-// global verbosity (-v / --verbose / -q / --quiet)
-// ---------------------------------------------------------------------------
-
 #[path = "cli/verbosity.rs"]
 mod verbosity;
 
-// ---------------------------------------------------------------------------
-// cabin clean
-// ---------------------------------------------------------------------------
-
 #[path = "cli/clean_cmd.rs"]
 mod clean_cmd;
-
-// ---------------------------------------------------------------------------
-// cabin add / cabin remove
-// ---------------------------------------------------------------------------
 
 #[path = "cli/add_cmd.rs"]
 mod add_cmd;
@@ -1605,9 +1594,8 @@ fn resolve_frozen_without_index_source_does_not_ask_the_default_registry() {
     );
 }
 
-/// The default registry only materializes when versioned deps force
-/// an index: a dep-less project keeps working offline (and frozen)
-/// with nothing configured.
+/// Resolving a project without a versioned dependency needs no
+/// registry, so it works offline (and frozen) with nothing configured.
 #[test]
 fn offline_and_frozen_stay_usable_without_versioned_deps() {
     let dir = TempDir::new().unwrap();
@@ -2068,9 +2056,9 @@ fn frozen_explains_how_to_add_a_missing_lockfile_entry() {
         .stderr(predicate::str::contains("cabin test"));
 }
 
-/// `--locked` failures keep their targeted message ("does not
-/// satisfy") and still carry the stable diagnostic code, so the
-/// preserved error specificity flows through the renderer.
+/// A `--locked` failure says that the locked version does not satisfy the
+/// requirement, suggests `cabin update`, and carries the stable
+/// diagnostic code.
 #[test]
 fn locked_failure_diagnostic_keeps_targeted_message_and_code() {
     let dir = TempDir::new().unwrap();
@@ -2143,75 +2131,36 @@ fn cabin_update_with_unknown_package_errors() {
         ));
 }
 
-// ---------------------------------------------------------------------------
-// cabin fetch + registry-aware cabin build
-// ---------------------------------------------------------------------------
-
 #[path = "cli/artifact_fetch.rs"]
 mod artifact_fetch;
 
 #[path = "cli/standard_header_shadowing.rs"]
 mod standard_header_shadowing;
 
-// ---------------------------------------------------------------------------
-// cabin package + cabin publish --dry-run
-// ---------------------------------------------------------------------------
-
 #[path = "cli/package_archive.rs"]
 mod package_archive;
 
-// ---------------------------------------------------------------------------
-// cabin compgen + cabin mangen
-// ---------------------------------------------------------------------------
-
+/// `cabin compgen` and `cabin mangen`.
 #[path = "cli/distribution_artifacts.rs"]
 mod distribution_artifacts;
-
-// ---------------------------------------------------------------------------
-// cabin publish --registry-dir
-// ---------------------------------------------------------------------------
 
 #[path = "cli/file_registry.rs"]
 mod file_registry;
 
-// ---------------------------------------------------------------------------
-// packaging revisions across consumer flows
-// ---------------------------------------------------------------------------
-
 #[path = "cli/registry_revisions.rs"]
 mod registry_revisions;
-
-// ---------------------------------------------------------------------------
-// cabin publish builds the packaged archive first
-// ---------------------------------------------------------------------------
 
 #[path = "cli/publish_verify.rs"]
 mod publish_verify;
 
-// ---------------------------------------------------------------------------
-// experimental remote-registry gating (`-Z remote-registry`)
-// ---------------------------------------------------------------------------
-
 #[path = "cli/remote_registry.rs"]
 mod remote_registry;
-
-// ---------------------------------------------------------------------------
-// cabin publish standard-compatibility lints (PL1/PL2/PL3)
-// ---------------------------------------------------------------------------
 
 #[path = "cli/publish_standard_lints.rs"]
 mod publish_standard_lints;
 
-// ---------------------------------------------------------------------------
-// standard-aware version preference (`[resolver] incompatible-standards`)
-// ---------------------------------------------------------------------------
-
 #[path = "cli/resolver_incompatible_standards.rs"]
 mod resolver_incompatible_standards;
-
-// ---------------------------------------------------------------------------
-// cabin <cmd> --index-url against a static HTTP registry
-// ---------------------------------------------------------------------------
 
 #[path = "cli/search.rs"]
 mod search;
@@ -2228,54 +2177,20 @@ mod prereleases;
 #[path = "cli/registry_ports.rs"]
 mod registry_ports;
 
-// ---------------------------------------------------------------------------
-// features foundation
-// ---------------------------------------------------------------------------
-
 #[path = "cli/features.rs"]
 mod features;
-
-// ---------------------------------------------------------------------------
-// advanced workspace semantics - members/exclude/default-members,
-// --workspace / -p / --exclude / --default-members selection flags,
-// workspace dependency inheritance, root discovery from a member dir,
-// nested workspace rejection.
-// ---------------------------------------------------------------------------
 
 #[path = "cli/workspace_semantics.rs"]
 mod workspace_semantics;
 
-// ---------------------------------------------------------------------------
-// workspace-inherited language standards - `[workspace]` standard
-// defaults + per-field `{ workspace = true }` member opt-ins.
-// ---------------------------------------------------------------------------
-
 #[path = "cli/workspace_language_standards.rs"]
 mod workspace_language_standards;
-
-// ---------------------------------------------------------------------------
-// workspace-dependency archive normalization - `dep = { workspace = true }`
-// markers rewritten to the root's literal requirement strings at
-// `cabin package` / `cabin publish` time.
-// ---------------------------------------------------------------------------
 
 #[path = "cli/workspace_dependency_normalization.rs"]
 mod workspace_dependency_normalization;
 
-// ---------------------------------------------------------------------------
-// advanced-workspace-semantics regressions
-// ---------------------------------------------------------------------------
-
 #[path = "cli/workspace_review.rs"]
 mod workspace_review;
-
-// ---------------------------------------------------------------------------
-// Workspace-selection hardening - selected-closure index requirement, target
-// scoping, Cargo scoping, feature scoping, package/publish workspace
-// dep resolution, registry path safety + name mismatch validation,
-// nested-workspace consistency, --exclude policy, update --package
-// back-compat.
-// ---------------------------------------------------------------------------
 
 #[path = "cli/workspace_selection_hardening.rs"]
 mod workspace_selection_hardening;
@@ -2402,54 +2317,24 @@ mod license;
 #[path = "cli/vendor_offline.rs"]
 mod vendor_offline;
 
-// ---------------------------------------------------------------------------
-// cabin tree + cabin explain
-// ---------------------------------------------------------------------------
-
 #[path = "cli/metadata_tree_explain.rs"]
 mod metadata_tree_explain;
 
-// ---------------------------------------------------------------------------
-// cabin run + CABIN_* env vars
-// ---------------------------------------------------------------------------
-
+/// `cabin run` and the `CABIN_*` variables.
 #[path = "cli/cargo_interface.rs"]
 mod cargo_interface;
 
 #[path = "cli/named_targets.rs"]
 mod named_targets;
 
-// ---------------------------------------------------------------------------
-// diagnostic / error rendering
-// ---------------------------------------------------------------------------
-
 #[path = "cli/diagnostics.rs"]
 mod diagnostics;
 
-/// `--color` / `CABIN_TERM_COLOR` integration tests.
-///
-/// The tests below exercise the user-visible color contract:
-/// - `--color` parsing (clap rejects unknown values),
-/// - `CABIN_TERM_COLOR` parsing (Cabin rejects unknown values
-///   before dispatch),
-/// - `--color` overrides `CABIN_TERM_COLOR`,
-/// - `--color always` produces ANSI escape sequences in
-///   diagnostic output even when stderr is captured,
-/// - `--color never` produces no ANSI escape sequences,
-/// - top-level help exposes `--color`.
 #[path = "cli/color_control.rs"]
 mod color_control;
 
-// ---------------------------------------------------------------------------
-// `cabin fmt`
-// ---------------------------------------------------------------------------
-
 #[path = "cli/fmt_command.rs"]
 mod fmt_command;
-
-// ---------------------------------------------------------------------------
-// `-j` / `--jobs <N>` for build / run / tidy
-// ---------------------------------------------------------------------------
 
 #[path = "cli/jobs_parallelism.rs"]
 mod jobs_parallelism;
@@ -2457,21 +2342,14 @@ mod jobs_parallelism;
 #[path = "cli/saved_temps.rs"]
 mod saved_temps;
 
-// ---------------------------------------------------------------------------
-// `cabin tidy`
-// ---------------------------------------------------------------------------
-
 #[path = "cli/tidy_command.rs"]
 mod tidy_command;
 
 #[path = "cli/pkg_config.rs"]
 mod pkg_config;
 
-/// Integration tests for the conventional C/C++ build-flag
-/// environment variables: `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, and
-/// `LDFLAGS`.  These cover the parsing, ordering, fingerprint,
-/// pkg-config interaction, and `cabin fmt` isolation
-/// requirements.
+/// The build-flag environment variables `CPPFLAGS`, `CFLAGS`,
+/// `CXXFLAGS`, and `LDFLAGS`.
 #[path = "cli/env_build_flags.rs"]
 mod env_build_flags;
 

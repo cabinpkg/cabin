@@ -261,7 +261,8 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
 
 /// By default ccache finds a `.gch` by the text that GCC preprocesses.
 /// That text does not show an edit of a comment, but GCC reads a
-/// `#pragma once` header again if the `.gch` is of another state of it.
+/// `#pragma once` header again if the `.gch` was compiled from another
+/// state of it.
 /// ccache can compare the headers instead, if the depfile names them all.
 #[cfg(unix)]
 #[test]

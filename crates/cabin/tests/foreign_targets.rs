@@ -226,8 +226,8 @@ fn script(arch: &str) -> String {
 }
 
 /// `g++-i686-linux-gnu`; an x86-64 kernel runs its programs itself.
-/// The control shows that `float-store` is what rounds the sums: GCC
-/// computes them on the x87 and otherwise keeps the excess precision.
+/// The runs without `float-store` show that it is what rounds the sums:
+/// GCC computes them on the x87 and otherwise keeps the excess precision.
 #[test]
 #[ignore = "needs GCC for i686-linux-gnu on an x86-64 machine"]
 fn gcc_programs_run_on_32_bit_x86() {

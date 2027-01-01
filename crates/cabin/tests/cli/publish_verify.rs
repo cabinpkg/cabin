@@ -474,14 +474,7 @@ sources = ["src/child.c"]
         ));
 }
 
-/// The C library `cabin-ports/answer 1.0.0`, a port in `<dir>/port`,
-/// from scratch: its upstream archive, seeded into the artifact cache
-/// `<dir>/cache`, has `answer()` return 1, and the port's patch makes
-/// it 42, which its consumer tests check from C and from C++ - from
-/// C++20, the least its interface admits.  The
-/// archive also carries the program `src/tool.c` and `src/broken.c`,
-/// which does not compile.  Returns the port's manifest.
-/// The upstream archive [`write_answer_port`] pins.
+/// The upstream archive that [`write_answer_port`] pins.
 pub(crate) const ANSWER_UPSTREAM: [(&str, &str); 4] = [
     (
         "include/answer.h",
@@ -499,6 +492,13 @@ int answer(void);
     ("src/broken.c", "#error the program does not compile\n"),
 ];
 
+/// Writes the C library `cabin-ports/answer 1.0.0`, a port, to
+/// `<dir>/port` in place of what is there.  Its upstream archive, seeded
+/// into the artifact cache `<dir>/cache`, has `answer()` return 1, and
+/// the port's patch makes it 42, which its consumer tests check from C
+/// and from C++ - from C++20, the least its interface admits.  The
+/// archive also carries the program `src/tool.c` and `src/broken.c`,
+/// which does not compile.  Returns the port's manifest.
 pub(crate) fn write_answer_port(dir: &Path) -> String {
     let port = dir.join("port");
     let _ = fs::remove_dir_all(&port);

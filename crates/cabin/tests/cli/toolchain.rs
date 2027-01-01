@@ -384,8 +384,9 @@ cxx = "clang++"
 }
 
 /// Compilers replaced at the same paths rebuild the package though no
-/// command line changed: every edge depends on the toolchain identity,
-/// which leaves paths to the commands that use them.
+/// command line changed: every edge depends on the toolchain identity.
+/// The identity names no tool's path, since each command names the tool
+/// that it runs, so a C compiler at another path rebuilds no C++.
 #[cfg(unix)]
 #[test]
 fn compilers_replaced_at_the_same_paths_rebuild() {

@@ -1,7 +1,6 @@
 //! End-to-end coverage for the compiler-cache wrapper feature
-//! (`ccache` / `sccache`).  Each test stages a fake wrapper +
-//! compiler / archiver, points the CLI at them, and inspects
-//! either the metadata JSON or a stub `cabin build` invocation.
+//! (`ccache` / `sccache`).  The tests put fake compilers, archivers and
+//! wrappers on `PATH` and inspect the metadata JSON or the error.
 
 // This module's tests drive Unix-only shell-script fakes.
 #[cfg(unix)]
@@ -198,12 +197,10 @@ compiler-wrapper = "sccache"
 #[cfg(unix)]
 #[test]
 fn missing_wrapper_executable_yields_clear_build_error() {
-    // CLI requests ccache, but PATH has no `ccache` binary -
-    // the build orchestration must surface a typed
-    // "not found" error rather than silently dropping the
-    // wrapper.  A `ninja` stub is staged so the build path
-    // reaches the wrapper-resolution step before bailing on
-    // missing tools.
+    // The command line asks for ccache, but PATH has no `ccache`:
+    // the build must fail and name it rather than run without the
+    // wrapper.  The fake `ninja` keeps the build from failing
+    // earlier because Ninja is missing.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -344,8 +341,8 @@ version = "0.1.0"
 "#,
         )
         .unwrap();
-    // Clap rejects the combination before any orchestration
-    // runs, which makes the test fully hermetic.
+    // Clap rejects the combination before Cabin looks for a tool, so
+    // the test needs no fakes.
     let assertion = cabin()
         .args(["metadata", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -364,9 +361,9 @@ version = "0.1.0"
 #[cfg(unix)]
 #[test]
 fn build_fingerprint_changes_when_wrapper_changes() {
-    // Two `cabin metadata` runs differing only in the wrapper
-    // selection must produce different `fingerprint` values
-    // so cache layers can distinguish them.
+    // The wrapper is part of the build configuration, so two
+    // `cabin metadata` runs that differ only in the wrapper must
+    // produce different `fingerprint` values.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -421,9 +418,8 @@ fast = []
 #[cfg(unix)]
 #[test]
 fn member_manifest_with_compiler_wrapper_is_rejected() {
-    // Wrapper settings must only appear at the workspace
-    // root. A member declaring `[build] compiler-wrapper` should surface
-    // a clear `MemberDeclaresCompilerWrapper`-shaped error.
+    // Of the manifests, only the workspace root's may set a wrapper, so
+    // a member that declares `[build] compiler-wrapper` is an error.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(

@@ -571,8 +571,8 @@ fn metadata_reports_builtin_default_resolver_mode() {
 
 #[test]
 fn metadata_reports_env_override_resolver_mode() {
-    // The env var outranks the file value, and metadata reflects it
-    // with an `env` source so resolve/build divergence is auditable.
+    // The env var outranks the file value, and metadata names `env` as
+    // the source, which shows why a resolution differs from the file.
     let dir = project_dir(MINIMAL_PROJECT);
     write_workspace_config(
         dir.path(),

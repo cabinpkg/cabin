@@ -683,10 +683,7 @@ ldflags = ["-static"]
 }
 
 #[test]
-fn old_manifest_without_profile_tables_still_metadata_works() {
-    // Regression: older manifests have no profile
-    // tables.  Metadata view must still work and report the
-    // built-in dev profile.
+fn metadata_reports_the_dev_profile_without_profile_tables() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(

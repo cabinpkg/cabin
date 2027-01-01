@@ -1,11 +1,8 @@
 //! End-to-end coverage for first-class C support.
 //!
-//! These tests exercise the C/C++ source-language model
-//! across the manifest parser, build planner, Ninja
-//! generator, and `cabin test`.  Each test stages a small
-//! temp package rather than depending on a fixed fixture
-//! tree so failures point at the actual source / manifest
-//! that broke.
+//! The tests cover C sources, alone and beside C++, in the manifest,
+//! the build plan, the Ninja file, and `cabin test`.  Each test works
+//! in a directory of its own.
 
 use super::*;
 
@@ -321,7 +318,8 @@ fn scaffold_c_preserves_user_files() {
     }
 }
 
-/// A C-only project builds and runs on such a `PATH`.
+/// A C-only project builds and runs on the `PATH` of [`c_only_path`],
+/// which holds no C++ compiler.
 #[cfg(unix)]
 #[test]
 fn c_only_project_builds_and_runs_without_a_cxx_compiler() {
@@ -482,7 +480,7 @@ fn build_mixed_project_uses_cxx_link_driver_when_any_object_is_cxx() {
 
 #[test]
 fn link_driver_path_matches_resolved_cc_path_for_pure_c_target() {
-    // Structural variant of
+    // Stricter than
     // `build_c_only_project_emits_c_compile_rule_and_c_link_driver`:
     // the link command's program must equal the resolved CC path
     // from `cabin metadata`, whatever the host names its C compiler.
@@ -1168,10 +1166,10 @@ fn compile_command_lines_for_rule(ninja: &str, rule_name: &str) -> Vec<String> {
 
 #[test]
 fn c_registry_dep_headers_are_system_includes() {
-    // The C analog of the registry include-provenance coverage: a C
-    // app consuming a C registry library compiles with the extracted
-    // include dir spelled `-isystem` on the `c_compile` edge, and the
-    // dependency's own compile keeps it as a plain `-I`.
+    // The C counterpart of `build_links_against_registry_package` in
+    // `artifact_fetch.rs`: on the `c_compile` edge of a C app, the
+    // extracted include dir of a C registry library is a system include
+    // dir, and the library's own compile keeps it as a plain one.
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     dir.child("app/cabin.toml")

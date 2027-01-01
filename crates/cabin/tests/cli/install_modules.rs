@@ -1,4 +1,6 @@
-//! A separate build must have only the moved prefix available.
+//! CMake consumers of installed modules, built with LLVM Clang and GCC.
+//! A consumer must need only the installed files, so the tests delete the
+//! package, and some also move the prefix, before CMake builds.
 
 use super::*;
 use crate::cxx_modules::module_compilers;

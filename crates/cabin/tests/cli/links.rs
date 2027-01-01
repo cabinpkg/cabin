@@ -299,12 +299,11 @@ bundled = ["dep:vendored"]
     );
 }
 
-/// The local-only enforcement seam is shared by every command with
-/// a no-versioned-deps bypass: `cabin build`, `cabin vendor`, and
-/// `cabin fetch` refuse the same local-only collision
-/// `cabin resolve` does.  The build path errors during workspace
-/// preparation, before any toolchain is consulted, so no build
-/// tools are required.
+/// A command checks local claims even when no dependency has a version
+/// and it skips resolution: `cabin build`, `cabin vendor`, and
+/// `cabin fetch` refuse the collision that `cabin resolve` refuses.  The
+/// build fails while it prepares the workspace, before it looks for a
+/// toolchain, so the test needs no build tools.
 #[test]
 fn local_only_collision_fires_on_build_vendor_and_fetch() {
     let dir = TempDir::new().unwrap();
@@ -325,9 +324,9 @@ members = ["one", "two"]
 
 /// A `[patch]` entry for a package this invocation never depends on
 /// is dormant: its fork's own registry dependencies must not join
-/// resolution, so a claim they would carry cannot collide.  The same
-/// patch referenced by a real dependency folds its deps in and the
-/// collision surfaces.
+/// resolution, so a claim they would carry cannot collide.  Once a
+/// dependency uses the same patch, the fork's dependencies are resolved
+/// and the collision is reported.
 #[test]
 fn dormant_patch_registry_deps_do_not_claim() {
     let dir = TempDir::new().unwrap();
@@ -364,8 +363,8 @@ spare = {{ path = "../spare-fork" }}
     // stays out of resolution and nothing collides.
     cabin_on_app(&dir, &["resolve"]).assert().success();
 
-    // Referenced: the same patch now backs a real dependency, its
-    // fork's deps fold in, and the collision surfaces.
+    // Referenced: `app` depends on `spare`, so the fork's zlib-ng dep
+    // joins resolution and collides.
     write_app("spare = \">=1\"");
     collides(&mut cabin_on_app(&dir, &["resolve"]), &[]);
 }
@@ -414,8 +413,8 @@ inner = { path = "../inner-fork" }
 
 /// A disabled optional path dependency contributes nothing to
 /// resolution at all: its own registry dependencies (and their index
-/// claims) stay out of the graph, so a claim conflict materializes
-/// only when the feature enables the edge.
+/// claims) stay out of the graph, so a claim conflict appears only
+/// when the feature enables the edge.
 #[test]
 fn disabled_optional_path_deps_registry_deps_do_not_claim() {
     let dir = TempDir::new().unwrap();
@@ -460,8 +459,8 @@ bundled = ["dep:extras"]
 /// A patched-away upstream reached through a transitive registry
 /// edge contributes no index claims: the build links the local
 /// replacement, so the upstream's identity must not collide on its
-/// behalf.  Without the patch the same graph collides - the
-/// sensitivity control.
+/// behalf.  Without the patch the same graph collides, which shows
+/// that the fixture can.
 #[test]
 fn patched_away_upstream_index_claims_do_not_collide() {
     let dir = TempDir::new().unwrap();
@@ -478,8 +477,8 @@ version = "1.0.0"
     );
     write_c_app(&dir, "[dependencies]\nbar = \">=1\"\n");
 
-    // Sensitivity control: without the patch, upstream foo and bar
-    // both claim `z` and resolution refuses.
+    // Without the patch, upstream foo and bar both claim `z` and
+    // resolution refuses.
     collides(&mut cabin_on_app(&dir, &["resolve"]), &[]);
 
     // With foo patched to a claim-free fork, only bar claims `z`.
@@ -881,9 +880,9 @@ fn publish_pkg(dir: &TempDir, short: &str, manifest: &str) {
 /// registry claimant `acme/zzz` (`links = "z"`).  The fork declares
 /// the claiming path dependency `zlocal` optional behind feature
 /// `withz`; `bbb_edge` is aaa's dependency declaration for the
-/// patched name - the real per-edge feature request the final
-/// reload applies - and `default_enables` decides whether the
-/// fork's `default` feature turns `withz` on.
+/// patched name, whose feature request Cabin applies to the fork when
+/// it loads the fetched packages, and `default_enables` decides
+/// whether the fork's `default` feature turns `withz` on.
 fn write_fork_build_fixture(dir: &TempDir, bbb_edge: &str, default_enables: bool) {
     publish_pkg(
         dir,
@@ -1004,9 +1003,8 @@ fn fork_default_enabled_optional_dep_collides() {
     }
 }
 
-/// The false-reject control: aaa's real edge disables the fork's
-/// default features, so `withz` stays off and `zlocal` never links;
-/// resolution and the build both accept.
+/// aaa's edge disables the fork's default features, so `withz` stays
+/// off and `zlocal` never links; resolution and the build both accept.
 #[test]
 fn fork_edge_default_features_off_builds_clean() {
     require_c_and_cxx_build_tools();

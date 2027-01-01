@@ -147,9 +147,9 @@ fn cabin_help_works_outside_workspace() {
 
 #[test]
 fn cabin_subcommand_help_works_outside_workspace() {
-    // Pins the failure where a subcommand loads the workspace before
-    // clap handles `--help`.  `all_subcommand_names` is read from clap
-    // and includes hidden subcommands.
+    // Fails if a subcommand loads the workspace before clap handles
+    // `--help`.  `all_subcommand_names` is read from clap and includes
+    // hidden subcommands.
     let dir = TempDir::new().unwrap();
     for sub in all_subcommand_names() {
         cabin()

@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// A C program and a C test load a C++ plugin, which links a static
-/// library neither of them links, from where Cabin says it is.
+/// A C program and a C test load a C++ plugin from the path that Cabin
+/// gives them in `CABIN_PLUGIN_MY_ANSWER`.  The plugin links a static
+/// library that neither of them links.
 #[test]
 fn a_program_and_a_test_load_the_plugin_they_name() {
     require_c_and_cxx_build_tools();

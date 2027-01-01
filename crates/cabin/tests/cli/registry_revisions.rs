@@ -467,7 +467,8 @@ fast = ["fmtlib/fmt/fast"]
             .stderr(predicate::str::contains("revision"))
             .stderr(predicate::str::contains("regenerate"));
         assert_eq!(fs::read(&lock).unwrap(), prior);
-        // Registry forwarding can also fail as a solver conflict.
+        // For `forward`, the error can also be a conflict that the solver
+        // reports, so only the failure is checked.
         run(&["resolve", "--features", feature]).failure();
         assert_eq!(fs::read(&lock).unwrap(), prior);
     }
@@ -1106,7 +1107,8 @@ cxx-standard = "c++17"
         .replace("^10.2", "^10.2.2");
     consumer.write_str(&raised).unwrap();
 
-    // Nor does it help to put the version out of this Cabin's reach.
+    // An index cannot avoid the check by making the entry of the pinned
+    // version unreadable for this Cabin.
     for (later, refusal) in [
         (
             false,

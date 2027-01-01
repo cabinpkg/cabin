@@ -374,7 +374,7 @@ unknown = ">=1"
 }
 
 #[test]
-fn update_split_flag_names() {
+fn update_package_flag_takes_a_dependency_not_a_member() {
     // On `cabin update`, `--package <name>` refreshes a direct
     // versioned dependency; member scoping uses `--workspace`,
     // `--default-members`, and `--exclude`, not `-p`.  The
@@ -524,8 +524,8 @@ members = ["packages/*"]
     );
 }
 
-/// A member that `--manifest-path` names is not cut off from a workspace
-/// that fails to load.
+/// When `--manifest-path` names a member of a workspace that does not
+/// load, the command reports why, and does not load the member alone.
 #[test]
 fn a_named_member_reports_what_is_wrong_with_its_workspace() {
     let dir = TempDir::new().unwrap();
@@ -550,7 +550,8 @@ fn a_named_member_reports_what_is_wrong_with_its_workspace() {
     }
 }
 
-/// `--manifest-path` stays the way past a root that discovery refuses.
+/// Discovery refuses a root that does not list the package.  With
+/// `--manifest-path`, the package loads alone.
 #[test]
 fn a_named_package_loads_alone_below_a_root_that_does_not_list_it() {
     let dir = TempDir::new().unwrap();
@@ -572,7 +573,8 @@ fn a_named_package_loads_alone_below_a_root_that_does_not_list_it() {
         ),
         ["beta"]
     );
-    // One another user could have planted, whether it parses or not.
+    // In a world-writable directory, another user could have written the
+    // root manifest, so it is ignored, whether it parses or not.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -1274,8 +1274,9 @@ fmt = "10.2.1"
     );
     check("", &other, &[], "");
 
-    // A key that leads to the index already does not vouch for another,
-    // and a loop leads nowhere.
+    // A key that already leads to the index does not prevent the warning
+    // about another key.  A loop leads nowhere, so its keys get the
+    // warning too.
     let [one, two] = ["https://one.example.com", "https://two.example.com"];
     let expected = ".cabin` matches the index";
     check(&(to(one, default) + &other), "", &[], expected);
@@ -1686,8 +1687,8 @@ sources = ["{source}"]
 
 /// A dormant patch - nothing in the invocation depends on its name -
 /// must not fail the build over its fork's own versioned deps: they
-/// are deliberately never resolved, so the strict workspace reload
-/// cannot require them.
+/// are deliberately never resolved, so the load of the workspace after
+/// resolution must not require them.
 #[test]
 fn build_tolerates_dormant_patch_with_versioned_deps() {
     require_cxx_build_tools();
@@ -1739,14 +1740,11 @@ sources = ["src/ghost.cc"]
         .success();
 }
 
-/// An index-discovered fork's *path dependency* declaring registry
-/// dependencies is invisible to both the fork-manifest fold and the
-/// pre-resolve closure pass (the fork was not reachable yet), so
-/// those dependencies must be folded from the fork's island - and a
-/// path dependency naming another patched package chains that patch,
-/// whose own island then contributes deps of its own (fixed point).
-/// Both registry deps must land in the resolution: dropping them was
-/// silent (nothing errored; the edges just vanished).
+/// Only the index shows that `aaa` uses the patched `bbb`, so before it
+/// resolves, Cabin knows no way from `app` to the fork's path dependency
+/// `xxx`.  Resolution must still take in the registry dependency of
+/// `xxx`, and that of the patched `ppp`, which only `xxx` depends on.
+/// The lockfile must hold both.
 #[test]
 fn activated_fork_path_deps_fold_registry_and_chained_patch_deps() {
     require_cxx_build_tools();
@@ -1924,7 +1922,7 @@ sources = ["src/main.cc"]
     for name in ["acme/ccc", "acme/ddd"] {
         assert!(
             lockfile.contains(&format!("name = \"{name}\"")),
-            "expected {name} in the lockfile; a dropped fork-island dep is silent: {lockfile}"
+            "expected {name} in the lockfile: {lockfile}"
         );
     }
 }

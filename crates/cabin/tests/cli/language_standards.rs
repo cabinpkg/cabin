@@ -992,10 +992,10 @@ sources = ["src/main.c"]
 fn check_prunes_dependency_internal_c_interface_violation() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    // app (c17) -> liba (impl c11) -> libb (interface c17): the C
-    // mirror of the C++ deferral test. `cabin check` of app prunes
-    // liba's compiles and with them the violation; `cabin build`
-    // surfaces it before writing any Ninja file.
+    // app (c17) -> liba (impl c11) -> libb (interface c17), as in
+    // `check_prunes_dependency_internal_interface_violation` for C++.
+    // `cabin check` of app prunes liba's compiles and with them the
+    // violation; `cabin build` reports it before writing any Ninja file.
     assert_fs::fixture::ChildPath::new(dir.path().join("libb/cabin.toml"))
         .write_str(
             r#"[package]

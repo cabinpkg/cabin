@@ -763,7 +763,8 @@ defines = ["OTHER"]
         assert_eq!(warnings, expected, "{args:?}");
     }
 
-    // On Windows, neither slip stands for `windows`.
+    // For a Windows target, `windosw` still does not match: `lib` is not an
+    // active dependency, and its own define is not set.
     let view: serde_json::Value = serde_json::from_str(&run(&metadata).0).unwrap();
     let dependencies = package_in(&view, "app")["dependencies"].as_array().unwrap();
     let lib = dependencies.iter().find(|d| d["name"] == "lib").unwrap();
