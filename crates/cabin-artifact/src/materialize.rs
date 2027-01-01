@@ -120,15 +120,25 @@ impl std::fmt::Display for MaterializeError {
 
 impl std::error::Error for MaterializeError {}
 
-/// How a declared patch's bytes were resolved by the caller.
-#[derive(Debug)]
-pub enum PatchFetch {
-    /// The declared file's bytes.
-    Found(Vec<u8>),
-    /// The declared file does not exist where this caller reads
-    /// patches from.
-    Missing,
+impl From<MaterializeDefect> for MaterializeError {
+    fn from(defect: MaterializeDefect) -> Self {
+        Self::Defect(defect)
+    }
 }
+
+impl MaterializeError {
+    /// The failure of a file operation on `path`, for `map_err`.
+    pub(crate) fn io(path: &Path) -> impl Fn(io::Error) -> Self + Copy {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+/// Resolves the path of a declared patch to the bytes of its file, or to
+/// `None` when there is no such file.
+pub type FetchPatch<'a> = dyn FnMut(&Utf8Path) -> Result<Option<Vec<u8>>, MaterializeError> + 'a;
 
 /// Materialize `provenance` from the archive at `archive` into the
 /// existing directory `dest`: verify the SHA-256 pin, extract with
@@ -136,11 +146,10 @@ pub enum PatchFetch {
 /// skipped), apply the copy steps in declaration order, create the
 /// declared empty files, then apply the declared patches in
 /// declaration order with the bytes `fetch_patch` resolves.  After
-/// application, every declared patch
-/// path must still be placeable in the assembled tree - a patch path
-/// that names (case/normalization-folded) a produced file is the
-/// `"shadows tree"` defect, because the published archive could only
-/// carry one file there.
+/// application, every declared patch path must still be placeable in the
+/// assembled tree - a patch path that names (case/normalization-folded)
+/// a produced file is the `"shadows tree"` defect, because the published
+/// archive could only carry one file there.
 ///
 /// # Errors
 ///
@@ -150,20 +159,12 @@ pub fn materialize_upstream(
     provenance: &UpstreamProvenance,
     archive: &Path,
     dest: &Path,
-    fetch_patch: &mut dyn FnMut(&Utf8Path) -> Result<PatchFetch, MaterializeError>,
+    fetch_patch: &mut FetchPatch<'_>,
 ) -> Result<(), MaterializeError> {
-    let file = fs::File::open(archive).map_err(|source| MaterializeError::Io {
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    let actual = cabin_core::hash::hash_reader(file).map_err(|source| MaterializeError::Io {
-        path: archive.to_path_buf(),
-        source,
-    })?;
+    let file = fs::File::open(archive).map_err(MaterializeError::io(archive))?;
+    let actual = cabin_core::hash::hash_reader(file).map_err(MaterializeError::io(archive))?;
     if actual != provenance.checksum().hex() {
-        return Err(MaterializeError::Defect(
-            MaterializeDefect::ChecksumMismatch,
-        ));
+        return Err(MaterializeDefect::ChecksumMismatch.into());
     }
 
     extract_archive(provenance, archive, dest)?;
@@ -175,35 +176,22 @@ pub fn materialize_upstream(
         // that respects case matches them: one that ignores case would
         // read `from` out of, and write `to` over, a file spelled
         // differently, and the tree would depend on the host.
-        if !is_exact_file(dest, step.from().as_str()).map_err(|source| MaterializeError::Io {
-            path: from.clone(),
-            source,
-        })? {
-            return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
-                "missing source",
-            )));
+        if !is_exact_file(dest, step.from().as_str()).map_err(MaterializeError::io(&from))? {
+            return Err(MaterializeDefect::CopyInvalid("missing source").into());
         }
         // Pre-flight the destination so a copy plan that cannot apply
         // to this tree fails as the deterministic defect it is instead
         // of surfacing as an environmental error.
-        if !may_write(dest, step.to().as_str()).map_err(|source| MaterializeError::Io {
-            path: to.clone(),
-            source,
-        })? {
-            return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
-                "destination",
-            )));
+        if !may_write(dest, step.to().as_str()).map_err(MaterializeError::io(&to))? {
+            return Err(MaterializeDefect::CopyInvalid("destination").into());
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|source| MaterializeError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+            fs::create_dir_all(parent).map_err(MaterializeError::io(parent))?;
         }
         if step.fill().is_empty() {
-            fs::copy(&from, &to).map_err(|source| MaterializeError::Io { path: to, source })?;
+            fs::copy(&from, &to).map_err(MaterializeError::io(&to))?;
         } else {
-            fill_copy(&from, to, step.fill())?;
+            fill_copy(&from, &to, step.fill())?;
         }
     }
 
@@ -212,22 +200,13 @@ pub fn materialize_upstream(
     // holds.
     for path in provenance.empty_files() {
         let file = dest.join(path.as_std_path());
-        if create_would_conflict(dest, path.as_str()).map_err(|source| MaterializeError::Io {
-            path: file.clone(),
-            source,
-        })? {
-            return Err(MaterializeError::Defect(
-                MaterializeDefect::EmptyFileInvalid,
-            ));
+        if create_would_conflict(dest, path.as_str()).map_err(MaterializeError::io(&file))? {
+            return Err(MaterializeDefect::EmptyFileInvalid.into());
         }
         if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|source| MaterializeError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+            fs::create_dir_all(parent).map_err(MaterializeError::io(parent))?;
         }
-        fs::File::create_new(&file)
-            .map_err(|source| MaterializeError::Io { path: file, source })?;
+        fs::File::create_new(&file).map_err(MaterializeError::io(&file))?;
     }
 
     apply_declared_patches(provenance, dest, fetch_patch)?;
@@ -237,23 +216,12 @@ pub fn materialize_upstream(
     // file the assembled tree produced (under the collision fold -
     // macOS resolves lookups case- and normalization-insensitively),
     // the archive could only carry one file there, so the produced
-    // bytes would go unverified.  Checked for every declared path,
-    // duplicates deduplicated (the declaration validator already
-    // rejects fold-equal repeats).
-    let mut checked: BTreeSet<&str> = BTreeSet::new();
+    // bytes would go unverified.
     for patch in provenance.patches() {
-        if !checked.insert(patch.as_str()) {
-            continue;
-        }
-        let conflicts =
-            create_would_conflict(dest, patch.as_str()).map_err(|source| MaterializeError::Io {
-                path: dest.join(patch.as_std_path()),
-                source,
-            })?;
+        let conflicts = create_would_conflict(dest, patch.as_str())
+            .map_err(MaterializeError::io(&dest.join(patch.as_std_path())))?;
         if conflicts {
-            return Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
-                "shadows tree",
-            )));
+            return Err(MaterializeDefect::PatchInvalid("shadows tree").into());
         }
     }
 
@@ -304,46 +272,39 @@ fn extract_archive(
             io::ErrorKind::UnexpectedEof
             | io::ErrorKind::InvalidData
             | io::ErrorKind::InvalidInput => {
-                MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("stream")))
+                MaterializeDefect::ArchiveInvalid(Some("stream")).into()
             }
             io::ErrorKind::InvalidFilename => {
-                MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("file name")))
+                MaterializeDefect::ArchiveInvalid(Some("file name")).into()
             }
             _ => MaterializeError::Io { path, source },
         },
         ArtifactError::MissingStripPrefix { .. } => {
-            MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("strip prefix")))
+            MaterializeDefect::ArchiveInvalid(Some("strip prefix")).into()
         }
         // Everything else the hardened extractor refuses is caused by
         // the archive bytes (hostile entries, bomb caps, truncation,
         // a corrupt stream): the pinned archive itself cannot be
         // interpreted as declared.
-        _ => MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(None)),
+        _ => MaterializeDefect::ArchiveInvalid(None).into(),
     })
 }
 
 fn apply_declared_patches(
     provenance: &UpstreamProvenance,
     dest: &Path,
-    fetch_patch: &mut dyn FnMut(&Utf8Path) -> Result<PatchFetch, MaterializeError>,
+    fetch_patch: &mut FetchPatch<'_>,
 ) -> Result<(), MaterializeError> {
     if provenance.patches().is_empty() {
         return Ok(());
     }
     let mut resolved = Vec::with_capacity(provenance.patches().len());
     for path in provenance.patches() {
-        let bytes = match fetch_patch(path)? {
-            PatchFetch::Found(bytes) => bytes,
-            PatchFetch::Missing => {
-                return Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
-                    "missing file",
-                )));
-            }
+        let Some(bytes) = fetch_patch(path)? else {
+            return Err(MaterializeDefect::PatchInvalid("missing file").into());
         };
         if bytes.len() > cabin_core::MAX_PATCH_BYTES {
-            return Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
-                "too large",
-            )));
+            return Err(MaterializeDefect::PatchInvalid("too large").into());
         }
         resolved.push((path.as_str().to_owned(), bytes));
     }
@@ -354,9 +315,7 @@ fn apply_declared_patches(
     match apply_unified_patches(dest, &inputs) {
         Ok(()) => Ok(()),
         Err(PatchError::Io { path, source }) => Err(MaterializeError::Io { path, source }),
-        Err(err) => Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
-            patch_error_detail(&err),
-        ))),
+        Err(err) => Err(MaterializeDefect::PatchInvalid(patch_error_detail(&err)).into()),
     }
 }
 
@@ -380,21 +339,15 @@ fn patch_error_detail(err: &PatchError) -> &'static str {
 /// Write the template `from` to `to` with its placeholders filled.
 fn fill_copy(
     from: &Path,
-    to: PathBuf,
+    to: &Path,
     fill: &BTreeMap<String, FillValue>,
 ) -> Result<(), MaterializeError> {
-    let io = |source| MaterializeError::Io {
-        path: from.to_path_buf(),
-        source,
-    };
+    let io = MaterializeError::io(from);
     if from.metadata().map_err(io)?.len() > MAX_PATCH_TARGET_BYTES {
-        return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
-            "too large",
-        )));
+        return Err(MaterializeDefect::CopyInvalid("too large").into());
     }
-    let filled =
-        fill_template(&fs::read(from).map_err(io)?, fill).map_err(MaterializeError::Defect)?;
-    fs::write(&to, filled).map_err(|source| MaterializeError::Io { path: to, source })
+    let filled = fill_template(&fs::read(from).map_err(io)?, fill)?;
+    fs::write(to, filled).map_err(MaterializeError::io(to))
 }
 
 /// Fill a copy step's template as `CMake`'s `configure_file` fills
@@ -709,9 +662,7 @@ mod tests {
         patch: Option<&[u8]>,
     ) -> Result<(), MaterializeError> {
         materialize_upstream(declared, archive, dest, &mut |_| {
-            Ok(patch.map_or(PatchFetch::Missing, |bytes| {
-                PatchFetch::Found(bytes.to_vec())
-            }))
+            Ok(patch.map(<[u8]>::to_vec))
         })
     }
 
@@ -1012,7 +963,7 @@ mod tests {
         );
     }
 
-    /// `Found` bytes over the per-patch cap are a deterministic defect.
+    /// Patch bytes over the cap are a deterministic defect.
     #[test]
     fn oversized_fetched_patch_bytes_are_refused() {
         let dir = assert_fs::TempDir::new().unwrap();

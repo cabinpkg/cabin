@@ -114,7 +114,9 @@ pub(crate) fn lock_path(entry: &Path) -> PathBuf {
     beside(entry, ".lock")
 }
 
-fn beside(entry: &Path, suffix: &str) -> PathBuf {
+/// The sibling of `entry` whose name has `suffix` appended.  `entry` must
+/// not end in a path separator.
+pub(crate) fn beside(entry: &Path, suffix: &str) -> PathBuf {
     let mut path: OsString = entry.as_os_str().to_owned();
     path.push(suffix);
     PathBuf::from(path)

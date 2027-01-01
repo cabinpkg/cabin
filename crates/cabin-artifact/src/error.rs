@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cabin_core::escape_control_chars as escape;
 use thiserror::Error;
@@ -231,6 +231,14 @@ pub enum ArtifactError {
 }
 
 impl ArtifactError {
+    /// The failure of a file operation on `path`, for `map_err`.
+    pub(crate) fn io(path: &Path) -> impl Fn(io::Error) -> Self + Copy {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
     /// [`ArtifactError::Manifest`] for the package or recipe `name
     /// version`.  The CLI shows the innermost error alone, and the file is
     /// in a directory that does not outlive the fetch.
