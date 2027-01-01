@@ -37,27 +37,34 @@ pub enum LintSeverity {
 }
 
 /// One publish-lint finding: its severity, the lint that produced it
-/// (`"PL1"` / `"PL2"` / `"PL3"`), and a rendered, user-facing message.
+/// (`"PL1"` / `"PL2"` / `"PL3"`), the target and language (`c` / `c++`)
+/// it is about, and a rendered, user-facing message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintFinding {
     pub severity: LintSeverity,
     pub code: &'static str,
+    pub target: String,
+    pub language: &'static str,
     pub message: String,
 }
 
 impl LintFinding {
-    fn error(code: &'static str, message: String) -> Self {
+    fn error(code: &'static str, target: &str, language: &Language, message: String) -> Self {
         Self {
             severity: LintSeverity::Error,
             code,
+            target: target.to_owned(),
+            language: language.key,
             message,
         }
     }
 
-    fn warning(code: &'static str, message: String) -> Self {
+    fn warning(code: &'static str, target: &str, language: &Language, message: String) -> Self {
         Self {
             severity: LintSeverity::Warning,
             code,
+            target: target.to_owned(),
+            language: language.key,
             message,
         }
     }
@@ -172,6 +179,8 @@ fn cell_findings<S: Copy + Ord + std::fmt::Display>(
         if requirement.min() > implementation {
             findings.push(LintFinding::error(
                 "PL1",
+                target,
+                language,
                 format!(
                     "target `{target}`: `{field}` min `{min}` is newer than its {key} implementation standard `{implementation}`; a published interface minimum must not exceed the standard the target compiles with - lower `{field}` or raise `{impl_field}`",
                     field = language.interface_field,
@@ -186,6 +195,8 @@ fn cell_findings<S: Copy + Ord + std::fmt::Display>(
         {
             findings.push(LintFinding::error(
                 "PL1",
+                target,
+                language,
                 format!(
                     "target `{target}`: `{field}` max `{max}` is older than its {key} implementation standard `{implementation}`; the target's own translation units already exceed the published interface maximum - raise the max or lower `{impl_field}`",
                     field = language.interface_field,
@@ -206,6 +217,8 @@ fn cell_findings<S: Copy + Ord + std::fmt::Display>(
     {
         findings.push(LintFinding::warning(
             "PL2",
+            target,
+            language,
             format!(
                 "target `{target}`: header-only target declares no `{field}`, so its {key} interface requirement is inferred as `{implementation}` from the implementation standard - declare `{field}` to publish the audited minimum instead of an upper bound",
                 field = language.interface_field,
@@ -326,6 +339,8 @@ fn raise_finding<S: cabin_core::StandardLevel + std::fmt::Display>(
     if old_sat.iter().any(|level| !new_sat.contains(level)) {
         findings.push(LintFinding::warning(
             "PL3",
+            target,
+            language,
             format!(
                 "target `{target}`: {key} interface requirement narrowed from {old} to {new} in a patch release; the new requirement excludes consumer standards the baseline accepted - treated as a minor incompatibility, allowed in minor releases, discouraged in patches",
                 key = language.key,
