@@ -1093,11 +1093,165 @@ mod tests {
         assert_eq!(small_limits(1, 1, usize::MAX).metadata_cap(), u64::MAX);
     }
 
+    /// The numbers are those of `docs/package-format.md`.
+    #[test]
+    fn the_default_limits_are_the_documented_ones() {
+        const MIB: u64 = 1024 * 1024;
+        let limits = ExtractLimits::default();
+        assert_eq!(limits.max_path_bytes, 256);
+        assert_eq!(limits.max_entries, 10_000);
+        assert_eq!(limits.max_entry_bytes, 256 * MIB);
+        assert_eq!(limits.max_total_bytes, 1024 * MIB);
+        assert_eq!(limits.max_zip_directory_bytes, 10 * MIB);
+        let framing = 10_000 * 4096;
+        assert_eq!(limits.metadata_cap(), framing);
+        // The floor holds up to 2 MiB, and the ceiling from 34 834 432 bytes.
+        let ceiling = 1024 * MIB + framing;
+        for (compressed, cap) in [
+            (0, 64 * MIB),
+            (2 * MIB, 64 * MIB),
+            (2 * MIB + 1, 64 * MIB + 32),
+            (34_834_431, ceiling - 32),
+            (34_834_432, ceiling),
+            (34_834_433, ceiling),
+        ] {
+            assert_eq!(limits.stream_cap(compressed), cap, "{compressed}");
+        }
+    }
+
+    /// A reader that always fails.
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_capped_reader_charges_what_it_got_and_names_the_cap_it_crossed() {
+        // The caps, whether a file is read, what five bytes leave of the
+        // caps, and the one that is reported for a sixth byte: where it
+        // crosses both, that of the stream.
+        for (stream, metadata, in_body, left, crossed) in [
+            (5, 9, false, (0, 4), CapExceeded::Stream),
+            (9, 5, false, (4, 0), CapExceeded::Metadata),
+            (5, 5, false, (0, 0), CapExceeded::Stream),
+            (5, 2, true, (0, 2), CapExceeded::Stream),
+        ] {
+            let budget = Rc::new(Cell::new(Budget {
+                stream,
+                metadata,
+                in_body,
+                exceeded: None,
+            }));
+            let mut reader = CappedReader {
+                inner: b"abc".as_slice().chain(b"def".as_slice()),
+                budget: Rc::clone(&budget),
+            };
+            let mut buf = [0; 8];
+            // Each time fewer bytes than the buffer has room for.
+            let mut read = Vec::new();
+            while read.len() < 5 {
+                let count = reader.read(&mut buf).unwrap();
+                assert_ne!(count, 0);
+                read.extend_from_slice(&buf[..count]);
+            }
+            assert_eq!(read, b"abcde");
+            assert_eq!((budget.get().stream, budget.get().metadata), left);
+
+            assert_eq!(reader.read(&mut []).unwrap(), 0);
+            assert_eq!(*reader.inner.get_ref().1, *b"f");
+            assert_eq!(budget.get().exceeded, None);
+
+            reader.read(&mut buf).unwrap_err();
+            assert_eq!(budget.get().exceeded, Some(crossed));
+        }
+    }
+
+    #[test]
+    fn a_capped_reader_with_nothing_left_passes_on_the_end_and_a_failure() {
+        let budget = Rc::new(Cell::new(Budget {
+            stream: 0,
+            metadata: 0,
+            in_body: false,
+            exceeded: None,
+        }));
+        let mut ended = CappedReader {
+            inner: io::empty(),
+            budget: Rc::clone(&budget),
+        };
+        assert_eq!(ended.read(&mut [0; 4]).unwrap(), 0);
+        let mut broken = CappedReader {
+            inner: Broken,
+            budget: Rc::clone(&budget),
+        };
+        let error = broken.read(&mut [0; 4]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(budget.get().exceeded, None);
+    }
+
+    #[test]
+    fn a_seek_leaves_the_rest_of_the_directory_cap_as_it_is() {
+        use io::SeekFrom;
+        let dir = TempDir::new().unwrap();
+        let file = dir.child("file");
+        file.write_str("0123456789").unwrap();
+        let remaining = Rc::new(Cell::new(6));
+        let exceeded = Rc::new(Cell::new(false));
+        let mut reader = DirectoryReader {
+            inner: File::open(file.path()).unwrap(),
+            remaining: Rc::clone(&remaining),
+            exceeded: Rc::clone(&exceeded),
+        };
+        // The file has one byte for a buffer of four.
+        assert_eq!(reader.seek(SeekFrom::End(-1)).unwrap(), 9);
+        assert_eq!(reader.read(&mut [0; 4]).unwrap(), 1);
+        assert_eq!(remaining.get(), 5);
+
+        assert_eq!(reader.seek(SeekFrom::Start(1)).unwrap(), 1);
+        assert_eq!(reader.seek(SeekFrom::Current(2)).unwrap(), 3);
+        reader.seek(SeekFrom::Current(-4)).unwrap_err();
+        assert_eq!(remaining.get(), 5);
+        assert!(!exceeded.get());
+        // A failed seek does not say where it leaves the reader.
+        reader.seek(SeekFrom::Start(3)).unwrap();
+
+        let mut read = [0; 5];
+        reader.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"34567");
+        assert!(!exceeded.get());
+        reader.read_exact(&mut [0]).unwrap_err();
+        assert!(exceeded.get());
+    }
+
+    #[test]
+    fn a_long_name_is_shown_by_its_beginning() {
+        let shown = truncate_for_display(b"a\xffc");
+        assert!(shown.starts_with('a'), "{shown}");
+        // The last byte is the first one behind 64.
+        let long = [&b"a\xff"[..], &b"n".repeat(62), b"Z"].concat();
+        let shown = truncate_for_display(&long);
+        assert!(shown.starts_with('a'), "{shown}");
+        assert!(!shown.contains('Z'), "{shown}");
+        for unit in ["n", "\u{65e5}"] {
+            for count in 1..=100 {
+                let name = unit.repeat(count);
+                let shown = truncate_for_display(name.as_bytes());
+                let same = shown.chars().zip(name.chars());
+                let same = same.take_while(|(shown, given)| shown == given);
+                let bytes: usize = same.map(|(shown, _)| shown.len_utf8()).sum();
+                assert!((1..=64).contains(&bytes), "{shown}");
+            }
+        }
+    }
+
     fn ver(s: &str) -> semver::Version {
         semver::Version::parse(s).unwrap()
     }
 
-    /// Build a `.tar.gz` containing the given `(path, body)` file entries.
+    /// Build a `.tar.gz` containing the given `(path, body)` file
+    /// entries.  Entries ending in `/` become directory records.
     fn make_archive(archive_path: &Path, entries: &[(&str, &str)]) {
         if let Some(parent) = archive_path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -1110,7 +1264,11 @@ mod tests {
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
             header.set_mode(0o644);
-            header.set_entry_type(tar::EntryType::Regular);
+            header.set_entry_type(if rel_path.ends_with('/') {
+                tar::EntryType::Directory
+            } else {
+                tar::EntryType::Regular
+            });
             header.set_cksum();
             builder
                 .append_data(&mut header, rel_path, &mut std::io::Cursor::new(bytes))
@@ -1343,6 +1501,16 @@ version = "10.2.1"
         dest.child("include").assert(predicate::path::missing());
     }
 
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
     /// With `skip_case_collisions` the first spelling of a path is the
     /// one extracted, whatever the filesystem makes of the others: a
     /// respelled file, a file below a respelled directory and a name
@@ -1362,14 +1530,6 @@ version = "10.2.1"
             ..SafeExtractOptions::default()
         };
         let dir = TempDir::new().unwrap();
-        let names = |dir: &Path| {
-            let mut names: Vec<String> = fs::read_dir(dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
-        };
         let check = |dest: &Path| {
             assert_eq!(names(dest), ["e\u{301}.h", "src"]);
             assert_eq!(names(&dest.join("src")), ["kept.c", "lib.c"]);
@@ -1641,16 +1801,21 @@ version = "10.2.1"
 
     #[test]
     fn validate_extracted_accepts_matching_manifest() {
-        let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str(
-                r#"[package]
+        for (field, license) in [("", None), ("license = 'MIT'\n", Some("MIT"))] {
+            let dir = TempDir::new().unwrap();
+            let manifest = r#"[package]
 name = "fmt"
 version = "10.2.1"
-"#,
-            )
-            .unwrap();
-        validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap();
+"#;
+            dir.child("cabin.toml")
+                .write_str(&format!("{manifest}{field}"))
+                .unwrap();
+            let package = validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap();
+            assert_eq!(package.name, pkg("fmt"));
+            assert_eq!(package.version, ver("10.2.1"));
+            let found = package.license.as_ref();
+            assert_eq!(found.map(cabin_core::LicenseExpression::as_str), license);
+        }
     }
 
     #[test]
@@ -2084,6 +2249,156 @@ version = "10.2.1"
         writer.finish().unwrap().flush().unwrap();
     }
 
+    /// Extracts a tar.gz and a zip that hold `entries`, each to a
+    /// directory of its own.
+    fn extract_both(
+        entries: &[(&str, &str)],
+        limits: ExtractLimits,
+        options: SafeExtractOptions<'_>,
+    ) -> [(TempDir, Result<(), ArtifactError>); 2] {
+        let dir = TempDir::new().unwrap();
+        let (tar, zip) = (dir.child("a.tar.gz"), dir.child("a.zip"));
+        make_archive(tar.path(), entries);
+        make_zip(zip.path(), entries);
+        let (from_tar, from_zip) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let tar = safe_extract_tar_gz_with_limits(tar.path(), from_tar.path(), limits, options);
+        let zip = safe_extract_zip_with_limits(zip.path(), from_zip.path(), limits, options);
+        [(from_tar, tar), (from_zip, zip)]
+    }
+
+    #[test]
+    fn an_entry_name_may_have_256_bytes_with_the_prefix_that_is_stripped() {
+        let options = SafeExtractOptions {
+            strip_prefix: Some("pkg"),
+            ..SafeExtractOptions::default()
+        };
+        // The second has far fewer characters than bytes.
+        for name in [
+            format!("pkg/{}/{}", "d".repeat(125), "f".repeat(126)),
+            format!("pkg/{}/{}", "\u{65e5}".repeat(42), "f".repeat(125)),
+        ] {
+            assert_eq!(name.len(), 256);
+            for (dest, result) in extract_both(&[(&name, "x")], ExtractLimits::default(), options) {
+                result.unwrap();
+                dest.child(&name["pkg/".len()..]).assert("x");
+            }
+            let longer = format!("{name}f");
+            for (dest, result) in extract_both(&[(&longer, "x")], ExtractLimits::default(), options)
+            {
+                assert_matches!(
+                    result,
+                    Err(ArtifactError::ArchiveEntryPathTooLong { path, limit: 256 })
+                        if path.starts_with('p')
+                );
+                assert!(names(dest.path()).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn files_whose_names_differ_in_case_are_both_extracted() {
+        let probe = TempDir::new().unwrap();
+        probe.child("a").touch().unwrap();
+        // Such a file system keeps one file, with the later contents.
+        let ignores_case = probe.child("A").exists();
+        for (dest, result) in extract_both(
+            &[("a.c", "first"), ("A.C", "second")],
+            ExtractLimits::default(),
+            SafeExtractOptions::default(),
+        ) {
+            result.unwrap();
+            dest.child("A.C").assert("second");
+            dest.child("a.c")
+                .assert(if ignores_case { "second" } else { "first" });
+        }
+    }
+
+    #[test]
+    fn a_directory_counts_once_when_its_files_come_first() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.tar.gz");
+        make_archive(
+            archive.path(),
+            &[
+                ("a/b/c/d/e/x.c", "x"),
+                ("a/b/c/d/e/", ""),
+                ("a/b/c/d/e/y.c", "y"),
+                ("a/b/c/", ""),
+                ("a/b/", ""),
+            ],
+        );
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        // As many directories as there are.
+        safe_extract_tar_gz_with_limits(
+            archive.path(),
+            dest.path(),
+            small_limits(1024, 1024, 5),
+            SafeExtractOptions::default(),
+        )
+        .unwrap();
+        dest.child("a/b/c/d/e/x.c").assert("x");
+        dest.child("a/b/c/d/e/y.c").assert("y");
+    }
+
+    #[test]
+    fn an_archive_that_cannot_be_opened_is_named_with_the_cause() {
+        let dir = TempDir::new().unwrap();
+        let options = SafeExtractOptions::default();
+        let archive = dir.child("gone");
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        for result in [
+            safe_extract_tar_gz(archive.path(), dest.path(), options),
+            safe_extract_zip(archive.path(), dest.path(), options),
+        ] {
+            assert_matches!(
+                result,
+                Err(ArtifactError::Io { path, source })
+                    if path == archive.path() && source.kind() == io::ErrorKind::NotFound
+            );
+        }
+
+        // A file whose size can be read and its contents cannot.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let archive = dir.child("secret.tar.gz");
+            make_archive(archive.path(), &[("a.c", "x")]);
+            fs::set_permissions(archive.path(), fs::Permissions::from_mode(0o000)).unwrap();
+            // Root can read it.
+            if File::open(archive.path()).is_err() {
+                assert_matches!(
+                    safe_extract_tar_gz(archive.path(), dest.path(), options),
+                    Err(ArtifactError::Io { path, source })
+                        if path == archive.path()
+                            && source.kind() == io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zip_file_names_leaves_directories_out() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.zip");
+        make_zip(
+            archive.path(),
+            &[
+                ("cabin.toml", ""),
+                ("patches/", ""),
+                ("patches/b.patch", ""),
+                ("Src/A.c", ""),
+            ],
+        );
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
+        let mut found = zip_file_names(archive.path()).unwrap();
+        found.sort();
+        assert_eq!(found, ["Src/A.c", "cabin.toml", "patches/b.patch"]);
+    }
+
     #[test]
     fn zip_extracts_simple_archive() {
         let dir = TempDir::new().unwrap();
@@ -2198,6 +2513,28 @@ version = "10.2.1"
     }
 
     #[test]
+    fn a_file_whose_contents_cannot_be_read_is_removed() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.child("src/a.c");
+        let mut extraction =
+            Extraction::new(SafeExtractOptions::default(), ExtractLimits::default());
+        let error = write_entry(
+            &mut extraction,
+            &mut b"part".as_slice().chain(Broken),
+            Kind::File,
+            8,
+            target.path(),
+            |refusal| panic!("refused: {refusal:?}"),
+        )
+        .unwrap_err();
+        assert_matches!(
+            error,
+            ArtifactError::Io { source, .. } if source.kind() == io::ErrorKind::BrokenPipe
+        );
+        target.assert(predicate::path::missing());
+    }
+
+    #[test]
     fn zip_rejects_entry_exceeding_per_entry_limit() {
         let dir = TempDir::new().unwrap();
         let archive = dir.child("bomb.zip");
@@ -2214,6 +2551,28 @@ version = "10.2.1"
         .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveEntryTooLarge { limit: 1024, .. });
         dest.child("cabin.toml").assert(predicate::path::missing());
+    }
+
+    #[test]
+    fn an_entry_may_be_as_large_as_the_limit() {
+        let limits = small_limits(1024, 1_000_000, 1000);
+        for size in [1024, 1025] {
+            let body = "x".repeat(size);
+            let entries = [("a.txt", body.as_str())];
+            for (dest, result) in extract_both(&entries, limits, SafeExtractOptions::default()) {
+                if size == 1024 {
+                    result.unwrap();
+                    dest.child("a.txt").assert(body.as_str());
+                } else {
+                    assert_matches!(
+                        result,
+                        Err(ArtifactError::ArchiveEntryTooLarge { path, limit: 1024 })
+                            if path == "a.txt"
+                    );
+                    dest.child("a.txt").assert(predicate::path::missing());
+                }
+            }
+        }
     }
 
     #[test]
@@ -2236,6 +2595,25 @@ version = "10.2.1"
         .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveTooLarge { limit: 1000 });
         dest.child("b.txt").assert(predicate::path::missing());
+    }
+
+    #[test]
+    fn each_byte_of_an_earlier_file_counts_toward_the_aggregate_limit() {
+        let limits = small_limits(1024, 1000, 1000);
+        let options = SafeExtractOptions::default();
+        let extract = |first: usize, second: usize| {
+            let (first, second) = ("x".repeat(first), "y".repeat(second));
+            extract_both(&[("a.txt", &first), ("b.txt", &second)], limits, options)
+        };
+        for (dest, result) in extract(499, 501) {
+            result.unwrap();
+            dest.child("a.txt").assert("x".repeat(499));
+            dest.child("b.txt").assert("y".repeat(501));
+        }
+        for (dest, result) in extract(500, 501) {
+            assert_matches!(result, Err(ArtifactError::ArchiveTooLarge { limit: 1000 }));
+            dest.child("b.txt").assert(predicate::path::missing());
+        }
     }
 
     #[test]
@@ -2469,34 +2847,24 @@ version = "10.2.1"
 
     #[test]
     fn directories_implied_by_paths_are_capped_in_both_formats() {
-        // Three entries, five directories.
-        let entries = [("a/b/f", "x"), ("a/c/f", "x"), ("d/e/f", "x")];
-        let dir = TempDir::new().unwrap();
-        let tar = dir.child("deep.tar.gz");
-        make_archive(tar.path(), &entries);
-        let zip = dir.child("deep.zip");
-        make_zip(zip.path(), &entries);
-        for max in [5, 4] {
-            let limits = small_limits(1024, 1024, max);
-            let options = SafeExtractOptions::default();
-            let tar_dest = dir.child(format!("tar{max}"));
-            let zip_dest = dir.child(format!("zip{max}"));
-            tar_dest.create_dir_all().unwrap();
-            zip_dest.create_dir_all().unwrap();
-            let results = [
-                safe_extract_tar_gz_with_limits(tar.path(), tar_dest.path(), limits, options),
-                safe_extract_zip_with_limits(zip.path(), zip_dest.path(), limits, options),
-            ];
-            for (result, dest) in results.into_iter().zip([tar_dest, zip_dest]) {
-                if max == 5 {
-                    result.unwrap();
-                } else {
-                    assert_matches!(
-                        result,
-                        Err(ArtifactError::ArchiveTooManyDirectories { limit: 4 })
-                    );
-                    dest.child("d").assert(predicate::path::missing());
-                }
+        let options = SafeExtractOptions::default();
+        // Five directories, of which the cap of four leaves out the last one or
+        // two.  In the second case one is listed after a file implied it, and
+        // one is only listed.
+        let implied = [("a/b/f", "x"), ("a/c/f", "x"), ("d/e/f", "x")];
+        let listed = [("a/b/c/d/f", "x"), ("a/b/c/d/", ""), ("e/", "")];
+        for (entries, last, left_out) in [(implied, "d/e", "d"), (listed, "e", "e")] {
+            for (dest, result) in extract_both(&entries, small_limits(1024, 1024, 5), options) {
+                result.unwrap();
+                dest.child(entries[0].0).assert("x");
+                dest.child(last).assert(predicate::path::is_dir());
+            }
+            for (dest, result) in extract_both(&entries, small_limits(1024, 1024, 4), options) {
+                assert_matches!(
+                    result,
+                    Err(ArtifactError::ArchiveTooManyDirectories { limit: 4 })
+                );
+                dest.child(left_out).assert(predicate::path::missing());
             }
         }
     }
@@ -2556,6 +2924,7 @@ version = "10.2.1"
         };
         fs::write(large.path(), raw_zip(&[entry])).unwrap();
         extract(large.path(), "large").unwrap();
+        assert_eq!(fs::read(dir.child("large/a.c").path()).unwrap(), body);
 
         let names: Vec<String> = (0..100).map(|i| format!("{i}.c")).collect();
         let entries: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
@@ -2677,12 +3046,21 @@ version = "10.2.1"
         }]);
 
         let dir = TempDir::new().unwrap();
-        for (case, bytes) in [commented, prepended, nested].into_iter().enumerate() {
+        for (case, (bytes, name, contents)) in [
+            (commented, "a.c", &b"x"[..]),
+            (prepended, "a.c", &b"x"[..]),
+            (nested, "inner.zip", &plain[..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let archive = dir.child(format!("{case}.zip"));
             fs::write(archive.path(), bytes).unwrap();
             let dest = dir.child(format!("out{case}"));
             dest.create_dir_all().unwrap();
             safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
+            assert_eq!(names(dest.path()), [name]);
+            assert_eq!(fs::read(dest.child(name).path()).unwrap(), contents);
         }
     }
 
@@ -2813,13 +3191,26 @@ version = "10.2.1"
         fs::write(archive.path(), &bytes).unwrap();
         let dest = dir.child("out");
         dest.create_dir_all().unwrap();
-        let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
-            .unwrap_err();
-        assert_matches!(
-            err,
-            ArtifactError::ArchiveEntryTruncated { expected: 4096, .. }
-        );
-        dest.child("cabin.toml").assert(predicate::path::missing());
+        let options = SafeExtractOptions::default();
+        // Called after each extraction, before another one can overwrite what
+        // it left.
+        let refuse = |extracted: Result<(), ArtifactError>| {
+            assert_matches!(
+                extracted.unwrap_err(),
+                ArtifactError::ArchiveEntryTruncated { path, expected: 4096, actual: 5 }
+                    if path == "cabin.toml"
+            );
+            assert!(names(dest.path()).is_empty());
+        };
+        refuse(safe_extract_zip(archive.path(), dest.path(), options));
+        // A cap counts the bytes that are there, not the declared ones.
+        let limits = small_limits(1024, 2048, 1000);
+        refuse(safe_extract_zip_with_limits(
+            archive.path(),
+            dest.path(),
+            limits,
+            options,
+        ));
     }
 
     #[test]
@@ -2843,6 +3234,32 @@ version = "10.2.1"
         )
         .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveFileTooLarge { limit: 8, .. });
+    }
+
+    #[test]
+    fn a_zip_may_be_as_large_as_all_its_files_may_be() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.zip");
+        make_zip(archive.path(), &[("cabin.toml", "x")]);
+        let size = fs::metadata(archive.path()).unwrap().len();
+        let extract = |name, max_total_bytes| {
+            let limits = ExtractLimits {
+                max_total_bytes,
+                ..ExtractLimits::default()
+            };
+            let dest = dir.child(name);
+            dest.create_dir_all().unwrap();
+            let options = SafeExtractOptions::default();
+            safe_extract_zip_with_limits(archive.path(), dest.path(), limits, options)
+        };
+        assert_matches!(
+            extract("refused", size - 1),
+            Err(ArtifactError::ArchiveFileTooLarge { size: told, limit })
+                if (told, limit) == (size, size - 1)
+        );
+        assert!(names(&dir.path().join("refused")).is_empty());
+        extract("out", size).unwrap();
+        dir.child("out/cabin.toml").assert("x");
     }
 
     #[test]
@@ -2980,6 +3397,125 @@ version = "10.2.1"
         );
     }
 
+    /// The stream cap is the length of the first tar.
+    #[test]
+    fn the_tar_reader_stops_at_the_terminator_of_a_tarball() {
+        let tar = |name| {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            tar.append_data(&mut header, name, &b"x"[..]).unwrap();
+            tar.into_inner().unwrap()
+        };
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("pkg.tar.gz");
+        let mut gz = GzEncoder::new(File::create(&archive).unwrap(), Compression::default());
+        let first = tar("a.c");
+        gz.write_all(&first).unwrap();
+        gz.write_all(&tar("b.c")).unwrap();
+        gz.finish().unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let limits = ExtractLimits {
+            ratio: 1,
+            ratio_floor_bytes: first.len().try_into().unwrap(),
+            ..ExtractLimits::default()
+        };
+        let options = SafeExtractOptions::default();
+        safe_extract_tar_gz_with_limits(archive.path(), dest.path(), limits, options).unwrap();
+        assert_eq!(names(dest.path()), ["a.c"]);
+        dest.child("a.c").assert("x");
+    }
+
+    /// The body that is left out is larger than the metadata cap and
+    /// counts toward the stream; the records and the padding behind it
+    /// count toward both.
+    #[test]
+    fn a_tarball_may_reach_the_metadata_and_the_stream_cap_together() {
+        let dir = TempDir::new().unwrap();
+        let extract = |size: usize, entries, cap| {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_ustar();
+            header.set_size(16 * 1024);
+            tar.append_data(&mut header, "a.gch", &[b'x'; 16 * 1024][..])
+                .unwrap();
+            // With the three headers, the 8192 bytes of two entries.
+            let record = format!("6656 comment={}\n", "x".repeat(6642));
+            header.set_entry_type(tar::EntryType::XHeader);
+            header.set_size(6656);
+            tar.append_data(&mut header, "pax", record.as_bytes())
+                .unwrap();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(size as u64);
+            tar.append_data(&mut header, "b.c", &vec![b'x'; size][..])
+                .unwrap();
+            let bytes = tar.into_inner().unwrap();
+            let archive = dir.child("pkg.tar.gz");
+            let mut gz = GzEncoder::new(File::create(&archive).unwrap(), Compression::default());
+            // Without the end-of-archive blocks.
+            gz.write_all(&bytes[..25_088]).unwrap();
+            gz.finish().unwrap();
+            let limits = ExtractLimits {
+                ratio: 1,
+                ratio_floor_bytes: cap,
+                ..small_limits(16 * 1024, 1 << 20, entries)
+            };
+            let options = SafeExtractOptions {
+                skip_excluded_names: true,
+                ..SafeExtractOptions::default()
+            };
+            let dest = TempDir::new().unwrap();
+            safe_extract_tar_gz_with_limits(archive.path(), dest.path(), limits, options).map(
+                |()| {
+                    (
+                        names(dest.path()),
+                        fs::read(dest.path().join("b.c")).unwrap(),
+                    )
+                },
+            )
+        };
+        let (names, content) = extract(512, 2, 25_088).unwrap();
+        assert_eq!(names, ["b.c"]);
+        assert_eq!(content, [b'x'; 512]);
+        // One byte of padding more.
+        assert_matches!(
+            extract(511, 2, 25_088),
+            Err(ArtifactError::ArchiveMetadataTooLarge { limit: 8192 })
+        );
+        // The last byte is one of the body, and then one of the padding.
+        for (size, entries) in [(512, 2), (511, 3)] {
+            assert_matches!(
+                extract(size, entries, 25_087),
+                Err(ArtifactError::ArchiveStreamTooLarge { cap: 25_087 }),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn tar_stream_cap_scales_with_the_compressed_size() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("bomb.tar.gz");
+        make_archive(archive.path(), &[("bomb.bin", &"x".repeat(100_000))]);
+        let compressed = fs::metadata(archive.path()).unwrap().len();
+        let extract = |ratio| {
+            let limits = ExtractLimits {
+                ratio,
+                ratio_floor_bytes: 0,
+                ..ExtractLimits::default()
+            };
+            let dest = TempDir::new().unwrap();
+            let options = SafeExtractOptions::default();
+            safe_extract_tar_gz_with_limits(archive.path(), dest.path(), limits, options)
+        };
+        assert_matches!(
+            extract(1),
+            Err(ArtifactError::ArchiveStreamTooLarge { cap }) if cap == compressed
+        );
+        // The header, the padded file and the end-of-archive blocks.
+        extract(101_888_u64.div_ceil(compressed)).unwrap();
+    }
+
     #[test]
     fn metadata_after_a_file_is_capped() {
         let dir = TempDir::new().unwrap();
@@ -3026,6 +3562,41 @@ version = "10.2.1"
         let compressed = fs::metadata(archive.path()).unwrap().len();
         assert_matches!(err, ArtifactError::ArchiveTooLarge { limit } if limit == compressed);
         dest.child("bomb.bin").assert(predicate::path::missing());
+
+        // Each of the three terms decides once, one byte or one step of
+        // the ratio below the file's size and then not below it.
+        let enough = 100_000_u64.div_ceil(compressed);
+        for (ratio, floor, total, cap) in [
+            (enough - 1, 0, u64::MAX, (enough - 1) * compressed),
+            (enough, 0, u64::MAX, enough * compressed),
+            (1, 99_999, u64::MAX, 99_999),
+            (1, 100_000, u64::MAX, 100_000),
+            (1, 200_000, 99_999, 99_999),
+            (1, 200_000, 100_000, 100_000),
+        ] {
+            let limits = ExtractLimits {
+                max_total_bytes: total,
+                ratio,
+                ratio_floor_bytes: floor,
+                ..ExtractLimits::default()
+            };
+            let options = SafeExtractOptions::default();
+            let result = safe_extract_zip_with_limits(archive.path(), dest.path(), limits, options);
+            if cap < 100_000 {
+                assert_matches!(
+                    result,
+                    Err(ArtifactError::ArchiveTooLarge { limit }) if limit == cap
+                );
+                dest.child("bomb.bin").assert(predicate::path::missing());
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    fs::read_to_string(dest.child("bomb.bin").path()).unwrap(),
+                    body
+                );
+                fs::remove_file(dest.child("bomb.bin").path()).unwrap();
+            }
+        }
     }
 
     #[test]

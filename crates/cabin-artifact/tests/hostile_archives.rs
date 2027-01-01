@@ -526,32 +526,40 @@ fn a_metadata_bomb_is_rejected_without_buffering_it() {
 fn a_header_size_larger_than_the_content_is_rejected() {
     // The header claims more bytes than the archive holds.  A naive
     // extractor writes a silently truncated source file; Cabin names
-    // the entry and refuses, leaving nothing behind.
-    let corpus = Corpus::new();
-    let f = File::create(corpus.archive().path()).unwrap();
-    let enc = GzEncoder::new(f, Compression::default());
-    let mut b = tar::Builder::new(enc);
-    let mut header = tar::Header::new_gnu();
-    header.set_path("truncated.bin").unwrap();
-    header.set_size(4096);
-    header.set_mode(0o644);
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_cksum();
-    // `append` writes only the bytes it is given; the header's
-    // `size` says 4096, so the stream ends mid-entry.
-    b.append(&header, &b"short"[..]).unwrap();
-    finish(b);
+    // the entry and refuses, leaving nothing behind.  That a header claims
+    // more than any cap allows is no other error: the caps count the bytes
+    // that are there.
+    for (declared, held) in [(4096, 5), (1 << 32, 5), (4096, 1536)] {
+        let corpus = Corpus::new();
+        let mut header = tar::Header::new_gnu();
+        header.set_path("truncated.bin").unwrap();
+        header.set_size(declared);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        // The stream ends inside the entry, within a block or after the
+        // third one.  A tar builder would pad it.
+        let f = File::create(corpus.archive().path()).unwrap();
+        let mut enc = GzEncoder::new(f, Compression::default());
+        enc.write_all(header.as_bytes()).unwrap();
+        enc.write_all(&vec![b'x'; held]).unwrap();
+        enc.finish().unwrap();
 
-    match corpus.expect_rejected() {
-        ArtifactError::ArchiveEntryTruncated {
-            expected, actual, ..
-        } => {
-            assert_eq!(expected, 4096);
-            assert!(actual < expected, "actual {actual} not short of {expected}");
+        match corpus.expect_rejected() {
+            ArtifactError::ArchiveEntryTruncated {
+                path,
+                expected,
+                actual,
+            } => {
+                assert_eq!(path, "truncated.bin");
+                assert_eq!((expected, actual), (declared, held as u64));
+            }
+            other => panic!("expected ArchiveEntryTruncated, got {other:?}"),
         }
-        other => panic!("expected ArchiveEntryTruncated, got {other:?}"),
+        let left = corpus.dest().child("truncated.bin");
+        left.assert(predicate::path::missing());
+        assert_eq!(corpus.extracted_bytes(), 0, "truncated entry left bytes");
     }
-    assert_eq!(corpus.extracted_bytes(), 0, "truncated entry left bytes");
 }
 
 #[test]
@@ -732,6 +740,24 @@ fn entries_with_more_than_one_reading_are_rejected() {
 }
 
 #[test]
+fn an_ambiguous_entry_is_named_by_the_start_of_its_path() {
+    // At most 64 bytes of it are shown.
+    let name = format!("{}X/rest", "d".repeat(64));
+    let corpus = Corpus::new();
+    let mut b = builder(corpus.archive().path());
+    append_raw(&mut b, &name, tar::EntryType::Directory, None, b"hidden");
+    finish(b);
+
+    match corpus.expect_rejected() {
+        ArtifactError::AmbiguousArchiveEntry { path, .. } => {
+            assert!(path.starts_with('d'), "{path:?}");
+            assert!(!path.contains('X'), "{path:?}");
+        }
+        other => panic!("expected AmbiguousArchiveEntry, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_ustar_header_of_another_version_is_rejected() {
     let corpus = Corpus::new();
     let mut b = builder(corpus.archive().path());
@@ -764,20 +790,23 @@ fn agreeing_pax_records_extract() {
         tar::EntryType::XHeader,
         "10 path=a\n10 path=a\n9 size=1\n",
     );
-    append_file(&mut b, "c", b"x");
+    append_file(&mut b, "c", b"1");
     append_pax(&mut b, tar::EntryType::XGlobalHeader, "13 comment=x\n");
     // A binary extended attribute holding a newline.
     append_pax(&mut b, tar::EntryType::XHeader, "22 SCHILY.xattr.x=a\nb\n");
-    append_file(&mut b, "d", b"x");
+    append_file(&mut b, "d", b"2");
     // Another ustar version with nothing in the prefix.
     let mut header = tar::Header::new_ustar();
     header.as_ustar_mut().unwrap().version = *b"01";
     header.set_size(1);
     header.set_mode(0o644);
-    b.append_data(&mut header, "e", &b"x"[..]).unwrap();
+    b.append_data(&mut header, "e", &b"3"[..]).unwrap();
     finish(b);
     corpus.extract().unwrap();
-    corpus.dest().child("e").assert("x");
+    for (name, body) in [("a", "1"), ("d", "2"), ("e", "3")] {
+        corpus.dest().child(name).assert(body);
+    }
+    corpus.dest().child("c").assert(predicate::path::missing());
 }
 
 /// A global header between a record and its file: the `tar` reader
