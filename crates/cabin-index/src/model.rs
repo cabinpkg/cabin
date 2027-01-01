@@ -19,6 +19,14 @@ impl PackageIndex {
     pub fn package(&self, name: &PackageName) -> Option<&IndexEntry> {
         self.packages.get(name)
     }
+
+    pub fn version(
+        &self,
+        name: &PackageName,
+        version: &semver::Version,
+    ) -> Option<&VersionMetadata> {
+        self.package(name)?.versions.get(version)
+    }
 }
 
 /// A single package's index entry: every published version plus its
