@@ -1,12 +1,10 @@
 //! Publish-workflow orchestration for Cabin.
 //!
-//! Two paths share a single staging step:
+//! Two paths share a single staging step, [`stage_for_publish`]:
 //!
-//! - [`dry_run()`] / [`DryRunRequest`] stage the package and write
-//!   the archive + canonical metadata to an output directory
-//!   without touching any registry.
-//! - [`publish_to_file_registry`] /
-//!   [`dry_run_against_file_registry`] call into
+//! - [`write_dry_run`] writes the archive + canonical metadata to an
+//!   output directory without touching any registry.
+//! - [`publish_staged_to_file_registry`] calls into
 //!   `cabin-registry-file` to mutate (or validate without
 //!   mutating) a local file registry.
 //!
@@ -47,13 +45,11 @@ pub mod registry;
 pub mod upstream;
 
 pub use consumer::{GENERATED_CONSUMER, GeneratedConsumer, generated_consumer};
-pub use dry_run::{DryRunReport, DryRunRequest, dry_run, write_dry_run};
+pub use dry_run::{DryRunReport, write_dry_run};
 pub use error::PublishError;
 pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_findings};
 pub use record::{Built, CiRun, VerificationRecord, VerifiedPackage, record_key, tree_digest};
 pub use registry::{
-    MAX_DEPENDENCIES, MAX_METADATA_BYTES, RegistryPublishReport, RegistryPublishWorkflow,
-    dry_run_against_file_registry, publish_staged_to_file_registry, publish_to_file_registry,
-    require_license, require_metadata_limits, require_scoped_dependency_names, require_scoped_name,
-    require_upstream_in_ports_scope, stage_for_publish, staged_lint_warnings, write_candidate,
+    MAX_DEPENDENCIES, MAX_METADATA_BYTES, RegistryPublishReport, publish_staged_to_file_registry,
+    publish_to_file_registry, stage_for_publish, staged_lint_warnings, write_candidate,
 };

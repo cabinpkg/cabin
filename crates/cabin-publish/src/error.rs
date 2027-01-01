@@ -32,7 +32,7 @@ to your claimed scope, e.g.
 
     /// A `dependencies`, `dev-dependencies`, or `build-dependencies` key is not a scoped
     /// `<scope>/<name>` registry name (see
-    /// [`crate::require_scoped_dependency_names`]).  Raised beside
+    /// [`crate::stage_for_publish`]).  Raised beside
     /// [`PublishError::BarePackageName`], before any registry or
     /// network work.
     #[error(
@@ -46,7 +46,7 @@ to your claimed scope, e.g.
 
     /// The staged package declares no `[package] license`.  A local
     /// package may omit it; a published one may not (see
-    /// [`crate::require_license`]).  Raised beside
+    /// [`crate::stage_for_publish`]).  Raised beside
     /// [`PublishError::BarePackageName`], before any registry or
     /// network work.
     #[error(
@@ -58,7 +58,7 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
 
     /// A package outside the `cabin-ports` scope declares
     /// `[package.upstream]` (see
-    /// [`crate::require_upstream_in_ports_scope`]).  Raised beside
+    /// [`crate::stage_for_publish`]).  Raised beside
     /// [`PublishError::BarePackageName`], before any registry or
     /// network work.
     #[error(
@@ -81,7 +81,7 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     },
 
     /// A dependency table has more entries than a registry accepts
-    /// (see [`crate::require_metadata_limits`]).
+    /// (see [`crate::stage_for_publish`]).
     #[error(
         "[{table}] in {manifest_path} declares {count} registry dependencies; a published package may declare at most {max} per table",
         max = crate::MAX_DEPENDENCIES
@@ -93,7 +93,7 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     },
 
     /// The canonical metadata document is larger than a registry
-    /// accepts (see [`crate::require_metadata_limits`]).
+    /// accepts (see [`crate::stage_for_publish`]).
     #[error(
         "the package metadata of {manifest_path} is {bytes} bytes; a registry accepts at most {max} (features, profiles, dependencies, and upstream copy tables are what it carries)",
         max = crate::MAX_METADATA_BYTES

@@ -9,30 +9,8 @@ use vstd::prelude::*;
 
 use crate::error::PublishError;
 
-/// Inputs to [`publish_to_file_registry`] and
-/// [`dry_run_against_file_registry`].
-#[derive(Debug, Clone)]
-pub struct RegistryPublishWorkflow<'a> {
-    pub manifest_path: &'a Path,
-    pub registry_dir: &'a Path,
-    /// Pre-resolved `Package` from the workspace
-    /// loader. `cabin` populates this when publishing a member
-    /// of a workspace so that any `dep = { workspace = true }`
-    /// entry is substituted with its concrete requirement before
-    /// the package metadata is written.  Standalone callers leave
-    /// it as `None`.
-    pub resolved_project: Option<cabin_core::Package>,
-    /// The `[workspace.dependencies]` entries, for archive
-    /// normalization.  Standalone callers pass the empty default.
-    pub workspace_dependencies: cabin_core::WorkspaceDependencies,
-    /// The `--new-revision` opt-in, threaded to the file-registry
-    /// writer: allow changed bytes for an already-published version
-    /// to land as a new packaging revision.
-    pub new_revision: bool,
-}
-
-/// What [`publish_to_file_registry`] / its dry-run sibling decided
-/// happened.  Carries everything the CLI needs to render a human or
+/// What [`publish_staged_to_file_registry`] decided happened.
+/// Carries everything the CLI needs to render a human or
 /// JSON report.
 // Four independent report facts happen to be booleans; collapsing
 // them into state enums would obscure, not clarify, a plain report.
@@ -61,61 +39,20 @@ pub struct RegistryPublishReport {
     pub warnings: Vec<String>,
 }
 
-/// Stage the package, then write the result into the file registry.
+/// Stage the package at `manifest_path`, which no workspace resolves,
+/// then write the result into the file registry.
 ///
 /// # Errors
-/// Returns [`PublishError::Package`] when staging the package fails
-/// (propagated from `stage_with_project`),
-/// [`PublishError::BarePackageName`] or
-/// [`PublishError::InvalidDependencyName`] for an unscoped package
-/// name or registry dependency key,
-/// [`PublishError::MissingLicense`] when the manifest declares no
-/// license, [`PublishError::UpstreamOutsidePorts`] when a package
-/// outside the `cabin-ports` scope declares `[package.upstream]`,
-/// [`PublishError::UnusableFeatureEntry`] for a `[features]` entry that
-/// names no usable dependency,
-/// [`PublishError::StandardCompatibility`] when a PL1 lint rejects
-/// the package, or [`PublishError::Registry`] when reading the PL3
-/// baseline or the registry write fails - the latter propagated from
-/// `publish_to_registry` (a respin without the opt-in, registry
-/// config/index problems, or I/O).
+/// Returns the errors of [`stage_for_publish`] and
+/// [`publish_staged_to_file_registry`]; the latter refuses to add a
+/// revision to a published version.
 pub fn publish_to_file_registry(
-    workflow: RegistryPublishWorkflow<'_>,
+    manifest_path: &Path,
+    registry_dir: &Path,
 ) -> Result<RegistryPublishReport, PublishError> {
-    run_workflow(workflow, false)
-}
-
-/// Stage the package and run every pre-write check against the file
-/// registry without mutating it.  Returns a report whose
-/// `registry_modified` flag is `false`.
-///
-/// # Errors
-/// Returns the same errors as [`publish_to_file_registry`], except
-/// that [`PublishError::Registry`] comes from reading the PL3
-/// baseline or from `validate_publish` (a respin without the opt-in,
-/// or registry config/index problems).
-pub fn dry_run_against_file_registry(
-    workflow: RegistryPublishWorkflow<'_>,
-) -> Result<RegistryPublishReport, PublishError> {
-    run_workflow(workflow, true)
-}
-
-fn run_workflow(
-    workflow: RegistryPublishWorkflow<'_>,
-    dry_run: bool,
-) -> Result<RegistryPublishReport, PublishError> {
-    let staged = stage_for_publish(
-        workflow.manifest_path,
-        workflow.resolved_project,
-        None,
-        &workflow.workspace_dependencies,
-    )?;
-    publish_staged_to_file_registry(
-        staged,
-        workflow.registry_dir,
-        workflow.new_revision,
-        dry_run,
-    )
+    let workspace = cabin_core::WorkspaceDependencies::new();
+    let staged = stage_for_publish(manifest_path, None, None, &workspace)?;
+    publish_staged_to_file_registry(staged, registry_dir, false, false)
 }
 
 /// Stage the package at `manifest_path` the way every publish
@@ -208,7 +145,7 @@ pub fn write_candidate(staged: &StagedPackage, registry_dir: &Path) -> Result<()
 /// # Errors
 /// Returns [`PublishError::BarePackageName`] when `name` has no
 /// scope.
-pub fn require_scoped_name(
+fn require_scoped_name(
     name: &cabin_core::PackageName,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
@@ -230,7 +167,7 @@ pub fn require_scoped_name(
 /// # Errors
 /// Returns [`PublishError::MissingLicense`] when the staged metadata
 /// carries no license.
-pub fn require_license(
+fn require_license(
     metadata: &cabin_package::metadata::PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
@@ -258,7 +195,7 @@ pub const MAX_DEPENDENCIES: usize = 256;
 /// Returns [`PublishError::TooManyDependencies`] or
 /// [`PublishError::MetadataTooLarge`], or [`PublishError::Package`]
 /// when the document cannot be rendered.
-pub fn require_metadata_limits(
+fn require_metadata_limits(
     metadata: &cabin_package::metadata::PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
@@ -296,7 +233,7 @@ pub fn require_metadata_limits(
 /// # Errors
 /// Returns [`PublishError::UpstreamOutsidePorts`] when another package
 /// declares the table.
-pub fn require_upstream_in_ports_scope(
+fn require_upstream_in_ports_scope(
     name: &cabin_core::PackageName,
     metadata: &cabin_package::metadata::PackageMetadata,
     manifest_path: &Path,
@@ -325,7 +262,7 @@ pub fn require_upstream_in_ports_scope(
 /// # Errors
 /// Returns [`PublishError::InvalidDependencyName`] naming the first
 /// offending table and key.
-pub fn require_scoped_dependency_names(
+fn require_scoped_dependency_names(
     metadata: &cabin_package::metadata::PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
@@ -508,6 +445,16 @@ mod tests {
     use assert_fs::prelude::*;
     use std::assert_matches;
 
+    /// [`publish_to_file_registry`] without the write.
+    fn dry_run_against_file_registry(
+        manifest: &Path,
+        registry: &Path,
+    ) -> Result<RegistryPublishReport, PublishError> {
+        let workspace = cabin_core::WorkspaceDependencies::new();
+        let staged = stage_for_publish(manifest, None, None, &workspace)?;
+        publish_staged_to_file_registry(staged, registry, false, true)
+    }
+
     #[test]
     fn registry_publish_writes_layout() {
         let dir = TempDir::new().unwrap();
@@ -522,14 +469,7 @@ license = "MIT"
             )
             .unwrap();
         let registry = dir.child("registry");
-        let report = publish_to_file_registry(RegistryPublishWorkflow {
-            manifest_path: manifest.path(),
-            registry_dir: registry.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-            new_revision: false,
-        })
-        .unwrap();
+        let report = publish_to_file_registry(manifest.path(), registry.path()).unwrap();
         assert_eq!(report.name.as_str(), "fmtlib/fmt");
         assert_eq!(report.version.to_string(), "10.2.1");
         assert!(report.registry_modified);
@@ -561,14 +501,7 @@ license = "MIT"
             )
             .unwrap();
         let registry = dir.child("registry");
-        let report = dry_run_against_file_registry(RegistryPublishWorkflow {
-            manifest_path: manifest.path(),
-            registry_dir: registry.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-            new_revision: false,
-        })
-        .unwrap();
+        let report = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap();
         assert!(!report.registry_modified);
         assert!(report.dry_run);
         // Dry-run does not initialize on disk.
@@ -592,16 +525,9 @@ version = "10.2.1"
             )
             .unwrap();
         let registry = dir.child("registry");
-        let workflow = || RegistryPublishWorkflow {
-            manifest_path: manifest.path(),
-            registry_dir: registry.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-            new_revision: false,
-        };
-        let err = publish_to_file_registry(workflow()).unwrap_err();
+        let err = publish_to_file_registry(manifest.path(), registry.path()).unwrap_err();
         assert_matches!(err, PublishError::BarePackageName { .. });
-        let err = dry_run_against_file_registry(workflow()).unwrap_err();
+        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
         assert_matches!(err, PublishError::BarePackageName { .. });
         registry
             .child("config.json")
@@ -623,21 +549,14 @@ version = "10.2.1"
             )
             .unwrap();
         let registry = dir.child("registry");
-        let workflow = || RegistryPublishWorkflow {
-            manifest_path: manifest.path(),
-            registry_dir: registry.path(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-            new_revision: false,
-        };
-        let err = publish_to_file_registry(workflow()).unwrap_err();
+        let err = publish_to_file_registry(manifest.path(), registry.path()).unwrap_err();
         assert_matches!(err, PublishError::MissingLicense { .. });
         assert!(
             err.to_string()
                 .contains(&manifest.path().display().to_string()),
             "diagnostic must name the manifest, got: {err}"
         );
-        let err = dry_run_against_file_registry(workflow()).unwrap_err();
+        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
         assert_matches!(err, PublishError::MissingLicense { .. });
         registry
             .child("config.json")
@@ -783,15 +702,9 @@ plain = ["acme/ok/fast"]
         let dir = TempDir::new().unwrap();
         let registry = dir.child("registry");
         let manifest = dir.child("cabin.toml");
-        let workflow = |manifest_body: &str| {
+        let publish = |manifest_body: &str| {
             manifest.write_str(manifest_body).unwrap();
-            RegistryPublishWorkflow {
-                manifest_path: manifest.path(),
-                registry_dir: registry.path(),
-                resolved_project: None,
-                workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-                new_revision: false,
-            }
+            publish_to_file_registry(manifest.path(), registry.path())
         };
         let body = r#"[package]
 name = "fmtlib/fmt"
@@ -800,17 +713,17 @@ license = "MIT"
 [dependencies]
 zlib = "^1.3"
 "#;
-        let err = publish_to_file_registry(workflow(body)).unwrap_err();
+        let err = publish(body).unwrap_err();
         assert_matches!(
             &err,
             PublishError::InvalidDependencyName { table, name, .. }
                 if *table == "dependencies" && name == "zlib",
             "err: {err}"
         );
-        let err = dry_run_against_file_registry(workflow(body)).unwrap_err();
+        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
         assert_matches!(err, PublishError::InvalidDependencyName { .. });
         for table in ["dev-dependencies", "build-dependencies"] {
-            let err = publish_to_file_registry(workflow(&format!(
+            let err = publish(&format!(
                 r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
@@ -818,7 +731,7 @@ license = "MIT"
 [{table}]
 catch2 = "^3"
 "#
-            )))
+            ))
             .unwrap_err();
             assert_matches!(
                 &err,
@@ -831,7 +744,7 @@ catch2 = "^3"
             .assert(predicates::path::missing());
 
         // A scoped registry dependency publishes fine.
-        let report = publish_to_file_registry(workflow(
+        let report = publish(
             r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
@@ -839,7 +752,7 @@ license = "MIT"
 [dependencies]
 "madler/zlib" = "^1.3"
 "#,
-        ))
+        )
         .unwrap();
         assert!(report.registry_modified);
     }
