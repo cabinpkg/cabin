@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::error::RegistryError;
 
 /// Filename used by [`RegistryLock`].
-pub const LOCK_FILENAME: &str = ".cabin-registry.lock";
+const LOCK_FILENAME: &str = ".cabin-registry.lock";
 
 /// Registry lock backed by an OS advisory lock on
 /// `<registry>/.cabin-registry.lock`.

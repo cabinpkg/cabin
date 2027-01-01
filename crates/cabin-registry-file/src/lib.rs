@@ -44,7 +44,7 @@ pub mod publish;
 
 pub use error::RegistryError;
 pub use index::{PACKAGE_INDEX_SCHEMA, read_published_standards};
-pub use layout::{FileRegistry, REGISTRY_CONFIG_FILENAME, RegistryConfig};
+pub use layout::{FileRegistry, REGISTRY_CONFIG_FILENAME};
 pub use lock::RegistryLock;
 pub use publish::{
     RegistryPublishOutcome, RegistryPublishRequest, publish_to_registry, validate_publish,

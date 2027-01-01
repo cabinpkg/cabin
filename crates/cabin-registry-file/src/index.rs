@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cabin_core::{PackageName, StandardsMetadata};
 use cabin_package::PackageMetadata;
@@ -38,11 +38,11 @@ pub const RESOLUTION_FIELDS: [&str; 6] = [
 /// Returns [`RegistryError::Io`] when reading fails for any reason
 /// other than the file not existing,
 /// [`RegistryError::PackageIndexJson`] when its contents are not
-/// valid package-index JSON, and
+/// valid package-index JSON or a version key is not `SemVer`, and
 /// [`RegistryError::PackageIndexUnsupportedSchema`] when the parsed
 /// schema is neither [`PACKAGE_INDEX_SCHEMA`] nor the
 /// per-revision-resolution schema.
-pub fn read_optional(path: &Path) -> Result<Option<PackageIndex>, RegistryError> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<PackageIndex>, RegistryError> {
     let body = match fs::read_to_string(path) {
         Ok(body) => body,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -67,44 +67,14 @@ pub fn read_optional(path: &Path) -> Result<Option<PackageIndex>, RegistryError>
     Ok(Some(index))
 }
 
-/// Render `index` as deterministic, pretty-printed JSON with a
-/// trailing newline.  `path` is the index file's on-disk location,
-/// used only for error context.
-///
-/// `versions` is serialized in SemVer-ascending order for human
-/// readers.  The on-disk shape matches what `cabin-index` reads back.
+/// Render `index` as pretty-printed JSON with a trailing newline, its
+/// versions in ascending order.  The shape is what `cabin-index` reads
+/// back.
 ///
 /// # Errors
-/// Returns [`RegistryError::PackageIndexInvalid`] when a version key in
-/// `index` is not valid `SemVer`, and [`RegistryError::Json`] when
-/// serializing the document to JSON fails.
-pub fn render(index: &PackageIndex, path: &Path) -> Result<String, RegistryError> {
-    // `index.versions` iterates lexicographically ("10.x" < "9.x").
-    // Re-insert in SemVer order into a `serde_json::Map`, which keeps
-    // insertion order under the workspace's `preserve_order` feature.
-    let mut versions: Vec<(semver::Version, &serde_json::Value)> = index
-        .versions
-        .iter()
-        .map(|(k, v)| {
-            let parsed =
-                semver::Version::parse(k).map_err(|err| RegistryError::PackageIndexInvalid {
-                    path: path.to_path_buf(),
-                    message: format!("version key {k:?} is not valid SemVer: {err}"),
-                })?;
-            Ok((parsed, v))
-        })
-        .collect::<Result<_, RegistryError>>()?;
-    versions.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut versions_obj = serde_json::Map::new();
-    for (ver, value) in versions {
-        versions_obj.insert(ver.to_string(), value.clone());
-    }
-    let document = serde_json::json!({
-        "schema": index.schema,
-        "name": index.name,
-        "versions": serde_json::Value::Object(versions_obj),
-    });
-    let mut body = serde_json::to_string_pretty(&document)?;
+/// Returns [`RegistryError::Json`] when serializing the document fails.
+pub fn render(index: &PackageIndex) -> Result<String, RegistryError> {
+    let mut body = serde_json::to_string_pretty(index)?;
     body.push('\n');
     Ok(body)
 }
@@ -123,11 +93,10 @@ pub fn render(index: &PackageIndex, path: &Path) -> Result<String, RegistryError
 ///
 /// # Errors
 /// Propagates [`RegistryError`] from opening the registry config
-/// ([`FileRegistry::inspect`]) and reading/parsing the package index
-/// ([`read_optional`]), returns [`RegistryError::PackageIndexInvalid`]
-/// when a version key is not valid `SemVer`, and
-/// [`RegistryError::PackageIndexJson`] when a version's `standards`
-/// value is not a valid table.
+/// ([`FileRegistry::inspect`]) and from reading the package index.
+/// Returns [`RegistryError::PackageIndexJson`] when that is not valid
+/// package-index JSON, when a version key is not `SemVer`, and when a
+/// version's `standards` value is not a valid table.
 pub fn read_published_standards(
     registry_dir: &Path,
     name: &PackageName,
@@ -140,11 +109,6 @@ pub fn read_published_standards(
     };
     let mut published = Vec::with_capacity(index.versions.len());
     for (version, value) in &index.versions {
-        let version =
-            semver::Version::parse(version).map_err(|err| RegistryError::PackageIndexInvalid {
-                path: path.clone(),
-                message: format!("version key {version:?} is not valid SemVer: {err}"),
-            })?;
         let standards = match value.get("standards") {
             Some(standards) => serde_json::from_value::<StandardsMetadata>(standards.clone())
                 .map_err(|error| RegistryError::PackageIndexJson {
@@ -153,22 +117,9 @@ pub fn read_published_standards(
                 })?,
             None => StandardsMetadata::default(),
         };
-        published.push((version, standards));
+        published.push((version.clone(), standards));
     }
     Ok(published)
-}
-
-/// What the publish path's index insertion decided about the
-/// incoming revision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertDisposition {
-    /// The version (or the revision) did not exist before; the
-    /// returned index carries it and must be written.
-    Inserted,
-    /// The exact revision is already recorded with the same
-    /// checksum; the returned index is the unmodified input and
-    /// nothing needs writing.
-    NoOp,
 }
 
 /// The packaging-revision id a checksum claim mints.  Infallible:
@@ -177,12 +128,14 @@ pub(crate) fn revision_of(metadata: &PackageMetadata) -> &str {
     metadata.checksum.revision_id()
 }
 
-/// Insert `metadata` as a packaging revision of its version into
-/// `existing` (or build a fresh index if `existing` is `None`),
-/// stamping `published_at` on the new revision.
+/// Insert `metadata` as a packaging revision of `version`, its own
+/// version, into `existing` (or build a fresh index if `existing` is
+/// `None`), stamping `published_at` on the new revision.  `None` when
+/// `existing` already records the revision with the same checksum, so
+/// that nothing needs writing.  `index_path` is where `existing` was
+/// read, for errors only.
 ///
-/// Revision semantics: a byte-identical republication is a no-op;
-/// different bytes for an existing version require
+/// Revision semantics: different bytes for an existing version require
 /// `allow_new_revision` (the `--new-revision` opt-in).  The new
 /// revision becomes the version's current one (a file registry has no
 /// verification lifecycle), and its resolution metadata the version's;
@@ -190,10 +143,12 @@ pub(crate) fn revision_of(metadata: &PackageMetadata) -> &str {
 /// it was published.
 pub(crate) fn insert_version(
     existing: Option<PackageIndex>,
+    index_path: &Path,
+    version: &semver::Version,
     metadata: &PackageMetadata,
     published_at: &str,
     allow_new_revision: bool,
-) -> Result<(PackageIndex, InsertDisposition), RegistryError> {
+) -> Result<Option<PackageIndex>, RegistryError> {
     let revision = revision_of(metadata).to_owned();
     let mut index = match existing {
         Some(index) => {
@@ -212,14 +167,14 @@ pub(crate) fn insert_version(
         },
     };
 
-    let previous_revisions = match index.versions.get(&metadata.version) {
+    let previous_revisions = match index.versions.get(version) {
         None => serde_json::Map::new(),
         Some(entry) => {
             let revisions = entry
                 .get("revisions")
                 .and_then(serde_json::Value::as_object)
                 .ok_or_else(|| RegistryError::PackageIndexInvalid {
-                    path: PathBuf::from(format!("packages/{}.json", metadata.name)),
+                    path: index_path.to_path_buf(),
                     message: format!("version {:?} carries no `revisions` map", metadata.version),
                 })?;
             if let Some(prior) = revisions.get(revision.as_str()) {
@@ -227,7 +182,7 @@ pub(crate) fn insert_version(
                 if prior_checksum == Some(metadata.checksum.as_str()) {
                     // Byte-identical republication maps onto the
                     // existing revision.
-                    return Ok((index, InsertDisposition::NoOp));
+                    return Ok(None);
                 }
                 // Different bytes whose digests share the revision
                 // prefix: astronomically unlikely, and silently
@@ -257,7 +212,7 @@ pub(crate) fn insert_version(
     // must never quietly un-yank a version.
     let yanked = index
         .versions
-        .get(&metadata.version)
+        .get(version)
         .and_then(|entry| entry.get("yanked"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(metadata.yanked);
@@ -268,11 +223,11 @@ pub(crate) fn insert_version(
         previous_revisions,
         yanked,
     )?;
-    index.versions.insert(metadata.version.clone(), value);
+    index.versions.insert(version.clone(), value);
     if index.versions.values().any(has_revision_resolution) {
         index.schema = REVISION_RESOLUTION_SCHEMA;
     }
-    Ok((index, InsertDisposition::Inserted))
+    Ok(Some(index))
 }
 
 fn has_revision_resolution(entry: &serde_json::Value) -> bool {
@@ -332,7 +287,7 @@ pub struct PackageIndex {
     pub schema: u32,
     pub name: String,
     #[serde(default)]
-    pub versions: BTreeMap<String, serde_json::Value>,
+    pub versions: BTreeMap<semver::Version, serde_json::Value>,
 }
 
 /// The per-version document written into `packages/<name>.json`,
@@ -545,13 +500,38 @@ mod tests {
         metadata_with_bytes(name, version, 'a')
     }
 
+    fn ver(version: &str) -> semver::Version {
+        version.parse().unwrap()
+    }
+
+    /// Inserts `metadata` at [`STAMP`], with or without `--new-revision`.
+    fn insert(
+        existing: Option<PackageIndex>,
+        metadata: &PackageMetadata,
+        allow_new_revision: bool,
+    ) -> Result<Option<PackageIndex>, RegistryError> {
+        insert_version(
+            existing,
+            Path::new("fmt.json"),
+            &ver(&metadata.version),
+            metadata,
+            STAMP,
+            allow_new_revision,
+        )
+    }
+
+    /// Inserts a version that `existing` does not record, without
+    /// `--new-revision`.
     fn insert_new(
         existing: Option<PackageIndex>,
         metadata: &PackageMetadata,
     ) -> Result<PackageIndex, RegistryError> {
-        let (index, disposition) = insert_version(existing, metadata, STAMP, false)?;
-        assert_eq!(disposition, InsertDisposition::Inserted);
-        Ok(index)
+        insert(existing, metadata, false).map(Option::unwrap)
+    }
+
+    /// Inserts another revision of a version that `existing` records.
+    fn respin(existing: PackageIndex, metadata: &PackageMetadata) -> PackageIndex {
+        insert(Some(existing), metadata, true).unwrap().unwrap()
     }
 
     #[test]
@@ -560,7 +540,7 @@ mod tests {
         let index = insert_new(None, &meta).unwrap();
         assert_eq!(index.schema, 1);
         assert_eq!(index.name, "fmt");
-        let entry = &index.versions["10.2.1"];
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["revision"], "aaaaaaaaaaaaaaaa");
         let revision = &entry["revisions"]["aaaaaaaaaaaaaaaa"];
         assert_eq!(revision["checksum"], meta.checksum.as_str());
@@ -573,8 +553,8 @@ mod tests {
         let initial = insert_new(None, &metadata("fmt", "10.1.0")).unwrap();
         let updated = insert_new(Some(initial), &metadata("fmt", "10.2.1")).unwrap();
         assert_eq!(updated.versions.len(), 2);
-        assert!(updated.versions.contains_key("10.1.0"));
-        assert!(updated.versions.contains_key("10.2.1"));
+        assert!(updated.versions.contains_key(&ver("10.1.0")));
+        assert!(updated.versions.contains_key(&ver("10.2.1")));
     }
 
     /// Byte-identical republication maps onto the recorded revision
@@ -582,20 +562,15 @@ mod tests {
     #[test]
     fn identical_republication_is_a_no_op() {
         let initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let (index, disposition) = insert_version(
-            Some(initial.clone()),
-            &metadata("fmt", "10.2.1"),
-            STAMP,
-            false,
-        )
-        .unwrap();
-        assert_eq!(disposition, InsertDisposition::NoOp);
-        assert_eq!(index, initial);
-        // The opt-in flag makes no difference to a byte-identical
-        // republication.
-        let (_, disposition) =
-            insert_version(Some(index), &metadata("fmt", "10.2.1"), STAMP, true).unwrap();
-        assert_eq!(disposition, InsertDisposition::NoOp);
+        // The opt-in flag makes no difference.
+        for allow_new_revision in [false, true] {
+            let inserted = insert(
+                Some(initial.clone()),
+                &metadata("fmt", "10.2.1"),
+                allow_new_revision,
+            );
+            assert_eq!(inserted.unwrap(), None);
+        }
     }
 
     /// `yanked` is version-level registry state, not staged
@@ -604,19 +579,12 @@ mod tests {
     #[test]
     fn a_respin_preserves_the_versions_yanked_state() {
         let mut initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let entry = initial.versions.get_mut("10.2.1").unwrap();
+        let entry = initial.versions.get_mut(&ver("10.2.1")).unwrap();
         entry["yanked"] = serde_json::Value::Bool(true);
-        let (index, disposition) = insert_version(
-            Some(initial),
-            &metadata_with_bytes("fmt", "10.2.1", 'b'),
-            STAMP,
-            true,
-        )
-        .unwrap();
-        assert_eq!(disposition, InsertDisposition::Inserted);
-        assert_eq!(index.versions["10.2.1"]["yanked"], true);
+        let index = respin(initial, &metadata_with_bytes("fmt", "10.2.1", 'b'));
+        assert_eq!(index.versions[&ver("10.2.1")]["yanked"], true);
         assert_eq!(
-            index.versions["10.2.1"]["revisions"]
+            index.versions[&ver("10.2.1")]["revisions"]
                 .as_object()
                 .unwrap()
                 .len(),
@@ -631,10 +599,9 @@ mod tests {
     #[test]
     fn different_bytes_require_the_new_revision_opt_in() {
         let initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let err = insert_version(
+        let err = insert(
             Some(initial),
             &metadata_with_bytes("fmt", "10.2.1", 'b'),
-            STAMP,
             false,
         )
         .unwrap_err();
@@ -653,15 +620,8 @@ mod tests {
     #[test]
     fn opt_in_appends_a_new_current_revision() {
         let initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let (index, disposition) = insert_version(
-            Some(initial),
-            &metadata_with_bytes("fmt", "10.2.1", 'b'),
-            STAMP,
-            true,
-        )
-        .unwrap();
-        assert_eq!(disposition, InsertDisposition::Inserted);
-        let entry = &index.versions["10.2.1"];
+        let index = respin(initial, &metadata_with_bytes("fmt", "10.2.1", 'b'));
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["revision"], "bbbbbbbbbbbbbbbb");
         let revisions = entry["revisions"].as_object().unwrap();
         assert_eq!(revisions.len(), 2);
@@ -679,7 +639,7 @@ mod tests {
         colliding.checksum =
             cabin_core::Checksum::parse(&format!("sha256:{}{}", "a".repeat(16), "c".repeat(48)))
                 .unwrap();
-        let err = insert_version(Some(initial), &colliding, STAMP, true).unwrap_err();
+        let err = insert(Some(initial), &colliding, true).unwrap_err();
         assert_matches!(
             &err,
             RegistryError::RevisionCollision { revision, .. }
@@ -696,16 +656,11 @@ mod tests {
     fn respins_keep_superseded_revisions_resolution() {
         use cabin_package::metadata::PackageDependencyEntry;
         let initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let unchanged = insert_version(
-            Some(initial.clone()),
-            &metadata_with_bytes("fmt", "10.2.1", 'b'),
-            STAMP,
-            true,
-        )
-        .unwrap()
-        .0;
+        let unchanged = respin(initial.clone(), &metadata_with_bytes("fmt", "10.2.1", 'b'));
         assert_eq!(unchanged.schema, PACKAGE_INDEX_SCHEMA);
-        assert!(!has_revision_resolution(&unchanged.versions["10.2.1"]));
+        assert!(!has_revision_resolution(
+            &unchanged.versions[&ver("10.2.1")]
+        ));
 
         let mut with_dep = metadata_with_bytes("fmt", "10.2.1", 'b');
         with_dep.dependencies.insert(
@@ -717,9 +672,9 @@ mod tests {
             PackageDependencyEntry::Bare("^2".to_owned()),
         );
         with_dep.build_script = Some("build.c");
-        let (index, _) = insert_version(Some(initial), &with_dep, STAMP, true).unwrap();
+        let index = respin(initial, &with_dep);
         assert_eq!(index.schema, REVISION_RESOLUTION_SCHEMA);
-        let entry = &index.versions["10.2.1"];
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["dependencies"]["acme/dep"], "^1");
         assert_eq!(entry["build-script"], "build.c");
         let first = entry["revisions"]["aaaaaaaaaaaaaaaa"].clone();
@@ -735,8 +690,8 @@ mod tests {
 
         let mut with_links = metadata_with_bytes("fmt", "10.2.1", 'c');
         with_links.links = BTreeMap::from([("fmt".to_owned(), "fmt".to_owned())]);
-        let (index, _) = insert_version(Some(index), &with_links, STAMP, true).unwrap();
-        let entry = &index.versions["10.2.1"];
+        let index = respin(index, &with_links);
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["dependencies"], serde_json::json!({}));
         assert_eq!(entry["links"]["fmt"], "fmt");
         assert!(entry.get("build-script").is_none());
@@ -756,8 +711,8 @@ mod tests {
         let mut with_script = metadata_with_bytes("fmt", "10.2.1", 'd');
         with_script.links = with_links.links;
         with_script.build_script = Some("build.cpp");
-        let (index, _) = insert_version(Some(index), &with_script, STAMP, true).unwrap();
-        let entry = &index.versions["10.2.1"];
+        let index = respin(index, &with_script);
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["build-script"], "build.cpp");
         assert_eq!(
             entry["revisions"]["cccccccccccccccc"]["resolution"],
@@ -777,8 +732,8 @@ mod tests {
         let first = insert_new(None, &metadata("fmt", "10.2.1"))
             .expect("insert_version failed during test setup");
         let index = insert_new(Some(first), &metadata("fmt", "10.1.0")).unwrap();
-        let a = render(&index, Path::new("packages/fmt.json")).unwrap();
-        let b = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let a = render(&index).unwrap();
+        let b = render(&index).unwrap();
         assert_eq!(a, b);
         assert!(a.ends_with('\n'));
     }
@@ -790,7 +745,7 @@ mod tests {
         let second = insert_new(Some(first), &metadata("fmt", "10.1.0"))
             .expect("insert_version failed during test setup");
         let index = insert_new(Some(second), &metadata("fmt", "10.2.1")).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let pos_9 = body.find("\"9.9.9\"").unwrap();
         let pos_101 = body.find("\"10.1.0\"").unwrap();
         let pos_102 = body.find("\"10.2.1\"").unwrap();
@@ -803,7 +758,7 @@ mod tests {
     #[test]
     fn render_round_trips() {
         let index = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let parsed: PackageIndex = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed, index);
     }
@@ -848,7 +803,7 @@ mod tests {
         meta.standards = StandardsMetadata { targets };
 
         let index = insert_new(None, &meta).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         let standards = &value["versions"]["10.2.1"]["standards"]["targets"];
 
@@ -868,7 +823,7 @@ mod tests {
     #[test]
     fn render_omits_empty_standards() {
         let index = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(value["versions"]["10.2.1"].get("standards").is_none());
     }
@@ -881,12 +836,12 @@ mod tests {
         let mut meta = metadata("zlib", "1.3.1");
         meta.links = BTreeMap::from([("z".to_owned(), "z".to_owned())]);
         let index = insert_new(None, &meta).unwrap();
-        let body = render(&index, Path::new("packages/zlib.json")).unwrap();
+        let body = render(&index).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["versions"]["1.3.1"]["links"]["z"], "z");
 
         let bare = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let body = render(&bare, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&bare).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(value["versions"]["10.2.1"].get("links").is_none());
     }
@@ -913,7 +868,7 @@ mod tests {
         );
 
         let index = insert_new(None, &meta).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         let upstream = &value["versions"]["10.2.1"]["upstream"];
         assert_eq!(upstream["url"], "https://example.com/fmt-10.2.1.tar.gz");
@@ -933,7 +888,7 @@ mod tests {
     #[test]
     fn render_omits_absent_upstream() {
         let index = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let body = render(&index, Path::new("packages/fmt.json")).unwrap();
+        let body = render(&index).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(value["versions"]["10.2.1"].get("upstream").is_none());
     }
@@ -941,12 +896,12 @@ mod tests {
     #[test]
     fn display_fields_stay_out_of_the_index_across_revisions() {
         let index = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
-        let mut respin = metadata_with_bytes("fmt", "10.2.1", 'b');
-        respin.display.description = Some("Format text in C++".to_owned());
-        respin.display.keywords = vec!["format".to_owned()];
-        let (index, _) = insert_version(Some(index), &respin, STAMP, true).unwrap();
+        let mut again = metadata_with_bytes("fmt", "10.2.1", 'b');
+        again.display.description = Some("Format text in C++".to_owned());
+        again.display.keywords = vec!["format".to_owned()];
+        let index = respin(index, &again);
         assert_eq!(index.schema, 1);
-        let entry = &index.versions["10.2.1"];
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["revision"], "bbbbbbbbbbbbbbbb");
         assert!(entry.get("description").is_none() && entry.get("keywords").is_none());
         let prior = &entry["revisions"]["aaaaaaaaaaaaaaaa"];
@@ -961,13 +916,13 @@ mod tests {
     #[test]
     fn a_respin_replaces_the_license_without_touching_resolution() {
         let index = insert_new(None, &metadata_with_bytes("fmt", "10.2.1", 'a')).unwrap();
-        assert!(index.versions["10.2.1"].get("license").is_none());
+        assert!(index.versions[&ver("10.2.1")].get("license").is_none());
 
-        let mut respin = metadata_with_bytes("fmt", "10.2.1", 'b');
-        respin.license = Some(cabin_core::LicenseExpression::new("MIT OR Apache-2.0").unwrap());
-        let (index, _) = insert_version(Some(index), &respin, STAMP, true).unwrap();
+        let mut again = metadata_with_bytes("fmt", "10.2.1", 'b');
+        again.license = Some(cabin_core::LicenseExpression::new("MIT OR Apache-2.0").unwrap());
+        let index = respin(index, &again);
         assert_eq!(index.schema, PACKAGE_INDEX_SCHEMA);
-        let entry = &index.versions["10.2.1"];
+        let entry = &index.versions[&ver("10.2.1")];
         assert_eq!(entry["license"], "MIT OR Apache-2.0");
         assert!(
             entry["revisions"]["aaaaaaaaaaaaaaaa"]

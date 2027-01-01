@@ -325,16 +325,13 @@ pub fn materialize(
     }
     let vendor_dir = canonicalize_or_create(vendor_dir)?;
 
-    // `open_or_initialize` reads `config.json` and creates the
-    // configured layout directories, so check their paths first.
+    // `inspect` reads `config.json`, and the layout directories it names
+    // are created below, so check each path first.
     refuse_symlinks_below(&vendor_dir, &vendor_dir.join(REGISTRY_CONFIG_FILENAME))?;
-    let layout = FileRegistry::inspect(&vendor_dir).map_err(VendorError::Registry)?;
-    refuse_symlinks_below(&vendor_dir, &layout.packages_dir())?;
-    refuse_symlinks_below(&vendor_dir, &layout.archives_dir())?;
-
-    // Ensure / re-use the file-registry skeleton (writes
-    // `config.json` if missing).
-    let registry = FileRegistry::open_or_initialize(&vendor_dir).map_err(VendorError::Registry)?;
+    let registry = FileRegistry::inspect(&vendor_dir).map_err(VendorError::Registry)?;
+    refuse_symlinks_below(&vendor_dir, &registry.packages_dir())?;
+    refuse_symlinks_below(&vendor_dir, &registry.archives_dir())?;
+    registry.initialize().map_err(VendorError::Registry)?;
 
     fs::create_dir_all(registry.packages_dir()).map_err(|source| VendorError::Io {
         path: registry.packages_dir(),
@@ -347,8 +344,7 @@ pub fn materialize(
 
     // Group entries by package name so we can write one
     // `packages/<name>.json` per package with every version
-    // we vendored (sorted by SemVer ascending - handled
-    // inside `cabin_registry_file::index::render`).
+    // we vendored.
     let mut by_name: BTreeMap<PackageName, Vec<&VendorEntry>> = BTreeMap::new();
     for entry in plan {
         by_name.entry(entry.name.clone()).or_default().push(entry);
@@ -370,7 +366,7 @@ pub fn materialize(
     let mut outcomes: Vec<VendorOutcomeEntry> = Vec::with_capacity(plan.len());
 
     for (name, entries) in &by_name {
-        let mut version_entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut version_entries = BTreeMap::new();
         for entry in entries {
             // The checksum names the lockfile-pinned revision the fetch
             // materialized; `copy_archive_if_changed` verifies the bytes.
@@ -389,7 +385,7 @@ pub fn materialize(
             copy_upstream(&vendor_dir, entry)?;
 
             version_entries.insert(
-                entry.version.to_string(),
+                entry.version.clone(),
                 entry.vendored_metadata(&artifact_relative)?,
             );
 
@@ -414,8 +410,7 @@ pub fn materialize(
             versions: version_entries,
         };
         let target = registry.package_index_path(name);
-        let body =
-            cabin_registry_file::index::render(&index, &target).map_err(VendorError::Registry)?;
+        let body = cabin_registry_file::index::render(&index).map_err(VendorError::Registry)?;
         write_if_changed(&vendor_dir, &target, body.as_bytes())?;
     }
 
