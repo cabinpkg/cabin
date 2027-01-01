@@ -1,7 +1,7 @@
 use super::*;
 
 use super::loopback::{
-    Loopback, Reply, Request, file, registry_config, reply, unauthorized, untyped,
+    Loopback, Reply, Request, Untouched, file, registry_config, reply, unauthorized, untyped,
 };
 use super::standard_compat::flat_contains;
 
@@ -19,6 +19,16 @@ fmt = ">=10.0.0 <11.0.0"
 "#,
         )
         .unwrap();
+}
+
+/// Writes a `config.toml` in `config_dir` whose one setting is the registry
+/// at `url`.
+fn write_index_url(config_dir: &Path, url: &str) {
+    write(
+        config_dir,
+        "config.toml",
+        &format!("[registry]\nindex-url = \"{url}\"\n"),
+    );
 }
 
 /// Registry-root index whose `config.json` carries the given extra
@@ -534,17 +544,8 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
             (&empty_home, false, false),
             (&empty_home, false, true),
         ] {
-            let mut publish = cabin();
-            publish
-                .args([
-                    "-Z",
-                    "remote-registry",
-                    "publish",
-                    "--no-verify",
-                    "--manifest-path",
-                ])
-                .arg(dir.path().join("cabin.toml"))
-                .args(["--index-url", &server.url]);
+            let mut publish = publish(cabin(), &[dir.path()]);
+            publish.args(["--index-url", &server.url]);
             let mut yank = cabin();
             yank.args([
                 "-Z",
@@ -581,30 +582,11 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
     );
 
     let registry = remote_registry(true, true, &[201, 200]);
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--index-url", &registry.url])
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    publish_to(&registry.url, &[dir.path()])
         .env("CABIN_NET_OFFLINE", "0")
         .assert()
         .success();
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "yank",
-            "acme/demo@0.1.0",
-            "--index-url",
-        ])
-        .arg(&registry.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    yank_at(&registry.url, &["acme/demo@0.1.0"])
         .env("CABIN_NET_OFFLINE", "false")
         .assert()
         .success();
@@ -637,9 +619,7 @@ version = "0.1.0"
 "#,
         )
         .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("proj/.cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", attacker.url))
-        .unwrap();
+    write_index_url(&dir.path().join("proj/.cabin"), &attacker.url);
 
     let home = dir.path().join("config-home");
     cabin_with_config()
@@ -888,9 +868,7 @@ fn login_resolves_the_registry_from_config_and_rejects_local_paths() {
     let github = github_oauth();
     let registry = session_registry();
     let base = registry.url.clone();
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{base}/index/\"\n"))
-        .unwrap();
+    write_index_url(&home, &format!("{base}/index/"));
     cabin_with_config()
         .args(["-Z", "remote-registry", "login"])
         .env("CABIN_CONFIG_HOME", &home)
@@ -1281,15 +1259,7 @@ fn publish_with_an_expired_session_fails_actionably() {
     let base = dead_loopback_url();
     let home = dir.path().join("config-home");
     write_session_credentials_full(&home, &base, TEST_TOKEN, PAST_EXPIRES_AT);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    let assertion = publish(cabin(), &[dir.path()])
         .args(["--index-url", &base])
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
@@ -1352,27 +1322,10 @@ fn yank_with_an_expired_session_fails_actionably() {
 #[test]
 fn fetch_scoped_package_from_an_auth_required_registry() {
     let dir = TempDir::new().unwrap();
-    // Publish the scoped fixture into a local registry, then mark
-    // the registry auth-required like the hosted one.
-    let pkg_root = dir.path().join("pkg");
-    write_scoped_publishable_package(&pkg_root);
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
-    let config = fs::read_to_string(registry.join("config.json")).unwrap();
-    fs::write(
-        registry.join("config.json"),
-        config.replace(
-            "\"kind\"",
-            "\"auth-required\": true, \"api\": \"https://cabinpkg.com\", \"kind\"",
-        ),
-    )
-    .unwrap();
+    let registry = stage_registry(
+        dir.path(),
+        r#""auth-required": true, "api": "https://cabinpkg.com", "#,
+    );
 
     assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
         .write_str(
@@ -1421,11 +1374,8 @@ fn auth_required_for(origin: &str) -> String {
 #[test]
 fn a_withheld_token_advises_no_login_that_would_be_refused() {
     let home = TempDir::new().unwrap();
-    let assertion = cabin()
-        .args(["-Z", "remote-registry", "yank", "acme/demo@0.1.0"])
-        .args(["--index-url", "http://registry.example.com/"])
+    let assertion = yank_at("http://registry.example.com/", &["acme/demo@0.1.0"])
         .env("CABIN_CONFIG_HOME", home.path())
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
@@ -1448,22 +1398,7 @@ fn a_withheld_token_advises_no_login_that_would_be_refused() {
 /// registry directory for [`auth_registry`].  Shared by the
 /// `CABIN_REGISTRY_TOKEN` provenance tests below.
 fn stage_auth_required_registry(dir: &Path) -> PathBuf {
-    let pkg_root = dir.join("pkg");
-    write_scoped_publishable_package(&pkg_root);
-    let registry = dir.join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
-    let config = fs::read_to_string(registry.join("config.json")).unwrap();
-    fs::write(
-        registry.join("config.json"),
-        config.replace("\"kind\"", "\"auth-required\": true, \"kind\""),
-    )
-    .unwrap();
+    let registry = stage_registry(dir, r#""auth-required": true, "#);
     assert_fs::fixture::ChildPath::new(dir.join("app/cabin.toml"))
         .write_str(
             r#"[package]
@@ -1492,9 +1427,7 @@ fn a_project_config_loopback_index_never_receives_the_env_token() {
     let registry = stage_auth_required_registry(dir.path());
     let server = auth_registry(registry, TEST_TOKEN);
     let app = dir.path().join("app");
-    assert_fs::fixture::ChildPath::new(app.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
-        .unwrap();
+    write_index_url(&app.join(".cabin"), &server.url);
     // Trusting the project lets it choose the index, but not hand that
     // index the token.
     let home = dir.path().join("config-home");
@@ -1657,9 +1590,7 @@ fn a_user_config_loopback_index_still_receives_the_env_token() {
     let registry = stage_auth_required_registry(dir.path());
     let server = auth_registry(registry, TEST_TOKEN);
     let home = dir.path().join("config-home");
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
-        .unwrap();
+    write_index_url(&home, &server.url);
 
     cabin()
         .args(["fetch", "--manifest-path"])
@@ -1682,26 +1613,11 @@ fn a_user_config_loopback_index_still_receives_the_env_token() {
 fn build_scoped_package_from_a_public_registry_sends_no_credentials() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let pkg_root = dir.path().join("pkg");
-    write_scoped_publishable_package(&pkg_root);
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
     // The hosted registry's config shape: reads are public.
-    let config = fs::read_to_string(registry.join("config.json")).unwrap();
-    fs::write(
-        registry.join("config.json"),
-        config.replace(
-            "\"kind\"",
-            "\"auth-required\": false, \"api\": \"https://cabinpkg.com\", \"kind\"",
-        ),
-    )
-    .unwrap();
+    let registry = stage_registry(
+        dir.path(),
+        r#""auth-required": false, "api": "https://cabinpkg.com", "#,
+    );
 
     let server = Loopback::start(move |_, request| file(&registry, &request.path));
 
@@ -1930,6 +1846,59 @@ sources = ["src/demo.c"]
         .unwrap();
 }
 
+/// Like [`write_scoped_publishable_package`], under another name, so
+/// a batch can carry two distinct packages.
+fn write_scoped_zlib_package(root: &Path) {
+    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
+        .write_str(
+            r#"[package]
+name = "acme/zlib"
+version = "1.3.1"
+license = "MIT"
+c-standard = "c11"
+
+[target.z]
+type = "library"
+sources = ["src/z.c"]
+"#,
+        )
+        .unwrap();
+    assert_fs::fixture::ChildPath::new(root.join("src/z.c"))
+        .write_str("int z(void) { return 0; }\n")
+        .unwrap();
+}
+
+/// Writes `acme/zlib` and `acme/demo` below `dir` and returns their
+/// directories.
+fn write_zlib_and_demo(dir: &Path) -> [PathBuf; 2] {
+    let [zlib, demo] = [dir.join("zlib"), dir.join("demo")];
+    write_scoped_zlib_package(&zlib);
+    write_scoped_publishable_package(&demo);
+    [zlib, demo]
+}
+
+/// A file registry below `dir` that holds `acme/demo` 0.1.0.  `more` are
+/// fields to add to its `config.json`, each followed by a comma.
+fn stage_registry(dir: &Path, more: &str) -> PathBuf {
+    let package = dir.join("pkg");
+    write_scoped_publishable_package(&package);
+    let registry = dir.join("registry");
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(package.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(&registry)
+        .assert()
+        .success();
+    let config = fs::read_to_string(registry.join("config.json")).unwrap();
+    fs::write(
+        registry.join("config.json"),
+        config.replace("\"kind\"", &format!("{more}\"kind\"")),
+    )
+    .unwrap();
+    registry
+}
+
 /// Like [`write_scoped_publishable_package`], but versioned and with
 /// a declared C interface standard, for the PL3 (a patch narrows a
 /// declared standard) baseline tests.
@@ -1956,6 +1925,42 @@ interface-c-standard = "{interface_c}"
     assert_fs::fixture::ChildPath::new(root.join("src/demo.c"))
         .write_str("#include \"demo.h\"\nint demo_value(void) { return 1; }\n")
         .unwrap();
+}
+
+/// `cmd` publishing the packages in `dirs`, in that order, with the remote
+/// registry client on and without the build that verifies them.
+fn publish(mut cmd: Command, dirs: &[&Path]) -> Command {
+    cmd.args(["-Z", "remote-registry", "publish", "--no-verify"]);
+    for dir in dirs {
+        cmd.arg("--manifest-path").arg(dir.join("cabin.toml"));
+    }
+    cmd
+}
+
+/// [`publish`] to the registry at `url` with [`TEST_TOKEN`].
+fn publish_to(url: &str, dirs: &[&Path]) -> Command {
+    let mut cmd = publish(cabin(), dirs);
+    cmd.args(["--index-url", url])
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN);
+    cmd
+}
+
+/// `cabin yank` with `args` at the registry at `url`, with [`TEST_TOKEN`].
+fn yank_at(url: &str, args: &[&str]) -> Command {
+    let mut cmd = cabin();
+    cmd.args(["-Z", "remote-registry", "yank"])
+        .args(args)
+        .args(["--index-url", url])
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN);
+    cmd
+}
+
+/// The method and the path of each request.
+fn methods_and_paths(requests: &[Request]) -> Vec<(&str, &str)> {
+    requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect()
 }
 
 /// Mock remote registry: serves `config.json`, 404s every package read
@@ -2095,11 +2100,7 @@ fn publish_dry_run_with_an_http_index_opens_no_connection() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
-    // A bound-but-unaccepting listener: any connection attempt would
-    // be observable below.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
     cabin()
         .args([
@@ -2109,7 +2110,7 @@ fn publish_dry_run_with_an_http_index_opens_no_connection() {
             "--dry-run",
             "--index-url",
         ])
-        .arg(&url)
+        .arg(&registry.url)
         .args(["--output-dir"])
         .arg(dir.path().join("staging"))
         .args(["--manifest-path"])
@@ -2124,11 +2125,7 @@ fn publish_dry_run_with_an_http_index_opens_no_connection() {
         dir.path().join("staging/acme-demo-0.1.0.zip").is_file(),
         "the dry-run must stage locally into --output-dir"
     );
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("--dry-run must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("--dry-run must not open a connection to the registry");
 }
 
 /// Registry packages are always `<scope>/<name>`: a bare name fails
@@ -2136,38 +2133,17 @@ fn publish_dry_run_with_an_http_index_opens_no_connection() {
 #[test]
 fn publish_rejects_bare_names_before_any_connection() {
     let dir = TempDir::new().unwrap();
-    // A bound-but-unaccepting listener: any connection attempt would
-    // be observable below.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
     write_publishable_package(dir.path());
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&registry.url, &[dir.path()]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "registry packages must be named `<scope>/<name>`"),
         "expected the bare-name gate diagnostic in: {stderr}"
     );
 
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a refused publish must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("a refused publish must not open a connection to the registry");
 }
 
 /// Registry dependency maps key on canonical `<scope>/<name>` names:
@@ -2176,9 +2152,7 @@ fn publish_rejects_bare_names_before_any_connection() {
 #[test]
 fn publish_rejects_bare_dependency_names_before_any_connection() {
     let dir = TempDir::new().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
     write_scoped_publishable_package(dir.path());
     let manifest = dir.path().join("cabin.toml");
@@ -2186,20 +2160,7 @@ fn publish_rejects_bare_dependency_names_before_any_connection() {
     body.push_str("\n[dependencies]\nzlib = \"^1.3\"\n");
     std::fs::write(&manifest, body).unwrap();
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&url)
-        .args(["--manifest-path"])
-        .arg(&manifest)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&registry.url, &[dir.path()]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(
@@ -2209,11 +2170,7 @@ fn publish_rejects_bare_dependency_names_before_any_connection() {
         "expected the dependency-key gate diagnostic in: {stderr}"
     );
 
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a refused publish must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("a refused publish must not open a connection to the registry");
 }
 
 /// A published package must declare a license: `cabin publish`
@@ -2222,9 +2179,7 @@ fn publish_rejects_bare_dependency_names_before_any_connection() {
 #[test]
 fn publish_rejects_a_package_without_a_license_before_any_connection() {
     let dir = TempDir::new().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
     write_scoped_publishable_package(dir.path());
     let manifest = dir.path().join("cabin.toml");
@@ -2233,31 +2188,14 @@ fn publish_rejects_a_package_without_a_license_before_any_connection() {
     assert_ne!(body, unlicensed, "the fixture must declare a license");
     std::fs::write(&manifest, unlicensed).unwrap();
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&url)
-        .args(["--manifest-path"])
-        .arg(&manifest)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&registry.url, &[dir.path()]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "published packages must declare a license"),
         "expected the license gate diagnostic in: {stderr}"
     );
 
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a refused publish must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("a refused publish must not open a connection to the registry");
 
     cabin()
         .args(["package", "--manifest-path"])
@@ -2275,9 +2213,7 @@ fn publish_rejects_a_package_without_a_license_before_any_connection() {
 #[test]
 fn publish_holds_upstream_to_the_ports_scope_before_any_connection() {
     let dir = TempDir::new().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
     write_scoped_publishable_package(dir.path());
     let manifest = dir.path().join("cabin.toml");
@@ -2291,20 +2227,7 @@ format = "tar.gz"
 "#
     );
     std::fs::write(&manifest, outside).unwrap();
-    let remote = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&url)
-        .args(["--manifest-path"])
-        .arg(&manifest)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let remote = publish_to(&registry.url, &[dir.path()]).assert().failure();
     let file = cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
         .arg(&manifest)
@@ -2321,11 +2244,7 @@ format = "tar.gz"
         );
     }
 
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a refused publish must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("a refused publish must not open a connection to the registry");
     assert!(!dir.path().join("registry").exists());
 }
 
@@ -2578,23 +2497,8 @@ fn publish_builds_against_the_remote_registry_before_any_upload() {
     let dir = TempDir::new().unwrap();
     // One origin serves the reads - `acme/demo` among them - and its
     // `config.json` names the origin that takes the uploads.
-    let dep = dir.path().join("dep");
-    write_scoped_publishable_package(&dep);
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(dep.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
     let api = remote_registry(true, false, &[201]);
-    let config = fs::read_to_string(registry.join("config.json")).unwrap();
-    fs::write(
-        registry.join("config.json"),
-        config.replace("\"kind\"", &format!("\"api\": \"{}\", \"kind\"", api.url)),
-    )
-    .unwrap();
+    let registry = stage_registry(dir.path(), &format!(r#""api": "{}", "#, api.url));
     let index = crate::sparse_http::TestServer::serve(registry.clone());
 
     let app = dir.path().join("app");
@@ -2726,20 +2630,7 @@ fn publish_uploads_bytes_identical_to_cabin_package() {
     let packaged_metadata = fs::read(dist.join("acme-demo-0.1.0.json")).unwrap();
 
     let server = remote_registry(true, true, &[201]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .success();
+    let assertion = publish_to(&server.url, &[dir.path()]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
     assert!(
         stdout.contains(&format!("Published acme/demo 0.1.0 to {}", server.url)),
@@ -2807,18 +2698,9 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
 
     // `-v` names the discovered api origin, so the destination is
     // visible from the client side too.
-    cabin()
-        .args([
-            "-v",
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&index_server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin(), &[dir.path()])
+        .args(["--index-url", &index_server.url])
+        .arg("-v")
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success()
@@ -2894,20 +2776,8 @@ fn publish_reports_no_op_and_conflict_outcomes() {
 
     let server = remote_registry(true, false, &[201, 200]);
     for no_op in [false, true] {
-        let assertion = cabin()
-            .args([
-                "-Z",
-                "remote-registry",
-                "publish",
-                "--no-verify",
-                "--format",
-                "json",
-                "--index-url",
-            ])
-            .arg(&server.url)
-            .args(["--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        let assertion = publish_to(&server.url, &[dir.path()])
+            .args(["--format", "json"])
             .assert()
             .success();
         let report: serde_json::Value =
@@ -2918,20 +2788,7 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     drop(server);
 
     let server = remote_registry(true, false, &[200]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .success();
+    let assertion = publish_to(&server.url, &[dir.path()]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
     assert!(
         stdout.contains("acme/demo 0.1.0 is already published to")
@@ -2941,20 +2798,7 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     drop(server);
 
     let server = remote_registry(true, false, &[409]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&server.url, &[dir.path()]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "already published with different bytes"),
@@ -2987,20 +2831,7 @@ fn publish_reports_pending_verification() {
             r#"{"ok":true,"name":"acme/demo","version":"0.1.0","checksum":"sha256:aa","verification":"pending"}"#,
         ),
     );
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .success();
+    let assertion = publish_to(&server.url, &[dir.path()]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
     assert!(
         stdout.contains(&format!("Published acme/demo 0.1.0 to {}", server.url)),
@@ -3023,20 +2854,7 @@ fn publish_requires_the_api_url_in_the_registry_config() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
     let server = remote_registry(false, false, &[201]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&server.url, &[dir.path()]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "does not declare an `api` URL in its config.json"),
@@ -3057,29 +2875,13 @@ fn publish_requires_the_api_url_in_the_registry_config() {
 fn publish_output_dir_without_dry_run_never_publishes_remotely() {
     let dir = TempDir::new().unwrap();
     write_publishable_package(dir.path());
-    // A bound-but-unaccepting listener as the configured registry:
-    // any connection attempt would be observable below.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let registry = Untouched::bind();
     let home = dir.path().join("config-home");
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!(
-            "[registry]\nindex-url = \"http://{}\"\n",
-            listener.local_addr().unwrap()
-        ))
-        .unwrap();
+    write_index_url(&home, &registry.url);
 
-    let assertion = cabin_with_config()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--output-dir",
-        ])
+    let assertion = publish(cabin_with_config(), &[dir.path()])
+        .arg("--output-dir")
         .arg(dir.path().join("staging"))
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
         .env("CABIN_CONFIG_HOME", &home)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
@@ -3089,11 +2891,7 @@ fn publish_output_dir_without_dry_run_never_publishes_remotely() {
         flat_contains(&stderr, "requires either `--registry-dir <DIR>`"),
         "expected the dry-run-required error in: {stderr}"
     );
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("--output-dir without --dry-run must not contact the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("--output-dir without --dry-run must not contact the registry");
 }
 
 // -----------------------------------------------------------------
@@ -3153,18 +2951,9 @@ fn yank_rejects_malformed_specs() {
 /// refuses it before credentials, config reads, or any connection.
 #[test]
 fn yank_rejects_bare_names_before_any_connection() {
-    // A bound-but-unaccepting listener: any connection attempt would
-    // be observable below.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let registry = Untouched::bind();
 
-    let assertion = cabin()
-        .args(["-Z", "remote-registry", "yank", "fmt@10.2.1", "--index-url"])
-        .arg(&url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = yank_at(&registry.url, &["fmt@10.2.1"]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "registry packages must be named `<scope>/<name>`"),
@@ -3174,11 +2963,7 @@ fn yank_rejects_bare_names_before_any_connection() {
         flat_contains(&stderr, "`<scope>/fmt@10.2.1`"),
         "expected the scoped-spec example in: {stderr}"
     );
-    match listener.accept() {
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a refused yank must not open a connection to the registry"),
-        Err(err) => panic!("unexpected listener state: {err}"),
-    }
+    registry.assert_untouched("a refused yank must not open a connection to the registry");
 }
 
 /// The full yank path against an `auth-required` registry: the PATCH
@@ -3190,17 +2975,7 @@ fn yank_rejects_bare_names_before_any_connection() {
 fn yank_and_undo_patch_the_yank_route() {
     let server = remote_registry(true, true, &[200]);
 
-    let assertion = cabin()
-        .args([
-            "-v",
-            "-Z",
-            "remote-registry",
-            "yank",
-            "fmtlib/fmt@10.2.1",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = yank_at(&server.url, &["-v", "fmtlib/fmt@10.2.1"])
         .assert()
         .success()
         .stderr(predicate::str::contains(format!(
@@ -3213,17 +2988,7 @@ fn yank_and_undo_patch_the_yank_route() {
         "expected the resulting-state report in: {stdout}"
     );
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "yank",
-            "--undo",
-            "fmtlib/fmt@10.2.1",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = yank_at(&server.url, &["--undo", "fmtlib/fmt@10.2.1"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
@@ -3261,17 +3026,7 @@ fn yank_verbose_escapes_the_registry_declared_api() {
     "api": "http://127.0.0.1:9/\u001b[2Khidden""#,
     );
     let server = auth_registry(dir.path().to_path_buf(), TEST_TOKEN);
-    let assertion = cabin()
-        .args([
-            "-v",
-            "-Z",
-            "remote-registry",
-            "yank",
-            "fmtlib/fmt@10.2.1",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = yank_at(&server.url, &["-v", "fmtlib/fmt@10.2.1"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("\u{1b}").not());
@@ -3286,16 +3041,7 @@ fn yank_verbose_escapes_the_registry_declared_api() {
 #[test]
 fn yank_maps_404_to_not_published() {
     let server = remote_registry(true, false, &[404]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "yank",
-            "fmtlib/fmt@9.9.9",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = yank_at(&server.url, &["fmtlib/fmt@9.9.9"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
@@ -3335,16 +3081,7 @@ fn yank_rejects_a_local_index_path() {
 #[test]
 fn yank_requires_the_api_url_in_the_registry_config() {
     let server = remote_registry(false, false, &[200]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "yank",
-            "fmtlib/fmt@10.2.1",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = yank_at(&server.url, &["fmtlib/fmt@10.2.1"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
@@ -3367,32 +3104,11 @@ fn publish_and_yank_refuse_a_loopback_index_naming_a_remote_api() {
     write_scoped_publishable_package(dir.path());
     let server =
         remote_registry_with_api_origin("https://attacker.example".to_owned(), false, &[201]);
-    let mut publish = cabin();
-    publish
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(dir.path().join("cabin.toml"));
-    let mut yank = cabin();
-    yank.args([
-        "-Z",
-        "remote-registry",
-        "yank",
-        "fmtlib/fmt@10.2.1",
-        "--index-url",
-    ])
-    .arg(&server.url);
-    for cmd in [&mut publish, &mut yank] {
-        let assertion = cmd
-            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-            .assert()
-            .failure();
+    for mut cmd in [
+        publish_to(&server.url, &[dir.path()]),
+        yank_at(&server.url, &["fmtlib/fmt@10.2.1"]),
+    ] {
+        let assertion = cmd.assert().failure();
         let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
         assert!(
             flat_contains(&stderr, "declares the non-loopback API origin"),
@@ -3603,12 +3319,8 @@ fn publish_auto_exchanges_under_github_actions() {
 
     // Exchange -> publish -> revoke, with the right credentials.
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
     assert_eq!(
-        sequence,
+        methods_and_paths(&captured),
         [
             ("PUT", "/api/v1/trusted_publishing/tokens"),
             ("PUT", "/api/v1/packages/acme/demo/0.1.0"),
@@ -3635,16 +3347,7 @@ fn publish_auto_exchanges_under_github_actions() {
 fn trusted_publishing_reads_the_registry_while_it_verifies() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let dep = dir.path().join("dep");
-    write_scoped_publishable_package(&dep);
-    let served = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(dep.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&served)
-        .assert()
-        .success();
+    let served = stage_registry(dir.path(), "");
     let registry = trustpub_registry_with(Some(served), &[201], false);
     let oidc = oidc_service();
     let app = dir.path().join("app");
@@ -3680,12 +3383,8 @@ deps = ["acme/demo"]
         .stdout(predicate::str::contains("Published acme/app 0.1.0"));
 
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
     assert_eq!(
-        sequence,
+        methods_and_paths(&captured),
         [
             ("PUT", "/api/v1/trusted_publishing/tokens"),
             ("DELETE", "/api/v1/trusted_publishing/tokens"),
@@ -3706,15 +3405,7 @@ fn revoke_runs_when_the_publish_fails() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[dir.path()])
         .args(["--index-url", &registry.url])
         .assert()
         .failure();
@@ -3737,27 +3428,18 @@ fn explicit_env_token_wins_over_the_exchange() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
-    cabin_under_actions(&oidc)
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[dir.path()])
         .args(["--index-url", &registry.url])
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .success();
 
     assert_eq!(oidc.take().len(), 0, "no OIDC fetch may happen");
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
-    assert_eq!(sequence, [("PUT", "/api/v1/packages/acme/demo/0.1.0")]);
+    assert_eq!(
+        methods_and_paths(&captured),
+        [("PUT", "/api/v1/packages/acme/demo/0.1.0")]
+    );
     assert_eq!(
         captured[0].authorization.as_deref(),
         Some(&*format!("Bearer {TEST_TOKEN}"))
@@ -3775,17 +3457,9 @@ fn the_exchange_outranks_a_stored_credential() {
     write_scoped_publishable_package(dir.path());
     write_session_credentials(&home, &registry.url, TEST_TOKEN);
 
-    cabin_under_actions(&oidc)
-        .env("CABIN_CONFIG_HOME", &home)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[dir.path()])
         .args(["--index-url", &registry.url])
+        .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success();
 
@@ -3809,17 +3483,9 @@ fn github_actions_without_the_oidc_endpoint_fails_actionably() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
-    cabin()
-        .env("GITHUB_ACTIONS", "true")
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin(), &[dir.path()])
         .args(["--index-url", &registry.url])
+        .env("GITHUB_ACTIONS", "true")
         .assert()
         .failure()
         .stderr(predicate::str::contains("id-token: write"));
@@ -3860,12 +3526,8 @@ fn yank_never_auto_exchanges_under_github_actions() {
 
     assert_eq!(oidc.take().len(), 0, "yank must not fetch an OIDC token");
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
     assert_eq!(
-        sequence,
+        methods_and_paths(&captured),
         [("PATCH", "/api/v1/packages/acme/demo/0.1.0/yank")]
     );
     assert_eq!(
@@ -3887,15 +3549,7 @@ fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[dir.path()])
         .args(["--index-url", &registry.url])
         .assert()
         .failure()
@@ -3920,21 +3574,11 @@ fn a_config_selected_loopback_index_never_exchanges() {
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("config-home");
     write_scoped_publishable_package(dir.path());
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", registry.url))
-        .unwrap();
+    write_index_url(&home, &registry.url);
 
-    cabin_under_actions(&oidc)
+    publish(cabin_under_actions(&oidc), &[dir.path()])
         .env_remove("CABIN_NO_CONFIG")
         .env("CABIN_CONFIG_HOME", &home)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
         .assert()
         .success();
 
@@ -3944,12 +3588,8 @@ fn a_config_selected_loopback_index_never_exchanges() {
         "a config-selected loopback index must not trigger the OIDC fetch"
     );
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
     assert_eq!(
-        sequence,
+        methods_and_paths(&captured),
         [("PUT", "/api/v1/packages/acme/demo/0.1.0")],
         "no exchange, no revocation - the publish went tokenless"
     );
@@ -3965,50 +3605,17 @@ fn a_batch_publish_exchanges_exactly_once() {
     let registry = trustpub_registry(&[201]);
     let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/zlib"
-version = "1.3.1"
-license = "MIT"
-c-standard = "c11"
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
 
-[target.z]
-type = "library"
-sources = ["src/z.c"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(zlib.join("src/z.c"))
-        .write_str("int z(void) { return 0; }\n")
-        .unwrap();
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
-
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[&zlib, &demo])
         .args(["--index-url", &registry.url])
         .assert()
         .success();
 
     assert_eq!(oidc.take().len(), 1, "one OIDC fetch per batch");
     let captured = registry.take();
-    let sequence: Vec<(&str, &str)> = captured
-        .iter()
-        .map(|c| (c.method.as_str(), c.path.as_str()))
-        .collect();
     assert_eq!(
-        sequence,
+        methods_and_paths(&captured),
         [
             ("PUT", "/api/v1/trusted_publishing/tokens"),
             ("PUT", "/api/v1/packages/acme/zlib/1.3.1"),
@@ -4039,17 +3646,7 @@ fn a_batch_publish_renews_a_token_the_registry_refuses() {
     let second = dir.path().join("second");
     write_scoped_c_interface_package(&second, "1.0.1", "c11");
 
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(first.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(second.join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[&first, &second])
         .args(["--index-url", &registry.url])
         .assert()
         .success();
@@ -4098,20 +3695,7 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
     write_scoped_c_interface_package(&newer, "1.0.1", "c17");
 
     let server = remote_registry(true, false, &[201, 201]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(older.join("cabin.toml"))
-        .args(["--manifest-path"])
-        .arg(newer.join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = publish_to(&server.url, &[&older, &newer])
         .assert()
         .success();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
@@ -4368,22 +3952,7 @@ interface-cxx-standard = "c++20"
         .unwrap();
 
     let server = remote_registry(true, false, &[201, 201]);
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .args(["--manifest-path"])
-        .arg(good.join("cabin.toml"))
-        .args(["--manifest-path"])
-        .arg(bad.join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .assert()
-        .failure();
+    let assertion = publish_to(&server.url, &[&good, &bad]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         flat_contains(&stderr, "linting acme/demo 1.0.1"),
@@ -4396,47 +3965,18 @@ interface-cxx-standard = "c++20"
 }
 
 /// A `429` mid-batch is paced, not fatal: the rate-limited upload
-/// retries after the advertised delay and the batch completes.  The
-/// pacing is batch-only: a single-package publish fails fast on
-/// `429`, pinned by the second half.
+/// retries after the advertised delay and the batch completes.  A
+/// single-package publish without `--retry-rate-limits` fails at once
+/// on `429`.
 #[test]
 fn a_rate_limited_upload_is_paced_in_a_batch_and_fatal_alone() {
     // First upload (zlib) succeeds, second (demo) is limited once.
     let registry = trustpub_registry(&[201, 429, 201]);
     let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/zlib"
-version = "1.3.1"
-license = "MIT"
-c-standard = "c11"
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
 
-[target.z]
-type = "library"
-sources = ["src/z.c"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(zlib.join("src/z.c"))
-        .write_str("int z(void) { return 0; }\n")
-        .unwrap();
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
-
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[&zlib, &demo])
         .args(["--index-url", &registry.url])
         .assert()
         .success()
@@ -4467,15 +4007,7 @@ sources = ["src/z.c"]
     // Alone, the same 429 fails fast: no pacing, no second attempt.
     let registry = trustpub_registry(&[429]);
     let oidc = oidc_service();
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(demo.join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[&demo])
         .args(["--index-url", &registry.url])
         .assert()
         .failure()
@@ -4496,22 +4028,9 @@ fn a_daily_upload_limit_is_not_retried_in_a_batch() {
     let registry = trustpub_registry(&[201, DAILY_UPLOAD_LIMIT, 201]);
     let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
 
-    let assertion = cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
+    let assertion = publish(cabin_under_actions(&oidc), &[&zlib, &demo])
         .args(["--index-url", &registry.url])
         .assert()
         .failure();
@@ -4537,38 +4056,9 @@ fn a_mid_batch_upload_failure_keeps_the_earlier_reports() {
     let registry = trustpub_registry(&[201, 403]);
     let oidc = oidc_service();
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    assert_fs::fixture::ChildPath::new(zlib.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/zlib"
-version = "1.3.1"
-license = "MIT"
-c-standard = "c11"
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
 
-[target.z]
-type = "library"
-sources = ["src/z.c"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(zlib.join("src/z.c"))
-        .write_str("int z(void) { return 0; }\n")
-        .unwrap();
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
-
-    cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
+    publish(cabin_under_actions(&oidc), &[&zlib, &demo])
         .args(["--index-url", &registry.url])
         .assert()
         .failure()
@@ -4582,26 +4072,10 @@ sources = ["src/z.c"]
 fn a_skip_existing_batch_skips_what_the_registry_holds() {
     let server = remote_registry(true, false, &[409, 201]);
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
 
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--skip-existing",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .arg("--manifest-path")
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    publish_to(&server.url, &[&zlib, &demo])
+        .arg("--skip-existing")
         .assert()
         .success()
         .stdout(predicate::str::contains("Skipped acme/zlib 1.3.1"))
@@ -4641,23 +4115,8 @@ sources = ["src/demo.cc"]
         .write_str("int demo() { return 0; }\n")
         .unwrap();
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--skip-existing",
-            "--format",
-            "json",
-            "--index-url",
-        ])
-        .arg(&server.url)
-        .arg("--manifest-path")
-        .arg(zlib.child("cabin.toml").path())
-        .arg("--manifest-path")
-        .arg(demo.child("cabin.toml").path())
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+    let assertion = publish_to(&server.url, &[zlib.path(), demo.path()])
+        .args(["--skip-existing", "--format", "json"])
         .assert()
         .success();
     let stdout = std::str::from_utf8(&assertion.get_output().stdout).unwrap();
@@ -4693,28 +4152,6 @@ sources = ["src/demo.cc"]
     );
 }
 
-/// Like [`write_scoped_publishable_package`], under another name, so
-/// a batch can carry two distinct packages.
-fn write_scoped_zlib_package(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/zlib"
-version = "1.3.1"
-license = "MIT"
-c-standard = "c11"
-
-[target.z]
-type = "library"
-sources = ["src/z.c"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("src/z.c"))
-        .write_str("int z(void) { return 0; }\n")
-        .unwrap();
-}
-
 /// A flagless batch under one shared user-level config publishes both
 /// members to the configured registry - and a user-chosen origin
 /// keeps its `CABIN_REGISTRY_TOKEN` eligibility for the whole batch.
@@ -4722,27 +4159,11 @@ sources = ["src/z.c"]
 fn a_batch_publishes_to_the_shared_user_config_registry() {
     let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     let home = dir.path().join("config-home");
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
-        .unwrap();
+    write_index_url(&home, &server.url);
 
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .env_remove("CABIN_NO_CONFIG")
+    publish(cabin_with_config(), &[&zlib, &demo])
         .env("CABIN_CONFIG_HOME", &home)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
@@ -4777,10 +4198,7 @@ fn a_batch_publishes_to_the_shared_user_config_registry() {
 fn an_agreeing_batch_is_only_as_credential_eligible_as_its_least_member() {
     let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     // The same origin, chosen two ways: the user's own config file for
     // the batch, and demo's in-tree project config for demo.
     let home = dir.path().join("config-home");
@@ -4793,22 +4211,9 @@ index-url = "{}"
             trust_table(&demo)
         ))
         .unwrap();
-    assert_fs::fixture::ChildPath::new(demo.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url))
-        .unwrap();
+    write_index_url(&demo.join(".cabin"), &server.url);
 
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .env_remove("CABIN_NO_CONFIG")
+    publish(cabin_with_config(), &[&zlib, &demo])
         .env("CABIN_CONFIG_HOME", &home)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
@@ -4831,34 +4236,16 @@ index-url = "{}"
 #[test]
 fn a_batch_disagreeing_on_the_registry_fails_before_any_network() {
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     let (first, second) = dead_loopback_url_pair();
-    assert_fs::fixture::ChildPath::new(zlib.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{first}\"\n"))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(demo.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{second}\"\n"))
-        .unwrap();
+    write_index_url(&zlib.join(".cabin"), &first);
+    write_index_url(&demo.join(".cabin"), &second);
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&trust_table(dir.path()))
         .unwrap();
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .env_remove("CABIN_NO_CONFIG")
+    let assertion = publish(cabin_with_config(), &[&zlib, &demo])
         .env("CABIN_CONFIG_HOME", &home)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
@@ -4883,10 +4270,7 @@ fn a_workspace_member_publishes_where_the_root_configures() {
         .unwrap();
     let (root, member) = dead_loopback_url_pair();
     for (package, url) in [("", &root), ("demo", &member)] {
-        dir.child(package)
-            .child(".cabin/config.toml")
-            .write_str(&format!("[registry]\nindex-url = \"{url}\"\n"))
-            .unwrap();
+        write_index_url(&dir.path().join(package).join(".cabin"), url);
     }
     dir.child("config-home/config.toml")
         .write_str(&trust_table(dir.path()))
@@ -4932,17 +4316,10 @@ fn a_workspace_member_publishes_where_the_root_configures() {
 #[test]
 fn a_flagless_disagreeing_batch_answers_the_feature_error() {
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     let (first, second) = dead_loopback_url_pair();
-    assert_fs::fixture::ChildPath::new(zlib.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{first}\"\n"))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(demo.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{second}\"\n"))
-        .unwrap();
+    write_index_url(&zlib.join(".cabin"), &first);
+    write_index_url(&demo.join(".cabin"), &second);
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&trust_table(dir.path()))
@@ -4973,10 +4350,7 @@ fn a_flagless_disagreeing_batch_answers_the_feature_error() {
 #[test]
 fn a_source_replacement_hop_splitting_the_batch_is_refused() {
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     let (declared, replaced) = dead_loopback_url_pair();
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
@@ -4993,18 +4367,7 @@ index-url = "{declared}"
         ))
         .unwrap();
 
-    let assertion = cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .env_remove("CABIN_NO_CONFIG")
+    let assertion = publish(cabin_with_config(), &[&zlib, &demo])
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .failure();
@@ -5024,16 +4387,8 @@ index-url = "{declared}"
 #[test]
 fn a_remote_and_local_mix_in_a_batch_is_refused() {
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
-    assert_fs::fixture::ChildPath::new(zlib.join(".cabin/config.toml"))
-        .write_str(&format!(
-            "[registry]\nindex-url = \"{}\"\n",
-            dead_loopback_url()
-        ))
-        .unwrap();
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
+    write_index_url(&zlib.join(".cabin"), &dead_loopback_url());
     let home = dir.path().join("config-home");
     assert_fs::fixture::ChildPath::new(home.join("config.toml"))
         .write_str(&trust_table(dir.path()))
@@ -5047,18 +4402,7 @@ fn a_remote_and_local_mix_in_a_batch_is_refused() {
                 .write_str(config)
                 .unwrap();
         }
-        let assertion = cabin()
-            .args([
-                "-Z",
-                "remote-registry",
-                "publish",
-                "--no-verify",
-                "--manifest-path",
-            ])
-            .arg(zlib.join("cabin.toml"))
-            .arg("--manifest-path")
-            .arg(demo.join("cabin.toml"))
-            .env_remove("CABIN_NO_CONFIG")
+        let assertion = publish(cabin_with_config(), &[&zlib, &demo])
             .env("CABIN_CONFIG_HOME", &home)
             .assert()
             .failure();
@@ -5077,32 +4421,13 @@ fn a_remote_and_local_mix_in_a_batch_is_refused() {
 fn an_explicit_index_url_overrides_every_member_config() {
     let server = remote_registry(true, false, &[201, 201]);
     let dir = TempDir::new().unwrap();
-    let zlib = dir.path().join("zlib");
-    write_scoped_zlib_package(&zlib);
-    let demo = dir.path().join("demo");
-    write_scoped_publishable_package(&demo);
+    let [zlib, demo] = write_zlib_and_demo(dir.path());
     let (zlib_url, demo_url) = dead_loopback_url_pair();
-    assert_fs::fixture::ChildPath::new(zlib.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{zlib_url}\"\n"))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(demo.join(".cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{demo_url}\"\n"))
-        .unwrap();
+    write_index_url(&zlib.join(".cabin"), &zlib_url);
+    write_index_url(&demo.join(".cabin"), &demo_url);
 
-    cabin()
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
-        .arg(zlib.join("cabin.toml"))
-        .arg("--manifest-path")
-        .arg(demo.join("cabin.toml"))
-        .args(["--index-url", &server.url])
+    publish_to(&server.url, &[&zlib, &demo])
         .env_remove("CABIN_NO_CONFIG")
-        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
         .assert()
         .success();
 

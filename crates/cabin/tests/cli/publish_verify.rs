@@ -687,14 +687,13 @@ fn publish_runs_the_consumer_tests_of_a_port() {
     assert!(!dir.path().join("unverified").exists());
 
     // Nor do they run beside the credential of an upload.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let remote = crate::loopback::Untouched::bind();
     let stderr = stderr_of(
         cabin()
             .env("CABIN_CACHE_DIR", &cache)
             .env("CABIN_REGISTRY_TOKEN", "forbidden")
             .args(["-Z", "remote-registry", "publish", "--index-url"])
-            .arg(format!("http://{}", listener.local_addr().unwrap()))
+            .arg(&remote.url)
             .arg("--manifest-path")
             .arg(port.join("cabin.toml"))
             .assert()
@@ -707,10 +706,7 @@ fn publish_runs_the_consumer_tests_of_a_port() {
         ),
         "{stderr}"
     );
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    remote.assert_untouched("a refused publish must not open a connection to the registry");
 
     // The registry's revision passes; the candidate's patch does not.
     assert_fs::fixture::ChildPath::new(port.join("patches/answer.patch"))

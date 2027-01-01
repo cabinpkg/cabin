@@ -1,7 +1,8 @@
 //! HTTP servers on loopback that stand in for a registry, for GitHub, or
 //! for the token service of GitHub Actions.
 
-use std::io::Cursor;
+use std::io::{Cursor, ErrorKind};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -165,6 +166,31 @@ impl Drop for Loopback {
         self.server.unblock();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+/// A port that answers nothing and notices a connection, even one without
+/// a request.
+pub(crate) struct Untouched {
+    listener: TcpListener,
+    pub(crate) url: String,
+}
+
+impl Untouched {
+    pub(crate) fn bind() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        Self { listener, url }
+    }
+
+    /// Fails with `why` if something has connected.
+    pub(crate) fn assert_untouched(&self, why: &str) {
+        match self.listener.accept() {
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            Ok(_) => panic!("{why}"),
+            Err(err) => panic!("unexpected listener state: {err}"),
         }
     }
 }
