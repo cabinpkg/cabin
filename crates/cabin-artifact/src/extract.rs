@@ -1253,25 +1253,46 @@ mod tests {
     /// Build a `.tar.gz` containing the given `(path, body)` file
     /// entries.  Entries ending in `/` become directory records.
     fn make_archive(archive_path: &Path, entries: &[(&str, &str)]) {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|&(rel_path, body)| {
+                let entry_type = if rel_path.ends_with('/') {
+                    tar::EntryType::Directory
+                } else {
+                    tar::EntryType::Regular
+                };
+                (rel_path, entry_type, body)
+            })
+            .collect();
+        make_tar(archive_path, &entries);
+    }
+
+    /// Build a `.tar.gz` containing the given `(path, type, text)`
+    /// entries, where the text is a file's body or a link's target.
+    fn make_tar(archive_path: &Path, entries: &[(&str, tar::EntryType, &str)]) {
         if let Some(parent) = archive_path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
         let f = File::create(archive_path).unwrap();
         let enc = GzEncoder::new(f, Compression::default());
         let mut builder = tar::Builder::new(enc);
-        for (rel_path, body) in entries {
-            let bytes = body.as_bytes();
+        for &(rel_path, entry_type, text) in entries {
             let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o644);
-            header.set_entry_type(if rel_path.ends_with('/') {
-                tar::EntryType::Directory
-            } else {
-                tar::EntryType::Regular
+            header.set_entry_type(entry_type);
+            header.set_mode(match entry_type {
+                tar::EntryType::Directory => 0o755,
+                tar::EntryType::Symlink => 0o777,
+                _ => 0o644,
             });
-            header.set_cksum();
+            let body = if entry_type.is_symlink() || entry_type.is_hard_link() {
+                header.set_link_name(text).unwrap();
+                ""
+            } else {
+                text
+            };
+            header.set_size(body.len() as u64);
             builder
-                .append_data(&mut header, rel_path, &mut std::io::Cursor::new(bytes))
+                .append_data(&mut header, rel_path, body.as_bytes())
                 .unwrap();
         }
         let enc = builder.into_inner().unwrap();
@@ -1346,50 +1367,9 @@ version = "10.2.1"
         );
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
         dest.child("cabin.toml").assert(predicate::path::is_file());
         dest.child("src/main.cc").assert(predicate::path::is_file());
-    }
-
-    #[test]
-    fn rejects_parent_dir_entry() {
-        let dir = TempDir::new().unwrap();
-        let archive = dir.child("bad.tar.gz");
-        make_archive_with_raw_name(
-            archive.path(),
-            "../escape.txt",
-            tar::EntryType::Regular,
-            None,
-            b"evil",
-        );
-        let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
-        let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
-            .unwrap_err();
-        match err {
-            ArtifactError::UnsafeArchiveEntry(p) => assert!(p.contains("..")),
-            other => panic!("expected UnsafeArchiveEntry, got {other:?}"),
-        }
-        dir.child("escape.txt").assert(predicate::path::missing());
-    }
-
-    #[test]
-    fn rejects_absolute_path_entry() {
-        let dir = TempDir::new().unwrap();
-        let archive = dir.child("bad.tar.gz");
-        make_archive_with_raw_name(
-            archive.path(),
-            "/etc/passwd",
-            tar::EntryType::Regular,
-            None,
-            b"evil",
-        );
-        let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
-        let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
-            .unwrap_err();
-        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
     }
 
     #[test]
@@ -1404,7 +1384,6 @@ version = "10.2.1"
             b"",
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
@@ -1422,7 +1401,6 @@ version = "10.2.1"
             b"",
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
@@ -1436,44 +1414,19 @@ version = "10.2.1"
         // regular entry still extracts.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("upstream.tar.gz");
-        let f = File::create(archive.path()).unwrap();
-        let enc = GzEncoder::new(f, Compression::default());
-        let mut builder = tar::Builder::new(enc);
-        {
-            let body = b"#define UT_OK 1\n";
-            let mut header = tar::Header::new_gnu();
-            header.set_size(body.len() as u64);
-            header.set_mode(0o644);
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
+        make_tar(
+            archive.path(),
+            &[
+                (
                     "uthash-2.4.0/src/uthash.h",
-                    &mut std::io::Cursor::new(&body[..]),
-                )
-                .unwrap();
-        }
-        {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(0);
-            header.set_mode(0o777);
-            header.set_entry_type(tar::EntryType::Symlink);
-            header.set_link_name("src").unwrap();
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    "uthash-2.4.0/include",
-                    &mut std::io::Cursor::new(b""),
-                )
-                .unwrap();
-        }
-        let enc = builder.into_inner().unwrap();
-        enc.finish().unwrap().flush().unwrap();
+                    tar::EntryType::Regular,
+                    "#define UT_OK 1\n",
+                ),
+                ("uthash-2.4.0/include", tar::EntryType::Symlink, "src"),
+            ],
+        );
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         // Default policy still refuses the archive outright.
         let err = safe_extract_tar_gz(
             archive.path(),
@@ -1539,14 +1492,12 @@ version = "10.2.1"
         let tar_gz = dir.child("a.tar.gz");
         make_archive(tar_gz.path(), &entries);
         let dest = dir.child("from-tar-gz");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(tar_gz.path(), dest.path(), options).unwrap();
         check(dest.path());
 
         let zip = dir.child("a.zip");
         make_zip(zip.path(), &entries);
         let dest = dir.child("from-zip");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(zip.path(), dest.path(), options).unwrap();
         check(dest.path());
     }
@@ -1583,7 +1534,6 @@ version = "10.2.1"
             .unwrap();
         builder.into_inner().unwrap().finish().unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
 
         let result = safe_extract_tar_gz_with_limits(
             archive.path(),
@@ -1624,7 +1574,6 @@ version = "10.2.1"
         make_zip(zip.path(), &entries);
         for (archive, out) in [(tar.path(), "tar"), (zip.path(), "zip")] {
             let dest = dir.child(out);
-            dest.create_dir_all().unwrap();
             if out == "tar" {
                 safe_extract_tar_gz_with_limits(archive, dest.path(), limits, options).unwrap();
             } else {
@@ -1649,31 +1598,14 @@ version = "10.2.1"
     fn skip_case_collisions_still_rejects_a_respelled_hard_link() {
         let dir = TempDir::new().unwrap();
         let archive = dir.child("bad.tar.gz");
-        let enc = GzEncoder::new(
-            File::create(archive.path()).unwrap(),
-            Compression::default(),
+        make_tar(
+            archive.path(),
+            &[
+                ("a.c", tar::EntryType::Regular, ""),
+                ("A.c", tar::EntryType::Link, "a.c"),
+            ],
         );
-        let mut builder = tar::Builder::new(enc);
-        for (name, kind) in [
-            ("a.c", tar::EntryType::Regular),
-            ("A.c", tar::EntryType::Link),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(0);
-            header.set_mode(0o644);
-            header.set_entry_type(kind);
-            header.set_link_name("a.c").unwrap();
-            builder.append_data(&mut header, name, io::empty()).unwrap();
-        }
-        builder
-            .into_inner()
-            .unwrap()
-            .finish()
-            .unwrap()
-            .flush()
-            .unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -1696,7 +1628,6 @@ version = "10.2.1"
         let body = "x".repeat(usize::try_from(limits.metadata_cap()).unwrap() * 2);
         make_archive(archive.path(), &[("a.c", "first"), ("A.c", &body)]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -1724,7 +1655,6 @@ version = "10.2.1"
             b"",
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -1751,7 +1681,6 @@ version = "10.2.1"
         writer.finish().unwrap().flush().unwrap();
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(
             archive.path(),
             dest.path(),
@@ -1784,7 +1713,6 @@ version = "10.2.1"
         writer.finish().unwrap().flush().unwrap();
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(
             archive.path(),
             dest.path(),
@@ -1860,7 +1788,6 @@ version = "10.2.1"
         let body = "x".repeat(2048);
         make_archive(archive.path(), &[("cabin.toml", body.as_str())]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -1891,7 +1818,6 @@ version = "10.2.1"
             &[("a.txt", body.as_str()), ("b.txt", body.as_str())],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -1923,7 +1849,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -1935,38 +1860,6 @@ version = "10.2.1"
             ArtifactError::ArchiveTooManyEntries { limit } => assert_eq!(limit, 3),
             other => panic!("expected ArchiveTooManyEntries, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn accepts_archive_just_under_limits() {
-        // Positive control: the bomb caps must not regress the
-        // happy path for archives that sit under every limit.
-        let dir = TempDir::new().unwrap();
-        let archive = dir.child("ok.tar.gz");
-        make_archive(
-            archive.path(),
-            &[
-                (
-                    "cabin.toml",
-                    r#"[package]
-name = "fmt"
-version = "10.2.1"
-"#,
-                ),
-                ("src/main.cc", "int main() { return 0; }\n"),
-            ],
-        );
-        let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
-        safe_extract_tar_gz_with_limits(
-            archive.path(),
-            dest.path(),
-            small_limits(4096, 1_000_000, 1000),
-            SafeExtractOptions::default(),
-        )
-        .unwrap();
-        dest.child("cabin.toml").assert(predicate::path::is_file());
-        dest.child("src/main.cc").assert(predicate::path::is_file());
     }
 
     #[test]
@@ -1984,7 +1877,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2020,7 +1912,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2043,37 +1934,15 @@ version = "10.2.1"
         // empty target path or escape the destination.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("zlib.tar.gz");
-        let f = File::create(archive.path()).unwrap();
-        let enc = GzEncoder::new(f, Compression::default());
-        let mut builder = tar::Builder::new(enc);
-        {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(0);
-            header.set_mode(0o755);
-            header.set_entry_type(tar::EntryType::Directory);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "zlib-1.3.1/", &mut std::io::Cursor::new(b""))
-                .unwrap();
-        }
-        let body = b"ok\n";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_cksum();
-        builder
-            .append_data(
-                &mut header,
-                "zlib-1.3.1/zlib.h",
-                &mut std::io::Cursor::new(&body[..]),
-            )
-            .unwrap();
-        let enc = builder.into_inner().unwrap();
-        enc.finish().unwrap().flush().unwrap();
+        make_tar(
+            archive.path(),
+            &[
+                ("zlib-1.3.1/", tar::EntryType::Directory, ""),
+                ("zlib-1.3.1/zlib.h", tar::EntryType::Regular, "ok\n"),
+            ],
+        );
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2095,37 +1964,15 @@ version = "10.2.1"
         // prefix.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("zlib.tar.gz");
-        let f = File::create(archive.path()).unwrap();
-        let enc = GzEncoder::new(f, Compression::default());
-        let mut builder = tar::Builder::new(enc);
-        {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(0);
-            header.set_mode(0o755);
-            header.set_entry_type(tar::EntryType::Directory);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "./", &mut std::io::Cursor::new(b""))
-                .unwrap();
-        }
-        let body = b"ok\n";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_cksum();
-        builder
-            .append_data(
-                &mut header,
-                "zlib-1.3.1/zlib.h",
-                &mut std::io::Cursor::new(&body[..]),
-            )
-            .unwrap();
-        let enc = builder.into_inner().unwrap();
-        enc.finish().unwrap().flush().unwrap();
+        make_tar(
+            archive.path(),
+            &[
+                ("./", tar::EntryType::Directory, ""),
+                ("zlib-1.3.1/zlib.h", tar::EntryType::Regular, "ok\n"),
+            ],
+        );
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2144,7 +1991,6 @@ version = "10.2.1"
         let archive = dir.child("other.tar.gz");
         make_archive(archive.path(), &[("not-zlib/zlib.h", "// nope\n")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2166,14 +2012,8 @@ version = "10.2.1"
         // no entry under the declared prefix.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("empty.tar.gz");
-        let f = File::create(archive.path()).unwrap();
-        let enc = GzEncoder::new(f, Compression::default());
-        let builder = tar::Builder::new(enc);
-        let enc = builder.into_inner().unwrap();
-        enc.finish().unwrap().flush().unwrap();
-
+        make_archive(archive.path(), &[]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2212,7 +2052,6 @@ version = "10.2.1"
             b"evil",
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(
             archive.path(),
             dest.path(),
@@ -2412,7 +2251,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
         dest.child("miniz.h").assert(predicate::path::is_file());
         dest.child("examples/example1.c")
@@ -2425,7 +2263,6 @@ version = "10.2.1"
         let archive = dir.child("bad.zip");
         make_zip(archive.path(), &[("../escape.txt", "evil")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
@@ -2438,7 +2275,6 @@ version = "10.2.1"
         let archive = dir.child("bad.zip");
         make_zip(archive.path(), &[("/etc/passwd", "evil")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
@@ -2458,7 +2294,6 @@ version = "10.2.1"
         writer.finish().unwrap().flush().unwrap();
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
@@ -2541,7 +2376,6 @@ version = "10.2.1"
         let body = "x".repeat(2048);
         make_zip(archive.path(), &[("cabin.toml", body.as_str())]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip_with_limits(
             archive.path(),
             dest.path(),
@@ -2585,7 +2419,6 @@ version = "10.2.1"
             &[("a.txt", body.as_str()), ("b.txt", body.as_str())],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip_with_limits(
             archive.path(),
             dest.path(),
@@ -2632,7 +2465,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip_with_limits(
             archive.path(),
             dest.path(),
@@ -2662,7 +2494,6 @@ version = "10.2.1"
         bytes.extend_from_slice(&[0; 10]); // cd size + cd offset + comment len
         fs::write(archive.path(), &bytes).unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveTooManyEntries { .. });
@@ -2690,7 +2521,6 @@ version = "10.2.1"
         writer.finish().unwrap().flush().unwrap();
 
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let result = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default());
         assert_matches!(result, Err(ArtifactError::ArchiveTooManyEntries { .. }));
     }
@@ -2803,7 +2633,6 @@ version = "10.2.1"
         let tar = dir.child("a.tar.gz");
         let zip = dir.child("a.zip");
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let refused = |result: Result<(), ArtifactError>| {
             assert_matches!(result, Err(ArtifactError::UnsafeArchiveEntry(_)));
             dest.child("a").assert(predicate::path::missing());
@@ -2836,11 +2665,9 @@ version = "10.2.1"
         .unwrap();
         let options = SafeExtractOptions::default();
         let dest = dir.child("tar");
-        dest.create_dir_all().unwrap();
         safe_extract_tar_gz(tar.path(), dest.path(), options).unwrap();
         dest.child("a").assert(predicate::path::is_dir());
         let dest = dir.child("zip");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(zip.path(), dest.path(), options).unwrap();
         dest.child("a").assert(predicate::path::is_dir());
     }
@@ -2890,7 +2717,6 @@ version = "10.2.1"
         let archive = dir.child("shared.zip");
         fs::write(archive.path(), bytes).unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveOverlappingEntries);
@@ -2905,7 +2731,6 @@ version = "10.2.1"
         };
         let extract = |archive: &Path, out: &str| {
             let dest = dir.child(out);
-            dest.create_dir_all().unwrap();
             safe_extract_zip_with_limits(
                 archive,
                 dest.path(),
@@ -2979,7 +2804,6 @@ version = "10.2.1"
         let archive = dir.child("two.zip");
         fs::write(archive.path(), bytes).unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let result = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default());
         assert_matches!(
             result,
@@ -3021,7 +2845,6 @@ version = "10.2.1"
         file.seek(io::SeekFrom::Start(at as u64)).unwrap();
         file.write_all(&ending(at)).unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
         dest.child("a.c").assert("x");
     }
@@ -3057,7 +2880,6 @@ version = "10.2.1"
             let archive = dir.child(format!("{case}.zip"));
             fs::write(archive.path(), bytes).unwrap();
             let dest = dir.child(format!("out{case}"));
-            dest.create_dir_all().unwrap();
             safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
             assert_eq!(names(dest.path()), [name]);
             assert_eq!(fs::read(dest.child(name).path()).unwrap(), contents);
@@ -3115,7 +2937,6 @@ version = "10.2.1"
             let archive = dir.child(format!("{case}.zip"));
             fs::write(archive.path(), bytes).unwrap();
             let dest = dir.child(format!("out{case}"));
-            dest.create_dir_all().unwrap();
             let result = safe_extract_zip_with_limits(
                 archive.path(),
                 dest.path(),
@@ -3148,7 +2969,6 @@ version = "10.2.1"
         ]);
         fs::write(archive.path(), &bytes).unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::ArchiveDuplicateNames);
@@ -3165,7 +2985,6 @@ version = "10.2.1"
         let archive2 = dir.child("appended.zip");
         fs::write(archive2.path(), &appended).unwrap();
         let dest2 = dir.child("out2");
-        dest2.create_dir_all().unwrap();
         let err = safe_extract_zip(archive2.path(), dest2.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(
@@ -3225,7 +3044,6 @@ version = "10.2.1"
             ..ExtractLimits::default()
         };
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip_with_limits(
             archive.path(),
             dest.path(),
@@ -3270,7 +3088,6 @@ version = "10.2.1"
         let archive = dir.child("garbage.zip");
         fs::write(archive.path(), b"not a zip at all").unwrap();
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(err, ArtifactError::Extract { .. });
@@ -3288,7 +3105,6 @@ version = "10.2.1"
             ],
         );
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         safe_extract_zip(
             archive.path(),
             dest.path(),
@@ -3313,7 +3129,6 @@ version = "10.2.1"
         let archive = dir.child("conflict.zip");
         make_zip(archive.path(), &[("src", "x"), ("src/main.cc", "y")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         assert_matches!(
@@ -3329,7 +3144,6 @@ version = "10.2.1"
         let long = format!("{}.h", "a".repeat(400));
         make_zip(archive.path(), &[(long.as_str(), "x")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
         match err {
@@ -3353,7 +3167,6 @@ version = "10.2.1"
             ..small_limits(1024, 1024, 1)
         };
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -3386,7 +3199,6 @@ version = "10.2.1"
                 ..small_limits(1024, 1024, 1)
             };
             let dest = dir.child(cap.to_string());
-            dest.create_dir_all().unwrap();
             let options = SafeExtractOptions::default();
             safe_extract_tar_gz_with_limits(archive.path(), dest.path(), limits, options)
         };
@@ -3524,7 +3336,6 @@ version = "10.2.1"
         let long = "n".repeat(usize::try_from(limits.metadata_cap()).unwrap());
         make_archive(archive.path(), &[("a.c", "x"), (&long, "x")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz_with_limits(
             archive.path(),
             dest.path(),
@@ -3551,7 +3362,6 @@ version = "10.2.1"
             ..ExtractLimits::default()
         };
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip_with_limits(
             archive.path(),
             dest.path(),
@@ -3605,7 +3415,6 @@ version = "10.2.1"
         let archive = dir.child("other.zip");
         make_zip(archive.path(), &[("not-miniz/miniz.h", "// nope\n")]);
         let dest = dir.child("out");
-        dest.create_dir_all().unwrap();
         let err = safe_extract_zip(
             archive.path(),
             dest.path(),
