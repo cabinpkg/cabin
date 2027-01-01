@@ -17,7 +17,8 @@ use camino::Utf8PathBuf;
 use std::collections::BTreeMap;
 
 use cabin_driver::{
-    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, PchUse, SharedLibraryFormat, lower,
+    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, PchFormat, PchUse,
+    SharedLibraryFormat, lower,
 };
 
 /// Wrap a single standard as the `{ min, max }` interface

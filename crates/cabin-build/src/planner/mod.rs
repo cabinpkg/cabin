@@ -1,5 +1,4 @@
 use crate::error::{BuildError, IncompatibleLanguageStandardError, PlannedStandardError};
-use crate::forced_includes::forces_include;
 use crate::graph::{BuildGraph, CompileCommand, InterfaceViolationKind, StandardViolation};
 use cabin_core::{
     AssemblySyntax, InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
@@ -8,7 +7,6 @@ use cabin_core::{
 };
 use cabin_driver::{
     BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleFormat,
-    PchFormat, PrecompiledHeader,
 };
 use cabin_workspace::{PackageGraph, PackageKind};
 use camino::Utf8PathBuf;
@@ -43,19 +41,21 @@ pub use build_dependencies::{
     BuildScriptInputs, build_script_inputs, select_build_dependency_targets,
 };
 mod shadowing;
+mod site;
 #[cfg(test)]
 mod tests;
 
 use self::compile::{ByReader, Interface};
 use self::lowering::{
     check_dev_dependencies_stay_out, collect_interfaces, collect_link_libs, collect_link_names,
-    collect_system_link_args, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
+    collect_system_link_args, dependencies_of, is_plugin, kind_of, library_export,
     link_asks_for_lto, link_closure, loaded_libraries, object_path, promote_dir,
     resolve_target_dep_edge, topo_sort_targets, with_lto_default,
 };
 use self::plan::Plan;
 #[cfg(verus_only)]
 pub use self::plan::{Named, builds, fulfills, lemma_builds, made_for, needed, needs_nothing};
+use self::site::{Precompiled, Site};
 use self::sources::{Place, SourceKind, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
@@ -1166,25 +1166,20 @@ fn emit_actions(
                 Some((module_tables.get(dep)?.table.clone(), visible))
             })
             .collect();
-        // `+` is outside the target-name grammar, so no object
-        // directory has these names.
-        let collated = |file: &str| {
-            pkg_build_dir
-                .join(crate::layout::OBJECT_DIR)
-                .join(format!("{}+{file}", target.name))
+        let site = Site {
+            req,
+            id: tid,
+            target,
+            manifest_dir,
+            out_dir: &out_dir,
+            build_dir: &pkg_build_dir,
+            profile_dir,
         };
-        let unsupported = |reason: &str| BuildError::ModulesUnsupported {
-            target: format_target_id(tid, req.graph),
-            reason: reason.to_owned(),
-        };
-        let support = || req.modules.as_ref().map_err(|e| unsupported(e));
         let mut std_object: Option<std_module::Objects> = None;
         let mut commands: Vec<Vec<String>> = Vec::new();
         let mut units: Vec<CollateUnit> = Vec::new();
         let mut objects: Vec<Utf8PathBuf> = Vec::with_capacity(prepared.len());
-        // Each set of compile flags the target's compiles of a language
-        // share, with the header precompiled for it.
-        let mut precompiled: Vec<(CompileAction, Box<PrecompiledHeader>)> = Vec::new();
+        let mut precompiled = Precompiled::new();
         for ps in &prepared {
             planned.draft(ps).map_err(|refusal| match refusal {
                 compile::Refusal::Compiler(err) => {
@@ -1205,135 +1200,20 @@ fn emit_actions(
                 },
             })?;
             let standard = planned.compile().standard;
-            // A different standard cannot make this driver compile Objective-C.
-            // Report the language first if the compile survives check pruning.
-            let unsupported_objc = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
-            if unsupported_objc {
-                standard_violations.push(StandardViolation {
-                    object: ps.object.clone(),
-                    error: PlannedStandardError::ObjectiveCUnsupported {
-                        target: format_target_id(tid, req.graph),
-                        path: ps.abs_source.clone(),
-                    },
-                });
-            }
-            // An MSVC-dialect compile whose standard has no stable
-            // `/std:` flag cannot be lowered, and a compiler without
-            // the one of C++23 warns and compiles as C++14.  Record the
-            // violation instead of failing eagerly: the `cabin check` rewrite
-            // prunes dependency compiles after planning, and a
-            // pruned compile must not gate the command.  The CLI
-            // surfaces surviving violations through
-            // `validate_planned_standards` before anything is
-            // written.
-            let cxx23 = cabin_core::CxxStandard::Cxx23;
-            let msvc_flag_missing = req.dialect == Dialect::Msvc
-                && (standard.msvc_spelling().is_none()
-                    || standard == LanguageStandard::Cxx(cxx23)
-                        && req.cxx_identity.is_some_and(|cxx| {
-                            !cabin_core::cxx_standard_capability(cxx, cxx23).supported
-                        }));
-            if msvc_flag_missing {
-                standard_violations.push(StandardViolation {
-                    object: ps.object.clone(),
-                    error: PlannedStandardError::StandardUnsupportedOnMsvcDialect {
-                        target: format_target_id(tid, req.graph),
-                        language: ps.language.human_label(),
-                        standard: standard.as_str(),
-                    },
-                });
-            }
-            // `cl.exe` has no GNU dialect mode, so `gnu-extensions`
-            // cannot be honored - and must never be silently
-            // ignored.  Recorded (not failed eagerly) for the same
-            // check-rewrite reason as the missing-spelling case.
-            let msvc_gnu_extensions = req.dialect == Dialect::Msvc && gnu_extensions;
-            if msvc_gnu_extensions {
-                standard_violations.push(StandardViolation {
-                    object: ps.object.clone(),
-                    error: PlannedStandardError::GnuExtensionsUnsupportedOnMsvcDialect {
-                        target: format_target_id(tid, req.graph),
-                    },
-                });
-            }
-            // Escape-hatch conflicts: a candidate covers this
-            // compile when its language matches and its scope is the
-            // whole package or this specific target.
-            for candidate in conflicts {
-                let covers = candidate.language == ps.language
-                    && candidate
-                        .target
-                        .as_deref()
-                        .is_none_or(|t| t == tid.1.as_str());
-                if covers {
-                    standard_violations.push(StandardViolation {
-                        object: ps.object.clone(),
-                        error: PlannedStandardError::StandardFlagConflict(Box::new(
-                            candidate.clone(),
-                        )),
-                    });
-                }
-            }
+            let violations = site.compile_violations(ps, standard, gnu_extensions, conflicts);
+            standard_violations.extend(violations);
             if uses_std && ps.language == SourceLanguage::Cxx {
                 let imports = target.language.import_std && !ps.objective_cxx;
                 if std_module::request(imports, standard, std_object.is_some())
-                    .map_err(unsupported)?
+                    .map_err(|reason| site.modules_unsupported(reason))?
                 {
                     std_module::validate(&standard_violations[first_violation..], &ps.object)?;
-                    let support = req.modules.as_ref().map_err(|reason| {
-                        unsupported(&format!(
-                            "{reason}. `import-std` needs GCC 15 or later, MSVC of Visual Studio \
-                             2022 17.8 or later, or LLVM Clang 18.1.2 or later (not Apple Clang) \
-                             with matching libc++ and `clang-scan-deps` installed beside the compiler",
-                        ))
-                    })?;
-                    let shared = cabin_driver::std_module::settings(
-                        req.dialect,
-                        planned.compile().clone(),
-                        req.dialect == Dialect::GnuLike && !windows,
-                    );
-                    let command = cabin_driver::lower::probe_argv(req.dialect, &shared)
-                        .ok_or_else(|| unsupported("the compiler has no flag for this C++ mode"))?;
-                    let provider = if let Some(known) = std_modules.get(&command) {
-                        known.clone()
-                    } else {
-                        let found = (req.probes.std_module)(support.format, &shared, profile_dir)
-                            .map_err(|e| unsupported(&e))?;
-                        std_modules.insert(command, found.clone());
-                        found
-                    };
-                    let compile_as = |module: &str, source: Utf8PathBuf| {
-                        let object = crate::layout::std_module_object(
-                            profile_dir,
-                            req.build_context,
-                            req.dialect,
-                            &provider.identity,
-                            module,
-                        );
-                        let depfile = depfile_path(&object);
-                        cabin_driver::std_module::compile(
-                            source,
-                            &provider.system_include_dirs,
-                            shared.clone(),
-                            object,
-                            depfile,
-                        )
-                    };
-                    let std = compile_as("std", provider.source.clone());
-                    let compat = compile_as("std.compat", provider.compat_source.clone());
-                    std_object = Some(std_module::Objects {
-                        std: std.object.clone(),
-                        compat: compat.object.clone(),
-                    });
-                    planned
-                        .standard_module(
-                            &mut module_dependencies,
-                            support,
-                            std,
-                            compat,
-                            cabin_driver::lower::module_standard(standard, gnu_extensions),
-                        )
-                        .map_err(|path| BuildError::ModuleMapPath { path })?;
+                    std_object = Some(site.standard_modules(
+                        standard,
+                        &mut planned,
+                        &mut module_dependencies,
+                        &mut std_modules,
+                    )?);
                 }
                 if let Some(command) =
                     cabin_driver::lower::probe_argv(req.dialect, planned.compile())
@@ -1342,7 +1222,6 @@ fn emit_actions(
                     commands.push(command);
                 }
             }
-            let importable = ps.importable;
             let Some(modular) = sources::needs_scan(standard, ps, module, &module_dependencies)
             else {
                 return Err(BuildError::ModuleNeedsCxx20 {
@@ -1363,243 +1242,29 @@ fn emit_actions(
                     },
                 )?
             };
-            if let (Some(header), Some(formats)) = (target.pch.header(ps.language), &req.pch)
-                && !ps.pch_excluded
-            {
-                let format = formats
-                    .iter()
-                    .find(|(language, _)| *language == ps.language)
-                    .map(|(_, format)| *format);
-                let unread = sources::objective_c_pch_reason(&ps.abs_source).or(match format {
-                    None => Some("Cabin does not know how its compiler precompiles a header"),
-                    Some(PchFormat::Gcc) if modular => {
-                        Some("GCC reads no precompiled header in a compile that uses C++ modules")
-                    }
-                    // Nothing comes ahead of a module's declaration.
-                    Some(_) if importable => Some("it is a C++ module interface"),
-                    Some(_) => None,
-                });
-                if let (None, Some(format)) = (unread, format) {
-                    // A forced include would land ahead of the header in
-                    // the precompile and after it everywhere else.
-                    let refused = |flag: &str| match req.dialect {
-                        Dialect::GnuLike => forces_include(flag),
-                        Dialect::Msvc => ["/FI", "/Yc", "/Yu", "/Fp", "-FI", "-Yc", "-Yu", "-Fp"]
-                            .iter()
-                            .any(|p| flag.starts_with(p)),
-                    };
-                    let arguments = &planned.compile().arguments;
-                    let mut flags = arguments
-                        .provider_flags
-                        .iter()
-                        .chain(&arguments.extra_flags);
-                    if let Some(flag) = flags.find(|f| refused(f)) {
-                        return Err(BuildError::PchFlagConflict {
-                            target: format_target_id(tid, req.graph),
-                            flag: flag.clone(),
-                        });
-                    }
-                    // What GCC preprocesses names the `.gch` and holds
-                    // none of it, so a cache that keys a compile on that
-                    // text would reuse an object compiled against a
-                    // header that has since changed.  ccache reads the
-                    // file named there.
-                    let ccache = req
-                        .compiler_wrapper
-                        .is_some_and(|wrapper| wrapper.kind.as_key() == "ccache");
-                    if format == PchFormat::Gcc && !ccache {
-                        planned.drop_wrapper();
-                    }
-                    let key = CompileAction {
-                        source: Utf8PathBuf::new(),
-                        object: Utf8PathBuf::new(),
-                        depfile: None,
-                        description: String::new(),
-                        ..planned.compile().clone()
-                    };
-                    let found = precompiled.iter().find(|(flags, _)| *flags == key);
-                    let pch = if let Some((_, pch)) = found {
-                        pch.clone()
-                    } else {
-                        let tag = match ps.language {
-                            SourceLanguage::C => "c-pch",
-                            SourceLanguage::Cxx => "cxx-pch",
-                        };
-                        let dir = match precompiled
-                            .iter()
-                            .filter(|(flags, _)| flags.standard.language() == ps.language)
-                            .count()
-                        {
-                            0 => collated(tag),
-                            n => collated(&format!("{tag}-{}", n + 1)),
-                        };
-                        let (action, pch) =
-                            precompile(&key, format, manifest_dir.join(header), &dir, req);
-                        // MSVC's precompile writes the object that
-                        // carries what the header defines.
-                        if format == PchFormat::Msvc {
-                            objects.push(action.object.clone());
-                        }
-                        planned.precompile(action, pch.clone());
-                        precompiled.push((key, pch.clone()));
-                        pch
-                    };
-                    planned.read_header(pch);
-                } else if let Some(reason) = unread {
-                    pch_notes.push(crate::PchNote {
-                        target: format_target_id(tid, req.graph),
-                        language: ps.language,
-                        header: header.clone(),
-                        source: Some(ps.abs_source.clone()),
-                        reason,
-                    });
-                }
-            }
-            // A standard without a flag has its violation above.
-            if let Some(compiler) = header_compiler
-                && let Some(command) =
-                    cabin_driver::lower::probe_argv(req.dialect, planned.compile())
-            {
-                let template = header_units::configuration(planned.compile().clone(), compiler);
-                let dir = header_units::directory(
-                    &pkg_build_dir,
+            let note =
+                site.read_header(ps, modular, &mut planned, &mut precompiled, &mut objects)?;
+            pch_notes.extend(note);
+            if let Some(compiler) = header_compiler {
+                site.header_units(
+                    ps,
                     compiler,
-                    &command,
-                    &template,
-                    &pkg.package.targets,
-                );
-                let (format, name, reason) = match compiler.kind {
-                    cabin_core::CompilerKind::Gcc => (
-                        ModuleFormat::Gcc,
-                        "GCC",
-                        "it reads only ASCII characters other than a blank and `?` there; choose a build directory and file names with only those",
-                    ),
-                    cabin_core::CompilerKind::Msvc => (
-                        ModuleFormat::Msvc,
-                        "MSVC",
-                        "`=` separates a header from its unit; choose a build directory and header path without `=`",
-                    ),
-                    _ => (
-                        ModuleFormat::Clang,
-                        "Clang",
-                        "`=` separates a module name from its path; choose a build directory and header name without `=`",
-                    ),
-                };
-                if format != ModuleFormat::Clang && !include_dirs_of.contains_key(&dir) {
-                    include_dirs_of
-                        .insert(dir.clone(), (req.probes.include_dirs)(format, &command));
-                }
-                let dirs = include_dirs_of.get(&dir).map_or(&[][..], Vec::as_slice);
-                let refused = |path| BuildError::HeaderUnitPath {
-                    path,
-                    compiler: name,
-                    reason,
-                };
-                let inputs = |imports: &[String]| {
-                    header_units::inputs(&dir, imports, format).map_err(refused)
-                };
-                let beside = ps.abs_source.parent().into_iter();
-                let plain = &template.arguments.include_dirs;
-                let plain: Vec<_> = beside.chain(plain.iter().map(|dir| &**dir)).collect();
-                // The file of a header, or the name of a system one that the
-                // compiler finds. MSVC does not report the file it found.
-                // Verus has no model of the file system. The plan relies on `dirs`
-                // being the directories the compiler searches, in order, as
-                // `system_header_search_uses_the_compiler_and_tracks_its_result`
-                // tests. MSVC refuses an import that it finds elsewhere.
-                let locate =
-                    |header: &str| match header_units::source(manifest_dir, &out_dir, header) {
-                        (Some(root), path) => Ok(root.join(path)),
-                        (None, name) if format == ModuleFormat::Msvc => dirs
-                            .iter()
-                            .map(|dir| dir.join(name))
-                            .find(|file| file.is_file())
-                            .ok_or_else(|| BuildError::HeaderUnitMissing {
-                                header: name.to_owned(),
-                                target: format_target_id(tid, req.graph),
-                            }),
-                        (None, name) => Ok(name.into()),
-                    };
-                // The rows pair the paths of each of `headers` with its unit.
-                // Verus has no model of the files those paths come from, nor
-                // checks this planner function. It assumes that the callers
-                // pass every header the compile can import, as
-                // `maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches`
-                // tests. GCC and MSVC refuse a header without a row.
-                let map = |output: &Utf8PathBuf, headers: &[&str]| {
-                    let mut rows = Vec::new();
-                    for header in headers {
-                        let unit = header_units::artifact(&dir, header, format);
-                        let names = match format {
-                            ModuleFormat::Gcc => {
-                                let (root, name) =
-                                    header_units::source(manifest_dir, &out_dir, header);
-                                header_units::gcc_names(root, name, &plain, dirs)
-                            }
-                            ModuleFormat::Msvc => vec![locate(header)?],
-                            _ => return Ok(None),
-                        };
-                        rows.extend(names.into_iter().map(|name| (name, unit.clone())));
-                    }
-                    if headers.is_empty() {
-                        return Ok(None);
-                    }
-                    // A plan before a build script ran can have other rows.
-                    // In one file, each plan would replace those of the other,
-                    // and Ninja would repeat the compile.  Equal digests do
-                    // no more than that.  That the digest is that of the rows
-                    // is not proven: `of_bytes` and `Debug` have no
-                    // specification.
-                    let digest = cabin_core::Checksum::of_bytes(format!("{rows:?}").as_bytes());
-                    header_units::header_map(output, &digest, rows, format)
-                        .map(|map| Some(Box::new(map)))
-                        .map_err(refused)
-                };
-                let reach = |imports| {
-                    header_units::reachable(&ps.abs_source, imports, &target.header_units)
-                };
-                let headers = reach(&ps.header_units)?;
-                let all = map(&ps.object, &headers)?;
-                planned.import_units(inputs(&ps.header_units)?, all, &template);
-                for header in headers {
-                    let nested = target
-                        .header_units
-                        .get(header)
-                        .map_or(&[][..], Vec::as_slice);
-                    let system = header_units::source(manifest_dir, &out_dir, header)
-                        .0
-                        .is_none();
-                    let object = header_units::artifact(&dir, header, format);
-                    let mut template = template.clone();
-                    // GCC turns an include of a header in the map into an
-                    // import, so a unit's map has only what it declares, and
-                    // for GCC the unit itself.
-                    let mut own = reach(nested)?;
-                    if format == ModuleFormat::Gcc {
-                        own.push(header);
-                    }
-                    template.header_map = map(&object, &own)?;
-                    let linked = header_units::linked(&object, format, &mut objects);
-                    planned
-                        .header_unit(
-                            template,
-                            locate(header)?,
-                            object,
-                            system,
-                            linked,
-                            inputs(nested)?,
-                        )
-                        .map_err(|path| BuildError::HeaderUnitConflict { path })?;
-                }
+                    &mut planned,
+                    &mut objects,
+                    &mut include_dirs_of,
+                )?;
             }
             let modules = if modular {
-                Some((support()?, importable, collated("modules.dd")))
+                let support = req.modules.as_ref();
+                let support = support.map_err(|reason| site.modules_unsupported(reason))?;
+                Some((support, ps.importable, site.collated("modules.dd")))
             } else {
                 None
             };
             // A skipped import has no PCM. Don't advertise a command
             // missing its required arguments to editor tools.
-            let recorded = !unsupported_objc && !skip_units;
+            let refused = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
+            let recorded = !refused && !skip_units;
             places[ps.index] = planned
                 .place(
                     &mut objects,
@@ -1610,38 +1275,8 @@ fn emit_actions(
                 )
                 .map_err(|path| BuildError::ModuleMapPath { path })?;
         }
-        if req.pch.is_some() {
-            for language in [SourceLanguage::C, SourceLanguage::Cxx] {
-                let Some(header) = target.pch.header(language) else {
-                    continue;
-                };
-                if precompiled
-                    .iter()
-                    .any(|(flags, _)| flags.standard.language() == language)
-                {
-                    continue;
-                }
-                let target_name = format_target_id(tid, req.graph);
-                let mut sources = prepared.iter().filter(|ps| ps.language == language);
-                let reason = if sources.clone().next().is_none() {
-                    "the target has no source in that language"
-                } else if sources.all(|ps| ps.pch_excluded) {
-                    "each of its sources in that language is in `pch-exclude`"
-                } else {
-                    pch_notes
-                        .iter()
-                        .find(|note| note.target == target_name && note.language == language)
-                        .map_or("no source reads it", |note| note.reason)
-                };
-                pch_notes.push(crate::PchNote {
-                    target: target_name,
-                    language,
-                    header: header.clone(),
-                    source: None,
-                    reason,
-                });
-            }
-        }
+        let unused = site.unused_headers(&prepared, &precompiled, &pch_notes);
+        pch_notes.extend(unused);
         // With nothing to scan, a target still collates what two
         // dependencies declare: only that reports a module name both
         // of them declare.
@@ -1649,8 +1284,8 @@ fn emit_actions(
         let needed = !units.is_empty() || module_dependencies.len() > 1;
         if let (true, Ok(support)) = (needed, &req.modules) {
             collation = Some(planned.actions().len());
-            let table = collated("modules.json");
-            let dyndep = collated("modules.dd");
+            let table = site.collated("modules.json");
+            let dyndep = site.collated("modules.dd");
             let name = format_target_id(tid, req.graph);
             lowering::record_provider(
                 &mut module_tables,
@@ -1987,61 +1622,6 @@ fn emit_actions(
         pch_notes,
         flag_stamps: BTreeMap::new(),
     })
-}
-
-/// The compile, with `flags`, that precompiles `header` into `dir`.
-/// [`Plan::precompile`] sets its mode.
-fn precompile(
-    flags: &CompileAction,
-    format: PchFormat,
-    header: Utf8PathBuf,
-    dir: &camino::Utf8Path,
-    req: &PlanRequest<'_>,
-) -> (CompileAction, Box<PrecompiledHeader>) {
-    let language = flags.standard.language();
-    let (source, object, artifact, stub) = match format {
-        // GCC reads `pch.h.gch` in place of `pch.h`.
-        PchFormat::Gcc => {
-            let artifact = dir.join("pch.h.gch");
-            (
-                dir.join("pch-source.h"),
-                artifact.clone(),
-                artifact,
-                Some(dir.join("pch.h")),
-            )
-        }
-        PchFormat::Clang => {
-            let artifact = dir.join("pch.pch");
-            (header.clone(), artifact.clone(), artifact, None)
-        }
-        PchFormat::Msvc => {
-            let stub = dir.join(match language {
-                SourceLanguage::C => "pch.c",
-                SourceLanguage::Cxx => "pch.cpp",
-            });
-            (
-                stub.clone(),
-                dir.join("pch.obj"),
-                dir.join("pch.pch"),
-                Some(stub),
-            )
-        }
-    };
-    let pch = Box::new(PrecompiledHeader {
-        format,
-        header,
-        artifact: artifact.clone(),
-        stub,
-    });
-    let action = CompileAction {
-        source,
-        depfile: Some(depfile_path(&object)),
-        object,
-        clang_depfile: req.clang_cl.contains(&language) && req.compiler_wrapper.is_none(),
-        description: format!("PCH {artifact}"),
-        ..flags.clone()
-    };
-    (action, pch)
 }
 
 // ---------------------------------------------------------------------------
