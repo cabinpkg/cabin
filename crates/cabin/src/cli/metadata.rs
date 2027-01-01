@@ -443,38 +443,29 @@ impl<'a> MetadataView<'a> {
         // a per-package summary of active build flags.
         let mut per_package_flags: serde_json::Map<String, serde_json::Value> =
             serde_json::Map::new();
-        for (idx, _pkg) in graph.packages.iter().enumerate() {
+        for (idx, pkg) in graph.packages.iter().enumerate() {
             if let Some(flags) = build_flags.get(&idx)
                 && !flags.is_empty()
             {
-                let name = graph.packages[idx].package.name.as_str().to_owned();
-                per_package_flags.insert(name, flags.as_json());
+                per_package_flags.insert(pkg.package.name.as_str().to_owned(), flags.as_json());
             }
         }
-        // Detected toolchain identity / capabilities; `null` when
-        // detection failed or did not run.
-        let detected_view = match detection {
-            Some(report) => report.as_json(),
-            None => serde_json::Value::Null,
-        };
-        let compiler_wrapper_view = match inputs.compiler_wrapper {
-            Some(w) => w.as_json(),
-            None => serde_json::Value::Null,
-        };
         // `source` tells a configured sysroot (`cli` or a config
         // file's source) from an Apple SDK Cabin found (`detected`).
-        let sysroot_view = match inputs.sysroot {
-            Some(choice) => serde_json::json!({
+        let sysroot_view = inputs.sysroot.map(|choice| {
+            serde_json::json!({
                 "path": choice.sysroot.path.as_str(),
                 "source": choice.source,
-            }),
-            None => serde_json::Value::Null,
-        };
+            })
+        });
         let toolchain_view = serde_json::json!({
             "tools": toolchain_resolved.as_json(),
-            "detected": detected_view,
+            // `null` when detection failed or did not run.
+            "detected": detection.map(cabin_core::ToolchainDetectionReport::as_json),
             "sysroot": sysroot_view,
-            "compiler_wrapper": compiler_wrapper_view,
+            "compiler_wrapper": inputs
+                .compiler_wrapper
+                .map(cabin_core::ResolvedCompilerWrapper::as_json),
             "build_flags_per_package": serde_json::Value::Object(per_package_flags),
         });
         let config_view = crate::cli::config::config_view_json(

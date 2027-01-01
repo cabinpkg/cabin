@@ -1374,7 +1374,7 @@ pub(crate) fn run(
 ) -> Result<std::process::ExitCode> {
     use std::process::ExitCode;
     if cli.version {
-        crate::cli::version::version(crate::cli::version::VersionArgs {}, reporter.verbosity())?;
+        crate::cli::version::version(reporter.verbosity())?;
         return Ok(ExitCode::SUCCESS);
     }
     // `--list` wins over any subcommand, which it ignores (see
@@ -1399,66 +1399,38 @@ pub(crate) fn run(
     let experimental_features: cabin_core::ExperimentalFeatures =
         cli.unstable.iter().copied().collect();
     match command {
-        Command::Init(args) => init(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::New(args) => new(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Add(args) => crate::cli::add::add(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Remove(args) => {
-            crate::cli::remove::remove(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Info(args) => crate::cli::info::info(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Metadata(args) => {
-            crate::cli::metadata::metadata(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Build(args) => {
-            build(&args, reporter, BuildMode::Build, color).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Check(args) => {
-            build(&args, reporter, BuildMode::Check, color).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Clean(args) => clean(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Run(args) => crate::cli::run::run(&args, reporter, color),
-        Command::Install(args) => {
-            crate::cli::install::install(&args, reporter, color).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Uninstall(args) => {
-            crate::cli::install::uninstall(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Test(args) => {
-            crate::cli::test::test(&args, reporter, color).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Resolve(args) => resolve(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Update(args) => update(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Fetch(args) => fetch(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Search(args) => {
-            crate::cli::search::search(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Vendor(args) => {
-            crate::cli::vendor::vendor(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Tree(args) => crate::cli::tree::tree(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Explain(args) => {
-            crate::cli::explain::explain(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Package(args) => package(&args, reporter).map(|()| ExitCode::SUCCESS),
-        Command::Publish(args) => {
-            publish(&args, reporter, &experimental_features, color).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Login(args) => {
-            crate::cli::login::login(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Logout(args) => {
-            crate::cli::login::logout(&args, reporter).map(|()| ExitCode::SUCCESS)
-        }
-        Command::Yank(args) => crate::cli::yank::yank(&args, reporter, &experimental_features)
-            .map(|()| ExitCode::SUCCESS),
-        Command::Fmt(args) => crate::cli::fmt::fmt(&args, reporter),
-        Command::Tidy(args) => crate::cli::tidy::tidy(&args, reporter),
-        Command::Compgen(args) => crate::completions::run(&args).map(|()| ExitCode::SUCCESS),
-        Command::Mangen(args) => crate::manpages::run(&args).map(|()| ExitCode::SUCCESS),
-        Command::Version(args) => {
-            crate::cli::version::version(args, reporter.verbosity()).map(|()| ExitCode::SUCCESS)
-        }
+        Command::Init(args) => init(&args, reporter)?,
+        Command::New(args) => new(&args, reporter)?,
+        Command::Add(args) => crate::cli::add::add(&args, reporter)?,
+        Command::Remove(args) => crate::cli::remove::remove(&args, reporter)?,
+        Command::Info(args) => crate::cli::info::info(&args, reporter)?,
+        Command::Metadata(args) => crate::cli::metadata::metadata(&args, reporter)?,
+        Command::Build(args) => build(&args, reporter, BuildMode::Build, color)?,
+        Command::Check(args) => build(&args, reporter, BuildMode::Check, color)?,
+        Command::Clean(args) => clean(&args, reporter)?,
+        Command::Run(args) => return crate::cli::run::run(&args, reporter, color),
+        Command::Install(args) => crate::cli::install::install(&args, reporter, color)?,
+        Command::Uninstall(args) => crate::cli::install::uninstall(&args, reporter)?,
+        Command::Test(args) => crate::cli::test::test(&args, reporter, color)?,
+        Command::Resolve(args) => resolve(&args, reporter)?,
+        Command::Update(args) => update(&args, reporter)?,
+        Command::Fetch(args) => fetch(&args, reporter)?,
+        Command::Search(args) => crate::cli::search::search(&args, reporter)?,
+        Command::Vendor(args) => crate::cli::vendor::vendor(&args, reporter)?,
+        Command::Tree(args) => crate::cli::tree::tree(&args, reporter)?,
+        Command::Explain(args) => crate::cli::explain::explain(&args, reporter)?,
+        Command::Package(args) => package(&args, reporter)?,
+        Command::Publish(args) => publish(&args, reporter, &experimental_features, color)?,
+        Command::Login(args) => crate::cli::login::login(&args, reporter)?,
+        Command::Logout(args) => crate::cli::login::logout(&args, reporter)?,
+        Command::Yank(args) => crate::cli::yank::yank(&args, reporter, &experimental_features)?,
+        Command::Fmt(args) => return crate::cli::fmt::fmt(&args, reporter),
+        Command::Tidy(args) => return crate::cli::tidy::tidy(&args, reporter),
+        Command::Compgen(args) => crate::completions::run(&args)?,
+        Command::Mangen(args) => crate::manpages::run(&args)?,
+        Command::Version(_) => crate::cli::version::version(reporter.verbosity())?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `value` for a lookup of the names in it, whose error can show a part of a
@@ -1849,6 +1821,18 @@ fn user_cache_dir_with_env(
     })
 }
 
+/// `path` as messages and output show it: relative to `root`, or whole
+/// when it is not below `root`.
+///
+/// Outside Verus: `Path::strip_prefix` has no specification.
+/// `a_path_outside_the_root_is_shown_whole` covers both cases.
+pub(crate) fn display_below(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
 /// Resolve a path to an absolute one without requiring it to exist.
 pub(crate) fn absolutise(path: &Path) -> std::io::Result<PathBuf> {
     if path.is_absolute() {
@@ -1861,6 +1845,20 @@ pub(crate) fn absolutise(path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_outside_the_root_is_shown_whole() {
+        let root = Path::new("/work/app");
+        let inside = Path::new("build").join("dev");
+        assert_eq!(
+            display_below(root, &root.join(&inside)),
+            inside.display().to_string()
+        );
+        assert_eq!(
+            display_below(root, Path::new("/work/application")),
+            "/work/application"
+        );
+    }
 
     #[test]
     fn a_feature_name_is_never_changed() {

@@ -32,12 +32,11 @@ use cabin_tidy::{
 };
 use cabin_workspace::PackageGraph;
 
-use crate::cli::package_selection_from_flags;
 use crate::cli::source_tooling::{
-    describe_packages, discover_selected_sources, display_workspace_relative,
-    ensure_inside_workspace, selected_names,
+    describe_packages, discover_selected_sources, ensure_inside_workspace, selected_names,
 };
 use crate::cli::term_verbosity::Reporter;
+use crate::cli::{display_below, package_selection_from_flags};
 use crate::plural;
 
 /// `cabin tidy` argument bundle.
@@ -456,10 +455,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         plural(request.files.len()),
     ));
     for file in &request.files {
-        reporter.very_verbose(format_args!(
-            "  {}",
-            display_workspace_relative(&graph.root_dir, file),
-        ));
+        reporter.very_verbose(format_args!("  {}", display_below(&graph.root_dir, file)));
     }
 
     match run_tidy(&request) {

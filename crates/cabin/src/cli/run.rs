@@ -29,7 +29,7 @@ use crate::cli::build_prep::{
     DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace, report_finished,
 };
 use crate::cli::test::select_named_targets;
-use crate::cli::{ToolchainSelectionArgs, WorkspaceSelectionArgs};
+use crate::cli::{ToolchainSelectionArgs, WorkspaceSelectionArgs, display_below};
 
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
@@ -206,11 +206,12 @@ pub(crate) fn run(
                 run_target.target_name,
             )
         })?;
+    let manifest = &prepared.manifest_path;
+    let program = display_below(manifest.parent().unwrap_or(manifest), &executable);
     let target = &prepared.platform.target;
     if !prepared.can_run_programs() {
         bail!(
-            "built `{}` for {target}, but did not run it: the build machine cannot run {target} executables; configure a `[runner]` for {target} to run it",
-            display_run_path(&executable, &prepared.manifest_path),
+            "built `{program}` for {target}, but did not run it: the build machine cannot run {target} executables; configure a `[runner]` for {target} to run it",
         );
     }
 
@@ -226,7 +227,7 @@ pub(crate) fn run(
     )?;
 
     let mut shown = prepared.runner.clone();
-    shown.push(display_run_path(&executable, &prepared.manifest_path));
+    shown.push(program);
     reporter.status("Running", format_args!("`{}`", shown.join(" ")));
 
     // Working directory: mirror Cargo by inheriting the user's
@@ -391,23 +392,6 @@ fn find_target<'a>(
         package: &graph.packages[package.expect("a found target has a package of the graph")],
         target_name: name.to_owned(),
     })
-}
-
-/// Render the executable path for the `Running` banner so it
-/// reads like cargo's `Running target/debug/foo` line - the
-/// path relative to the invoked manifest's directory (the
-/// "project root" the user sees).  If the executable lives
-/// outside that tree (an out-of-tree `--build-dir`), fall back
-/// to the absolute path so the line still points at the file
-/// being executed.
-fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
-    manifest_path
-        .parent()
-        .and_then(|base| executable.strip_prefix(base).ok())
-        .map_or_else(
-            || executable.display().to_string(),
-            |rel| rel.display().to_string(),
-        )
 }
 
 /// The environment the program `package:target` of `build_graph` runs

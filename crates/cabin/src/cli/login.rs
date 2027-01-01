@@ -55,15 +55,7 @@ pub(crate) struct LogoutArgs {
 }
 
 pub(crate) fn login(args: &LoginArgs, reporter: Reporter) -> Result<()> {
-    let index_url = effective_registry_index_url(
-        args.index_url.as_deref(),
-        "cabin login",
-        "sessions only apply to `--index-url` registries",
-        true,
-        reporter,
-    )?
-    .url;
-    let origin = cabin_credentials::normalize_origin(&index_url)?;
+    let (index_url, origin) = session_registry(args.index_url.as_deref(), "cabin login", reporter)?;
     let session = run_login_flow(&index_url, &origin, reporter)?;
     reporter.status(
         "Login",
@@ -76,7 +68,7 @@ pub(crate) fn login(args: &LoginArgs, reporter: Reporter) -> Result<()> {
 }
 
 pub(crate) fn logout(args: &LogoutArgs, reporter: Reporter) -> Result<()> {
-    let origin = effective_registry_origin(args.index_url.as_deref(), "cabin logout", reporter)?;
+    let (_, origin) = session_registry(args.index_url.as_deref(), "cabin logout", reporter)?;
     let storage = SessionStorage::from_env();
     let load = storage.load(&origin)?;
     surface_warning(reporter, load.warning);
@@ -485,15 +477,16 @@ pub(crate) fn env_token_eligible(origin: &str, user_chosen: bool) -> Result<bool
     Ok(origin == default_origin || (cabin_credentials::url_is_loopback(origin) && user_chosen))
 }
 
-/// Resolve the registry origin `cabin login` / `cabin logout`
-/// operate on: apply the documented index-source precedence
-/// (`--index-url`, else config, else the default registry), and
-/// reject index sources that cannot carry a token (a local path).
-fn effective_registry_origin(
+/// Resolve the registry that `cabin login` or `cabin logout` acts on,
+/// to its index URL and the origin that keys its session: apply the
+/// documented index-source precedence (`--index-url`, else config, else
+/// the default registry), and reject a local path, which cannot carry a
+/// token.
+fn session_registry(
     cli_index_url: Option<&str>,
     command: &str,
     reporter: Reporter,
-) -> Result<String> {
+) -> Result<(String, String)> {
     let url = effective_registry_index_url(
         cli_index_url,
         command,
@@ -502,7 +495,8 @@ fn effective_registry_origin(
         reporter,
     )?
     .url;
-    Ok(cabin_credentials::normalize_origin(&url)?)
+    let origin = cabin_credentials::normalize_origin(&url)?;
+    Ok((url, origin))
 }
 
 /// Resolve the HTTP index URL a registry command targets: apply the
@@ -641,7 +635,7 @@ mod tests {
     /// discovery, no default substitution.
     #[test]
     fn explicit_index_url_resolves_to_its_own_origin() {
-        let origin = effective_registry_origin(
+        let (url, origin) = session_registry(
             Some("https://registry.example.com/idx"),
             "cabin login",
             Reporter::with_color(
@@ -650,6 +644,7 @@ mod tests {
             ),
         )
         .unwrap();
+        assert_eq!(url, "https://registry.example.com/idx");
         assert_eq!(origin, "https://registry.example.com");
     }
 

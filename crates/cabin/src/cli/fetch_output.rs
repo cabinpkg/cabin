@@ -5,20 +5,21 @@ use std::path::Path;
 use anyhow::Result;
 use cabin_artifact::FetchedPackage;
 
-use crate::cli::ResolveFormat;
+use crate::cli::{ResolveFormat, display_below};
 
 pub(crate) fn emit_fetch_output(
     fetched: &[FetchedPackage],
     format: ResolveFormat,
     manifest_path: &Path,
 ) -> Result<()> {
+    let root = manifest_path.parent().unwrap_or(manifest_path);
     match format {
-        ResolveFormat::Human => print_fetch_human(fetched, manifest_path),
-        ResolveFormat::Json => print_fetch_json(fetched, manifest_path),
+        ResolveFormat::Human => print_fetch_human(fetched, root),
+        ResolveFormat::Json => print_fetch_json(fetched, root),
     }
 }
 
-fn print_fetch_human(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<()> {
+fn print_fetch_human(fetched: &[FetchedPackage], root: &Path) -> Result<()> {
     if fetched.is_empty() {
         outln!("Fetched artifacts:")?;
         outln!("  (no registry dependencies to fetch)")?;
@@ -26,7 +27,7 @@ fn print_fetch_human(fetched: &[FetchedPackage], manifest_path: &Path) -> Result
     }
     outln!("Fetched artifacts:")?;
     for pkg in fetched {
-        let source = display_relative(&pkg.source_dir, manifest_path);
+        let source = display_below(root, &pkg.source_dir);
         outln!(
             "  {} {} -> {}",
             pkg.name.as_str(),
@@ -37,11 +38,11 @@ fn print_fetch_human(fetched: &[FetchedPackage], manifest_path: &Path) -> Result
     Ok(())
 }
 
-fn print_fetch_json(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<()> {
+fn print_fetch_json(fetched: &[FetchedPackage], root: &Path) -> Result<()> {
     let packages: Vec<_> = fetched
         .iter()
         .map(|pkg| {
-            let source_dir = display_relative(&pkg.source_dir, manifest_path);
+            let source_dir = display_below(root, &pkg.source_dir);
             serde_json::json!({
                 "name": pkg.name.as_str(),
                 "version": pkg.version.to_string(),
@@ -54,15 +55,4 @@ fn print_fetch_json(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<
         &serde_json::json!({ "packages": packages }),
         "failed to serialize fetch output as JSON",
     )
-}
-
-/// Best-effort short representation of a path for display.  Trim the
-/// manifest's package root so output stays readable; if the path is
-/// not under that root, return it unchanged.
-fn display_relative(path: &Path, manifest_path: &Path) -> String {
-    let project_root = manifest_path.parent().map_or_default(Path::to_path_buf);
-    if let Ok(stripped) = path.strip_prefix(&project_root) {
-        return stripped.display().to_string();
-    }
-    path.display().to_string()
 }
