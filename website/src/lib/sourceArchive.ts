@@ -1,17 +1,14 @@
 // Client-side parsing for the registry's strict zip profile
 // (docs/archive-format.md in the repository). The source viewer
-// range-reads a verified version's archive through the session route and
-// parses the container in the browser, so the server stays a byte proxy.
+// range-reads a verified version's archive, from the static archive host or
+// through the session route, and parses it in the browser, so either server
+// only hands out bytes.
 // Only what the viewer needs is parsed: the end-of-central-directory
 // record at its profile-pinned tail offset and the central directory.
 // Local headers are never fetched: each entry's data offset is computed
 // from central metadata alone (see parseCentralDirectory), and only
 // central metadata is trusted. Served archives already passed the
-// verifier's full profile check, so a violation here is a plain parse
-// error, not something to tolerate or work around.
-//
-// Dependency-free on purpose (like account.ts); the node:test suite in
-// sourceArchive.test.ts exercises it against archives built in-test.
+// verifier's full profile check, so a violation here is a parse error.
 
 const EOCD_SIZE = 22;
 const EOCD_SIGNATURE = 0x06054b50;
@@ -337,9 +334,9 @@ export function showHidden(text: string): string {
 
 // Decodes displayable text: UTF-8 with no NUL byte. `truncated` content
 // may end mid-sequence, so it decodes in streaming mode, which holds
-// back exactly an incomplete final sequence while still throwing on
-// genuinely invalid bytes - trimming bytes until a decode succeeds
-// would misread binary tails as truncation.
+// back an incomplete final sequence and still throws on invalid bytes.
+// Trimming bytes until a decode succeeds would misread binary tails as
+// truncation.
 export function decodeText(
     bytes: Uint8Array,
     truncated: boolean,

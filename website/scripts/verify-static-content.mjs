@@ -1,11 +1,10 @@
-// Progressive enhancement, from the visitor's side: the key public
-// pages must carry their meaningful content in static HTML, visible
-// with JavaScript disabled or broken. The progressive-independence
-// check keeps /api/ out of the markup; this one proves the markup that
-// remains is worth rendering - a script-less homepage, docs page,
-// search page, package page, and 404 each keep their core content, and
-// JS-only sections ship `hidden` instead of as empty shells. Check the
-// dashboard's scope help when signed in and when signed out.
+// Checks what a visitor without JavaScript gets from the static HTML: the
+// homepage, a docs page, the search page, each package page and the 404
+// page keep their main content, and a section that needs a script ships
+// `hidden`, not as an empty shell. It also checks that the dashboard links
+// to the scope help both signed in and signed out.
+// verify-progressive-independence.mjs checks that pages need nothing under
+// /api/ to render, and names the exceptions.
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,12 +123,10 @@ export function visibleContent(
     };
 }
 
-// Registry statistics are registry data end to end, so each element
-// carrying `marker` (the homepage's band, a package page's downloads)
-// must ship `hidden` (a script reveals it after a successful fetch):
-// without JS - or with the registry down - the visitor gets the page
-// without it, never an empty strip. Every match must be hidden, so a
-// second, unhidden one cannot mask the first.
+// Whether every element carrying `marker` ships `hidden`; null when there is
+// none. A script reveals such an element when it can fill or use it, the
+// homepage's statistics after a successful fetch for example, so a visitor
+// without JavaScript sees no empty strip and no dead button.
 export function shipsHidden(html, marker) {
     let found = null;
     const walk = (node) => {
@@ -176,8 +173,9 @@ export function markedText(html, marker, { preserveWhitespace = false } = {}) {
     return found;
 }
 
-// An available catalog can legitimately list no packages. Both states
-// still need a readable index for search and the header typeahead.
+// Every build writes a readable index. It is empty when the catalog is
+// unavailable, and can be when it is available. Search and the header
+// typeahead read it.
 export async function packageIndexMatches(directory, expected) {
     const file = path.join(directory, "packages.json");
     const listed = await readFile(file, "utf8");
@@ -194,10 +192,9 @@ export async function packageIndexMatches(directory, expected) {
     return JSON.stringify(items) === JSON.stringify(expected);
 }
 
-// The <main> content floor: enough visible prose to be worth
-// rendering. Deliberately far below what the pages actually carry -
-// the check catches a page collapsing to an empty client-rendered
-// shell, not copy edits - and chrome never counts toward it.
+// The least visible text a page's <main> must have. It is far below what
+// the pages have, so that it catches a page that is empty without its
+// scripts and not a copy edit. The header and footer do not count.
 const MIN_VISIBLE_TEXT = 200;
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

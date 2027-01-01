@@ -6,8 +6,8 @@ function normalizeRefLabel(label: string): string {
 
 /**
  * Strip Markdown to readable plain text for full-text indexing and previews.
- * Intentionally lossy: structure is discarded, prose is kept, and so is code:
- * file paths, manifest snippets and commands are prime search targets.
+ * The structure is lost on purpose. Prose is kept, and so is code, because
+ * readers search for file paths, manifest snippets and commands.
  */
 export function markdownToPlainText(markdown: string): string {
     // Code waits outside the text, where nothing takes its signs for Markdown.
@@ -24,8 +24,9 @@ export function markdownToPlainText(markdown: string): string {
     const withCode = (text: string) =>
         text.replace(/\0(\d+)\0/g, (_, index) => code[index]);
 
-    // Reference-link labels (`[shlex]: https://...`) so only genuine reference
-    // usages get unwrapped below; literal bracketed text keeps its brackets.
+    // The labels that a definition names (`[shlex]: https://...`). Below, text
+    // in brackets alone is a link only if it is one of them; any other keeps its
+    // brackets.
     const referenceLabels = new Set<string>();
     for (const match of prose.matchAll(/^\s{0,3}\[([^\]]+)\]:\s*\S+/gm)) {
         referenceLabels.add(normalizeRefLabel(withCode(match[1])));

@@ -270,9 +270,8 @@ function wireSearch(root: HTMLElement): void {
         failure.textContent = problem;
         retry.hidden = problem === "";
     };
-    // Bumped on every keystroke - not merely when the debounced run
-    // starts - so a response in flight for an older query can never
-    // render into the debounce window of a newer one.
+    // Raised on every keystroke, before the debounced run starts, so that
+    // a response to an older query does not show while a newer one waits.
     let generation = 0;
     const run = async () => {
         const query = input.value.trim();
