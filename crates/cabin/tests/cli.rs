@@ -268,6 +268,10 @@ fn cabin_in(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 /// Run `cmd`, assert it exits successfully, and parse its stdout as
 /// JSON.
 fn run_json(cmd: &mut Command) -> serde_json::Value {
