@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use cabin_core::{PackageName, StandardsMetadata};
 use cabin_package::PackageMetadata;
+use cabin_package::metadata::PackageDependencyEntry;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RegistryError;
@@ -17,6 +18,17 @@ pub const PACKAGE_INDEX_SCHEMA: u32 = 1;
 /// carries its own `resolution`; readers that predate it refuse the
 /// file instead of resolving that revision with the current metadata.
 const REVISION_RESOLUTION_SCHEMA: u32 = 2;
+
+/// The fields of a version entry that resolution reads, which a
+/// revision's own `resolution` replaces.
+pub const RESOLUTION_FIELDS: [&str; 6] = [
+    "dependencies",
+    "build-dependencies",
+    "build-script",
+    "features",
+    "standards",
+    "links",
+];
 
 /// Read and parse the package index at `path`
 /// (`<registry>/packages/<name>.json`).  Returns `Ok(None)` when the
@@ -283,17 +295,17 @@ fn keep_superseded_resolution(
     metadata: &PackageMetadata,
     revisions: &mut serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), RegistryError> {
-    let mut current = serde_json::Map::new();
-    let mut incoming = serde_json::Map::new();
-    for (field, value) in resolution_fields(metadata)? {
-        if let Some(stored) = entry.get(field) {
-            current.insert(field.to_owned(), stored.clone());
-        }
-        if !value.is_null() {
-            incoming.insert(field.to_owned(), value);
-        }
-    }
-    if current == incoming {
+    let resolution = |entry: &serde_json::Value| -> serde_json::Map<_, _> {
+        RESOLUTION_FIELDS
+            .iter()
+            .filter_map(|&field| Some((field.to_owned(), entry.get(field)?.clone())))
+            .collect()
+    };
+    // Only the resolution fields of this entry are read, so it needs no
+    // revision.
+    let incoming = serde_json::to_value(version_wire(metadata, "", serde_json::Map::new(), false))?;
+    let current = resolution(entry);
+    if current == resolution(&incoming) {
         return Ok(());
     }
     for revision in revisions.values_mut() {
@@ -309,41 +321,6 @@ fn keep_superseded_resolution(
         }
     }
     Ok(())
-}
-
-/// The resolution fields of a metadata document, in the exact wire
-/// encoding [`version_value_from_metadata`] emits (an
-/// omitted-when-empty field projects as `Null`, matching a missing key
-/// on the stored entry).
-fn resolution_fields(
-    metadata: &PackageMetadata,
-) -> Result<[(&'static str, serde_json::Value); 6], RegistryError> {
-    let dependencies = serde_json::to_value(&metadata.dependencies)?;
-    let build_dependencies = (!metadata.build_dependencies.is_empty())
-        .then(|| serde_json::to_value(&metadata.build_dependencies))
-        .transpose()?
-        .unwrap_or(serde_json::Value::Null);
-    let features = (!metadata.features.default.is_empty()
-        || !metadata.features.features.is_empty())
-    .then(|| serde_json::to_value(&metadata.features))
-    .transpose()?
-    .unwrap_or(serde_json::Value::Null);
-    let standards = (!metadata.standards.is_empty())
-        .then(|| serde_json::to_value(&metadata.standards))
-        .transpose()?
-        .unwrap_or(serde_json::Value::Null);
-    let links = (!metadata.links.is_empty())
-        .then(|| serde_json::to_value(&metadata.links))
-        .transpose()?
-        .unwrap_or(serde_json::Value::Null);
-    Ok([
-        ("dependencies", dependencies),
-        ("build-dependencies", build_dependencies),
-        ("build-script", serde_json::to_value(metadata.build_script)?),
-        ("features", features),
-        ("standards", standards),
-        ("links", links),
-    ])
 }
 
 /// In-memory representation of one `<registry>/packages/<name>.json`
@@ -373,10 +350,10 @@ pub struct PackageIndex {
 /// `build-dependencies`.  `cabin-index` reads an absent
 /// `dev-dependencies` key as empty.
 #[derive(Serialize)]
-struct IndexVersionWire<'a, D: Serialize> {
-    dependencies: &'a D,
+struct IndexVersionWire<'a> {
+    dependencies: &'a BTreeMap<String, PackageDependencyEntry>,
     #[serde(rename = "build-dependencies", skip_serializing_if = "Option::is_none")]
-    build_dependencies: Option<&'a D>,
+    build_dependencies: Option<&'a BTreeMap<String, PackageDependencyEntry>>,
     #[serde(rename = "build-script", skip_serializing_if = "Option::is_none")]
     build_script: Option<&'static str>,
     yanked: bool,
@@ -448,7 +425,17 @@ fn version_value_from_metadata(
             },
         })?,
     );
-    let wire = IndexVersionWire {
+    let wire = version_wire(metadata, revision, revisions, yanked);
+    Ok(serde_json::to_value(&wire)?)
+}
+
+fn version_wire<'a>(
+    metadata: &'a PackageMetadata,
+    revision: &'a str,
+    revisions: serde_json::Map<String, serde_json::Value>,
+    yanked: bool,
+) -> IndexVersionWire<'a> {
+    IndexVersionWire {
         dependencies: &metadata.dependencies,
         build_dependencies: (!metadata.build_dependencies.is_empty())
             .then_some(&metadata.build_dependencies),
@@ -467,8 +454,7 @@ fn version_value_from_metadata(
         links: (!metadata.links.is_empty()).then_some(&metadata.links),
         upstream: metadata.upstream.as_ref(),
         license: metadata.license.as_ref(),
-    };
-    Ok(serde_json::to_value(&wire)?)
+    }
 }
 
 #[cfg(test)]

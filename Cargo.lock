@@ -724,6 +724,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-fs",
  "cabinpkg-package",
+ "humantime",
  "predicates",
  "semver",
  "serde",

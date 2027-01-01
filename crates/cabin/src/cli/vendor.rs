@@ -161,12 +161,11 @@ pub(crate) fn vendor(
         &plan,
         &resolve_vendor_dir(args, &projects[0])?,
         &VendorOptions {
-            frozen: args.frozen,
             explicit_vendor_dir: args.path.is_some(),
         },
     )
     .map_err(vendor_error)?;
-    emit_vendor_summary(&report, reporter);
+    emit_vendor_summary(&report, args.frozen, reporter);
     Ok(())
 }
 
@@ -343,6 +342,7 @@ fn pair_with_index_entries(pipeline: &ArtifactPipeline) -> Result<Vec<VendorEntr
 
 fn emit_vendor_summary(
     report: &cabin_vendor::VendorReport,
+    frozen: bool,
     reporter: crate::cli::term_verbosity::Reporter,
 ) {
     if report.written.is_empty() {
@@ -382,7 +382,7 @@ fn emit_vendor_summary(
         "To build offline, run: cabin build --offline --index-path {}",
         report.vendor_dir.display()
     ));
-    if report.frozen {
+    if frozen {
         reporter.verbose(format_args!(
             "cabin: --frozen: lockfile and artifact cache were not modified"
         ));

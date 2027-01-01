@@ -18,13 +18,13 @@ cabin-registry-file = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true
