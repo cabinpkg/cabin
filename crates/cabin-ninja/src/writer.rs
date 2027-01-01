@@ -434,15 +434,8 @@ fn write_preamble(actions: &[BuildAction], mode: NinjaDeps) -> (result: (String,
     let (mut out, modules) = write_header(actions);
     let deps = deps_lines(mode);
     let ghost header = out@;
-    out.push_str("rule c_compile\n");
-    out.push_str("  command = $command\n");
-    out.push_str(deps.as_str());
-    out.push_str("  description = $description\n\n");
-
-    out.push_str("rule cxx_compile\n");
-    out.push_str("  command = $command\n");
-    out.push_str(deps.as_str());
-    out.push_str("  description = $description\n\n");
+    push_rule(&mut out, "c_compile", "$command", &deps);
+    push_rule(&mut out, "cxx_compile", "$command", &deps);
     proof {
         if rules::supported(mode) {
             rules::lemma_preamble(header, modules, mode, out@);

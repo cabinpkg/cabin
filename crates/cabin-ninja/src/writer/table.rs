@@ -644,7 +644,9 @@ proof fn lemma_names()
         is_name("msvc_deps_prefix"@), is_name("restat"@), is_name("rspfile"@), is_name("rspfile_content"@),
         is_name("c_check"@), is_name("cxx_check"@), is_name("assemble"@), is_name("cxx_scan"@),
         is_name("cxx_collate"@), is_name("cxx_archive"@), is_name("link_executable"@),
+        is_name("c_compile"@), is_name("cxx_compile"@),
 {
+    reveal_strlit("c_compile"); reveal_strlit("cxx_compile");
     reveal_strlit("command"); reveal_strlit("description"); reveal_strlit("depfile"); reveal_strlit("deps");
     reveal_strlit("msvc_deps_prefix"); reveal_strlit("restat"); reveal_strlit("rspfile"); reveal_strlit("rspfile_content");
     reveal_strlit("c_check"); reveal_strlit("cxx_check"); reveal_strlit("assemble"); reveal_strlit("cxx_scan");
@@ -703,6 +705,42 @@ proof fn lemma_through(runner: Seq<char>, verb: Seq<char>, command: Seq<char>)
     lemma_texts();
 }
 
+proof fn lemma_deps_readable(dialect: Dialect)
+    ensures readable(deps(dialect)),
+{
+    hide(reads);
+    lemma_names();
+    lemma_refs();
+    lemma_texts();
+    lemma_pieces_read(seq![Piece::Ref("depfile"@)]);
+    lemma_pieces_read(seq![Piece::Text("gcc"@)]);
+    lemma_pieces_read(seq![Piece::Text("msvc"@)]);
+    lemma_pieces_read(seq![Piece::Text("Note: including file:"@)]);
+}
+
+/// Theorem: a compile rule that `push_rule` writes reads as its name and
+/// its bindings.
+pub(super) proof fn lemma_compile_rule_reads(name: Seq<char>, mode: NinjaDeps, rest: Seq<char>)
+    requires
+        name == "c_compile"@ || name == "cxx_compile"@,
+        super::rules::supported(mode),
+    ensures
+        read_rule(head(name, "$command"@, super::rules::deps_text(mode)) + rest)
+            == Some(((name, super::rules::bindings(mode)), rest)),
+{
+    hide(read_rule);
+    let dialect = if mode is Gcc { Dialect::GnuLike } else { Dialect::Msvc };
+    lemma_names();
+    lemma_refs();
+    lemma_deps_readable(dialect);
+    lemma_fixed_lines();
+    lemma_command_texts(seq![]);
+    lemma_head(name, own(), deps(dialect));
+    lemma_rule_sound(name, own(), deps(dialect));
+    lemma_written(rule(name, own(), deps(dialect)), rest);
+    lemma_compile_rules(dialect, mode, name);
+}
+
 /// Theorem: the rules Cabin writes are sound whatever the build uses.
 pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>)
     requires runner.len() > 0, !has_bad(runner),
@@ -718,15 +756,10 @@ pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules
     lemma_through(runner, " recreate "@, "archivecmd"@);
     let none = Seq::<Line>::empty();
     let restat = seq![set("restat"@, seq![Piece::Text("1"@)])];
-    assert(readable(deps(dialect)) && readable(restat) && readable(input_lines())) by {
-        assert(spelled_apart(seq![Piece::Ref("depfile"@)]) && spelled_apart(seq![Piece::Text("gcc"@)])
-            && spelled_apart(seq![Piece::Text("msvc"@)]) && spelled_apart(seq![Piece::Text("Note: including file:"@)])
-            && spelled_apart(seq![Piece::Text("1"@)]) && spelled_apart(seq![Piece::Ref("rsp_file"@)])
+    lemma_deps_readable(dialect);
+    assert(readable(restat) && readable(input_lines())) by {
+        assert(spelled_apart(seq![Piece::Text("1"@)]) && spelled_apart(seq![Piece::Ref("rsp_file"@)])
             && spelled_apart(input_lines_content())) by { reveal(spelled_apart); }
-        lemma_pieces_read(seq![Piece::Ref("depfile"@)]);
-        lemma_pieces_read(seq![Piece::Text("gcc"@)]);
-        lemma_pieces_read(seq![Piece::Text("msvc"@)]);
-        lemma_pieces_read(seq![Piece::Text("Note: including file:"@)]);
         lemma_pieces_read(seq![Piece::Text("1"@)]);
         lemma_pieces_read(seq![Piece::Ref("rsp_file"@)]);
         lemma_pieces_read(input_lines_content());
