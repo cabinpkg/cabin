@@ -24,14 +24,14 @@ fn fixtures() -> &'static Path {
 
 fn registry() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| fixture::registry(fixtures()).unwrap())
+    DIR.get_or_init(|| fixture::registry(fixtures(), &fixture::FAMILIES).unwrap())
 }
 
 fn workspace() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         fixture::cached(&fixtures().join("workspace"), |dir| {
-            fixture::write_workspace(dir, fixture::WORKSPACE_MEMBERS)
+            fixture::write_workspace(dir, "m", fixture::WORKSPACE_MEMBERS)
         })
         .unwrap()
     })
@@ -62,7 +62,7 @@ fn manifest(c: &mut Criterion) {
         group.bench_function(format!("parse-{}", lang.suffix()), |b| {
             let dir = fixture::cached(
                 &fixtures().join(format!("project-{}", lang.suffix())),
-                |dir| fixture::write_project(dir, "bench", fixture::project(lang)),
+                |dir| fixture::write_project(dir, fixture::project(lang)),
             )
             .unwrap();
             let text = std::fs::read_to_string(dir.join("cabin.toml")).unwrap();

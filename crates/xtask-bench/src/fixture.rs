@@ -63,8 +63,10 @@ impl Lang {
 /// One package: a `core` library of `sources` translation units, an
 /// `app` executable, and `tests` test targets.  Even-numbered sources
 /// include `include/bench/common.<h>`; odd-numbered ones do not.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectShape {
+    /// The package's name, which its headers and functions carry too.
+    pub name: &'static str,
     pub lang: Lang,
     pub sources: usize,
     pub tests: usize,
@@ -82,13 +84,14 @@ impl ProjectShape {
     }
 
     pub fn common_header(self) -> String {
-        format!("include/bench/common.{}", self.lang.header_ext())
+        format!("include/{}/common.{}", self.name, self.lang.header_ext())
     }
 }
 
 /// The package the build and manifest benchmarks measure in `lang`.
 pub fn project(lang: Lang) -> ProjectShape {
     ProjectShape {
+        name: "bench",
         lang,
         sources: 24,
         tests: 12,
@@ -98,11 +101,12 @@ pub fn project(lang: Lang) -> ProjectShape {
 /// The members of the workspace the benchmarks measure.
 pub const WORKSPACE_MEMBERS: usize = 40;
 
-/// Write the package `shape` describes into `dir`, named `name`.
+/// Write the package `shape` describes into `dir`.
 ///
 /// # Errors
 /// Returns the first file-system failure.
-pub fn write_project(dir: &Path, name: &str, shape: ProjectShape) -> Result<()> {
+pub fn write_project(dir: &Path, shape: ProjectShape) -> Result<()> {
+    let name = shape.name;
     let ext = shape.lang.source_ext();
     let hdr = shape.lang.header_ext();
     let mut manifest = format!(
@@ -145,39 +149,39 @@ deps = ["core"]
 
     let mut decls = String::new();
     for i in 0..shape.sources {
-        writeln!(decls, "int bench_f{i}(int x);")?;
+        writeln!(decls, "int {name}_f{i}(int x);")?;
     }
     write(
         dir,
-        &format!("include/bench/api.{hdr}"),
+        &format!("include/{name}/api.{hdr}"),
         &guarded("API", &decls),
     )?;
     write(
         dir,
-        &format!("include/bench/common.{hdr}"),
+        &shape.common_header(),
         &guarded(
             "COMMON",
-            "static inline int bench_common(int x) { return x * 3 + 1; }\n",
+            &format!("static inline int {name}_common(int x) {{ return x * 3 + 1; }}\n"),
         ),
     )?;
     for i in 0..shape.sources {
         let common = if i.is_multiple_of(2) {
-            format!("#include \"bench/common.{hdr}\"\n")
+            format!("#include \"{name}/common.{hdr}\"\n")
         } else {
             String::new()
         };
         let body = if i.is_multiple_of(2) {
-            "bench_common(x)"
+            format!("{name}_common(x)")
         } else {
-            "x + 1"
+            "x + 1".to_owned()
         };
         write(
             dir,
             &format!("src/core/f{i}.{ext}"),
             &format!(
-                r#"{}#include "bench/api.{hdr}"
+                r#"{}#include "{name}/api.{hdr}"
 {common}
-int bench_f{i}(int x) {{ return {body} * {}; }}
+int {name}_f{i}(int x) {{ return {body} * {}; }}
 "#,
                 shape.lang.system_includes(),
                 i + 1
@@ -188,7 +192,7 @@ int bench_f{i}(int x) {{ return {body} * {}; }}
         dir,
         &format!("src/main.{ext}"),
         &format!(
-            "#include \"bench/api.{hdr}\"\n\nint main(void) {{ return bench_f0(0) == 0 ? 0 : 1; }}\n"
+            "#include \"{name}/api.{hdr}\"\n\nint main(void) {{ return {name}_f0(0) == 0 ? 0 : 1; }}\n"
         ),
     )?;
     for t in 0..shape.tests {
@@ -196,7 +200,7 @@ int bench_f{i}(int x) {{ return {body} * {}; }}
             dir,
             &format!("tests/t{t}.{ext}"),
             &format!(
-                "#include \"bench/api.{hdr}\"\n\nint main(void) {{ return bench_f0({t}) < 0; }}\n"
+                "#include \"{name}/api.{hdr}\"\n\nint main(void) {{ return {name}_f0({t}) < 0; }}\n"
             ),
         )?;
     }
@@ -206,12 +210,13 @@ int bench_f{i}(int x) {{ return {body} * {}; }}
 /// The sources of each member of [`write_workspace`].
 pub const MEMBER_SOURCES: usize = 2;
 
-/// A workspace of `members` packages under `packages/`, alternating C
-/// and C++, each linking the previous one through a path dependency.
+/// A workspace of `members` packages under `packages/`, each named
+/// `<prefix><index>`, alternating C and C++, and linking the previous one
+/// through a path dependency.
 ///
 /// # Errors
 /// Returns the first file-system failure.
-pub fn write_workspace(dir: &Path, members: usize) -> Result<()> {
+pub fn write_workspace(dir: &Path, prefix: &str, members: usize) -> Result<()> {
     write(
         dir,
         "cabin.toml",
@@ -226,7 +231,7 @@ pub fn write_workspace(dir: &Path, members: usize) -> Result<()> {
         let ext = lang.source_ext();
         let mut manifest = format!(
             r#"[package]
-name = "m{i:03}"
+name = "{prefix}{i:03}"
 version = "0.1.0"
 {}"#,
             Lang::C.standards()
@@ -239,38 +244,38 @@ version = "0.1.0"
             let prev = i - 1;
             write!(
                 manifest,
-                "\n[dependencies]\nm{prev:03} = {{ path = \"../m{prev:03}\" }}\n"
+                "\n[dependencies]\n{prefix}{prev:03} = {{ path = \"../{prefix}{prev:03}\" }}\n"
             )?;
-            deps = format!("deps = [{{ name = \"m{prev:03}\", public = true }}]\n");
+            deps = format!("deps = [{{ name = \"{prefix}{prev:03}\", public = true }}]\n");
         }
         write!(
             manifest,
             r#"
-[target.m{i:03}]
+[target.{prefix}{i:03}]
 type = "library"
 sources = ["src/a.{ext}", "src/b.{ext}"]
 include-dirs = ["include"]
 {deps}"#
         )?;
-        let pkg = dir.join(format!("packages/m{i:03}"));
+        let pkg = dir.join(format!("packages/{prefix}{i:03}"));
         write(&pkg, "cabin.toml", &manifest)?;
         // Every member exposes a C header, so a C++ member and a C
         // member can each consume the other.
         write(
             &pkg,
-            &format!("include/m{i:03}/api.h"),
+            &format!("include/{prefix}{i:03}/api.h"),
             &guarded(
-                &format!("M{i:03}"),
-                &format!("int m{i:03}_a(int x);\nint m{i:03}_b(int x);\n"),
+                &format!("{}{i:03}", prefix.to_uppercase()),
+                &format!("int {prefix}{i:03}_a(int x);\nint {prefix}{i:03}_b(int x);\n"),
             ),
         )?;
         let call = if i > 0 {
-            format!("m{:03}_a(x)", i - 1)
+            format!("{prefix}{:03}_a(x)", i - 1)
         } else {
             "x".to_owned()
         };
         let prev_include = if i > 0 {
-            format!("#include \"m{:03}/api.h\"\n", i - 1)
+            format!("#include \"{prefix}{:03}/api.h\"\n", i - 1)
         } else {
             String::new()
         };
@@ -279,7 +284,7 @@ include-dirs = ["include"]
                 &pkg,
                 &format!("src/{part}.{ext}"),
                 &format!(
-                    "{}{prev_include}#include \"m{i:03}/api.h\"\n\nint m{i:03}_{part}(int x) {{ return {expr}; }}\n",
+                    "{}{prev_include}#include \"{prefix}{i:03}/api.h\"\n\nint {prefix}{i:03}_{part}(int x) {{ return {expr}; }}\n",
                     lang.system_includes()
                 ),
             )?;
@@ -315,7 +320,7 @@ impl RegistryFamily {
     }
 }
 
-/// The families every generated registry holds.
+/// The families of the registry that the scenarios resolve from.
 pub const WIDE: RegistryFamily = RegistryFamily {
     prefix: "w",
     packages: 100,
@@ -354,19 +359,19 @@ pub const BLOBS: RegistryFamily = RegistryFamily {
 };
 pub const FAMILIES: [RegistryFamily; 4] = [WIDE, DEEP, LAZY, BLOBS];
 
-/// Publish every family into a file registry at `registry`, staging
+/// Publish `families` into a file registry at `registry`, staging
 /// package sources under `staging`.  Goes through the same
 /// `cabin publish --registry-dir` code path users do, so the index
 /// documents and archives are real ones.
 ///
 /// # Errors
 /// Returns the first file-system or publish failure.
-pub fn write_registry(registry: &Path, staging: &Path) -> Result<()> {
-    for family in FAMILIES {
+pub fn write_registry(registry: &Path, staging: &Path, families: &[RegistryFamily]) -> Result<()> {
+    for family in families {
         for index in 0..family.packages {
             for minor in 0..family.versions {
                 let dir = staging.join(format!("{}{index:03}-{minor}", family.prefix));
-                write_registry_package(&dir, &family, index, minor)?;
+                write_registry_package(&dir, family, index, minor)?;
                 cabin_publish::publish_to_file_registry(&dir.join("cabin.toml"), registry)
                     .with_context(|| format!("publishing {} 1.{minor}.0", family.name(index)))?;
             }
@@ -547,13 +552,16 @@ pub fn cache_root(base: &Path) -> Result<PathBuf> {
     Ok(root.join(key))
 }
 
-/// The file registry [`write_registry`] publishes, cached below `root`.
+/// The file registry [`write_registry`] publishes, cached below `root`
+/// under the families' prefixes.
 ///
 /// # Errors
 /// Returns the generator's failure or a file-system one.
-pub fn registry(root: &Path) -> Result<PathBuf> {
-    let dir = cached(&root.join("registry"), |dir| {
-        write_registry(&dir.join("registry"), &dir.join("staging"))
+pub fn registry(root: &Path, families: &[RegistryFamily]) -> Result<PathBuf> {
+    let prefixes: Vec<_> = families.iter().map(|family| family.prefix).collect();
+    let name = format!("registry-{}", prefixes.join("-"));
+    let dir = cached(&root.join(name), |dir| {
+        write_registry(&dir.join("registry"), &dir.join("staging"), families)
     })?;
     Ok(dir.join("registry"))
 }

@@ -1,11 +1,12 @@
-//! Benchmark inputs and work planning for `cargo perf`. Criterion
-//! micro-benchmarks share the fixtures.
+//! Benchmark inputs, work planning and the choice of a release build for
+//! `cargo perf`. Criterion micro-benchmarks share the fixtures.
 
 use std::ops::Range;
 
 use vstd::prelude::*;
 
 pub mod fixture;
+pub mod selection;
 
 verus! {
 
@@ -117,6 +118,51 @@ impl Work {
             Work::Checked(checks) => idle && seen.checks == checks && seen.unchecked == 0,
             Work::Rebuilds { planned, compiles, others } => built && seen.planned == planned
                 && seen.compiled == compiles && seen.others == others,
+        }
+    }
+}
+
+/// What a correct run of the scenario does, checked once on an
+/// untimed run so a fast-but-wrong result is never reported.
+#[verifier::allow(autoderive_clone_without_spec)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// Exit status 0.
+    Success,
+    /// Exit status 0 and Ninja ran no action.
+    NoActions,
+    /// Exit status 0 and exactly this work.
+    Work(Work),
+    /// Exit status 0 and Ninja compiled exactly this many objects.
+    Compiles(usize),
+    /// Exit status 0 and Ninja compiled at least one object.
+    Builds,
+    /// Exit status 0 and `cabin.lock` lists exactly this many packages.
+    Locks(usize),
+    /// Exit status 0 and the command printed exactly this many resolved
+    /// packages, each on an indented line.
+    Prints(usize),
+    /// Exit status 0 and this directory holds exactly this many entries,
+    /// the lock files of a cache (a directory under `cache/`) aside.
+    Entries(String, usize),
+    /// Exit status 0, Ninja ran no action, and the `JUnit` report at
+    /// this path lists exactly this many test cases.
+    TestCases(String, usize),
+    /// Exit status 0, `removed` no longer exists, and `kept` still does.
+    Collects { removed: String, kept: String },
+    /// A failure whose message contains this.
+    Fails(&'static str),
+}
+
+impl Expect {
+    /// A signal or a panic is no diagnosed failure, which exits with 1.
+    pub fn exit_code(&self) -> (code: i32)
+        ensures
+            code == if self is Fails { 1int } else { 0 },
+    {
+        match self {
+            Self::Fails(_) => 1,
+            _ => 0,
         }
     }
 }

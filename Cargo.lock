@@ -3727,12 +3727,14 @@ dependencies = [
  "camino",
  "clap",
  "criterion",
+ "regex",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
  "tiny_http",
  "vstd",
+ "xtask-dist",
 ]
 
 [[package]]
@@ -3762,11 +3764,16 @@ name = "xtask-dist"
 version = "0.18.0"
 dependencies = [
  "anyhow",
+ "assert_cmd",
  "assert_fs",
  "clap",
  "ignore",
+ "libc",
+ "predicates",
  "regex",
+ "serde",
  "serde_json",
+ "sha2",
  "spdx",
  "vstd",
 ]

@@ -57,6 +57,47 @@ same line, or an address on the next one. So it misses a bare name ("taken from 
 tables generated from someone's data, and copies that no comment mentions. For each crate that is new or
 was updated since the last release, look for those in its sources.
 
+## Measure the release builds
+
+The "Release builds" workflow measures these ways to build the release binary, each on the target it
+is for, and publishes nothing:
+
+| Label | LTO | Codegen units | Profile-guided |
+| --- | --- | --- | --- |
+| a | thin | default | no |
+| b | thin | 1 | no |
+| c | fat | 1 | no |
+| d, e, f | as a, b, c | as a, b, c | yes |
+
+Archives ship `a`, the workspace's release profile. Measure again after a new major LLVM in the Rust
+toolchain, or after a change to what Cabin spends its time on. The run takes a few hours and does not
+hold up a release:
+
+```sh
+gh workflow run release-builds.yml --ref main                 # every target
+gh workflow run release-builds.yml --ref main -f target=aarch64-apple-darwin
+gh run rerun RUN --failed                                     # failed jobs and what follows them
+```
+
+A build must take at most 95% of the time of `a` in two separate jobs, and at most 97% of the time of
+each simpler build that also qualifies. A profile-guided one must do so against the same build without
+a profile too. The rest of the rules are at the top of `crates/xtask-bench/src/evaluate.rs`. The run's
+summary names the selected build of each target, why the others lost, and whether the saved profile
+gave the same binary again.
+
+`cargo dist-build` makes one of the builds on its own target and leaves it where `cargo dist-package`
+takes it from. `target/dist-build/record.json` then names the source, the flags and the digests. Such
+a build is for trying one out: it also follows your own Cargo configuration, which the workflow's
+runners do not have. The workflow keeps its profiles as artifacts for 30 days; `--profile` builds from
+one of them instead of training, which needs the same source and toolchain:
+
+```sh
+rustup component add llvm-tools  # for d, e and f
+cargo dist-build --target x86_64-unknown-linux-gnu --config e
+cargo dist-build --target x86_64-unknown-linux-gnu --config e \
+  --profile target/dist-build/merged.profdata
+```
+
 ## Run all required checks
 
 Run `cargo ci` on the committed version-bump branch before merging. It checks changes relative to
