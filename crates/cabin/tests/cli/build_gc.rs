@@ -190,6 +190,58 @@ fn auto_false_leaves_collection_to_clean_gc() {
     );
 }
 
+/// Each path takes one line, whatever its name holds, and a list that
+/// nobody gets is an error.
+#[cfg(unix)]
+#[test]
+fn a_dry_run_lists_every_path_or_fails() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = &tmp.path().join("a\u{1b}[2Jb");
+    build_then_rename(dir);
+    pass_active_days(dir, 31);
+    let before = dir_files(dir);
+    for gc in [true, false] {
+        let mut args = vec!["clean", "--dry-run"];
+        args.extend(gc.then_some("--gc"));
+        let listed = cabin_in(dir, &args).success();
+        let listed = String::from_utf8_lossy(&listed.get_output().stdout).into_owned();
+        let paths: std::collections::BTreeSet<&str> = listed.lines().collect();
+        assert!(paths.len() > 1, "{listed}");
+        assert_eq!(paths.len(), listed.lines().count(), "{listed}");
+        assert!(listed.lines().all(|line| line.contains("[2Jb")), "{listed}");
+        // A depfile that Ninja does not read stays beside its object.
+        let stays = |name: &&str| before.iter().any(|path| path.ends_with(&name[1..]));
+        let depfiles = ["/main.cc.o.d", "/helper.c.o.d"].into_iter().filter(stays);
+        for output in ["/main.cc.o", "/helper.c.o", "/demo/demo"]
+            .into_iter()
+            .chain(depfiles)
+        {
+            // A path ends its line or a blank follows it.
+            let named = listed.lines().any(|line| {
+                let (_, below) = line.rsplit_once("[2Jb").unwrap();
+                below
+                    .rsplit_once(output)
+                    .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(' '))
+            });
+            assert_eq!(named, gc, "{output}: {listed}");
+        }
+        assert!(!listed.contains('\u{1b}'), "{listed}");
+
+        let failed = std_command(&cabin())
+            .args(&args)
+            .args(["--manifest-path", "cabin.toml"])
+            .current_dir(dir)
+            .stdout(super::distribution_artifacts::closed_pipe())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("error"), "{args:?}: {stderr}");
+    }
+    assert_eq!(dir_files(dir), before);
+}
+
 #[test]
 fn clean_gc_flags_override_the_policy() {
     require_c_and_cxx_build_tools();

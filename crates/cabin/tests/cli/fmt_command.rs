@@ -69,6 +69,8 @@ fn check_mode_fails_when_files_would_be_reformatted() {
     dir.child("src/clean.cc")
         .write_str(&format!("int clean();\n{MARKER}\n"))
         .unwrap();
+    let bodies = || ["src/main.cc", "src/clean.cc"].map(|file| read(&dir.path().join(file)));
+    let before = bodies();
 
     // At default verbosity a failing `--check` reports both the
     // formatter's per-file diagnostic and a Cabin-owned banner.
@@ -90,8 +92,7 @@ fn check_mode_fails_when_files_would_be_reformatted() {
     // checked, not of files to reformat.
     assert!(stderr.contains("at least one of 2 files"), "{stderr}");
 
-    let body = read(&dir.path().join("src/main.cc"));
-    assert!(!body.contains(MARKER), "check mode mutated file: {body}");
+    assert_eq!(bodies(), before, "check mode mutated a file");
 }
 
 #[test]
@@ -507,6 +508,119 @@ fn very_verbose_lists_command_lines() {
         stderr.contains("-i"),
         "very-verbose fmt must echo the write-mode flag: {stderr}"
     );
+}
+
+#[test]
+fn a_package_without_sources_needs_no_formatter() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str("[package]\nname = \"hollow\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    let run = |arg: Option<&str>| {
+        cabin()
+            .env("CABIN_FMT", dir.path().join("no-formatter"))
+            .current_dir(dir.path())
+            .args(["fmt", "--manifest-path", "cabin.toml"])
+            .args(arg)
+            .assert()
+            .success()
+    };
+    run(None);
+    run(Some("--check"));
+    run(Some("-v")).stderr(predicate::str::contains("hollow"));
+}
+
+/// The package of the directory, the workspace's default members, or all.
+/// No file is named more often than another, and one outside the
+/// workspace is named by its whole path.
+#[cfg(unix)]
+#[test]
+fn a_run_names_the_packages_and_files_it_takes() {
+    let dir = TempDir::new().unwrap();
+    dir.child("ws/cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["last", "outer/nested", "outer", "linked"]
+default-members = ["last"]
+"#,
+        )
+        .unwrap();
+    for (path, name) in [
+        ("ws/last", "last"),
+        ("ws/outer", "outer"),
+        ("ws/outer/nested", "nested"),
+        ("elsewhere", "external"),
+    ] {
+        dir.child(format!("{path}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
+            ))
+            .unwrap();
+        for source in ["a.c", "b.cc"] {
+            dir.child(format!("{path}/{source}"))
+                .write_str(&format!("{MARKER}\n"))
+                .unwrap();
+        }
+    }
+    let workspace = dir.path().join("ws");
+    // From a directory below it, discovery takes no root that everyone can
+    // write to.
+    for (path, mode) in [("ws", 0o755), ("ws/cabin.toml", 0o644)] {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(dir.path().join(path), mode).unwrap();
+    }
+    let elsewhere = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, workspace.join("linked")).unwrap();
+    let elsewhere = elsewhere.canonicalize().unwrap();
+    let external = ["a.c", "b.cc"].map(|file| elsewhere.join(file).display().to_string());
+
+    let outer = ["outer/a.c", "outer/b.cc"];
+    let nested = ["outer/nested/a.c", "outer/nested/b.cc"];
+    let last = ["last/a.c", "last/b.cc"];
+    let all: Vec<&str> = (external.iter().map(String::as_str))
+        .chain(last)
+        .chain(outer)
+        .chain(nested)
+        .collect();
+    for (from, args, packages, files) in [
+        ("outer", &[][..], &["outer"][..], &outer[..]),
+        ("outer", &["--default-members"], &["last"], &last),
+        (
+            "outer",
+            &["--workspace"],
+            &["external", "last", "nested", "outer"],
+            &all,
+        ),
+        (
+            "",
+            &["-p", "outer", "-p", "nested"],
+            &["nested", "outer"],
+            &[outer, nested].concat(),
+        ),
+    ] {
+        let said = |verbosity| {
+            let checked = cabin_with_fake_formatter()
+                .current_dir(workspace.join(from))
+                .args(["fmt", "--manifest-path", "cabin.toml"])
+                .args(["--check", "--no-ignore-vcs", verbosity])
+                .args(args)
+                .assert()
+                .success();
+            String::from_utf8(checked.get_output().stderr.clone()).unwrap()
+        };
+        let names = said("-v");
+        let words: Vec<&str> = names.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        for name in ["external", "last", "nested", "outer"] {
+            assert_eq!(words.contains(&name), packages.contains(&name), "{names}");
+        }
+        let listed = said("-vv");
+        let mentions = listed.matches(files[0]).count();
+        assert!(mentions > 0, "{listed}");
+        for file in &all {
+            let expected = if files.contains(file) { mentions } else { 0 };
+            assert_eq!(listed.matches(file).count(), expected, "{file}: {listed}");
+        }
+    }
 }
 
 #[test]

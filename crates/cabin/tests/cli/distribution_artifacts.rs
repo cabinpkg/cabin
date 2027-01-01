@@ -123,7 +123,7 @@ fn a_failed_write_to_stdout_is_an_error() {
     }
 }
 
-fn closed_pipe() -> std::io::PipeWriter {
+pub(super) fn closed_pipe() -> std::io::PipeWriter {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     writer

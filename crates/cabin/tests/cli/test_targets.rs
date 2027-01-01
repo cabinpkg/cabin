@@ -231,6 +231,35 @@ fn cabin_test_runs_only_the_named_test_target() {
     );
 }
 
+/// A run that passed is reported too, with the tests that ran, and a
+/// report that cannot be written is an error.
+#[test]
+fn cabin_test_writes_the_report_of_a_run_that_passed() {
+    require_cxx_build_tools();
+    let dir = three_test_project();
+    let report = |path: &str| {
+        cabin()
+            .current_dir(dir.path())
+            .args(["test", "--manifest-path", "cabin.toml"])
+            .args(["--test", "beta_test", "--junit", path])
+            .assert()
+    };
+    report("report.xml").success();
+    let written = fs::read_to_string(dir.path().join("report.xml")).unwrap();
+    let cases: Vec<&str> = written.split("<testcase").skip(1).collect();
+    assert_eq!(cases.len(), 1, "{written}");
+    let attributes = cases[0].split('>').next().unwrap().replace('\'', "\"");
+    assert!(attributes.contains(r#" name="beta_test""#), "{written}");
+    for outcome in ["<failure", "<error", "<skipped"] {
+        assert!(!cases[0].contains(outcome), "{written}");
+    }
+
+    dir.child("taken").create_dir_all().unwrap();
+    report("taken")
+        .failure()
+        .stderr(predicate::str::contains("taken"));
+}
+
 #[test]
 fn cabin_test_repeated_test_flags_run_each_named_target() {
     require_cxx_build_tools();

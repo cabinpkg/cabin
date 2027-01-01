@@ -2315,6 +2315,8 @@ mod links;
 mod loopback;
 #[path = "cli/plugins.rs"]
 mod plugins;
+#[path = "cli/plumbing.rs"]
+mod plumbing;
 #[path = "cli/precompiled_headers.rs"]
 mod precompiled_headers;
 #[path = "cli/shared_libraries.rs"]
