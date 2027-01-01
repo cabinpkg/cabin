@@ -341,7 +341,15 @@ mod tests {
             older.vouch_for(Some(&run("7", "1")), "acme/a 1.0.0", &package),
             Err(PublishError::RecordOfAnotherCabin)
         ));
-        for ci in [None, Some(&run("8", "1"))] {
+        let fork = CiRun {
+            repository: "fork/ports".to_owned(),
+            ..run("7", "1")
+        };
+        let other_commit = CiRun {
+            commit: "89abcdef".to_owned(),
+            ..run("7", "1")
+        };
+        for ci in [None, Some(&run("8", "1")), Some(&fork), Some(&other_commit)] {
             assert!(matches!(
                 vouch(ci, "acme/a 1.0.0", &package),
                 Err(PublishError::RecordOfAnotherRun { .. })
@@ -470,5 +478,57 @@ mod tests {
 
         fs::rename(dir.path().join("a/x"), dir.path().join("a/y")).unwrap();
         assert_ne!(digest(), changed, "the paths count");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_the_tree_digest_cannot_name_is_not_left_out() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = assert_fs::TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("a")).unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"odd-\xff");
+        if fs::write(dir.path().join("a").join(odd), "").is_err() {
+            eprintln!("skipping: this file system refuses names that are not UTF-8");
+            return;
+        }
+        tree_digest(dir.path()).unwrap_err();
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_or_written_is_an_error_that_names_it() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let path = dir.path();
+        let record = VerificationRecord::new(None, BTreeMap::new());
+        for failed in [
+            record.write(path).unwrap_err(),
+            VerificationRecord::read(path).unwrap_err(),
+        ] {
+            let PublishError::RecordIo { path: named, .. } = failed else {
+                panic!("{failed:?}");
+            };
+            assert_eq!(named, path.display().to_string());
+        }
+    }
+
+    /// The document as `cabin package` writes it, not the archive.
+    #[test]
+    fn a_verified_package_has_the_checksums_of_its_archive_and_its_document() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let manifest = dir.path().join("cabin.toml");
+        let text = "[package]\nname = \"acme/a\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n";
+        fs::write(&manifest, text).unwrap();
+        let workspace = cabin_core::WorkspaceDependencies::new();
+        let staged = crate::stage_for_publish(&manifest, None, None, &workspace).unwrap();
+        let output = dir.path().join("output");
+        let written = cabin_package::write_staged(&staged, &output).unwrap();
+
+        let tests = Some(Checksum::of_bytes(b"tests"));
+        let index = Some("https://registry.invalid".to_owned());
+        let package = VerifiedPackage::of(&staged, tests.clone(), index.clone()).unwrap();
+        let of = |path: &Path| Checksum::of_bytes(&fs::read(path).unwrap());
+        assert_eq!(package.archive, of(&written.archive_path));
+        assert_eq!(package.metadata, of(&written.metadata_path));
+        assert_eq!((package.tests, package.index), (tests, index));
+        assert_eq!((package.upstream, package.built), (None, None));
     }
 }

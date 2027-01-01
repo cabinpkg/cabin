@@ -581,30 +581,77 @@ version = "10.2.1"
     /// Staging refuses a document over the registry's size limits.
     #[test]
     fn staging_refuses_metadata_over_the_registry_limits() {
-        let dir = TempDir::new().unwrap();
-        let manifest = dir.child("cabin.toml");
-        let stage = |tables: &str| {
-            manifest
-                .write_str(&format!(
-                    "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
-                ))
-                .unwrap();
-            let workspace = cabin_core::WorkspaceDependencies::new();
-            stage_for_publish(manifest.path(), None, None, &workspace)
-        };
         let lines: Vec<String> = (0..=MAX_DEPENDENCIES)
             .map(|i| format!("\"acme/p{i}\" = \"1\"\n"))
             .collect();
         let dependencies = lines.concat();
         assert_matches!(
-            stage(&format!("[dependencies]\n{dependencies}")),
+            staged_with(&format!("[dependencies]\n{dependencies}")),
             Err(PublishError::TooManyDependencies { .. })
         );
         let feature = "f".repeat(MAX_METADATA_BYTES);
         assert_matches!(
-            stage(&format!("[features]\n{feature} = []\n")),
+            staged_with(&format!("[features]\n{feature} = []\n")),
             Err(PublishError::MetadataTooLarge { .. })
         );
+    }
+
+    /// A package with `tables`, staged from its manifest.
+    fn staged_with(tables: &str) -> Result<StagedPackage, PublishError> {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.child("cabin.toml");
+        manifest
+            .write_str(&format!(
+                "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
+            ))
+            .unwrap();
+        let workspace = cabin_core::WorkspaceDependencies::new();
+        stage_for_publish(manifest.path(), None, None, &workspace)
+    }
+
+    #[test]
+    fn each_dependency_table_may_hold_as_many_as_a_registry_takes() {
+        let table = |name: &str, count: usize| {
+            let lines = (0..count).map(|i| format!("\"acme/{name}-{i}\" = \"1\"\n"));
+            format!("[{name}]\n{}", lines.collect::<String>())
+        };
+        let names = ["dependencies", "dev-dependencies", "build-dependencies"];
+        let full = names.map(|name| table(name, 256));
+        staged_with(&full.concat()).unwrap();
+        for (over, name) in names.into_iter().enumerate() {
+            let mut tables = full.clone();
+            tables[over] = table(name, 257);
+            match staged_with(&tables.concat()) {
+                Err(PublishError::TooManyDependencies { table, count, .. }) => {
+                    assert_eq!((table, count), (name, 257));
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    /// The registry counts the bytes that it receives, so a letter of two
+    /// bytes counts twice.
+    #[test]
+    fn the_document_may_have_as_many_bytes_as_a_registry_takes() {
+        let with_feature = |length: usize| {
+            let (text, feature) = ("\u{e9}".repeat(100), "f".repeat(length));
+            staged_with(&format!(
+                "description = \"{text}\"\n[features]\n{feature} = []\n"
+            ))
+        };
+        let document = |staged: StagedPackage| {
+            cabin_package::metadata::render_canonical_json(&staged.metadata).unwrap()
+        };
+        let most = 256 * 1024;
+        let longest = most - (document(with_feature(1).unwrap()).len() - 1);
+        assert_eq!(document(with_feature(longest).unwrap()).len(), most);
+        match with_feature(longest + 1) {
+            Err(PublishError::MetadataTooLarge { bytes, .. }) => {
+                assert_eq!(bytes, most + 1);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// An entry of any feature is refused unless a normal or build
