@@ -238,9 +238,9 @@ declared uncompressed size or CRC-32 that disagrees with the decompressed bytes 
 
 Cabin's extractor applies its own fixed limits whatever a registry configured
 ([Server checks versus client extraction](remote-registry.md#server-checks-versus-client-extraction)).
-A registry may also limit an upload's size.  The hosted registry refuses a publish request body
-over its size cap with `400` and an archive over its per-archive limit with `413`
-([Publish](remote-registry.md#publish), [Status codes](remote-registry.md#status-codes)).
+A registry may also limit an upload's size.  The hosted registry answers `413` for an archive over
+its per-archive limit, and for a publish request body longer than any that holds an archive within
+that limit ([Publish](remote-registry.md#publish), [Status codes](remote-registry.md#status-codes)).
 
 ## When the rules are checked
 

@@ -50,10 +50,11 @@ tree, and one file per revision).
 Each `packages/<scope>/<name>.json` file contains the deterministic
 per-package version list.  Each revision points at its source archive by
 a registry-relative path such as
-`../../archives/fmtlib/fmt/fmtlib-fmt-10.2.1-0123456789abcdef.zip`.  Legacy
-bare-name registries (`packages/<name>.json`,
-`archives/<name>/<name>-<version>-<revision>.zip`) remain readable and
-vendorable; only new publication requires a scope.
+`../../archives/fmtlib/fmt/fmtlib-fmt-10.2.1-0123456789abcdef.zip`.  A
+registry assembled by hand can hold bare names instead
+(`packages/<name>.json`,
+`archives/<name>/<name>-<version>-<revision>.zip`): Cabin reads and
+vendors it too, but publishes only scoped names.
 
 The file-registry writer:
 
@@ -80,10 +81,10 @@ The file-registry writer:
 - keeps each revision's archive checksum in the index so the artifact
   pipeline can verify bytes before extraction.
 
-The existing read path (`cabin resolve`, `cabin fetch`,
-`cabin build --index-path`) accepts either a registry root with
-`config.json` or the legacy flat-fixture layout described in
-[`package-index.md`](package-index.md), so a registry written by
+The read commands (`cabin resolve`, `cabin fetch`,
+`cabin build --index-path`) accept either a registry root with
+`config.json` or the flat layout described in
+[`package-index.md`](package-index.md#flat-layout), so a registry written by
 `cabin publish --registry-dir` can be consumed end to end without
 any conversion step
 ([end-to-end example](package-index.md#end-to-end-example)).
@@ -100,8 +101,10 @@ The sparse HTTP client reads the same file-registry shape over plain
 A bare name (legal only in locally-produced file registries) reads
 from the flat `packages/<name>.json` /
 `archives/<name>/<name>-<version>-<revision>.zip` shape; the hosted
-registry serves scoped routes only.  Which revision a read requests
-comes from the lockfile's checksum pin, not from resolution.
+registry serves scoped routes only.  A read requests the revision that
+the lockfile's checksum pins, or the version's current one when nothing
+is pinned.  `--locked` and `--frozen` refuse a selected lockfile entry
+that lacks the checksum if its version has revisions.
 
 The client is read-only.  It does not publish packages or mutate
 registry state.  It saves the documents it read

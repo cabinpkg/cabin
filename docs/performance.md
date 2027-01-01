@@ -78,7 +78,7 @@ names follow the code and can change between commits.
 
 | Field | Meaning |
 | --- | --- |
-| `format_version` | Schema version, currently `3`: before it, `ninja_actions` counted the command's last Ninja run alone, and before `2`, Linux's `self_peak_rss_bytes` could be the spawning process's peak |
+| `format_version` | Schema version, currently `3`.  In version `2`, `ninja_actions` counted the command's last Ninja run alone |
 | `cabin_version` | The binary's package version |
 | `command` | The subcommand, or `cabin` when none was given |
 | `outcome` | `success` when the command exited with status 0, else `failure` |

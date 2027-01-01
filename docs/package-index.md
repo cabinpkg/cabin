@@ -7,9 +7,10 @@ to find out why Cabin refuses one.
 
 ## Index sources
 
-`cabin resolve / fetch / vendor / build / update` reaches the package index through one of two
-flags.  They are mutually exclusive - passing both fails with `use either --index-path or
---index-url, not both`.
+`cabin resolve`, `fetch`, `vendor`, `build` and `update` take the package index from one of two
+flags, else from the [`[registry]`](config.md#registry) setting,
+else from the [default registry](remote-registry.md#the-default-registry).  The flags are mutually
+exclusive - passing both fails with `use either --index-path or --index-url, not both`.
 
 | Flag | Backend | Section |
 | --- | --- | --- |
@@ -68,11 +69,11 @@ published `"../../archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zi
 nested deeper than one scope directory is ignored.
 
 In both layouts a source path must name a regular file inside the index root (the directory
-`--index-path` or `[registry] index-path` names), reached without a symlink: `..` is resolved
-textually and may climb out of the packages or scope directory, never out of the root, no component
-may fall in the [portability set](archive-format.md) (such as one ending in a space or a dot,
-which Windows would drop, or naming a Windows device such as `NUL`), and an absolute path is read only when it
-spells a path inside it.  Fetch refuses any other path with the
+`--index-path` or `[registry] index-path` names), reached without a symlink.  `..` is resolved
+textually and may climb out of the packages or scope directory, never out of the root.  No component
+may fall in the [portability set](archive-format.md), such as one ending in a space or a dot, which
+Windows would drop, or one naming a Windows device such as `NUL`.  An absolute path is read only when
+it spells a path inside the root.  Fetch refuses any other path with the
 error it gives a missing file (`is not a file inside the registry root`), so a source path cannot
 make fetch read, hash, or probe a file elsewhere.  That covers source paths only: the loader
 reads `config.json` and the metadata files as it finds them, symlinks included.
@@ -105,18 +106,13 @@ against the updated local index. For other dependencies, follow the steps for
 [updating omitted pins](lockfile.md#updating-omitted-pins). Review all version and checksum
 changes. Never change the bytes of an existing revision.
 
-`config.json` may also carry three optional fields belonging to the remote-registry protocol:
-`auth-required` (bool; every request to the registry except the always-public `config.json`
-itself must carry `Authorization: Bearer <token>`), `api` (string; absolute `http(s)` base URL of the registry
-web/API origin, rejecting non-`http(s)` schemes and `userinfo` credentials), and `dl` (string;
-absolute base URL of the host that serves the archives over HTTP, see
-[Sparse HTTP index](#sparse-http-index)).  Both index loaders -
-this local loader and the sparse HTTP client - recognize the fields unconditionally, so a
-vendored or mirrored copy of a hosted registry loads like any other file registry; the read
-routes never consult `api` (only `cabin login`, `cabin search`, and the experimental mutation
-commands do), and this local loader
-reads archives from the directory whatever `dl` says.  See
-[`remote-registry.md`](remote-registry.md) for the full protocol.
+`config.json` may also carry three optional fields of the
+[remote-registry protocol](remote-registry.md): [`auth-required` and
+`api`](remote-registry.md#registry-configuration), and `dl` (string; absolute base URL of the host
+that serves the archives over HTTP, see [Sparse HTTP index](#sparse-http-index)).  Both index
+loaders - this local loader and the sparse HTTP client - recognize the fields unconditionally, so a
+vendored or mirrored copy of a hosted registry loads like any other file registry.  This local loader
+reads archives from the directory whatever `dl` says.
 
 In both layouts the filename stem (`fmt` for `fmt.json`) must equal the package's declared `name`
 field.  Mismatches produce a clear error.
@@ -169,15 +165,15 @@ Each version's metadata:
 | Field | Required | Default | Description |
 | --- | --- | --- | --- |
 | `dependencies` | no | `{}` | Map each package name to a [version requirement](manifest.md) as in `cabin.toml`, or to an object with a required `version` field.  The object also accepts `optional`, `features`, `default-features`, and `target`.  Write `target` as the inner [platform condition](target-dependencies.md) without the `cfg(...)` wrapper. |
-| `build-dependencies` | no | `{}` | The version's [build dependencies](dependency-kinds.md#build-dependencies), in the encoding of `dependencies`.  They resolve with `dependencies` into one lockfile.  A Cabin older than this field rejects a package document that carries it. |
-| `build-script` | no | none | The [build script](build-scripts.md) the version's archive holds in its root: `"build.c"` or `"build.cpp"`, and no other value.  A build runs a registry package's script only when this field declares it.  A Cabin older than this field rejects a package document that carries it. |
+| `build-dependencies` | no | `{}` | The version's [build dependencies](dependency-kinds.md#build-dependencies), in the encoding of `dependencies`.  They resolve with `dependencies` into one lockfile.  Cabin 0.18.0 and earlier reject a package document that carries it. |
+| `build-script` | no | none | The [build script](build-scripts.md) the version's archive holds in its root: `"build.c"` or `"build.cpp"`, and no other value.  A build runs a registry package's script only when this field declares it.  Cabin 0.18.0 and earlier reject a package document that carries it. |
 | `yanked` | no | `false` | When `true`, the resolver selects this version only for a lockfile that [already pins it](lockfile.md#yanked-versions). |
 | `revision` | no | `null` | The version's **current** packaging revision: the one a fetch uses when no lockfile pins another.  Must name a key of `revisions`. |
 | `revisions` | no | `{}` | The current and superseded packaging revisions of this version, keyed by revision id.  See [Packaging revisions](#packaging-revisions). |
 | `features` | no | omitted | Declared `[features]`, validated like a manifest's table.  Resolution selects a version for a feature request only when this table declares the feature; an entry that omits the field loads and declares only an empty `default`. |
-| `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained, so older entries that omit the field continue to load.  See [Standard metadata](#standard-metadata). |
-| `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing, so older entries that omit the field continue to load.  See [Links metadata](#links-metadata). |
-| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `empty-files` list, optional `copy` steps (each with an optional `fill` table).  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
+| `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained.  See [Standard metadata](#standard-metadata). |
+| `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing.  See [Links metadata](#links-metadata). |
+| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `empty-files` list, optional `copy` steps (each with an optional `fill` table).  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field. |
 | `license` | yes | - | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one, and a version entry without one fails to load.  A [vendored](vendoring-offline.md) entry records the vendored revision's own license, read from its archived manifest. |
 
 A field this Cabin does not know is never ignored.  Beside `versions` it makes the file unreadable,
@@ -303,11 +299,11 @@ downloading the source archive:
   `{ "min": "<level>" }` table is a minimum-only requirement, and
   `{ "min": "<level>", "max": "<level>" }` a bounded inclusive range the consuming code must sit
   inside (`min <= max`, validated on read).  A missing `standards` block, or a missing target, is
-  unconstrained everywhere - so every pre-`standards` entry stays valid unchanged.
+  unconstrained everywhere.
 - `header-only` is a per-target boolean, omitted when `false`.  `gnu-extensions` is the target's
   effective [`gnu-extensions`](language-standards.md#manifest-fields) value - `true` or the string
-  `"if-available"`, omitted when `false` - and never affects a requirement.  A Cabin older than
-  `"if-available"` rejects a package document with the string in a `standards` row, and fails to
+  `"if-available"`, omitted when `false` - and never affects a requirement.  Cabin 0.18.0 and earlier
+  reject a package document with the string `"if-available"` in a `standards` row, and fail to
   load the archived manifest of any package that declares it.
 
 The stored value is each target's **own** declared requirement, not a transitively composed one;
@@ -335,8 +331,7 @@ claims without downloading the source archive:
   `header-only`.  Publishing writes a row for every library-like target, so a missing row (or a
   header-only one) marks a claim the manifest's library-only rule would have rejected; the loader
   refuses such entries.
-- A missing `links` block means the version claims nothing, so every pre-`links` entry stays valid
-  unchanged.  An empty block is never written - absence is the empty encoding.
+- A missing `links` block means the version claims nothing.  Publishing never writes an empty block.
 
 ## Package with dependencies
 
@@ -382,8 +377,8 @@ Yanking is version-level: it covers every revision of the version at once.
 ```
 
 Without a lockfile, `cabin resolve` will pick `10.1.0` from this index.  If every matching version
-is yanked and [no lockfile pins one](lockfile.md#yanked-versions), the resolver returns "all
-matching versions of `fmt` are yanked".  The entries here have no `revisions`, so they resolve but
+is yanked and [no lockfile pins one](lockfile.md#yanked-versions), the resolver returns `all
+matching versions of "fmt" are yanked`.  The entries here have no `revisions`, so they resolve but
 cannot be fetched.
 
 ## Validation
@@ -411,13 +406,15 @@ does not know:
 
 - A new selection, as in a first resolution, `cabin update`, `cabin add` or `cabin info`, does not
   consider the version.  `cabin add` and `cabin info` warn when they would otherwise have taken it.
-  When resolution selects versions anew, a warning on stderr names, for each package it read whose
-  version the lockfile did not keep, the newest such version that is not yanked, unless the one
-  selected is newer.  It does not mean that Cabin would otherwise have selected that version.
+  When resolution selects versions anew, it looks at each package it read whose version the lockfile
+  did not keep.  A warning on stderr names the newest unreadable version of that package that is not
+  yanked, unless the version selected is newer.  It does not mean that Cabin would otherwise have
+  selected that version.
 - When a lockfile pins the version, a run that needs the package fails with the reason and leaves
   `cabin.lock` as it was, even if a requirement rules the version out.  To move the pin, use `cabin
   update` if it selects the package or [regenerate the lockfile](lockfile.md#updating-omitted-pins).
-- A run fails when no solution goes without the version.  Update Cabin, or require another version.
+- A run fails when there is no solution without the version.  Update Cabin, or require another
+  version.
 
 A superseded [packaging revision](#packaging-revisions) is held to the rules by itself.  An
 unreadable one fails only a run whose lockfile pins it.  One that carries its own `resolution` stays
