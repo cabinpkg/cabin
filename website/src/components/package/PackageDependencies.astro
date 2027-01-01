@@ -30,7 +30,7 @@ const hrefFor = (dependency: DependencyInfo): string | null =>
         : null;
 const badgeLabels = (dependency: DependencyInfo): string[] =>
     [
-        dependency.kind === "dev" && "dev",
+        dependency.kind !== "normal" && dependency.kind,
         dependency.optional && "optional",
         !dependency.defaultFeatures && "no default features",
         ...dependency.features.map((feature) => `+${feature}`),

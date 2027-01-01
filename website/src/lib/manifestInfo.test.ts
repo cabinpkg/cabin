@@ -21,6 +21,7 @@ test("every dependency kind, condition, and flag maps", () => {
                 },
             },
             "dev-dependencies": { "cabin-ports/catch2": { version: "^3" } },
+            "build-dependencies": { "acme/generator": "^2" },
         },
         CONTEXT,
     );
@@ -45,6 +46,12 @@ test("every dependency kind, condition, and flag maps", () => {
             optional: true,
             features: ["simd"],
             defaultFeatures: false,
+        },
+        {
+            ...plain,
+            name: "acme/generator",
+            kind: "build",
+            req: "^2",
         },
         {
             ...plain,

@@ -5,7 +5,7 @@
 // in `target`, and the `[features]` table.  The registry validated all
 // of it at publish, so only the shape this module reads is checked.
 
-export type DependencyKind = "normal" | "dev";
+export type DependencyKind = "normal" | "build" | "dev";
 
 export interface DependencyInfo {
     name: string;
@@ -59,6 +59,11 @@ export function versionManifestInfo(
     return {
         dependencies: [
             ...registryDependencies(entry.dependencies, "normal", context),
+            ...registryDependencies(
+                entry["build-dependencies"],
+                "build",
+                context,
+            ),
             ...registryDependencies(entry["dev-dependencies"], "dev", context),
         ],
         features: features(entry.features, context),

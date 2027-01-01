@@ -9,9 +9,9 @@ interface Props {
 
 const { package: pack, versionCount } = Astro.props;
 
-// Those of a build that uses the package; the list marks the others.
+// A build that uses the package needs no dev-dependencies.
 const dependencies = pack.manifest.dependencies.filter(
-    ({ kind }) => kind === "normal",
+    ({ kind }) => kind !== "dev",
 ).length;
 
 const linkLabels = {
