@@ -306,7 +306,7 @@ pub(crate) fn test(
     let mut test_plan = cabin_test::plan_tests(
         &prepared.graph,
         &plan_graph,
-        Some(&prepared.resolved_selection.packages),
+        &prepared.resolved_selection.packages,
     );
     populate_test_env_overlay(
         &mut test_plan,
@@ -754,7 +754,7 @@ mod tests {
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
-        let mut plan = cabin_test::plan_tests(&graph, &build_graph, Some(&[0]));
+        let mut plan = cabin_test::plan_tests(&graph, &build_graph, &[0]);
         assert_eq!(plan.len(), 1);
         // Detach the executable from any workspace package so the
         // only remaining fallible step (graph lookup) trips.

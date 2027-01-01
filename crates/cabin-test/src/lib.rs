@@ -94,15 +94,11 @@ impl TestPlan {
 /// Build a [`TestPlan`] from a finished [`BuildGraph`] plus the
 /// originating [`PackageGraph`].
 ///
-/// The plan holds every selected `test` target the build graph
-/// links (`build_graph.target_outputs`).  Callers select which
-/// test targets to build (typically through the planner's
-/// manifest-target selector list); a `test` target the planner did
-/// not build is absent from the plan.
-///
-/// If `selected_packages` is `Some`, the plan is restricted to
-/// those package indices; passing `None` walks the graph's
-/// primary set, matching the planner's default selection.
+/// The plan holds every `test` target of the `selected_packages`
+/// that the build graph links (`build_graph.target_outputs`).
+/// Callers select which test targets to build (typically through the
+/// planner's manifest-target selector list); a `test` target the
+/// planner did not build is absent from the plan.
 ///
 /// Ordering is `(package_name, target_name)` ascending - the
 /// same order `cabin metadata` and the planner emit, so plans
@@ -111,15 +107,10 @@ impl TestPlan {
 pub fn plan_tests(
     package_graph: &PackageGraph,
     build_graph: &BuildGraph,
-    selected_packages: Option<&[usize]>,
+    selected_packages: &[usize],
 ) -> TestPlan {
-    let pkg_indices: Vec<usize> = match selected_packages {
-        Some(s) => s.to_vec(),
-        None => package_graph.primary_packages.clone(),
-    };
-
     let mut entries: Vec<TestExecutable> = Vec::new();
-    for idx in pkg_indices {
+    for &idx in selected_packages {
         let package = &package_graph.packages[idx];
         for target in &package.package.targets {
             if target.kind != TargetKind::Test {
@@ -357,11 +348,11 @@ pub struct TestRunOptions {
 /// stderr after the runner configured both streams as piped.
 ///
 /// # Errors
-/// Returns [`TestRunError`] when the runner itself fails: `Wait` or
-/// `Kill` if waiting for or killing a running child fails, `OutputIo` if
-/// reading a child's stdout/stderr fails, and `SinkIo` if forwarding
-/// output or a result to `sink` fails.  Every test still running is
-/// killed before the error returns.
+/// Returns [`TestRunError`] when the runner itself fails: `Process` if
+/// waiting for or killing a running child fails, `OutputIo` if reading a
+/// child's stdout/stderr fails, and `SinkIo` if forwarding output or a
+/// result to `sink` fails.  Every test still running is killed before
+/// the error returns.
 #[tracing::instrument(level = "info", skip_all, fields(executables = plan.len()))]
 pub fn run_tests<S: TestOutputSink>(
     plan: &TestPlan,
@@ -586,12 +577,7 @@ impl<'a> RunningTest<'a> {
         if self.exited.is_some() {
             return Ok(());
         }
-        let status = status.map_err(|source| TestRunError::Wait {
-            package: self.executable.package.clone(),
-            target: self.executable.target.clone(),
-            executable: self.executable.executable.clone(),
-            source,
-        })?;
+        let status = status.map_err(|source| self.process_error("wait for", source))?;
         let status = match self.timed_out {
             Some(limit) => TestRunStatus::TimedOut(limit),
             None if status.success() => TestRunStatus::Passed,
@@ -620,14 +606,21 @@ impl<'a> RunningTest<'a> {
         if let Some(status) = self.child.try_wait().transpose() {
             return self.record_exit(status);
         }
-        self.child.kill().map_err(|source| TestRunError::Kill {
+        self.child
+            .kill()
+            .map_err(|source| self.process_error("kill timed-out", source))?;
+        self.timed_out = Some(limit);
+        Ok(())
+    }
+
+    fn process_error(&self, doing: &'static str, source: io::Error) -> TestRunError {
+        TestRunError::Process {
+            doing,
             package: self.executable.package.clone(),
             target: self.executable.target.clone(),
             executable: self.executable.executable.clone(),
             source,
-        })?;
-        self.timed_out = Some(limit);
-        Ok(())
+        }
     }
 
     /// When the runner must look at this test without an event: at
@@ -778,15 +771,14 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 
 /// Format the `cargo test`-shaped one-line summary:
 /// `test result: ok. P passed; F failed; 0 ignored; 0 measured;
-/// FO filtered out; finished in T.TTs`.  Centralized here so the
-/// CLI does not invent its own format.
+/// FO filtered out; finished in T.TTs`.
 ///
 /// Cabin has no ignore or benchmark mechanism, so the `ignored`
 /// and `measured` fields render as constant zeros to keep the
 /// line shaped exactly like `cargo test`'s. `filtered_out` is
 /// the number of `test` targets the invocation deselected (via
 /// `--test <NAME>`), supplied by the orchestration layer.
-pub fn render_summary_line(summary: &TestSummary, filtered_out: usize) -> String {
+fn render_summary_line(summary: &TestSummary, filtered_out: usize) -> String {
     let passed = summary.passed();
     let failed = summary.failed();
     let outcome = if failed == 0 { "ok" } else { "FAILED" };
@@ -918,18 +910,11 @@ fn xml_text(output: &[u8]) -> String {
 /// out, or cannot start is a [`TestRunStatus`], not an error.
 #[derive(Debug, Error)]
 pub enum TestRunError {
-    /// Waiting for a running test executable to exit failed.
-    #[error("failed to wait for test target `{package}:{target}` ({})", .executable.display())]
-    Wait {
-        package: String,
-        target: String,
-        executable: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    /// Killing a test executable that ran past its timeout failed.
-    #[error("failed to kill timed-out test target `{package}:{target}` ({})", .executable.display())]
-    Kill {
+    /// Waiting for a running test executable to exit failed, or killing
+    /// one that ran past its timeout.
+    #[error("failed to {doing} test target `{package}:{target}` ({})", .executable.display())]
+    Process {
+        doing: &'static str,
         package: String,
         target: String,
         executable: PathBuf,
@@ -1014,7 +999,6 @@ sources = ["test.cc"]
         }
         let mut packages = cabin_workspace::load_workspace(dir.join("cabin.toml")).unwrap();
         let [alpha, beta] = ["alpha", "beta"].map(|name| packages.index_of(name).unwrap());
-        packages.primary_packages = vec![beta, alpha];
         // Supply both dimensions in reverse order, regardless of manifest ordering.
         for package in &mut packages.packages {
             package.package.targets.sort_by(|a, b| b.name.cmp(&a.name));
@@ -1052,15 +1036,11 @@ sources = ["test.cc"]
             expected(alpha, "zeta", "first-c"),
             expected(beta, "middle", "second-cxx"),
         ];
-        assert_eq!(plan_tests(&packages, &graph, None).executables, all);
-        packages.primary_packages = vec![beta];
-        assert_eq!(plan_tests(&packages, &graph, None).executables, all[2..]);
-        assert!(
-            plan_tests(&packages, &graph, Some(&[]))
-                .executables
-                .is_empty()
-        );
-        let plan = plan_tests(&packages, &graph, Some(&[alpha]));
+        let planned = |selected: &[usize]| plan_tests(&packages, &graph, selected).executables;
+        assert_eq!(planned(&[beta, alpha]), all);
+        assert_eq!(planned(&[beta]), all[2..]);
+        assert!(planned(&[]).is_empty());
+        let plan = plan_tests(&packages, &graph, &[alpha]);
         assert_eq!(plan.executables, all[..2]);
 
         let summary = TestSummary {
