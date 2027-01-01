@@ -9,8 +9,8 @@
 //! `cabin --list` is the full directory: it walks the canonical
 //! [`clap::Command`] tree, gathers every top-level subcommand
 //! (including hidden ones), sorts them alphabetically, and
-//! prints a stable name + short-about block in `cargo --list`
-//! style: an `Installed Commands:` heading followed by indented
+//! prints a stable name + short-about block: an
+//! `Installed Commands:` heading followed by indented
 //! `<name> <about>` rows.
 
 use anyhow::{Context, Result};
@@ -20,12 +20,10 @@ use termcolor::{Color, ColorSpec, WriteColor};
 use crate::cli::Cli;
 use crate::{SubcommandRow, row_from_subcommand, rows_display_width};
 
-/// Heading printed before the indented command rows.  Stable
-/// wording so integration tests can pin it.
+/// Heading printed before the indented command rows.
 const LIST_HEADING: &str = "Installed Commands:";
 
-/// Indent prefix for each row.  Four spaces matches cargo's
-/// `cargo --list`.
+/// Indent prefix for each row.
 const ROW_INDENT: &str = "    ";
 
 /// Build the deterministic command-list output for the canonical
@@ -33,20 +31,18 @@ const ROW_INDENT: &str = "    ";
 /// implements [`WriteColor`] so callers honor the caller-
 /// resolved color choice: a `termcolor::StandardStream` built
 /// from Cabin's resolved `--color` value paints the heading and
-/// subcommand names in the cargo-style palette, while a
-/// no-color writer (`Buffer`, redirected stdout, …) emits the
-/// same content as plain bytes.
+/// subcommand names, while a no-color writer (`Buffer`,
+/// redirected stdout, …) emits the same content as plain bytes.
 pub(crate) fn print_list<W: WriteColor>(out: &mut W) -> Result<()> {
     // `Command::build` materializes clap's auto-injected
-    // `help` pseudo-subcommand so it appears in the listing,
-    // as it does in `cargo --list`.
+    // `help` pseudo-subcommand so it appears in the listing.
     let mut cmd = Cli::command();
     cmd.build();
     write_command_list(out, &cmd).context("failed to write command list")
 }
 
-/// Render the command list onto a [`WriteColor`] sink, using
-/// the cargo-style palette: bright green + bold heading,
+/// Render the command list onto a [`WriteColor`] sink in the
+/// colors of `cabin --help`: bright green + bold heading,
 /// bright cyan + bold subcommand names and aliases, plain
 /// about text and plain `, ` separators.
 fn write_command_list<W: WriteColor>(out: &mut W, cmd: &clap::Command) -> std::io::Result<()> {
@@ -73,8 +69,6 @@ fn write_command_list<W: WriteColor>(out: &mut W, cmd: &clap::Command) -> std::i
         out.write_all(ROW_INDENT.as_bytes())?;
         for (i, token) in entry.tokens.iter().enumerate() {
             if i > 0 {
-                // The `, ` between name and alias stays plain
-                // text - same as cargo.
                 out.write_all(b", ")?;
             }
             out.set_color(&name_spec)?;

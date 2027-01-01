@@ -9,12 +9,10 @@
 //! compile-database generation, or `run-clang-tidy` invocation
 //! lives in this file.
 //!
-//! `cabin tidy` is the only Cabin command that needs a
-//! `compile_commands.json` to do its job, so this module is also
-//! the only place that calls `cabin_build::plan` outside the
-//! build / run / test pipeline.  The planner is run *without*
-//! invoking Ninja: clang-tidy reads the JSON compilation database
-//! directly and a build is unnecessary for analysis.
+//! The planner is run *without* invoking Ninja: clang-tidy reads
+//! the JSON compilation database directly.  Only targets that use C++
+//! modules or header units need a build first, which is the user's to
+//! run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -45,9 +43,10 @@ use crate::plural;
 /// `cabin tidy --help`; keep them user-focused.
 #[derive(Debug, Args)]
 pub(crate) struct TidyArgs {
-    /// Path to the cabin.toml manifest.  Same precedence rules
-    /// as `cabin build`: when omitted, Cabin walks upward from
-    /// the current directory to find the nearest manifest.
+    /// Path to the cabin.toml manifest.  When omitted, Cabin
+    /// looks for one from the current directory upwards, and
+    /// inside a member below the workspace root acts on that
+    /// member by default.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
@@ -170,9 +169,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         );
     }
 
-    // Match `cabin build` / `cabin fmt`'s build-directory
-    // resolution so the walker excludes whatever
-    // directory `cabin build` would have written into.
+    // Resolve the build directory as `cabin build` does, so the
+    // walker excludes what a build has written there.
     let build_dir = super::config::resolve_build_dir(
         args.build_dir.as_deref(),
         &effective_config,
@@ -200,8 +198,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &effective_config)?;
 
     // Selected packages that declare no target have nothing to
-    // analyze, which takes no toolchain to tell.  Mirrors the "no
-    // files to check" path used by other source tools.
+    // analyze, which takes no toolchain to tell.
     if resolved_selection
         .packages
         .iter()
@@ -260,10 +257,9 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     let selected_closure = &feature_resolution.included;
     let build_flags = crate::cli::augment_build_flags(&graph, build_flags, reporter)?;
 
-    // The planner's default selection only emits compile commands
-    // for default-buildable kinds (library, header-only, executable),
-    // which excludes test and example sources that `cabin fmt` does
-    // cover, so enumerate every target kind explicitly.
+    // The planner's default selection leaves out test and example
+    // targets, whose sources `cabin fmt` does cover, so enumerate
+    // every target kind explicitly.
     // Feature-gated targets are skipped like the default build
     // enumeration skips them: tidy analyzes what would build under
     // the default feature set.

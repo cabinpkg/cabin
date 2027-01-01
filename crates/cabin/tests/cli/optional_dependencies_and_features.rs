@@ -1109,7 +1109,7 @@ int main() { std::printf("value=%d\n", util_value()); }
             .unwrap();
     };
     let enable = ", features = [\"with-helper\"]";
-    let build_machine = "cannotplanthe`[build-dependencies]`forthebuildmachine";
+    let build_machine = "cannotplanthebuilddependenciesandbuildscriptsforthebuildmachine";
     let dir = TempDir::new().unwrap();
     let app = dir.path().join("app");
     let explain = |query: &[&str]| {

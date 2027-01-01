@@ -1,8 +1,9 @@
 //! Shared helpers for the source-tooling commands.
 //!
-//! `cabin fmt` and `cabin tidy` each translate a
-//! CLI flag bundle into typed inputs for `cabin-source-discovery`
-//! and a downstream runner.  Their selection plumbing, exclude
+//! A command that runs a tool over the sources of the selected
+//! packages translates a CLI flag bundle into typed inputs for
+//! `cabin-source-discovery` and a downstream runner.  The selection
+//! plumbing, exclude
 //! handling, and reporter-side rendering are identical; this
 //! module owns the shared pieces so the glue files can stay
 //! focused on the parts that differ per command.

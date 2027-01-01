@@ -228,8 +228,8 @@ pub(crate) fn run(
     shown.push(display_run_path(&executable, &prepared.manifest_path));
     reporter.status("Running", format_args!("`{}`", shown.join(" ")));
 
-    // Working directory: mirror Cargo by inheriting the user's
-    // current working directory.  Trailing args (`cabin run --
+    // The program inherits the user's current working
+    // directory.  Trailing args (`cabin run --
     // a b`) are forwarded to the spawned program verbatim; clap
     // strips the `--` separator before we see the vec.
     let mut command = match prepared.runner.split_first() {
@@ -463,15 +463,15 @@ pub(crate) fn program_env(
     Ok(env)
 }
 
-/// Give `env` what the program `package:target` finds the files it
-/// loads by.  Each `plugin` target its `deps` name
+/// Add to `env` what the program `package:target` needs to find the
+/// files it loads.  Each `plugin` target that its `deps` name
 /// ([`cabin_build::BuildGraph::plugins`]) is in `CABIN_PLUGIN_<NAME>`,
-/// the target's name in upper case with `_` for every other character.
-/// On Windows, `PATH` has, ahead of the inherited one, the directories
-/// of the shared libraries the program loads
-/// ([`cabin_build::BuildGraph::shared_libraries`]): Windows finds a DLL
-/// outside the program's own directory nowhere else.  Elsewhere the
-/// program's run path names them.
+/// where `<NAME>` is the target's name in upper case, with `_` for every
+/// character that is not an ASCII letter or digit.  When Cabin itself
+/// runs on Windows, the directories of the shared libraries the program
+/// loads ([`cabin_build::BuildGraph::shared_libraries`]) come first in
+/// `PATH`, since a Windows program has no run path that could name them.
+/// A program for another system finds them by its run path.
 fn add_loaded_files(
     env: &mut BTreeMap<String, OsString>,
     graph: &cabin_build::BuildGraph,

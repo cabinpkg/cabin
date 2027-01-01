@@ -11,9 +11,8 @@
 //!
 //! [`downcast_diagnostic`] is the lookup: it walks the known
 //! typed-error roots and yields a [`DiagnosticCandidate`] when
-//! one matches.  Adding a new diagnostic-bearing error type is
-//! a one-line edit here, isolated from the top-level
-//! orchestration in `lib.rs::run`.
+//! one matches.  A new error type that carries a diagnostic or a
+//! code needs an entry here.
 //!
 //! [`crate::error_rendering`] renders the deepest candidate in
 //! the source chain through [`cabin_diagnostics`].
@@ -66,7 +65,7 @@ pub(crate) fn downcast_diagnostic<'a>(
     if let Some(e) = err.downcast_ref::<cabin_manifest::ManifestError>() {
         return Some(DiagnosticCandidate::Rich(e));
     }
-    // Workspace / artifact / package errors box their inner
+    // Some errors box their inner
     // `ManifestError` (the boxed variant keeps the outer error
     // small enough to pass `clippy::result_large_err`); the
     // chain walker would otherwise skip the manifest layer.

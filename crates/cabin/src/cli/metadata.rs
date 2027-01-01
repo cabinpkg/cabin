@@ -40,12 +40,14 @@ pub(crate) struct MetadataView<'a> {
     /// definitions consumers can use to recompute fields without
     /// re-reading the manifest.
     profiles: ProfilesView,
-    /// Resolved C/C++ toolchain plus per-tool source.  Always
-    /// populated so consumers can see which compiler / archiver
-    /// a build would use without rerunning `cabin build`.
+    /// Resolved C/C++ toolchain for the platform that `--target`
+    /// names, or else the build machine, plus per-tool source.
+    /// Always populated so consumers can see which compiler and
+    /// archiver a build would use for it without running one.
     toolchain: serde_json::Value,
-    /// Loaded config files plus every effective config-derived
-    /// setting.  Always present (even when no files were loaded)
+    /// Loaded config files plus the effective settings, as
+    /// [`crate::cli::config::config_view_json`] selects them.
+    /// Always present (even when no files were loaded)
     /// so consumers can distinguish "config absent" from "config
     /// silent" without re-deriving discovery.
     config: serde_json::Value,

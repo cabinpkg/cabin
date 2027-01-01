@@ -237,7 +237,7 @@ pub(crate) fn test(
 
     // Build every test target in the selected packages, narrowed
     // to the requested names when `--test` is given (`--target`
-    // stays reserved for a platform/toolchain target).  The
+    // names the platform to build for).  The
     // deselected count feeds the summary's `filtered out` field.
     let mut test_selectors: Vec<ManifestTargetSelector> = select_targets_of_kind(
         &prepared.graph,
@@ -333,7 +333,7 @@ pub(crate) fn test(
         );
     }
 
-    // Status lines mirror `cargo test`: a blank line, the
+    // Status lines: a blank line, the
     // `running N tests` header, one `test <pkg>:<target> ... ok`
     // line per executable as it finishes (emitted live by the
     // streaming sink), and a blank-line-separated epilogue with

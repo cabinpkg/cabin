@@ -202,8 +202,8 @@ pub(super) fn clean_protected_source_paths(graph: &cabin_workspace::PackageGraph
     paths
 }
 
-/// Names of every profile this workspace knows about: the two
-/// built-ins (`dev`, `release`) plus every user-declared
+/// Names of every profile this workspace knows about: the
+/// built-in ones plus every user-declared
 /// `[profile.<name>]` table on the workspace root manifest.
 /// The set is sorted and deduplicated so the resulting clean
 /// scope is stable across invocations.

@@ -96,10 +96,12 @@ pub(crate) fn run(
         .filter(|step| !step.is_empty());
     for (index, step) in steps.enumerate() {
         let context_graph = plan_build_context(prepared, context, scripts, &outputs[1])?;
-        // The step compiles nothing outside this graph, and a script can
-        // still change the target's: with a module it generates, GCC
-        // precompiles no header there.  Such a change to this graph is
-        // not waited for.
+        // Only the build context's graph is checked here: the step
+        // compiles nothing else, and a script can still change the
+        // target's graph.  For example, GCC precompiles no C++ header of
+        // a target for which a script generates a module.  A later script
+        // can change this graph in the same way; the check does not wait
+        // for that.
         let headers = validate_compiles(&context_graph);
         // The plan builds each script and every executable one may run.
         let built = |package: usize, target: &str| {

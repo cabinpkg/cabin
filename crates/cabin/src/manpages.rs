@@ -97,14 +97,8 @@ mod tests {
 
     #[test]
     fn hidden_subcommands_are_known_and_curated() {
-        // `cabin --help` curates the day-to-day surface matching
-        // cargo's `--help` pattern: inspection (`metadata`,
-        // `tree`, `explain`), low-level (`resolve`), offline /
-        // networking (`fetch`, `vendor`), pre-publish
-        // (`package`), and distribution helpers (`compgen`,
-        // `mangen`) are hidden from the curated view but still
-        // ship per-command man pages and appear in `cabin
-        // --list`.
+        // Which commands are hidden, and why, is stated above
+        // `Command` in `cli/mod.rs`.
         use std::collections::BTreeSet;
         let cmd = Cli::command();
         let hidden: BTreeSet<&str> = cmd
@@ -112,10 +106,6 @@ mod tests {
             .filter(|s| s.is_hide_set())
             .map(clap::Command::get_name)
             .collect();
-        // `login` / `logout` are hidden by the same curation rule
-        // (cargo hides `login` too - credential plumbing is not a
-        // day-to-day command); `yank` is additionally still behind
-        // `-Z remote-registry`.
         let expected: BTreeSet<&str> = [
             "compgen", "explain", "fetch", "login", "logout", "mangen", "metadata", "package",
             "resolve", "tree", "vendor", "yank",

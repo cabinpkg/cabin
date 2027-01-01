@@ -429,8 +429,7 @@ pub(super) fn update(args: &UpdateArgs, reporter: Reporter) -> Result<()> {
 
 /// Convert `WorkspaceSelectionArgsForUpdate` (the
 /// `cabin update`-specific bundle without `-p / --package`) into
-/// the same `PackageSelection` shape every other workspace-aware
-/// command consumes.
+/// a `PackageSelection`.
 pub(super) fn build_update_workspace_selection(
     args: &WorkspaceSelectionArgsForUpdate,
 ) -> cabin_workspace::PackageSelection {
@@ -478,7 +477,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
     Ok(())
 }
 
-/// What `cabin fetch` and `cabin vendor` fetch.
+/// What [`fetch_closure`] resolves and fetches.
 pub(super) struct ClosureRequest<'a> {
     pub manifest_path: &'a Path,
     pub workspace_selection: &'a WorkspaceSelectionArgs,
@@ -780,13 +779,10 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // standards order candidates under `fallback` (the default); the
     // knob comes from `[resolver] incompatible-standards` / env.  Never
     // changes solvability, so this is safe on every resolve path.
-    // Consumers reached only through active `[patch]` overrides are not
-    // folded in: a patch is a dependency override, not a workspace
-    // member, and the index / pre-patch graph does not carry its
-    // compile levels.  Like the workspace-minimum consumer proxy, this
-    // is optimistic - it can only pick a too-new version that the
-    // post-resolution validation (on the patched reload) then refuses,
-    // never one `allow` would have avoided.
+    // A patched fork counts as a consumer only where this graph leads
+    // to it, which it does not across a registry package.  A version
+    // that the fork cannot use can then be preferred; a build, which
+    // checks the standards on the patched reload, refuses it.
     input.consumer_standards = graph.consumer_standards(
         &seed.resolved_selection.closure(graph),
         &seed.resolved_selection.packages,
@@ -967,8 +963,8 @@ pub(crate) enum LockPolicy {
     /// `--frozen`: `--locked` plus no network fetches and no cache
     /// population.
     Frozen,
-    /// `cabin install`: as `PreferLocked`, but the lockfile is never
-    /// written.
+    /// As `PreferLocked`, but the lockfile is never written, as for
+    /// `cabin install`.
     ReadOnly,
     /// `cabin update`: re-resolve the selected dependencies.
     UpdateAll,
@@ -1194,8 +1190,7 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// source-replacement records on the lockfile to match the
     /// "no local override policy" semantics.
     pub(crate) no_patches: bool,
-    /// Selected primary packages whose dev dependencies are active,
-    /// including those selected by `fetch` or `vendor` with `--include-dev`.
+    /// Selected primary packages whose dev dependencies are active.
     pub(crate) dev_for: &'a BTreeSet<String>,
     /// The `[resolver] incompatible-standards` preference for this
     /// invocation (resolved from env / config).  Applied to the
@@ -1252,7 +1247,8 @@ pub(crate) struct ArtifactPipeline {
     /// script runs only when it is listed here.
     pub(crate) build_scripts: BTreeMap<PackageName, &'static str>,
     /// The index document of every package resolution read, exactly as
-    /// it was read. Empty except for `cabin vendor`.
+    /// it was read. Empty unless the request's `purpose` is
+    /// [`ArtifactUse::Vendor`].
     pub(crate) documents: BTreeMap<PackageName, String>,
 }
 
@@ -1297,9 +1293,8 @@ impl ArtifactPipeline {
 
     /// Project each fetched package into the
     /// [`RegistryPackageSource`] the workspace loader consumes,
-    /// pinning every manifest at `<source_dir>/cabin.toml`.  Shared
-    /// by `build` / `run` / `test`, which all feed the fetched
-    /// closure back into a strict workspace reload.
+    /// pinning every manifest at `<source_dir>/cabin.toml`, for a
+    /// strict workspace reload with the fetched closure.
     pub(crate) fn registry_sources(&self) -> Vec<RegistryPackageSource> {
         self.fetched
             .iter()
@@ -1321,8 +1316,7 @@ enum IndexAccess {
     Http(Option<cabin_index_http::HttpClient>),
 }
 
-/// Run the resolve → lockfile → fetch pipeline used by `cabin fetch`,
-/// `cabin vendor`, and the `build` / `run` / `test` preamble.
+/// Run the resolve → lockfile → fetch pipeline for `request`.
 #[tracing::instrument(level = "info", skip_all)]
 pub(crate) fn run_artifact_pipeline(
     request: &ArtifactPipelineRequest<'_>,
@@ -1664,9 +1658,7 @@ pub(crate) fn read_index_entry(
 }
 
 /// Open a local directory index, resolving the user-supplied path
-/// first so error messages name the absolute location.  Shared by the
-/// resolve pipeline and the fetch / build pipeline so the two paths
-/// cannot drift.
+/// first so error messages name the absolute location.
 fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
     let index_path =
         absolutise(path).with_context(|| format!("failed to resolve {}", path.display()))?;

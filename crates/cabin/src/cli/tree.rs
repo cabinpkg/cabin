@@ -100,8 +100,7 @@ pub(crate) struct TreeArgs {
     pub selection: ConfigSelectionArgs,
 
     /// Disable every active patch and source-replacement entry
-    /// for this invocation, mirroring `cabin metadata
-    /// --no-patches`.
+    /// for this invocation.  See `docs/patch-overrides.md`.
     #[arg(long)]
     pub no_patches: bool,
 }

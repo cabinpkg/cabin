@@ -8,9 +8,9 @@
 //! package metadata written there comes from the documents
 //! resolution read, whether from a local index or an HTTP one.
 //!
-//! The output is a Cabin file registry whose layout the rest of
-//! the read path already understands.  To consume it offline,
-//! point any subsequent command at the directory:
+//! The output is a Cabin file registry, which `--index-path`
+//! accepts.  To consume it offline, point any subsequent command
+//! at the directory:
 //!
 //! ```text
 //! cabin vendor # populate ./vendor
@@ -41,9 +41,9 @@ use crate::cli::{
 };
 use crate::plural;
 
-/// `cabin vendor` arguments.  Mirrors the flag surface of
-/// `cabin fetch` because the two commands share the workspace /
-/// patch / index / cache preamble.
+/// `cabin vendor` arguments.  The selection, lock, index, and cache
+/// flags match those of `cabin fetch`, since both commands pass them to
+/// [`fetch_closure`].
 #[derive(Debug, Args)]
 pub(crate) struct VendorArgs {
     /// Output directory for the vendored file registry.

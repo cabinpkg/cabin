@@ -66,11 +66,12 @@ pub(crate) fn load_effective_config_for_manifest(manifest_path: &Path) -> Result
     Ok(merge_loaded_files(discovery.loaded_files))
 }
 
-/// User-level config only - no workspace or package layers.  The
-/// credential commands resolve their registry through this so a
-/// hostile checkout cannot steer where a session is stored, and
-/// `cabin install` builds with it so a tool is the same whichever
-/// directory it was installed from.
+/// User-level config only - no workspace or package layers - for a
+/// command that runs outside any workspace, or whose result must not
+/// depend on the checkout it runs in.  A hostile checkout then cannot
+/// steer where a credential command stores a session, and `cabin
+/// install` builds a tool the same whichever directory it was installed
+/// from.
 pub(crate) fn load_user_config() -> Result<EffectiveConfig> {
     let inputs = ConfigDiscoveryInputs::from_process(None);
     let discovery = discover_config_files(&inputs).context("failed to load Cabin config")?;
@@ -286,9 +287,9 @@ pub(crate) fn effective_offline(cli: bool) -> Result<bool> {
 /// after source-replacement, and report whether the final origin is
 /// [user-chosen](index_origin_user_chosen).
 ///
-/// As the fallback, the default registry never is: it passes the
-/// `CABIN_REGISTRY_TOKEN` gate on origin equality, and a replacement
-/// that rewrites it onto loopback must not pass.
+/// As the fallback, the default registry is never user-chosen: its
+/// origin alone passes the `CABIN_REGISTRY_TOKEN` gate, and a
+/// replacement that rewrites it onto loopback must not pass.
 pub(crate) fn resolve_index_locator(
     source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
@@ -540,8 +541,6 @@ pub(crate) fn resolve_build_jobs_sourced(
 /// Precedence: [`cabin_env::CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`]
 /// env var > `[resolver] incompatible-standards` config setting >
 /// built-in default ([`cabin_core::IncompatibleStandards::Fallback`]).
-/// The value vocabulary is Cargo's `resolver.incompatible-rust-versions`
-/// verbatim.
 pub(crate) fn resolve_incompatible_standards(
     config: &EffectiveConfig,
 ) -> Result<cabin_core::IncompatibleStandards> {
@@ -637,9 +636,10 @@ pub(crate) fn config_profile_selection(
     )))
 }
 
-/// JSON view of the loaded config files plus every effective
-/// config-derived setting.  `None` is rendered as `null` in the
-/// metadata view so the field is always present.
+/// JSON view of the loaded config files plus the effective settings.
+/// Patches and source replacements have fields of their own in the
+/// metadata view, and `[trust]` is not shown.  `None` is rendered as
+/// `null` so the field is always present.
 pub(crate) fn config_view_json(
     config: &EffectiveConfig,
     resolver_incompatible_standards: (cabin_core::IncompatibleStandards, ConfigValueSource),

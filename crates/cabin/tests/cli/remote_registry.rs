@@ -2024,7 +2024,7 @@ fn remote_registry(
 }
 
 /// [`remote_registry_with`] `api_origin` - a *different* server - as the
-/// mutation origin, the shape of the hostname-role split.
+/// mutation origin, as on the hosted registry.
 fn remote_registry_with_api_origin(
     api_origin: String,
     require_auth: bool,

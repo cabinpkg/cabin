@@ -1,8 +1,8 @@
-//! Shared manifest-document I/O for the manifest-editing commands
-//! (`cabin add` / `cabin remove`): read a `cabin.toml` into a
-//! format-preserving document and write the edited document back
-//! atomically.  Both commands report read / parse / write failures
-//! through the same context strings, so the wording lives here.
+//! Shared manifest-document I/O for the commands that edit a
+//! manifest: read a `cabin.toml` into a format-preserving document
+//! and write the edited document back atomically.  These commands
+//! report read / parse / write failures through the same context
+//! strings, so the wording lives here.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 
 use cabin_manifest::edit::{self, DepTable, DocumentMut, Place};
 
-/// The manifest `cabin add` / `cabin remove` edits: that of `package`,
+/// The manifest that a command edits: that of `package`,
 /// else the current package's.
 ///
 /// The choice rests on which files exist and on what the manifest loader

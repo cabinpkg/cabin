@@ -827,14 +827,14 @@ impl UploadClient {
 }
 
 /// The upload of a package at which a `429` is no longer waited out.
-/// The default publish bucket refills one token per minute, so a
-/// drained bucket needs at most one advertised wait per token; a
-/// handful of attempts rides that out without masking a persistently
-/// failing package.
+/// The registry advertises the time until its publish bucket holds a
+/// token again, so a handful of attempts rides out a drained bucket
+/// without masking a persistently failing package.
 const MAX_PUBLISH_ATTEMPTS: u32 = 5;
 
-/// Fallback delay when the `429` carries no usable `Retry-After`,
-/// matching the default class's one-token refill time.
+/// Fallback delay when the `429` carries no usable `Retry-After`: of
+/// the order of the time in which the registry refills one token of its
+/// default quota class.
 const DEFAULT_RETRY_DELAY_SECS: u64 = 60;
 
 /// Ceiling on any advertised delay, so a corrupt or hostile value can
@@ -968,9 +968,9 @@ fn print_remote_publish_human(
             staged.version
         )?;
     } else {
-        // Mirror the local flows' "re-running with identical input
-        // succeeds" semantics: the bytes are already there, so the
-        // run reports the no-op and exits successfully.
+        // Re-running with identical input succeeds: the bytes are
+        // already there, so the run reports the no-op and exits
+        // successfully.
         outln!(
             "{} {} is already published to {registry} with identical bytes; nothing to do",
             staged.name.as_str(),
@@ -1117,7 +1117,7 @@ fn emit_registry_publish_output(
     }
 }
 
-/// Print non-rejecting standard-compatibility lint warnings (PL2, PL3)
+/// Print non-rejecting standard-compatibility lint warnings
 /// through the reporter's stderr warning channel, one per line, so
 /// human-mode stdout stays the report and CI logs still capture the
 /// advice.

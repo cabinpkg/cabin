@@ -81,15 +81,9 @@ use crate::cli::term_verbosity::Reporter;
 const LOCKED_HELP: &str = "Leave `cabin.lock` unchanged. Require it and use its pins when resolving registry dependencies";
 const FROZEN_HELP: &str = "Like `--locked`, but use only a local index or a saved copy of a URL index, and cached artifacts";
 
-/// Cargo-style color palette for clap's help / error
-/// rendering.  Mirrors the ANSI sequences `cargo --help
-/// --color always` emits today: bold + bright green for the
-/// section headings and the `Usage:` line, bold + bright cyan
-/// for literal tokens (the binary name, flag and subcommand
-/// names), plain cyan for value placeholders such as
-/// `<NAME>` / `[OPTIONS]`, bold + bright red for `error:`
-/// labels, and bold + yellow for the highlighted-invalid
-/// token inside diagnostic messages.
+/// The colors of the help and of clap's errors.  `HELP_TEMPLATE`,
+/// [`crate::help_rendering`] and [`crate::command_list`] write the
+/// same ones by hand, so change them together.
 fn cli_styles() -> clap::builder::Styles {
     use clap::builder::styling::{AnsiColor, Color, Style};
 
@@ -120,21 +114,15 @@ fn cli_styles() -> clap::builder::Styles {
         .valid(valid)
 }
 
-/// Top-level help template - mirrors `cargo --help`:
+/// Top-level help template.  The options come before the commands, so
+/// that the short list of global flags is on screen first.
 ///
-/// - the `Options:` block comes before the `Commands:` block
-///   so the short list of global flags is on screen first;
-/// - the section headings (`Options:`, `Commands:`) carry the
-///   same bold + bright-green styling clap applies to
-///   `Usage:`.  The embedded ANSI escapes are stripped by
-///   anstream when color is disabled (`--color never`,
-///   `NO_COLOR`, or a non-TTY stdout).
-///
-/// `{options}` renders the options block body only.  The
-/// subcommand block is omitted because the default `[aliases:
-/// x]` rendering does not match cargo's `name, alias` style;
-/// `help_rendering::prepare_top_level_command` rebuilds the
-/// subcommand rows and feeds them in via `after_help`.
+/// `{options}` renders only the rows, so their heading is written here
+/// in the style that clap gives `Usage:`; anstream strips the escapes
+/// when color is off.  clap's own list of commands is left out, since it
+/// shows an alias as `[aliases: x]`:
+/// `help_rendering::prepare_top_level_command` rebuilds the rows as
+/// `name, alias` and feeds them in via `after_help`.
 const HELP_TEMPLATE: &str = concat!(
     "{about-with-newline}\n",
     "{usage-heading} {usage}\n",
@@ -213,7 +201,7 @@ cli! {
     disable_version_flag = true,
     styles = cli_styles(),
     help_template = HELP_TEMPLATE,
-    // Compact, cargo-style option rows: keep the description
+    // Compact option rows: keep the description
     // inline with the flag name rather than dropping it to
     // its own line for every entry.
     next_line_help = false,
@@ -276,11 +264,8 @@ pub struct Cli {
 
     /// Enable an experimental feature (may be repeated).
     //
-    // Mirrors cargo's `-Z`.  The recognized names live in
-    // `cabin_core::ExperimentalFeature`; an unknown name is
-    // rejected by the value parser with the full list, so
-    // future features fall out of the enum rather than a
-    // feature-specific arm here.
+    // The recognized names live in `cabin_core::ExperimentalFeature`;
+    // the value parser rejects an unknown name with the full list.
     #[arg(
         short = 'Z',
         value_name = "FEATURE",
@@ -394,14 +379,14 @@ enum Command {
     /// Ninja.
     //
     // `cabin b` parses as `cabin build`, and `cabin --help` /
-    // `cabin --list` render the row as cargo's `build, b`.
+    // `cabin --list` render the row as `build, b`.
     #[command(visible_alias = "b")]
     Build(BuildArgs),
     /// Check a local package for errors.
     ///
-    /// Checks the selected packages' C, C++ and Objective-C sources in
-    /// syntax-only mode (`-fsyntax-only`, or `/Zs` for MSVC) without assembling,
-    /// archiving, or linking the selected targets. Compiles C++ module
+    /// Checks the sources of the selected packages, except assembly, in
+    /// syntax-only mode (`-fsyntax-only`, or `/Zs` for MSVC-style compilers),
+    /// without archiving or linking the selected targets. Compiles C++ module
     /// interfaces even in dependencies, and builds and runs any build
     /// scripts needed to prepare the sources.
     Check(BuildArgs),
@@ -453,9 +438,9 @@ enum Command {
     /// Fetch registry dependencies into the artifact cache.
     ///
     /// Fetches, verifies, and extracts the source archives of
-    /// resolved registry dependencies.  Triggered
-    /// automatically by `cabin build`, `cabin run`, and
-    /// `cabin test`; use this command to warm the cache.
+    /// resolved registry dependencies.  Commands that build do
+    /// this by themselves; use this command to fill the cache
+    /// ahead of time.
     #[command(hide = true)]
     Fetch(FetchArgs),
     /// Vendor external versioned dependencies locally.
@@ -696,8 +681,8 @@ pub(crate) struct ManifestArgs {
     pub profile: Option<String>,
 
     /// Toolchain-selection flags.  Same precedence rules as
-    /// `cabin build` so the metadata view reflects exactly the
-    /// toolchain a build would use.
+    /// `cabin build`, so the metadata view shows the tools that a
+    /// build would use.
     #[command(flatten)]
     pub toolchain: ToolchainSelectionArgs,
 
@@ -842,9 +827,7 @@ pub(crate) struct BuildArgs {
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 
-    /// Toolchain-selection flags.  Each flag (when supplied)
-    /// overrides any `CC`/`CXX`/`AR` environment variable and
-    /// any `[toolchain]` table in the workspace root manifest.
+    /// Toolchain-selection flags.
     #[command(flatten)]
     pub toolchain: ToolchainSelectionArgs,
 
@@ -935,7 +918,7 @@ impl ToolchainSelectionArgs {
     }
 }
 
-/// Feature selection shared by `metadata`, `tree`, `explain` and `fetch`.
+/// Feature-selection flags.
 #[derive(Debug, Args, Default)]
 pub(crate) struct ConfigSelectionArgs {
     /// Enable named features.  May be repeated and/or comma-separated.
@@ -1358,10 +1341,10 @@ pub(crate) enum ResolveFormat {
 const MANIFEST_FILENAME: &str = scaffold::MANIFEST_FILENAME;
 
 /// Dispatch a parsed CLI invocation.  Returns the exit code the
-/// process should propagate: `cabin run` forwards the spawned
-/// program's exit status, `cabin fmt` / `cabin tidy` return
-/// `ExitCode::FAILURE` for a failed `--check` or clang-tidy run, and
-/// every other command returns `ExitCode::SUCCESS` or an error.
+/// process should propagate.  A command can return a failure code of its
+/// own: the exit status of the program it ran, or a failure for which it
+/// needs no further error line.  Any other failure is an error, for the
+/// caller to report.
 ///
 /// `color` is the [`cabin_core::ColorChoice`] [`crate::run`]
 /// resolved from `cli.color`, the env, and the user-level config;
@@ -1385,7 +1368,7 @@ pub(crate) fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let Some(command) = cli.command else {
-        // Like `cargo`, `cabin` alone prints the help and succeeds.
+        // `cabin` alone asks for the help, so it succeeds.
         crate::help_rendering::prepare_top_level_command(&[])
             .color(crate::term_setup::clap_color(color))
             .print_help()
@@ -1759,9 +1742,8 @@ struct SinglePackage {
     workspace_dependencies: cabin_core::WorkspaceDependencies,
 }
 
-/// Pick the single package manifest path that `cabin add` /
-/// `remove` / `package` / `publish` should operate on.  In a
-/// workspace that is the one `--package <name>` selects, or the
+/// Pick the manifest path of the one package that a command acts on.
+/// In a workspace that is the one `--package <name>` selects, or the
 /// member the invocation is inside, which at the workspace root is the
 /// root's own package unless `default-members` is declared; without one
 /// the flag is required.  Outside a workspace the invocation manifest is
@@ -1943,10 +1925,7 @@ mod tests {
 
     type EnvFn = Box<dyn Fn(&str) -> Option<std::ffi::OsString>>;
 
-    /// Build an env-lookup closure backed by a fixed map.  Mirrors
-    /// the `env_with` helper in `cabin-config::discovery::tests`
-    /// so the cache-dir tests look like the sibling config-dir
-    /// tests they parallel.
+    /// Build an env-lookup closure backed by a fixed map.
     fn env_with(items: &[(&'static str, &str)]) -> EnvFn {
         let map: std::collections::HashMap<&'static str, std::ffi::OsString> = items
             .iter()
