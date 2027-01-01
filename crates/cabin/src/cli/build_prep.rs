@@ -655,7 +655,6 @@ pub(super) fn resolve_workspace(
             reporter,
         )?
     };
-    let patched_names = active_patches.owned_patched_names();
     let configured_index_source;
     let resolved_index_source = if let Some(candidates) = candidates {
         Some(candidates.target)
@@ -689,7 +688,6 @@ pub(super) fn resolve_workspace(
         graph: &probe_graph,
         selection: &workspace_selection,
         request: &selection_request,
-        patched_names: &patched_names,
         active_patches: &active_patches,
         dev_for: &dev_for,
     })?;
@@ -779,8 +777,7 @@ pub(super) fn resolve_workspace(
         let mut request = super::ArtifactPipelineRequest {
             manifest_path: &manifest_path,
             initial_graph: &probe_graph,
-            index_source: &inputs.index_source,
-            index_user_chosen: inputs.index_user_chosen,
+            inputs: &inputs,
             policy: if args.install && !args.locked {
                 super::LockPolicy::ReadOnly
             } else {
@@ -788,19 +785,9 @@ pub(super) fn resolve_workspace(
             },
             offline,
             purpose: super::resolve::ArtifactUse::Build,
-            upstream_mirrors: effective_config
-                .upstream_mirrors
-                .as_ref()
-                .map_or(&[], |mirrors| mirrors.value.as_slice()),
-            cache: &inputs.cache,
             reporter,
             seed: &seed,
-            patched_names: &patched_names,
             active_patches: &active_patches,
-            source_replacements: &effective_config.source_replacements,
-            incompatible_standards: super::config::resolve_incompatible_standards(
-                &effective_config,
-            )?,
             no_patches: args.no_patches,
             dev_for: &dev_for,
             candidates,
@@ -886,7 +873,7 @@ pub(super) fn resolve_workspace(
     {
         // Resolution can select a local package by name, but the loader
         // only binds a versioned dependency to a registry source or patch.
-        if !patched_names.contains(name.as_str()) && probe_graph.index_of(name.as_str()).is_some() {
+        if active_patches.get(name).is_none() && probe_graph.index_of(name.as_str()).is_some() {
             bail!(
                 cabin_feature::FeatureResolverError::UnpatchedLocalDependency {
                     dependency: name.clone(),

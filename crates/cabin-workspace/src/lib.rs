@@ -25,10 +25,7 @@ pub mod topo;
 
 pub use discovery::{DiscoveredManifest, discover_manifest};
 pub use error::{NoWorkspace, WorkspaceError};
-pub use graph::{
-    DependencyEdge, PackageGraph, PackageKind, RootSettings, WorkspacePackage,
-    synthetic_root_identity,
-};
+pub use graph::{DependencyEdge, PackageGraph, PackageKind, RootSettings, WorkspacePackage};
 pub use loader::{
     PatchedPackageSource, RegistryPackageSource, RegistryPolicy, WorkspaceLoadOptions,
     load_workspace, load_workspace_with_options, reject_root_only_tables,

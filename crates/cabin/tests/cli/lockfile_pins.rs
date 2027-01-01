@@ -103,6 +103,7 @@ fn verbose_resolution_reports_lockfile_changes_outside_the_json() {
         let output = result.get_output();
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(value["root"]["name"], "app");
+        assert_eq!(value["root"]["version"], "0.1.0");
         assert_eq!(value["packages"].as_array().unwrap().len(), 1);
         assert_eq!(value["packages"][0]["name"], "fmt");
         assert_eq!(value["packages"][0]["version"], "1.1.0");

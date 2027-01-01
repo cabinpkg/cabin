@@ -295,13 +295,7 @@ fn resolve_input(
     lockfile: Option<&Lockfile>,
     mode: ResolveMode,
 ) -> ResolveInput {
-    let (root_name, root_version) = match graph.root_package {
-        Some(idx) => (
-            graph.packages[idx].package.name.clone(),
-            graph.packages[idx].package.version.clone(),
-        ),
-        None => cabin_workspace::synthetic_root_identity(),
-    };
+    let (root_name, root_version) = graph.root_identity();
     let mut input = ResolveInput::new(root_name, root_version, root_deps);
     for pkg in lockfile.iter().flat_map(|lock| &lock.packages) {
         input.locked.insert(
@@ -329,7 +323,7 @@ fn resolve_input(
 fn ensure_registry_edges_link(
     output: &ResolveOutput,
     input: &ResolveInput,
-    patched_names: &BTreeSet<String>,
+    patches: &cabin_workspace::ActivePatchSet,
 ) -> Result<()> {
     for pkg in output
         .packages
@@ -339,7 +333,7 @@ fn ensure_registry_edges_link(
         if let Some(name) = pkg.dependencies.iter().find(|name| {
             input.local_packages.contains_key(*name)
                 && **name != input.root_name
-                && !patched_names.contains(name.as_str())
+                && patches.get(name).is_none()
         }) {
             bail!(
                 "registry package `{}` {} depends on `{name}`, which this workspace supplies \
@@ -361,16 +355,14 @@ fn ensure_registry_edges_link(
 fn activated_patches(
     seed: &ResolutionSeed,
     output: &ResolveOutput,
-    patched_names: &BTreeSet<String>,
+    patches: &cabin_workspace::ActivePatchSet,
 ) -> BTreeSet<String> {
     let mut activated = seed.patched_deps.activated.clone();
     activated.extend(
         output
             .packages
             .iter()
-            .filter(|p| {
-                p.source == ResolvedSource::Local && patched_names.contains(p.name.as_str())
-            })
+            .filter(|p| p.source == ResolvedSource::Local && patches.get(&p.name).is_some())
             .map(|p| p.name.as_str().to_owned()),
     );
     activated
@@ -511,7 +503,6 @@ pub(super) fn fetch_closure(
         request.no_patches,
         reporter,
     )?;
-    let patched_names = active_patches.owned_patched_names();
     let (initial_graph, dev_for) = super::workspace_prep::probe_workspace(
         request.manifest_path,
         initial_graph,
@@ -530,7 +521,6 @@ pub(super) fn fetch_closure(
         graph: &initial_graph,
         selection: &workspace_selection,
         request: &request.selection_request,
-        patched_names: &patched_names,
         active_patches: &active_patches,
         dev_for: &dev_for,
     })?;
@@ -564,24 +554,13 @@ pub(super) fn fetch_closure(
     run_artifact_pipeline(&ArtifactPipelineRequest {
         manifest_path: request.manifest_path,
         initial_graph: &initial_graph,
-        index_source: &inputs.index_source,
-        index_user_chosen: inputs.index_user_chosen,
+        inputs: &inputs,
         policy: request.policy,
         offline: request.offline,
         purpose: request.purpose,
-        upstream_mirrors: effective_config
-            .upstream_mirrors
-            .as_ref()
-            .map_or(&[], |mirrors| mirrors.value.as_slice()),
-        cache: &inputs.cache,
         reporter,
         seed: &seed,
-        patched_names: &patched_names,
         active_patches: &active_patches,
-        source_replacements: &effective_config.source_replacements,
-        incompatible_standards: crate::cli::config::resolve_incompatible_standards(
-            &effective_config,
-        )?,
         no_patches: request.no_patches,
         dev_for: &dev_for,
         candidates: None,
@@ -609,8 +588,7 @@ struct ResolutionRequest<'a> {
 
 #[tracing::instrument(level = "info", skip_all)]
 fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result<()> {
-    let manifest_path = absolutise(request.manifest_path)
-        .with_context(|| format!("failed to resolve {}", request.manifest_path.display()))?;
+    let manifest_path = request.manifest_path;
     // Read before the workspace load: `CABIN_NET_OFFLINE` is validated
     // by reading it, and a malformed value must fail ahead of any
     // manifest diagnosis.
@@ -620,7 +598,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // owns the final reconciliation; cabin-resolver / cabin-index
     // see only a concrete index source.
     let mut workspace = super::workspace_prep::load_workspace_and_patches(
-        &manifest_path,
+        manifest_path,
         request.no_patches,
         reporter,
     )?;
@@ -629,7 +607,6 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         active_patches,
         graph,
     } = &workspace;
-    let patched_names = active_patches.owned_patched_names();
     let resolved_index_source = crate::cli::config::resolve_index_source(
         request.index_path,
         request.index_url,
@@ -657,12 +634,11 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         graph,
         selection: &request.selection,
         request: &request.selection_request,
-        patched_names: &patched_names,
         active_patches,
         dev_for: &dev_for,
     })?;
     let root_deps = seed.root_deps();
-    let lockfile_path = lockfile_path_for(&manifest_path);
+    let lockfile_path = lockfile_path_for(manifest_path);
 
     // Validate `cabin update --package` before the empty-resolution
     // fast path, so an unknown name fails even when the workspace has
@@ -692,12 +668,8 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     // nothing to do).
     let existing_lockfile = read_optional_lockfile(&lockfile_path)?;
 
-    // Patch / source-replacement state recorded into the new
-    // lockfile and compared against the existing lockfile under
-    // `--locked`; the no-versioned-deps fast path below settles it
-    // too.
-    let active_patch_records = crate::cli::patch::lockfile_patches(active_patches);
-    let active_replacement_records = crate::cli::patch::lockfile_source_replacements(
+    let patch_records = PatchRecords::of(
+        active_patches,
         &effective_config.source_replacements,
         request.no_patches,
     );
@@ -710,16 +682,9 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
             &lockfile_path,
             &request.policy,
             existing_lockfile.as_ref(),
-            active_patch_records,
-            active_replacement_records,
+            patch_records,
         )?;
-        let (name, version) = match graph.root_package {
-            Some(idx) => (
-                graph.packages[idx].package.name.clone(),
-                graph.packages[idx].package.version.clone(),
-            ),
-            None => cabin_workspace::synthetic_root_identity(),
-        };
+        let (name, version) = graph.root_identity();
         let output = ResolveOutput {
             packages: vec![ResolvedPackage {
                 name,
@@ -741,13 +706,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
                 lockfile_path.display()
             );
         };
-        ensure_patch_state_current(
-            flag,
-            prev,
-            &lockfile_path,
-            &active_patch_records,
-            &active_replacement_records,
-        )?;
+        patch_records.ensure_recorded_in(prev, flag, &lockfile_path)?;
     }
 
     // With versioned deps present and nothing configured, fall back
@@ -797,7 +756,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
 
     let (output, index) =
         resolve_with_lazy_index(&input, &source, IndexRead::Requested, false, reporter)?;
-    ensure_registry_edges_link(&output, &input, &patched_names)?;
+    ensure_registry_edges_link(&output, &input, active_patches)?;
 
     // Only the pin search needs the helper manifests. Keep resolution
     // independent of this probe, assuming stable manifests and patches.
@@ -816,20 +775,19 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
             .flat_map(|&i| &graph.packages[i].package.dependencies)
             .any(|dep| cabin_workspace::needs_dev_path(updating, dep))
         {
-            let _ = workspace.load_dev_paths(&manifest_path, reporter);
+            let _ = workspace.load_dev_paths(manifest_path, reporter);
         }
         &workspace.graph
     };
-    let mut new_lockfile = lockfile_from_resolution(
+    let new_lockfile = lockfile_from_resolution(
         &output,
         &index,
         existing_lockfile.as_ref(),
         &input,
         pin_graph,
         complete,
+        patch_records,
     );
-    new_lockfile.patches = active_patch_records;
-    new_lockfile.source_replacements = active_replacement_records;
 
     if request.policy.allow_write() {
         write_lockfile_if_changed(
@@ -857,22 +815,18 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
 }
 
 fn emit_resolve_output(output: &ResolveOutput, format: ResolveFormat) -> Result<()> {
-    match format {
-        ResolveFormat::Human => print_resolve_human(output),
-        ResolveFormat::Json => print_resolve_json(output),
-    }
-}
-
-fn print_resolve_human(output: &ResolveOutput) -> Result<()> {
     let root = output
         .packages
         .iter()
         .find(|p| p.source == ResolvedSource::Root)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "failed to render human resolve output: resolver output is missing a root package"
-            )
-        })?;
+        .context("resolver output is missing a root package")?;
+    match format {
+        ResolveFormat::Human => print_resolve_human(root, output),
+        ResolveFormat::Json => print_resolve_json(root, output),
+    }
+}
+
+fn print_resolve_human(root: &ResolvedPackage, output: &ResolveOutput) -> Result<()> {
     outln!(
         "Resolved dependencies for {} {}:",
         root.name.as_str(),
@@ -902,16 +856,7 @@ fn print_resolve_human(output: &ResolveOutput) -> Result<()> {
     Ok(())
 }
 
-fn print_resolve_json(output: &ResolveOutput) -> Result<()> {
-    let root = output
-        .packages
-        .iter()
-        .find(|p| p.source == ResolvedSource::Root)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "failed to render JSON resolve output: resolver output is missing a root package"
-            )
-        })?;
+fn print_resolve_json(root: &ResolvedPackage, output: &ResolveOutput) -> Result<()> {
     let json_root = serde_json::json!({
         "name": root.name.as_str(),
         "version": root.version.to_string(),
@@ -1158,37 +1103,23 @@ fn cached_artifacts<T, E>(result: Result<T, E>, miss: bool) -> (out: Result<Opti
 pub(crate) struct ArtifactPipelineRequest<'a> {
     pub(crate) manifest_path: &'a Path,
     pub(crate) initial_graph: &'a PackageGraph,
-    pub(crate) index_source: &'a cabin_core::SourceLocator,
-    /// Whether the user chose the origin `index_source` names -
-    /// [`PipelineInputs::index_user_chosen`](crate::cli::config::PipelineInputs).
-    /// Gates the `CABIN_REGISTRY_TOKEN` override on the index reads
-    /// and artifact downloads this pipeline performs.
-    pub(crate) index_user_chosen: bool,
+    pub(crate) inputs: &'a crate::cli::config::PipelineInputs<'a>,
     pub(crate) policy: LockPolicy,
     /// Whether the run may not use the network: an HTTP index is then
-    /// read from the copy in `cache`, and nothing is downloaded.
+    /// read from the copy in the cache, and nothing is downloaded.
     pub(crate) offline: bool,
     pub(super) purpose: ArtifactUse,
-    /// `[upstream] mirrors` from config, asked for an upstream archive
-    /// before its URL.
-    pub(crate) upstream_mirrors: &'a [String],
-    pub(crate) cache: &'a ArtifactCache,
     pub(crate) reporter: Reporter,
     /// The pre-resolution seed computed over `initial_graph` with
     /// the same patches and dev activation as the fields below.  It
     /// has versioned deps; a caller whose seed has none runs no
     /// pipeline.
     pub(crate) seed: &'a ResolutionSeed,
-    /// Names the active patch set supplies locally, as `seed` was
-    /// computed with: a registry edge onto one resolves to its local
-    /// fork, which then counts as activated.
-    pub(crate) patched_names: &'a BTreeSet<String>,
-    /// Active patches recorded into the new lockfile and
-    /// compared against the existing lockfile under `--locked`.
+    /// The patches that `seed` was computed with.  A registry edge onto
+    /// one resolves to its local fork, which then counts as activated.
+    /// The new lockfile records them, and under `--locked` the existing
+    /// one must hold the same.
     pub(crate) active_patches: &'a cabin_workspace::ActivePatchSet,
-    /// Active source-replacement entries (post-merge) recorded
-    /// into the new lockfile.
-    pub(crate) source_replacements: &'a cabin_core::SourceReplacementSettings,
     /// Whether `--no-patches` was supplied - suppresses
     /// source-replacement records on the lockfile to match the
     /// "no local override policy" semantics.
@@ -1196,11 +1127,6 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// Selected primary packages whose dev dependencies are active,
     /// including those selected by `fetch` or `vendor` with `--include-dev`.
     pub(crate) dev_for: &'a BTreeSet<String>,
-    /// The `[resolver] incompatible-standards` preference for this
-    /// invocation (resolved from env / config).  Applied to the
-    /// pipeline's resolution so `build` / `run` / `test` / `fetch`
-    /// select the same versions `cabin resolve` / `cabin update` would.
-    pub(crate) incompatible_standards: cabin_core::IncompatibleStandards,
     /// `Some` for publish verification only.
     pub(crate) candidates: Option<&'a Candidates<'a>>,
 }
@@ -1364,50 +1290,40 @@ pub(crate) fn run_artifact_pipeline(
         &enabled_features_by_package(&seed.features),
         request.dev_for,
     );
-    input.incompatible_standards = request.incompatible_standards;
+    input.incompatible_standards = request.inputs.incompatible_standards;
 
     let solve = |source: MetadataSource, read: IndexRead| -> Result<_> {
-        // Patch / source-replacement state recorded into the new
-        // lockfile and compared against the existing lockfile under
-        // `--locked`.
-        let active_patch_records = crate::cli::patch::lockfile_patches(request.active_patches);
-        let active_replacement_records = crate::cli::patch::lockfile_source_replacements(
-            request.source_replacements,
+        let patch_records = PatchRecords::of(
+            request.active_patches,
+            request.inputs.source_replacements,
             request.no_patches,
         );
         if let Some(flag) = request.policy.lock_flag()
             && let Some(prev) = &existing_lockfile
         {
-            ensure_patch_state_current(
-                flag,
-                prev,
-                &lockfile_path,
-                &active_patch_records,
-                &active_replacement_records,
-            )?;
+            patch_records.ensure_recorded_in(prev, flag, &lockfile_path)?;
         }
 
         // No pipeline caller renders `held_back`, so use the lean resolve
         // that skips the second `Allow`-mode solve behind the report.
         let (output, index) =
             resolve_with_lazy_index(&input, &source, read, true, request.reporter)?;
-        ensure_registry_edges_link(&output, &input, request.patched_names)?;
+        ensure_registry_edges_link(&output, &input, request.active_patches)?;
 
-        let mut new_lockfile = lockfile_from_resolution(
+        let lockfile = lockfile_from_resolution(
             &output,
             &index,
             existing_lockfile.as_ref(),
             &input,
             || graph,
             seed.resolved_selection.covers_all_primaries(graph),
+            patch_records,
         );
-        new_lockfile.patches = active_patch_records;
-        new_lockfile.source_replacements = active_replacement_records;
         Ok((
             output,
             RegistryResolution {
                 index,
-                lockfile: new_lockfile,
+                lockfile,
                 read,
             },
         ))
@@ -1421,8 +1337,9 @@ pub(crate) fn run_artifact_pipeline(
         request.offline,
         request.candidates.is_some(),
         existing_lockfile.is_some(),
-    ) && let cabin_core::SourceLocator::IndexUrl { url } = request.index_source
-        && let Ok(saved) = cabin_index_http::HttpIndex::open_saved(url, request.cache.root())
+    ) && let cabin_core::SourceLocator::IndexUrl { url } =
+        &request.inputs.index_source
+        && let Ok(saved) = cabin_index_http::HttpIndex::open_saved(url, request.inputs.cache.root())
         && let Ok((output, resolution)) =
             solve(MetadataSource::Http(Box::new(saved)), IndexRead::Probe)
         && let Some(plan) = saved_plan(
@@ -1437,7 +1354,7 @@ pub(crate) fn run_artifact_pipeline(
         ) {
         let result = cabin_artifact::fetch(
             &plan,
-            request.cache,
+            &request.inputs.cache,
             FetchOptions {
                 frozen: true,
                 upstream_archives: false,
@@ -1461,10 +1378,10 @@ pub(crate) fn run_artifact_pipeline(
         ready
     } else {
         let (source, access) = open_index_for_pipeline(
-            request.index_source,
-            request.index_user_chosen,
+            &request.inputs.index_source,
+            request.inputs.index_user_chosen,
             request.offline || request.policy.frozen(),
-            request.cache,
+            &request.inputs.cache,
             request.purpose.vendor(),
             request.candidates.and_then(|candidates| candidates.token),
             request.reporter,
@@ -1488,7 +1405,7 @@ pub(crate) fn run_artifact_pipeline(
         }
 
         let download_upstream = (!request.offline)
-            .then(|| upstream_download(request.upstream_mirrors, request.reporter));
+            .then(|| upstream_download(request.inputs.upstream_mirrors, request.reporter));
         let plan = build_fetch_plan(
             &output,
             &resolution,
@@ -1498,7 +1415,7 @@ pub(crate) fn run_artifact_pipeline(
         )?;
         let result = cabin_artifact::fetch(
             &plan,
-            request.cache,
+            &request.inputs.cache,
             FetchOptions {
                 frozen: request.policy.frozen(),
                 upstream_archives: request.purpose.vendor(),
@@ -1508,7 +1425,7 @@ pub(crate) fn run_artifact_pipeline(
         (output, resolution, result)
     };
     let index = &mut resolution.index;
-    let activated_patches = activated_patches(seed, &output, request.patched_names);
+    let activated_patches = activated_patches(seed, &output, request.active_patches);
     // `resolve_with_lazy_index` gave every version the lockfile keeps
     // the metadata of its pinned revision, the one fetched above.
     let build_scripts = result
@@ -1887,22 +1804,48 @@ fn write_lockfile_if_changed(
     Ok(())
 }
 
-/// Under `--locked` or `--frozen` the recorded `[[patch]]` and
-/// `[[source-replacement]]` arrays must match the active policy exactly.
-fn ensure_patch_state_current(
-    flag: &str,
-    prev: &Lockfile,
-    lockfile_path: &Path,
-    active_patches: &[cabin_lockfile::LockedPatch],
-    active_replacements: &[cabin_lockfile::LockedSourceReplacement],
-) -> Result<()> {
-    if !prev.matches_patch_state(active_patches, active_replacements) {
-        bail!(
-            "{flag} cannot be used because active patch / source-replacement policy differs from {}. Refresh the lockfile without {flag} under the same policy. Include the required packages and features. If there are versioned dependencies to resolve, run cabin resolve for regular dependencies, cabin test for test dependencies or cabin build --example <name> for examples. Enable default features if needed. To refresh just the policy, run cabin update only if its own selection has nothing to resolve with defaults. Otherwise it may change locked versions",
-            lockfile_path.display()
-        );
+/// The `[[patch]]` and `[[source-replacement]]` arrays that record the
+/// active policy in a lockfile.
+struct PatchRecords {
+    patches: Vec<cabin_lockfile::LockedPatch>,
+    source_replacements: Vec<cabin_lockfile::LockedSourceReplacement>,
+}
+
+impl PatchRecords {
+    fn of(
+        patches: &cabin_workspace::ActivePatchSet,
+        source_replacements: &cabin_core::SourceReplacementSettings,
+        no_patches: bool,
+    ) -> Self {
+        Self {
+            patches: crate::cli::patch::lockfile_patches(patches),
+            source_replacements: crate::cli::patch::lockfile_source_replacements(
+                source_replacements,
+                no_patches,
+            ),
+        }
     }
-    Ok(())
+
+    fn recorded_in(&self, lockfile: &Lockfile) -> bool {
+        lockfile.matches_patch_state(&self.patches, &self.source_replacements)
+    }
+
+    /// Under `--locked` or `--frozen`, the lockfile must hold exactly
+    /// these records.
+    fn ensure_recorded_in(
+        &self,
+        lockfile: &Lockfile,
+        flag: &str,
+        lockfile_path: &Path,
+    ) -> Result<()> {
+        if !self.recorded_in(lockfile) {
+            bail!(
+                "{flag} cannot be used because active patch / source-replacement policy differs from {}. Refresh the lockfile without {flag} under the same policy. Include the required packages and features. If there are versioned dependencies to resolve, run cabin resolve for regular dependencies, cabin test for test dependencies or cabin build --example <name> for examples. Enable default features if needed. To refresh just the policy, run cabin update only if its own selection has nothing to resolve with defaults. Otherwise it may change locked versions",
+                lockfile_path.display()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// The patch / source-replacement check for a run that resolves
@@ -1918,29 +1861,20 @@ fn settle_fast_path_patch_state(
     lockfile_path: &Path,
     policy: &LockPolicy,
     prev: Option<&Lockfile>,
-    patches: Vec<cabin_lockfile::LockedPatch>,
-    source_replacements: Vec<cabin_lockfile::LockedSourceReplacement>,
+    records: PatchRecords,
 ) -> Result<()> {
     let Some(prev) = prev else {
         return Ok(());
     };
     if let Some(flag) = policy.lock_flag() {
-        return ensure_patch_state_current(
-            flag,
-            prev,
-            lockfile_path,
-            &patches,
-            &source_replacements,
-        );
+        return records.ensure_recorded_in(prev, flag, lockfile_path);
     }
-    if matches!(policy, LockPolicy::UpdateAll)
-        && !prev.matches_patch_state(&patches, &source_replacements)
-    {
+    if matches!(policy, LockPolicy::UpdateAll) && !records.recorded_in(prev) {
         let refreshed = Lockfile {
             version: cabin_lockfile::LOCKFILE_VERSION,
             packages: prev.packages.clone(),
-            patches,
-            source_replacements,
+            patches: records.patches,
+            source_replacements: records.source_replacements,
         };
         cabin_lockfile::write_lockfile(lockfile_path, &refreshed)
             .with_context(|| format!("failed to write {}", lockfile_path.display()))?;
@@ -1948,9 +1882,9 @@ fn settle_fast_path_patch_state(
     Ok(())
 }
 
-/// [`settle_fast_path_patch_state`] for the artifact commands'
-/// no-versioned-deps fast paths, which read the lockfile only under
-/// `--locked`: an unlocked run has no use for it.
+/// The same check under `--locked` or `--frozen` for an artifact command
+/// that resolves nothing.  It reads the lockfile only then: an unlocked
+/// run has no use for it.
 pub(crate) fn enforce_locked_patch_state(
     manifest_path: &Path,
     policy: &LockPolicy,
@@ -1958,22 +1892,22 @@ pub(crate) fn enforce_locked_patch_state(
     source_replacements: &cabin_core::SourceReplacementSettings,
     no_patches: bool,
 ) -> Result<()> {
-    if !policy.locked() {
+    let Some(flag) = policy.lock_flag() else {
         return Ok(());
-    }
+    };
     let lockfile_path = lockfile_path_for(manifest_path);
-    let prev = read_optional_lockfile(&lockfile_path)?;
-    settle_fast_path_patch_state(
+    let Some(prev) = read_optional_lockfile(&lockfile_path)? else {
+        return Ok(());
+    };
+    PatchRecords::of(active_patches, source_replacements, no_patches).ensure_recorded_in(
+        &prev,
+        flag,
         &lockfile_path,
-        policy,
-        prev.as_ref(),
-        crate::cli::patch::lockfile_patches(active_patches),
-        crate::cli::patch::lockfile_source_replacements(source_replacements, no_patches),
     )
 }
 
-/// Build the lockfile from the selected versions and the previous pins
-/// retained for other selections.
+/// Build the lockfile from the selected versions, the previous pins
+/// retained for other selections, and the records of the active policy.
 fn lockfile_from_resolution<'g>(
     output: &ResolveOutput,
     index: &cabin_index::PackageIndex,
@@ -1981,6 +1915,7 @@ fn lockfile_from_resolution<'g>(
     input: &ResolveInput,
     graph: impl FnOnce() -> &'g PackageGraph,
     complete: bool,
+    records: PatchRecords,
 ) -> Lockfile {
     let mode = &input.mode;
     // Only the packages supplied to the actual solve can override a pin.
@@ -2061,8 +1996,8 @@ fn lockfile_from_resolution<'g>(
     Lockfile {
         version: cabin_lockfile::LOCKFILE_VERSION,
         packages,
-        patches: Vec::new(),
-        source_replacements: Vec::new(),
+        patches: records.patches,
+        source_replacements: records.source_replacements,
     }
 }
 

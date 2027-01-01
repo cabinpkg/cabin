@@ -307,34 +307,43 @@ pub(crate) fn resolve_index_locator(
     Ok((resolution.resolved, user_chosen))
 }
 
-/// The inputs the artifact pipeline consumes once a command has a
-/// concrete index source: the resolved artifact cache directory, and
-/// the locator the index is reachable through after
-/// source-replacement.
-pub(crate) struct PipelineInputs {
+/// What the effective config, the environment and the flags set for the
+/// artifact pipeline.
+pub(crate) struct PipelineInputs<'a> {
     pub cache: cabin_artifact::ArtifactCache,
+    /// Where the index is reachable after source-replacement.
     pub index_source: SourceLocator,
-    /// See [`index_origin_user_chosen`].  Gates the
-    /// `CABIN_REGISTRY_TOKEN` override at the HTTP index.
+    /// Whether the user chose the origin `index_source` names
+    /// ([`index_origin_user_chosen`]).  Gates the
+    /// `CABIN_REGISTRY_TOKEN` override on the index reads and artifact
+    /// downloads of the pipeline.
     pub index_user_chosen: bool,
+    /// The `[upstream] mirrors`, asked for an upstream archive before
+    /// its URL.
+    pub upstream_mirrors: &'a [String],
+    /// The configured source replacements.  A new lockfile records them
+    /// unless `--no-patches` switched them off.
+    pub source_replacements: &'a cabin_core::SourceReplacementSettings,
+    /// The `[resolver] incompatible-standards` preference.
+    pub incompatible_standards: cabin_core::IncompatibleStandards,
 }
 
-/// Turn a resolved index source into [`PipelineInputs`] - the inner
-/// band that `build` / `run` / `test` / `fetch` / `vendor` all run
-/// once versioned dependencies force an index: open the cache
-/// ([`artifact_cache`] for the workspace at `workspace_root`), and
-/// locate the source ([`resolve_index_locator`]).
+/// Turn a resolved index source into [`PipelineInputs`], once versioned
+/// dependencies require an index: open the cache ([`artifact_cache`] for
+/// the workspace at `workspace_root`), locate the source
+/// ([`resolve_index_locator`]), and then read the version preference
+/// ([`resolve_incompatible_standards`]).
 ///
 /// Callers run [`resolve_index_source`] whether or not anything needs an
 /// index, so that flags it refuses are always an error.
-pub(crate) fn resolve_pipeline_inputs(
+pub(crate) fn resolve_pipeline_inputs<'a>(
     index_source: Option<&ResolvedIndexSource>,
-    effective_config: &EffectiveConfig,
+    effective_config: &'a EffectiveConfig,
     resolved_cache_dir: Option<&(PathBuf, ConfigValueSource)>,
     workspace_root: &Path,
     no_patches: bool,
     reporter: Reporter,
-) -> Result<PipelineInputs> {
+) -> Result<PipelineInputs<'a>> {
     let cache = artifact_cache(effective_config, resolved_cache_dir, Some(workspace_root))?;
     let (index_source, index_user_chosen) =
         resolve_index_locator(index_source, effective_config, no_patches, reporter)?;
@@ -342,6 +351,12 @@ pub(crate) fn resolve_pipeline_inputs(
         cache,
         index_source,
         index_user_chosen,
+        upstream_mirrors: effective_config
+            .upstream_mirrors
+            .as_ref()
+            .map_or(&[], |mirrors| mirrors.value.as_slice()),
+        source_replacements: &effective_config.source_replacements,
+        incompatible_standards: resolve_incompatible_standards(effective_config)?,
     })
 }
 
