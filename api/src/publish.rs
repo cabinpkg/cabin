@@ -151,9 +151,9 @@ const MAX_UPSTREAM_FILL_VALUE_BYTES: usize = 128;
 /// The canonical per-version metadata document `cabin package` emits
 /// (`cabin_package::metadata::PackageMetadata`), mirrored key for key.
 /// Fields the service interprets are typed; fields it only stores and
-/// serves back verbatim stay opaque. `deny_unknown_fields` makes client
-/// drift a `400` here and a conformance-test failure in CI, never a
-/// silently accepted document.
+/// serves back verbatim stay opaque. `deny_unknown_fields` turns a field
+/// this mirror does not know into a `400`; in CI the conformance test
+/// checks it against documents that `cabin package` has just written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionMetadata {
@@ -281,15 +281,14 @@ pub struct UpstreamCopyMetadata {
     pub fill: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-/// Lexical mirror of the client's upstream provenance rules
-/// (`cabin_core::UpstreamProvenance::new`).  Deliberately a strict
-/// subset - the client's `url::Url` parse is the authority, and the
-/// external verifier's metadata-equality pass re-derives the whole
-/// document from the archived manifest - so an honest client is never
-/// rejected here, while an obviously malformed hand-crafted document
-/// never enters the pending queue.  The URL arrives in `url::Url`'s
-/// normalized serialization, so the scheme is already lowercase and
-/// userinfo appears in the authority iff credentials were embedded.
+/// Checks a subset of the client's upstream provenance rules
+/// (`cabin_core::UpstreamProvenance::new`).  A document that it refuses
+/// never enters the pending queue.  It accepts everything the client
+/// accepts: the client's `url::Url` parse is the authority, and the
+/// external verifier's metadata-equality pass derives the whole document
+/// again from the archived manifest.  The URL arrives as `url::Url`
+/// writes it, so the scheme is lowercase and the authority holds an `@`
+/// only if credentials were embedded.
 fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
     // 2048 mirrors the client's `MAX_URL_BYTES`.
     if upstream.url.len() > 2048 {
@@ -451,10 +450,10 @@ fn folded_paths_conflict(first: &str, second: &str) -> bool {
 }
 
 /// Lexical mirror of the client's patch-path rules: the same path
-/// shape as copy paths, and the guaranteed-dead-end conflict set - a
-/// patch file is placed in the rebuilt tree at its own path, so
-/// any collision (byte-identical, case-folded, or nesting) with a
-/// copy path, another patch, or the root manifest is rejected.
+/// shape as copy paths, and no collision.  A patch file is placed in the
+/// rebuilt tree at its own path, so one whose folded path
+/// ([`collision_fold`]) equals or nests with that of a copy path, another
+/// patch, or the root manifest is rejected.
 fn validate_upstream_patches(patches: &[String], plan_paths: &[&str]) -> Result<(), &'static str> {
     if patches.len() > MAX_UPSTREAM_PATCH_FILES {
         return Err(TOO_MANY_UPSTREAM_PATCHES);
@@ -506,19 +505,29 @@ pub fn source_path(scope: &str, name: &str, version: &str, revision: &str) -> St
 /// Validates the metadata frame against the request URL's `scope` /
 /// `name` / `version` segments and the archive's computed
 /// `revision` (its digest's leading hex prefix - the caller hashes
-/// the archive first), in the documented order: nesting depth, every
-/// structured block an object, parse (unknown fields rejected), schema,
-/// a non-blank `license`, URL identity (the document's `name` is the
-/// full `<scope>/<name>`, and the archive path its `source` block
-/// implies embeds the scope twice - directory and filename - plus the
-/// packaging revision), scope and
-/// name charsets, the reserved-name list (`crate::names`, package
-/// part only), `SemVer`, `dependencies` / `dev-dependencies` /
-/// `build-dependencies` keys, the
-/// `build-script` name, the `links` claims
-/// (`validate_links`), the optional `upstream` block's lexical
-/// provenance rules ([`validate_upstream`]), `yanked`. The
-/// checksum is checked separately by [`verify_checksum`] once the
+/// the archive first), in this order:
+///
+/// 1. the nesting depth, and every structured block an object;
+/// 2. the parse (unknown fields rejected) and the schema;
+/// 3. a non-blank `license`;
+/// 4. the URL identity: the document's `name` is the full
+///    `<scope>/<name>`, and the archive path of its `source` block holds
+///    the scope twice (directory and file name) and the packaging
+///    revision;
+/// 5. a recipe declares `upstream` and belongs to the ports scope, and
+///    nothing else declares it;
+/// 6. the scope's and the name's characters, and the reserved names
+///    (`crate::names`, package part only);
+/// 7. the version: `SemVer` without build metadata;
+/// 8. the length of the archive's file name;
+/// 9. the size and the keys of `dependencies`, `dev-dependencies` and
+///    `build-dependencies`;
+/// 10. the `build-script` name;
+/// 11. the `links` claims (`validate_links`);
+/// 12. the `upstream` block ([`validate_upstream`]);
+/// 13. `yanked`.
+///
+/// The checksum is checked separately by [`verify_checksum`] once the
 /// caller has digested the archive bytes.
 ///
 /// # Errors
@@ -584,7 +593,7 @@ pub fn validate_metadata(
         Err(_) => return Err(INVALID_VERSION),
         // Registry versions are plain upstream versions: the
         // packaging axis is the revision id, so any build metadata
-        // (including the retired `+cabin.N` shape) is rejected.
+        // is rejected.
         Ok(parsed) if !parsed.build.is_empty() => return Err(VERSION_BUILD_METADATA),
         Ok(_) => {}
     }
@@ -602,10 +611,10 @@ pub fn validate_metadata(
     // Registry dependency maps key on canonical scoped names: a bare
     // key could never resolve against this registry (the read plane
     // has no bare-name route), and published metadata is immutable,
-    // so one admitted here would be a permanent dark edge in the
-    // reverse-dependency graph. Dev- and build-dependency keys denote
-    // registry packages too (they resolve when building the package's
-    // own tests, or its build script), so the same grammar applies.
+    // so one admitted here would never resolve. Dev- and build-dependency
+    // keys denote registry packages too (they resolve when building the
+    // package's own tests, or its build script), so the same grammar
+    // applies.
     for map in [
         &parsed.dependencies,
         &parsed.dev_dependencies,
@@ -792,10 +801,10 @@ pub fn verify_checksum(metadata: &VersionMetadata, computed: &str) -> Result<(),
 ///
 /// This is only the container gate. The full profile - compression
 /// method, general-purpose bits, extra fields, local-vs-central agreement,
-/// CRCs - lives in the async verifier (`docs/archive-format.md`);
-/// signature-shaped garbage that clears this check enters the pending
-/// queue and burns only bounded verifier work under the existing
-/// size / rate / quota controls.
+/// CRCs - lives in the async verifier (`docs/archive-format.md`). A body
+/// that passes this check without being a valid archive enters the
+/// pending queue; the size, rate and quota limits bound the verifier's
+/// work on it.
 ///
 /// # Errors
 ///
@@ -1341,8 +1350,7 @@ mod tests {
     #[test]
     fn validate_metadata_rejects_bad_upstream_checksums() {
         for checksum in [
-            // A bare digest - the pre-rename spelling - names no
-            // algorithm.
+            // A bare digest names no algorithm.
             UPSTREAM_SHA,
             "sha256:aa",
             "sha512:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
@@ -1607,7 +1615,7 @@ mod tests {
     fn validate_metadata_rejects_conflicting_upstream_patch_paths() {
         // Duplicate patches, patch-vs-copy collisions (byte-identical
         // or case-folded), nesting, and the root manifest are the
-        // client's guaranteed-dead-end set, mirrored here.
+        // conflicts the client refuses.
         let cases = [
             r#""patches": ["patches/a.patch", "patches/a.patch"]"#,
             r#""patches": ["patches/a.patch", "Patches/A.PATCH"]"#,
@@ -1658,8 +1666,8 @@ mod tests {
 
     #[test]
     fn validate_metadata_rejects_bad_upstream_empty_files() {
-        // Unsafe shapes and the client's guaranteed-dead-end conflicts:
-        // another entry, a copy path, a patch file, the root manifest.
+        // Unsafe shapes and the conflicts the client refuses: another
+        // entry, a copy path, a patch file, the root manifest.
         let cases = [
             r#""empty-files": ["../config.h"]"#,
             r#""empty-files": ["cabin//config.h"]"#,
@@ -1776,8 +1784,7 @@ mod tests {
             admit_fmt("10.2.1", &moved).map(|_| ()),
             Err(IDENTITY_MISMATCH),
         );
-        // The pre-scopes source path shape (bare directory, bare
-        // filename) is not the canonical path any more.
+        // A source path without the scope in its directory and file name.
         let unscoped = body.replace(
             &format!("../../archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{REV}.zip"),
             &format!("../archives/fmt/fmt-10.2.1-{REV}.zip"),

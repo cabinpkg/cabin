@@ -56,22 +56,24 @@ struct YankBody {
 /// (`docs/remote-registry.md`, "Publish"). Validation order and status
 /// mapping follow `crate::publish`, preceded by the budget gate (`503`),
 /// the token's `publish` scope (`403`), the publish rate limit (`429`),
-/// the scope-membership gate (the
-/// uniform `403` - publishing under a scope creates the package row, so
-/// membership alone decides, and a scope that does not exist answers
-/// exactly like one the user is not a member of), the upload id
-/// (`400`), and - for a version with no revisions yet - the upload
-/// allowances that are already spent (`429`, before the body is read).
-/// A body longer than any that frames an archive within the class cap is
-/// `413` whatever it holds ([`publish::body_limit`]).
-/// It is followed - for a new operation only, never for bytes already
-/// recorded - by the archive-size cap (`413`), the `-`/`_` twin-name
-/// reject for new packages (`400`), the quota checks (`403`),
-/// and the upload allowances (`429`): a preflight that shapes the
-/// refusal, which the admission batch re-enforces in one transaction.
-/// Only an admitted upload is written to UPLOADS, and only a stored one
-/// becomes visible to the verifier. The `201` reports `pending`:
-/// nothing becomes resolvable before the verifier says so.
+/// the scope-membership gate (the uniform `403` - publishing under a
+/// scope creates the package row, so only membership and the token's own
+/// scope limit decide, and a scope that does not exist answers exactly
+/// like one the user is not a member of), the query parameters and the
+/// upload id (`400`), and - for a version with no revisions yet - the
+/// upload allowances that would refuse even an empty upload (`429`,
+/// before the body is read). A body longer than any that frames an
+/// archive within the class cap is `413` whatever it holds
+/// ([`publish::body_limit`]). It is followed, for an operation that must
+/// be admitted ([`upload::Disposition`] says which), by the archive-size
+/// cap (`413`), the `-`/`_` twin-name reject for new packages (`400`),
+/// the quota checks (`403`), and the upload allowances (`429`), of which
+/// a resumed operation skips those it was already charged. All of these
+/// but the archive-size cap are a preflight that shapes the refusal, which
+/// the admission batch re-enforces in one transaction. Only an admitted
+/// upload is written to UPLOADS, and only a stored one becomes visible to
+/// the verifier. The `201` reports `pending`: nothing becomes resolvable
+/// before the verifier says so.
 // The route triple plus the request plumbing exceeds the argument lint,
 // and the body is one linear sequence of gate checks in the documented
 // order; splitting either would scatter that sequence across helpers.
@@ -142,10 +144,10 @@ pub(super) async fn publish_response(
         quotas: &quotas,
     };
     // A version with no revisions can only be a new operation, so an
-    // allowance that is already spent refuses it without reading the
-    // body. Any other request may be a retry of bytes already recorded,
-    // which no allowance may refuse; it is decided once the bytes are
-    // hashed.
+    // allowance that would refuse even an empty upload refuses it without
+    // reading the body. Any other request may be a retry that needs no
+    // admission, which no allowance may refuse; it is decided once the
+    // bytes are hashed.
     if let Some(refused) = preflight.spent_refusal(db).await? {
         return Ok(refused);
     }

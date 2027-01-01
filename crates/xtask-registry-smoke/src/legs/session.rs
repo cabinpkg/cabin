@@ -1,7 +1,7 @@
 //! The tokened preamble and the two planes it opens with: the verifier
 //! build, the frozen fixture wiring, the helpers later legs share
 //! (`listing_entry`, `verdict_body` and `run_verifier`), the read plane
-//! a valid token must not change, and the minted session through its
+//! that an admitted token opens, and the minted session through its
 //! ghost-identity and CSRF legs.
 //!
 //! The session cookie is the run's *second* mutable credential state:
@@ -222,7 +222,7 @@ pub fn verifier(bin: &Path, args: &[&OsStr]) -> Result<(bool, Vec<u8>)> {
 /// The first failed check.
 pub fn read_plane(smoke: &mut Smoke, setup: &Setup) -> Result<()> {
     smoke.as_publisher();
-    step("read routes serve tokened callers identically");
+    step("an admitted token opens the read routes");
     smoke.check("/config.json", &[200])?;
     if !contains(&smoke.body, br#""auth-required":true"#) {
         bail!("config.json missing auth-required: {}", body(smoke));
@@ -254,7 +254,8 @@ pub fn read_plane(smoke: &mut Smoke, setup: &Setup) -> Result<()> {
     )?;
     uniform_401_with(smoke, at, "GET", "/api/v1/user", &bearer, None)?;
 
-    // The Worker has just started and has no copy from before either.
+    // The Worker holds no copy to answer from either: this is the first
+    // search since it started.
     step("search without a stored catalog is a 503, not an empty answer");
     delete_catalog(setup.work.path())?;
     smoke.wcheck("/api/v1/packages?q=withdep", &[503])?;

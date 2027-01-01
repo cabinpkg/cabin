@@ -489,8 +489,8 @@ fn a_placed_revision_owes_its_publisher_one_mail() {
     assert_eq!(place_beta(&conn, 45), [1, 1, 1, 1, 0]);
     assert_eq!(rows(&conn, published), owed);
 
-    // A revision served before the registry sent these mails has no
-    // row, and a later batch that records nothing gives it none.
+    // Without the mail's row its unique key cannot refuse a second one:
+    // this batch owes none because it recorded no change.
     conn.execute("DELETE FROM notifications", [])
         .expect("forget the mail");
     assert_eq!(place_beta(&conn, 60), [0; 5]);

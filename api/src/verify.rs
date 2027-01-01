@@ -188,11 +188,10 @@ pub fn transition(current: Status, verdict: Verdict) -> Transition {
     }
 }
 
-/// Whether the artifact route serves a revision to this request:
-/// verified revisions whose archive is in ARCHIVES to everyone (reads
-/// are public), pending revisions only to the `verify` scope (the
-/// verifier downloads the bytes it inspects), and rejected revisions
-/// to no one.
+/// Whether the artifact route serves a revision to this request: verified
+/// revisions whose copy in ARCHIVES is recorded to every caller the read
+/// plane admits, pending revisions only to the `verify` scope (the verifier
+/// downloads the bytes it inspects), and rejected revisions to no one.
 pub fn artifact_readable(status: Status, archived: bool, has_verify_scope: bool) -> bool {
     match status {
         Status::Verified => archived,
@@ -451,7 +450,7 @@ mod tests {
             transition(Status::Verified, Verdict::Verified),
             Transition::NoOp
         );
-        // Rejecting a verified revision hits the immutability wall.
+        // A verified verdict stands, so rejecting the revision conflicts.
         assert_eq!(
             transition(Status::Verified, Verdict::Rejected),
             Transition::Conflict(error::VERSION_IMMUTABLE)

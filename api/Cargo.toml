@@ -57,7 +57,7 @@ rand = { version = "0.10", features = ["chacha"] }
 rusqlite = { version = "0.44", features = ["bundled", "limits"] }
 
 [lints.rust]
-# `cargo kani` compiles `src/quota.rs`'s proof harness under `cfg(kani)`.
+# `cargo kani` compiles the proof harnesses in `src/` under `cfg(kani)`.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [lints.clippy]

@@ -1,7 +1,8 @@
 //! The registry smoke test against local `wrangler dev`: two dev
-//! instances (the registry role on the default host, the website role
-//! via `--host cabinpkg.com`) over one local D1/R2 state, plus a local
-//! GitHub mock, driven through a fixed step sequence.
+//! instances (the registry role on the default host, and the website
+//! role via `--host cabinpkg.com`, which forwards to the first) over
+//! one local D1/R2 state, plus a local GitHub mock, driven through a
+//! fixed step sequence.
 //!
 //!   `cargo registry-smoke`                                   the unauthenticated legs only
 //!   `CABIN_REGISTRY_SMOKE_TOKEN=cabin_smoke cargo registry-smoke`   full run
@@ -56,8 +57,8 @@ pub fn run() -> Result<()> {
             &format!("{token}-outsider"),
         )?;
     }
-    // Declared before the servers so it outlives them: the mock is
-    // reading its script from it right up until it is killed.
+    // Declared before the servers so it outlives them: the mock, which
+    // runs until they are dropped, writes its log there.
     let mock_dir = TempDir::new().context("creating the mock directory")?;
     let mut servers = DevServers::start(&ports, mock_dir.path())?;
 
@@ -77,7 +78,7 @@ fn legs(smoke: &mut Smoke, servers: &mut DevServers, registry: &Path, token: &st
     anonymous::run(smoke, registry)?;
 
     if token.is_empty() {
-        // The only success path that is not the tail.
+        // The only successful exit before the last leg.
         step("CABIN_REGISTRY_SMOKE_TOKEN not set; skipping authenticated checks");
         println!("smoke OK");
         return Ok(());

@@ -140,12 +140,12 @@ pub(crate) async fn bounded_body(
             // stays usable: a chunked upload abandoned mid-stream cannot
             // be resynchronised by the server in front of the worker.
             // The local `wrangler dev` proxy shows the cost of abandoning
-            // it: its next request hangs or fails on 4.112.0, and 4.128.0
-            // exits wrangler outright. The accepted prefix is released
-            // first so the discard holds no memory, and the drain is not
-            // bounded: the edge caps the request body, and an under-cap
-            // trickle already holds an invocation open just as long. A
-            // stream error just ends the drain; the refusal is decided.
+            // it: its next request hangs or fails, or wrangler exits. The
+            // accepted prefix is released first so the discard holds no
+            // memory, and the drain is not bounded: the edge caps the
+            // request body, and an under-cap trickle already holds an
+            // invocation open just as long. A stream error ends the
+            // drain; the refusal is decided.
             drop(body);
             drop(chunk);
             while let Some(Ok(_)) = stream.next().await {}
@@ -325,10 +325,9 @@ pub(crate) fn github_id_allowed(env: &Env, id: i64) -> worker::Result<bool> {
 /// JWKS access is touched, so unauthenticated traffic cannot buy
 /// verification work - in particular the unknown-kid JWKS refetch
 /// (`trustpub::verify`) - or outbound GitHub calls beyond the budget. A
-/// missing binding or a limiter error refuses too: the gate is
-/// load-bearing for the JWKS refetch contract, so it fails closed
-/// (`cargo check-deploy` requires the binding, so a healthy deploy never
-/// takes that path).
+/// missing binding or a limiter error refuses too: `trustpub::verify`
+/// relies on this gate to bound its JWKS refetch (`cargo check-deploy`
+/// requires the binding, so a healthy deploy never takes that path).
 pub(crate) async fn oidc_admitted(req: &Request, env: &Env) -> worker::Result<bool> {
     // Cloudflare stamps `CF-Connecting-IP` on every edge request (see
     // `quota::artifact_read_fairness`); a request without it - only
@@ -493,13 +492,13 @@ const BREAKER_CRON: &str = "*/15 * * * *";
 
 /// The cron entry point. The breaker's [`BREAKER_CRON`] runs the budget
 /// evaluation (every 15 minutes: gather usage, evaluate it against the
-/// budgets, persist the resulting service mode - failed analytics
-/// queries leave their metric unset, which can escalate but never
-/// unblock writes, [`breaker::next_mode`]), then the upload lifecycle
-/// pass, the archive placement pass, the publish pass, the verifier
-/// dispatch, the website catalog refresh, the download-log pass, and the
-/// account notifications.
-/// A schedule no job is registered for runs nothing.
+/// budgets, persist the resulting service mode - a failed analytics
+/// query leaves its metric unset, and [`breaker::next_mode`] says what
+/// that does to the mode), then the log of the governor's usage, the
+/// upload lifecycle pass, the archive placement pass, the publish pass,
+/// the verifier dispatch, the website catalog refresh, the download-log
+/// pass, and the account notifications. A schedule no job is registered
+/// for runs nothing.
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let cron = event.cron();

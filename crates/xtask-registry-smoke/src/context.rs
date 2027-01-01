@@ -1,11 +1,10 @@
 //! The request plumbing the whole run shares: the two dev bases, the
 //! credential state, and the two response buffers.
 //!
-//! The two buffers are fields on one value that nearly every request
-//! overwrites, and several assertions read a buffer an *earlier*
-//! request wrote.  No method returns a response, because a per-request
-//! response object would quietly fix the staleness the checks depend
-//! on.
+//! Nearly every request overwrites the two buffers, and several
+//! assertions read a buffer that an *earlier* request wrote.  So no
+//! method returns a response object: with one per request, those
+//! assertions would read another answer than the one they check.
 //!
 //! The credential state is [`Smoke::auth`], a list of extra request
 //! headers: empty is anonymous, one `Authorization` entry is a token,
@@ -322,12 +321,10 @@ impl Smoke {
         headers: &[(String, String)],
         body: Option<&[u8]>,
     ) -> Result<u16> {
-        // The shell smoke's requests each paid a forked curl's startup
-        // (~30 ms), and in-process HTTP without a pause wedged workerd
-        // nondeterministically (an admin-plane GET right after the
-        // early-answered oversized PATCH hung on a fresh connection), so
-        // the pacing is part of the environment the run was written for,
-        // not an optimization to strip.
+        // Without this pause workerd has hung in some runs: after an
+        // oversized PATCH was refused, an admin-plane GET on a fresh
+        // connection got no answer.  So one good run without the pause
+        // does not show that it can go.
         std::thread::sleep(std::time::Duration::from_millis(25));
         let mut request = self.agent.request(method, url);
         for (name, value) in headers {

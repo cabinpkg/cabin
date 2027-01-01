@@ -10,11 +10,12 @@ statements! {
     /// Claims a scope, guarded on the claimant's lifetime claim limit:
     /// the count over the append-only `scope_claims` history (`?5` the
     /// claimant, `?6` the class limit), so releasing or transferring a
-    /// scope never restores capacity. All three claim-batch statements
-    /// repeat this guard verbatim - the history only grows at the
-    /// batch's last statement, so within the transaction the three
-    /// always agree, and an over-limit claim suppresses every insert
-    /// (zero changed rows; the glue answers the uniform denial).
+    /// scope never restores capacity. The claim batch's first three
+    /// statements repeat this guard verbatim - the history only grows at
+    /// the third, so within the transaction the three always agree - and
+    /// each later one inserts only when the statement before it did, so
+    /// an over-limit claim suppresses every insert (zero changed rows;
+    /// the glue answers the uniform denial).
     ///
     /// The second guard, repeated the same way, is the name-fidelity
     /// refusal the primary key cannot give: `?7` is the requested

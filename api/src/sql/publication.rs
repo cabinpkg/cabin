@@ -110,11 +110,12 @@ statements! {
     /// verified archive unplaced for longer than `?3`, and
     /// `stalled_job` the recording time of the oldest change open for
     /// longer than `?3`; each is NULL when there is none.
-    /// `last_completed_job` is the newest completion, and
-    /// `verifier_seen_at` when the verifier last exchanged its identity
-    /// for a token, and `verifier_dispatch` what the cron last recorded
-    /// of its dispatches (`crate::verifier_dispatch::META_KEY`). `?2` and `?3` are `SQLite` time modifiers
-    /// (`crate::verify::STALE_PENDING`, `crate::publication::STALL`).
+    /// `last_completed_job` is the newest completion, `verifier_seen_at`
+    /// when the verifier last exchanged its identity for a token, and
+    /// `verifier_dispatch` what the cron last recorded of its dispatches
+    /// (`crate::verifier_dispatch::META_KEY`). `?2` and `?3` are `SQLite`
+    /// time modifiers (`crate::verify::STALE_PENDING`,
+    /// `crate::publication::STALL`).
     /// Each part reads one partial index, named because the registry
     /// never runs ANALYZE.
     PIPELINE_HEALTH =

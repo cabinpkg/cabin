@@ -272,13 +272,13 @@ pub enum SessionRoute<'a> {
     /// `GET /api/v1/user/packages`: the user's packages and the
     /// verification/yanked state of every version.
     Packages,
-    /// `GET /api/v1/user/source/<scope>/<name>/<version>`: a ranged
-    /// read of a **verified** version's archive for the website's
-    /// source viewer. Any verified version is readable, so the route
-    /// deliberately does not nest under `/api/v1/user/packages` (the
-    /// created-packages listing), where it would read as
-    /// ownership-scoped; the `/api/v1/user` prefix is where the session
-    /// cookie's `Path` sends it, nothing more.
+    /// `GET /api/v1/user/source/<scope>/<name>/<version>`: a ranged read of a
+    /// **verified** version's archive, once its copy in ARCHIVES is recorded,
+    /// for the website's source viewer. Every such version is readable, so the
+    /// route deliberately does not nest under `/api/v1/user/packages` (the
+    /// created-packages listing), where it would read as ownership-scoped; it
+    /// has the `/api/v1/user` prefix only because the session cookie's `Path`
+    /// sends the cookie there.
     PackageSource {
         scope: &'a str,
         name: &'a str,
@@ -745,8 +745,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_web_paths() {
-        // The pre-move paths are gone on purpose: the pre-1.0
-        // no-deprecation convention means no redirect shim either.
+        // Only paths under `/api/auth/` are OAuth routes.
         for path in [
             "/",
             "/login",

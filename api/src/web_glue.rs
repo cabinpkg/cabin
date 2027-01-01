@@ -67,9 +67,9 @@ pub async fn respond_session(
     };
     let db = env.d1("DB")?;
     // Logout must work even when the session is already gone (logged
-    // out elsewhere, or the post-wipe ghost), where the endpoints below
-    // answer 401: a validly sealed cookie presented for logout is always
-    // cleared.
+    // out elsewhere, or its identity row removed by a registry wipe),
+    // where the endpoints below answer 401: it needs the CSRF headers
+    // and a validly sealed cookie, not a live session.
     if route == SessionRoute::Logout {
         return match req.method() {
             Method::Post => logout(req, &db, &session).await,
@@ -77,9 +77,9 @@ pub async fn respond_session(
         };
     }
     // The allowlist admitted the id, but its session may be logged out
-    // or its identity row gone (the post-wipe scenario): every endpoint
-    // answers the same 401 as no session, never a phantom empty listing
-    // or a foreign-key 500.
+    // or its identity row gone (after a registry wipe): every endpoint
+    // answers the same 401 as no session, never an empty listing or a
+    // foreign-key 500.
     let Some(user) = session_user(&db, &session).await? else {
         return json_error(401, error::AUTH_REQUIRED);
     };
@@ -316,14 +316,13 @@ fn login(env: &Env) -> worker::Result<Response> {
 /// it proves only that one browser walked the whole roundtrip - never
 /// that its user asked to. Without that refusal an attacker page could
 /// navigate a signed-in victim's tab here and spend one of their three
-/// permanent, unreleasable scope claims. Accepting `none` is what keeps
-/// the residual open: it covers every navigation handed to the browser
+/// permanent, unreleasable scope claims. `none` is accepted because no
+/// page of the website links here: opening the URL directly is the only
+/// way to this route. It covers every navigation handed to the browser
 /// from outside it, so one click in a mail client - or on an external
 /// protocol handler an attacker page invokes - still starts the
-/// roundtrip. That stays open deliberately, because typing the URL is
-/// the only way to reach this route until the dashboard grows a claim
-/// form to POST from, at which point `same-origin` becomes the only
-/// value worth accepting.
+/// roundtrip. Once a page of the website posts claims, accept
+/// `same-origin` only.
 fn claim_start(req: &Request, env: &Env, scope: &str) -> worker::Result<Response> {
     let headers = req.headers();
     if !session::navigation_is_user_initiated(
@@ -577,9 +576,9 @@ async fn sign_in(
 /// `owner`, in one D1 batch; claims are permanent, so an already-claimed
 /// scope refuses whoever asks - the original claimant included. Every
 /// refusal is the same redirect to the denied target with no detail, and
-/// the token is dropped at the end of this scope, never stored -
-/// membership was proved *now*; the registry never holds GitHub
-/// credentials.
+/// the token is dropped at the end of this scope, never stored: the
+/// membership is proved only for this claim, and the registry never
+/// holds GitHub credentials.
 async fn claim_scope(
     env: &Env,
     db: &D1Database,
@@ -668,11 +667,12 @@ async fn claim_scope(
 /// lifetime claim limit rides inside the batch's guards rather than a
 /// preflight read, so two concurrent claims by the same user cannot
 /// both slip under it. `Ok(false)` refuses: either a guard suppressed
-/// the whole batch (each statement repeats the limit and skeleton
-/// guards, so zero changed rows on the scope insert means nothing was
-/// written), or an exact-name race was lost - the
-/// primary-key insert fails and rolls the batch back, seeding no owner
-/// and consuming no claim capacity. `skeleton` is the scope's
+/// the whole batch (the first three statements repeat the limit and
+/// skeleton guards and the last two follow the change before them, so
+/// zero changed rows on the scope insert means nothing was written), or
+/// an exact-name race was lost - the primary-key insert fails and rolls
+/// the batch back, seeding no owner and consuming no claim capacity.
+/// `skeleton` is the scope's
 /// confusability skeleton for the in-SQL fidelity guard, `NULL` for
 /// an operator-exempted scope.
 async fn persist_claim_grant(
@@ -998,11 +998,11 @@ struct SourceVersionRecord {
 
 /// `GET /api/v1/user/source/<scope>/<name>/<version>`: a ranged read of
 /// a verified version's archive for the website's source viewer. Any
-/// verified version is readable - not only the session user's own
-/// packages, and yanked stays viewable, both matching the artifact
-/// route - while pending, rejected, corrupt-status, and missing rows
-/// are all the same 404 by construction (the verified filter sits in
-/// the query). The `Range` header is required (`400` without one),
+/// verified version is readable once its copy in ARCHIVES is recorded -
+/// not only the session user's own packages, and yanked stays viewable,
+/// both matching the artifact route - while every other row, and a
+/// missing one, is the same 404 by construction (the filter sits in the
+/// query). The `Range` header is required (`400` without one),
 /// capped at [`source::MAX_RANGE_BYTES`] (`416` otherwise), and
 /// resolved against the row's stored archive size before R2 is
 /// consulted, so R2 never sees an unsatisfiable range. A source read is
@@ -1087,9 +1087,9 @@ async fn package_source(
         console_error!("blob {key} for {scope}/{name}@{version} has no body");
         return json_error(500, error::INTERNAL);
     };
-    // Buffered, not streamed: the cap keeps a slice comfortably in
-    // memory, and only a fixed-length body makes the runtime emit the
-    // exact Content-Length (a generic stream is re-framed as chunked).
+    // Buffered, not streamed: the cap bounds the slice held in memory,
+    // and only a fixed-length body makes the runtime emit the exact
+    // Content-Length (a generic stream is re-framed as chunked).
     // The byte count doubles as the integrity check on the R2 read.
     let bytes = body.bytes().await?;
     if usize::try_from(resolved.length) != Ok(bytes.len()) {
@@ -1851,7 +1851,7 @@ fn session_from_request(req: &Request, env: &Env) -> worker::Result<Option<sessi
 
 /// The registry-native user a live browser session resolves to
 /// ([`sql::SESSION_USER`]); `None` once the session is logged out, or
-/// for an identity that never signed in (the post-wipe ghost).
+/// for an identity without a row (one a registry wipe removed).
 async fn session_user(
     db: &D1Database,
     session: &session::Session,
@@ -1900,9 +1900,9 @@ fn csrf_ok(req: &Request) -> worker::Result<bool> {
     ))
 }
 
-/// Security headers on every browser-plane response: scripts and external
-/// resources are locked out wholesale, and every outward answer is
-/// `no-store` (the stats summary's Cache API copy alone is not).
+/// The security headers of a browser-plane response: the policy loads no
+/// script and no external resource, and the answer is `no-store` (the
+/// stats summary's Cache API copy alone is not).
 fn web_headers(headers: &mut Headers) -> worker::Result<()> {
     headers.set(
         "content-security-policy",

@@ -1,5 +1,6 @@
 //! Executed-semantics tests for `src/sql/downloads.rs`: download
-//! counting and the public stats totals.
+//! counting, the stats totals, and one package's total and daily
+//! downloads.
 
 use cabin_api_worker::sql;
 

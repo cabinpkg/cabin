@@ -96,8 +96,8 @@ fn claim_initiation_intent(smoke: &mut Smoke) -> Result<()> {
     // A same-origin prerender: a navigation the user may never perform.
     let prerender = fetch_metadata("same-origin", "navigate", Some("prefetch;prerender"));
     refuse_claim_start(smoke, &prerender, "prerender")?;
-    // Absent metadata is the fail-closed case, and the only leg left
-    // proving it once the initiations below all send the headers.
+    // A start without the headers is refused too.  Every other claim
+    // start of the run sends them, so only this request checks that.
     refuse_claim_start(smoke, &[], "no fetch metadata")
 }
 
@@ -507,11 +507,11 @@ fn fetch_metadata(site: &str, mode: &str, purpose: Option<&str>) -> Vec<(String,
     headers
 }
 
-/// What a browser sends on the navigation that starts a claim today: no
-/// dashboard form exists yet, so the user types or bookmarks the URL and
-/// the site reads `none` rather than `same-origin`.  The refusal cases
-/// vary one field at a time off this baseline, so each names the single
-/// condition that refused it.
+/// What a browser sends on the navigation that starts a claim: the user
+/// types or bookmarks the URL, since the dashboard has no form for it,
+/// so the site reads `none` and not `same-origin`.  The Worker sets
+/// three conditions on the headers, and each refusal case that sends
+/// them breaks only one, so the case names what refused it.
 fn user_initiated() -> Vec<(String, String)> {
     fetch_metadata("none", "navigate", None)
 }
