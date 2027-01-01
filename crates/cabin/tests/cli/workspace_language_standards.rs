@@ -3,25 +3,30 @@
 //! into per field with `<field> = { workspace = true }`.
 //! See docs/language-standards.md and docs/workspaces.md.
 
+use super::workspace_dependency_normalization::{package, packaged};
 use super::*;
 
 fn write_workspace_root(dir: &Path, workspace_fields: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        dir,
+        "cabin.toml",
+        &format!(
             r#"[workspace]
 members = ["packages/*"]
 {workspace_fields}
 "#
-        ))
-        .unwrap();
+        ),
+    );
 }
 
 /// One executable member under `packages/<name>` with the given
 /// extra `[package]` fields.
 fn write_member(dir: &Path, name: &str, package_fields: &str) {
     let base = dir.join("packages").join(name);
-    assert_fs::fixture::ChildPath::new(base.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        &base,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -31,11 +36,9 @@ version = "0.1.0"
 type = "executable"
 sources = ["src/main.cc"]
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+        ),
+    );
+    write(&base, "src/main.cc", "int main() { return 0; }\n");
 }
 
 fn build_at_root(dir: &Path) -> assert_cmd::assert::Assert {
@@ -47,8 +50,14 @@ fn build_at_root(dir: &Path) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-fn root_ninja(dir: &Path) -> String {
-    fs::read_to_string(dir.join("build/dev/build.ninja")).unwrap()
+/// The `build.ninja` of [`build_at_root`] selects the standard `used`
+/// and never `unused`.
+#[track_caller]
+fn assert_ninja_standard(dir: &Path, used: &str, unused: &str) {
+    let ninja = fs::read_to_string(dir.join("build/dev/build.ninja")).unwrap();
+    let [used, unused] = [used, unused].map(host_std_flag);
+    assert!(ninja.contains(&used), "expected `{used}`: {ninja}");
+    assert!(!ninja.contains(&unused), "unexpected `{unused}`: {ninja}");
 }
 
 #[test]
@@ -58,17 +67,8 @@ fn opted_in_cxx_standard_reaches_member_ninja_and_compile_commands() {
     write_workspace_root(dir.path(), "cxx-standard = \"c++14\"");
     write_member(dir.path(), "app", "cxx-standard = { workspace = true }");
     build_at_root(dir.path()).success();
-    let ninja = root_ninja(dir.path());
+    assert_ninja_standard(dir.path(), "c++14", "c++17");
     let inherited = host_std_flag("c++14");
-    let other = host_std_flag("c++17");
-    assert!(
-        ninja.contains(&inherited),
-        "expected the inherited `{inherited}` in build.ninja: {ninja}"
-    );
-    assert!(
-        !ninja.contains(&other),
-        "only the inherited standard may appear: {ninja}"
-    );
     let ccdb = fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap();
     assert!(
         ccdb.contains(&inherited),
@@ -84,9 +84,10 @@ fn opted_in_c_standard_reaches_member_ninja() {
     // CI leg.
     write_workspace_root(dir.path(), "c-standard = \"c17\"");
     let base = dir.path().join("packages/capp");
-    assert_fs::fixture::ChildPath::new(base.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        &base,
+        "cabin.toml",
+        r#"[package]
 name = "capp"
 version = "0.1.0"
 c-standard = { workspace = true }
@@ -95,23 +96,10 @@ c-standard = { workspace = true }
 type = "executable"
 sources = ["src/main.c"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
+    write(&base, "src/main.c", "int main(void) { return 0; }\n");
     build_at_root(dir.path()).success();
-    let ninja = root_ninja(dir.path());
-    let inherited = host_std_flag("c17");
-    let other = host_std_flag("c11");
-    assert!(
-        ninja.contains(&inherited),
-        "expected the inherited `{inherited}` in build.ninja: {ninja}"
-    );
-    assert!(
-        !ninja.contains(&other),
-        "only the inherited standard may appear: {ninja}"
-    );
+    assert_ninja_standard(dir.path(), "c17", "c11");
 }
 
 #[test]
@@ -137,9 +125,10 @@ fn target_literal_overrides_inherited_standard() {
     let dir = TempDir::new().unwrap();
     write_workspace_root(dir.path(), "cxx-standard = \"c++14\"");
     let base = dir.path().join("packages/app");
-    assert_fs::fixture::ChildPath::new(base.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        &base,
+        "cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 cxx-standard = { workspace = true }
@@ -149,23 +138,10 @@ type = "executable"
 sources = ["src/main.cc"]
 cxx-standard = "c++20"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+    );
+    write(&base, "src/main.cc", "int main() { return 0; }\n");
     build_at_root(dir.path()).success();
-    let ninja = root_ninja(dir.path());
-    let target_literal = host_std_flag("c++20");
-    let inherited = host_std_flag("c++14");
-    assert!(
-        ninja.contains(&target_literal),
-        "expected the target-level `{target_literal}` in build.ninja: {ninja}"
-    );
-    assert!(
-        !ninja.contains(&inherited),
-        "the target literal must beat the inherited `{inherited}`: {ninja}"
-    );
+    assert_ninja_standard(dir.path(), "c++20", "c++14");
 }
 
 #[test]
@@ -204,9 +180,10 @@ fn opt_in_without_workspace_declaration_fails() {
 #[test]
 fn marker_outside_workspace_fails() {
     let dir = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[package]
 name = "solo"
 version = "0.1.0"
 cxx-standard = { workspace = true }
@@ -215,18 +192,9 @@ cxx-standard = { workspace = true }
 type = "executable"
 sources = ["src/main.cc"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
+    );
+    write(dir.path(), "src/main.cc", "int main() { return 0; }\n");
+    let assertion = build_at_root(dir.path()).failure();
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
         stderr.contains("takes`cxx-standard`fromitsworkspace"),
@@ -243,17 +211,17 @@ fn inherited_standard_conflicts_with_root_profile_std_flag() {
     // workspace root is not a package), so the member's inherited
     // standard conflicts with the escape hatch exactly as a literal
     // declaration would.
-    assert_fs::fixture::ChildPath::new(dir.path().join("cabin.toml"))
-        .write_str(
-            r#"[workspace]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
 members = ["packages/*"]
 cxx-standard = "c++17"
 
 [profile.dev]
 cxxflags = ["-std=gnu++17"]
 "#,
-        )
-        .unwrap();
+    );
     write_member(dir.path(), "app", "cxx-standard = { workspace = true }");
     let assertion = build_at_root(dir.path()).failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -276,9 +244,10 @@ fn consumer_below_inherited_interface_requirement_fails() {
     // interface requirement; `app` compiles with the package-level
     // c++17 and so sits below it.
     let base = dir.path().join("packages/demo");
-    assert_fs::fixture::ChildPath::new(base.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        &base,
+        "cabin.toml",
+        r#"[package]
 name = "demo"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -295,17 +264,18 @@ type = "executable"
 sources = ["src/main.cc"]
 deps = ["core"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("include/core.h"))
-        .write_str("#pragma once\nint core_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/core.cc"))
-        .write_str("#include \"core.h\"\nint core_value() { return 42; }\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/main.cc"))
-        .write_str("#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n")
-        .unwrap();
+    );
+    write(&base, "include/core.h", "#pragma once\nint core_value();\n");
+    write(
+        &base,
+        "src/core.cc",
+        "#include \"core.h\"\nint core_value() { return 42; }\n",
+    );
+    write(
+        &base,
+        "src/main.cc",
+        "#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n",
+    );
     let assertion = build_at_root(dir.path()).failure();
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
@@ -465,50 +435,26 @@ fn packaged_member_archive_matches_literal_twin() {
     let ws = TempDir::new().unwrap();
     write_workspace_root(ws.path(), "cxx-standard = \"c++20\"");
     write_member(ws.path(), "app", "cxx-standard = { workspace = true }");
-    let inherited_dist = ws.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(ws.path().join("cabin.toml"))
-        .args(["--package", "app", "--output-dir"])
-        .arg(&inherited_dist)
-        .assert()
-        .success();
+    package(ws.path(), &["--package", "app"]).success();
 
     // A standalone twin from the same member template, declaring the
     // standard in the same slot the marker occupied: the archive
     // normalization must make both packagings byte-identical.
     let twin = TempDir::new().unwrap();
     write_member(twin.path(), "app", "cxx-standard = \"c++20\"");
-    let literal_dist = twin.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(twin.path().join("packages/app/cabin.toml"))
-        .arg("--output-dir")
-        .arg(&literal_dist)
-        .assert()
-        .success();
-
-    for artifact in ["app-0.1.0.zip", "app-0.1.0.json"] {
-        let inherited = fs::read(inherited_dist.join(artifact)).unwrap();
-        let literal = fs::read(literal_dist.join(artifact)).unwrap();
-        assert_eq!(
-            inherited, literal,
-            "`{artifact}` must be byte-identical to the literal-declaring twin's"
-        );
-    }
+    let alone = twin.path().join("packages/app");
+    package(&alone, &[]).success();
+    assert!(
+        packaged(ws.path(), "app-0.1.0") == packaged(&alone, "app-0.1.0"),
+        "the archive or the metadata differs from the literal-declaring twin's"
+    );
 }
 
 #[test]
 fn standalone_package_command_with_marker_fails() {
     let dir = TempDir::new().unwrap();
     write_member(dir.path(), "solo", "cxx-standard = { workspace = true }");
-    let assertion = cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("packages/solo/cabin.toml"))
-        .arg("--output-dir")
-        .arg(dir.path().join("dist"))
-        .assert()
-        .failure();
+    let assertion = package(&dir.path().join("packages/solo"), &[]).failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains(
