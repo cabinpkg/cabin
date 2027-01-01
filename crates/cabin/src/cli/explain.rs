@@ -181,7 +181,7 @@ pub(crate) fn explain(
             let pkg_name = query
                 .rsplit_once('/')
                 .map_or_else(|| query.clone(), |(p, _)| p.to_owned());
-            let view = if let Some(idx) = graph.index_of(&pkg_name) {
+            let enabled = graph.index_of(&pkg_name).map(|idx| {
                 // A package only build dependencies reach has the
                 // features of its build for the build machine.
                 let features = if feature_resolution.included.contains(&idx) {
@@ -189,12 +189,9 @@ pub(crate) fn explain(
                 } else {
                     &build_features
                 };
-                let enabled = features.for_package(idx).enabled_features.clone();
-                Some(cabin_explain::cabin_feature_per_package_view::FeatureView { enabled })
-            } else {
-                None
-            };
-            let exp = cabin_explain::explain_feature(&graph, view.as_ref(), query)?;
+                features.for_package(idx).enabled_features.clone()
+            });
+            let exp = cabin_explain::explain_feature(&graph, enabled.as_ref(), query)?;
             cabin_explain::Explanation::Feature(exp)
         }
         ExplainCommand::BuildConfig { name } => {
