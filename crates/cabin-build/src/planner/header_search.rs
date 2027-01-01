@@ -50,8 +50,13 @@ use super::shadowing::standard_header_for;
 use crate::layout::flag_stamp;
 use crate::owner::OWNER_FILENAME;
 
+/// Remembers what it asked the file system.  It lives while the compiles of
+/// one graph get their stamps, and no directory changes meanwhile.
 pub(super) struct HeaderSearch<'a> {
     profile_dir: &'a Utf8Path,
+    /// The [`real`] path of each directory, which many targets can search.  By
+    /// its text, because `C:` and `c:` are equal in paths.
+    reals: HashMap<String, Utf8PathBuf>,
     /// The names in a directory, and of each directory there the real path.
     listed: HashMap<Utf8PathBuf, Rc<Listing>>,
     /// By include directories, which most compiles of a target share.
@@ -89,6 +94,7 @@ impl<'a> HeaderSearch<'a> {
     pub(super) fn new(profile_dir: &'a Utf8Path) -> Self {
         Self {
             profile_dir,
+            reals: HashMap::new(),
             listed: HashMap::new(),
             searches: HashMap::new(),
             beside: HashMap::new(),
@@ -128,7 +134,7 @@ impl<'a> HeaderSearch<'a> {
         given: &[Utf8PathBuf],
         stamps: &mut BTreeMap<Utf8PathBuf, String>,
     ) -> Search {
-        let places: Vec<_> = given.iter().map(|dir| real(dir)).collect();
+        let places: Vec<_> = given.iter().map(|dir| self.real(dir)).collect();
         let mut dirs = Vec::new();
         extend_new(&mut dirs, places.clone(), &[]);
         let choices = self.choices(dirs.iter().cloned().enumerate().collect(), None);
@@ -146,7 +152,7 @@ impl<'a> HeaderSearch<'a> {
         if let Some(stamp) = self.beside.get(&key) {
             return stamp.clone();
         }
-        let own = real(&key.1);
+        let own = self.real(&key.1);
         let dirs = own_first(own.clone(), search.dirs.clone());
         let place = dirs[0].0;
         let choices = self.choices(dirs, Some(place));
@@ -156,6 +162,11 @@ impl<'a> HeaderSearch<'a> {
         let stamp = self.stamp(&of, &(own, choices), stamps);
         self.beside.insert(key, stamp.clone());
         stamp
+    }
+
+    fn real(&mut self, dir: &Utf8Path) -> Utf8PathBuf {
+        let known = self.reals.entry(dir.to_string());
+        known.or_insert_with(|| real(dir)).clone()
     }
 
     /// The stamp of a search has a name by what the search is `of`, and says
