@@ -1,7 +1,5 @@
 //! Backend-compatibility validation for resolved tools.
 
-use std::collections::BTreeSet;
-
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -12,32 +10,23 @@ use super::capabilities::{
 };
 use super::identity::{ArchiverKind, CompilerIdentity, CompilerKind, CompilerVersion};
 use crate::SourceLanguage;
-use crate::language_standard::{CStandard, CxxStandard};
+use crate::language_standard::LanguageStandard;
+use crate::toolchain::ToolKind;
 
 /// Errors produced while validating detected tools against a
 /// backend's required capabilities and the requested standards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub enum ToolDetectionError {
-    UnknownCxxRequiresGccStyle {
+    UnknownCompiler {
+        tool: ToolKind,
         spec: String,
     },
 
-    CxxLacksStandard {
+    LacksStandard {
         spec: String,
         kind: CompilerKind,
-        standard: CxxStandard,
-        detail: String,
-    },
-
-    UnknownCRequiresGccStyle {
-        spec: String,
-    },
-
-    CLacksStandard {
-        spec: String,
-        kind: CompilerKind,
-        standard: CStandard,
+        standard: LanguageStandard,
         detail: String,
     },
 
@@ -58,31 +47,20 @@ pub enum ToolDetectionError {
 impl std::fmt::Display for ToolDetectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownCxxRequiresGccStyle { spec } => write!(
+            Self::UnknownCompiler { tool, spec } => write!(
                 f,
-                "selected C++ compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
+                "selected {tool} `{spec}` could not be identified and the current backend requires GCC-style flags",
+                tool = tool.human_label()
             ),
-            Self::CxxLacksStandard {
+            Self::LacksStandard {
                 spec,
                 kind,
                 standard,
                 detail,
             } => write!(
                 f,
-                "selected C++ compiler `{spec}` ({kind}) does not support the requested C++ standard `{standard}`: {detail}"
-            ),
-            Self::UnknownCRequiresGccStyle { spec } => write!(
-                f,
-                "selected C compiler `{spec}` could not be identified and the current backend requires GCC-style flags"
-            ),
-            Self::CLacksStandard {
-                spec,
-                kind,
-                standard,
-                detail,
-            } => write!(
-                f,
-                "selected C compiler `{spec}` ({kind}) does not support the requested C standard `{standard}`: {detail}"
+                "selected {language} compiler `{spec}` ({kind}) does not support the requested {language} standard `{standard}`: {detail}",
+                language = standard.language().human_label()
             ),
             Self::UnknownArchiverRequiresArCompatible { spec } => write!(
                 f,
@@ -104,73 +82,56 @@ impl std::fmt::Display for ToolDetectionError {
 
 impl std::error::Error for ToolDetectionError {}
 
-/// Validate that the resolved C++ compiler can drive one of
-/// Cabin's two C++ backends.
+/// Validate that `tool`, the C or the C++ compiler, can drive one of
+/// Cabin's two backends.
 ///
 /// An MSVC-dialect compiler (`cl`, `clang-cl`) drives the `cl.exe`
 /// backend; every other recognized compiler drives the GCC/Clang
 /// backend.  Detection derives the backend capabilities from the
 /// kind alone, so every recognized kind fits one backend and only an
 /// unidentified compiler is rejected.  Support for the *requested*
-/// language standards is validated separately by
-/// [`validate_cxx_standards`] / [`validate_c_standards`].
+/// language standards is validated separately by [`validate_standards`].
 ///
 /// # Errors
-/// Returns [`ToolDetectionError::UnknownCxxRequiresGccStyle`] for
+/// Returns [`ToolDetectionError::UnknownCompiler`] for
 /// [`CompilerKind::Unknown`].
-pub fn validate_cxx_for_backend(
+pub fn validate_compiler_for_backend(
+    tool: ToolKind,
     spec_display: &str,
     kind: CompilerKind,
 ) -> Result<(), ToolDetectionError> {
     if kind == CompilerKind::Unknown {
-        return Err(ToolDetectionError::UnknownCxxRequiresGccStyle {
+        return Err(ToolDetectionError::UnknownCompiler {
+            tool,
             spec: spec_display.to_owned(),
         });
     }
     Ok(())
 }
 
-/// Validate that the C++ compiler accepts every requested C++
-/// standard.  The whole set is checked, not the maximum: MSVC
-/// support is non-monotonic (`/std:c++20` exists, `/std:c++11`
-/// does not).
+/// Validate that the compiler accepts every requested standard, all of
+/// which are of its language.  Each one is checked, not the maximum: MSVC
+/// support is non-monotonic (`/std:c++20` exists, `/std:c++11` does not).
+///
+/// Outside Verus, which has no specification of most of the two capability
+/// tables: that every requested standard is checked.
+/// `validate_standards_rejects_msvc_too_old_for_std_flags` covers it.
 ///
 /// # Errors
-/// Returns [`ToolDetectionError::CxxLacksStandard`] for the first
+/// Returns [`ToolDetectionError::LacksStandard`] for the first
 /// unsupported standard, with a version or no-stable-flag detail.
-pub fn validate_cxx_standards(
+pub fn validate_standards(
     spec_display: &str,
     identity: &CompilerIdentity,
-    requested: &BTreeSet<CxxStandard>,
+    requested: impl IntoIterator<Item = LanguageStandard>,
 ) -> Result<(), ToolDetectionError> {
-    for &standard in requested {
-        let capability = cxx_standard_capability(identity, standard);
+    for standard in requested {
+        let capability = match standard {
+            LanguageStandard::C(level) => c_standard_capability(identity, level),
+            LanguageStandard::Cxx(level) => cxx_standard_capability(identity, level),
+        };
         if !capability.supported {
-            return Err(ToolDetectionError::CxxLacksStandard {
-                spec: spec_display.to_owned(),
-                kind: identity.kind,
-                standard,
-                detail: standard_support_detail(capability, identity.kind),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// C-side twin of [`validate_cxx_standards`].
-///
-/// # Errors
-/// Returns [`ToolDetectionError::CLacksStandard`] for the first
-/// unsupported standard, with a version or no-stable-flag detail.
-pub fn validate_c_standards(
-    spec_display: &str,
-    identity: &CompilerIdentity,
-    requested: &BTreeSet<CStandard>,
-) -> Result<(), ToolDetectionError> {
-    for &standard in requested {
-        let capability = c_standard_capability(identity, standard);
-        if !capability.supported {
-            return Err(ToolDetectionError::CLacksStandard {
+            return Err(ToolDetectionError::LacksStandard {
                 spec: spec_display.to_owned(),
                 kind: identity.kind,
                 standard,
@@ -216,23 +177,6 @@ pub fn validate_fp_contract_off(
         }
         _ => Ok(()),
     }
-}
-
-/// C-side twin of [`validate_cxx_for_backend`].
-///
-/// # Errors
-/// Returns [`ToolDetectionError::UnknownCRequiresGccStyle`] for
-/// [`CompilerKind::Unknown`].
-pub fn validate_cc_for_backend(
-    spec_display: &str,
-    kind: CompilerKind,
-) -> Result<(), ToolDetectionError> {
-    if kind == CompilerKind::Unknown {
-        return Err(ToolDetectionError::UnknownCRequiresGccStyle {
-            spec: spec_display.to_owned(),
-        });
-    }
-    Ok(())
 }
 
 /// Validate that the resolved archiver can drive one of Cabin's
