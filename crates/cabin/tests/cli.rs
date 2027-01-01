@@ -226,6 +226,19 @@ exit {status}
     path
 }
 
+/// Write a fake GCC that compiles nothing, answers `--version` with
+/// `banner` and says that it builds for `machine`.
+#[cfg(unix)]
+fn fake_gcc(path: PathBuf, machine: &str, banner: &str) -> PathBuf {
+    write_executable(
+        &path,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo '{banner}'; fi\n"
+        ),
+    );
+    path
+}
+
 /// Write `body` to `path` as an executable script.  Only the `sh`
 /// child opens `path` for writing: a child that another test's thread
 /// forks while this process holds it open keeps the descriptor until

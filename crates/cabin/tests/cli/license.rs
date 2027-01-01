@@ -51,21 +51,10 @@ version = "0.1.0"
         )
         .unwrap();
 
-    let value = run_json(
-        cabin()
-            .args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml")),
-    );
-    let package = |name: &str| {
-        value["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|package| package["name"] == name)
-            .unwrap_or_else(|| panic!("{name} missing from {value}"))
-    };
-    assert_eq!(package("app")["license"], "MIT OR Apache-2.0");
-    assert!(package("util").get("license").is_none(), "{value}");
+    let metadata = run_metadata(&dir.path().join("cabin.toml"));
+    assert_eq!(package_in(&metadata, "app")["license"], "MIT OR Apache-2.0");
+    let util = package_in(&metadata, "util");
+    assert!(util.get("license").is_none(), "{util}");
 }
 
 /// The canonical metadata document `cabin package` and

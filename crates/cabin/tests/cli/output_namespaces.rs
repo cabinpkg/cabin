@@ -18,13 +18,8 @@ version = "0.1.0"
 "#,
         )
         .unwrap();
-    let metadata = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(tmp.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let value: serde_json::Value = serde_json::from_slice(&metadata.get_output().stdout).unwrap();
-    let cxx = &value["toolchain"]["detected"]["cxx"];
+    let metadata = run_metadata(&tmp.path().join("cabin.toml"));
+    let cxx = &metadata["toolchain"]["detected"]["cxx"];
     if let Some(target) = cxx["identity"]["target"].as_str() {
         return target.to_owned();
     }
@@ -238,8 +233,7 @@ fn old_usage_records_collect_only_the_tree_they_name() {
     let triple = &build_machine_triple();
     write_project(dir, triple);
     let build = dir.join("build");
-    fs::create_dir(&build).unwrap();
-    cabin_build::owner::claim(&build, dir).unwrap();
+    claim_build_dir(&build, dir);
     // An output `--target <triple>` wrote, and recorded, before `.targets`.
     let rel = format!(
         "{triple}/dev/packages/app/obj/app/src/old.c.{}",
