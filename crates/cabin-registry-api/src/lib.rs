@@ -58,6 +58,7 @@ use cabin_core::registry::{
 use cabin_credentials::Token;
 use serde::Deserialize;
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Per-request timeout, matching the sparse HTTP read client.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -773,12 +774,31 @@ pub struct DeviceAuthorization {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
-    /// Seconds to wait between polls, floored at 1 so a degenerate
-    /// answer cannot turn the poll loop into a hammer.
+    /// Seconds to wait between polls.
     pub interval_secs: u64,
     /// Seconds until the device code itself expires.
     pub expires_in_secs: u64,
 }
+
+verus! {
+
+/// The seconds between polls for the `interval` that an answer names: 5 if it
+/// names none, as RFC 8628 (section 3.2) requires, and at least 1, so that an
+/// answer of 0 does not poll without a pause.
+fn poll_interval(named: Option<u64>) -> (secs: u64)
+    ensures
+        named is None ==> secs == 5,
+        named == Some(0u64) ==> secs == 1,
+        named matches Some(asked) ==> (asked > 0 ==> secs == asked),
+{
+    match named {
+        None => 5,
+        Some(0) => 1,
+        Some(secs) => secs,
+    }
+}
+
+} // verus!
 
 /// Start the GitHub OAuth device flow: request a device + user code
 /// pair for `client_id`, asking for the `user:email` scope alone:
@@ -803,8 +823,7 @@ pub fn request_device_authorization(
         user_code: String,
         verification_uri: String,
         expires_in: u64,
-        #[serde(default)]
-        interval: u64,
+        interval: Option<u64>,
     }
 
     let agent = github_oauth_agent(github_url)?;
@@ -831,7 +850,7 @@ pub fn request_device_authorization(
         device_code: parsed.device_code,
         user_code: escape_control_chars(&parsed.user_code),
         verification_uri: escape_control_chars(&parsed.verification_uri),
-        interval_secs: parsed.interval.max(1),
+        interval_secs: poll_interval(parsed.interval),
         expires_in_secs: parsed.expires_in,
     })
 }
@@ -2459,6 +2478,25 @@ mod tests {
         assert_eq!(captured.path, "/login/device/code");
         assert_eq!(captured.authorization, None);
         assert_eq!(captured.body, b"client_id=Ov23xTest&scope=user%3Aemail");
+    }
+
+    #[test]
+    fn a_device_authorization_has_an_interval_of_five_seconds_unless_it_names_one() {
+        for (interval, expected) in [
+            ("", 5),
+            (r#","interval":null"#, 5),
+            (r#","interval":0"#, 1),
+            (r#","interval":2"#, 2),
+        ] {
+            let mock = MockApi::respond_with(
+                200,
+                format!(
+                    r#"{{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900{interval}}}"#
+                ),
+            );
+            let granted = request_device_authorization(&mock.url, "Ov23xTest").unwrap();
+            assert_eq!(granted.interval_secs, expected, "{interval:?}");
+        }
     }
 
     /// The poll state machine: `authorization_pending` keeps the

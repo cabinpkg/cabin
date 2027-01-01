@@ -714,6 +714,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "url",
+ "vstd",
 ]
 
 [[package]]
