@@ -351,14 +351,19 @@ pub struct SafeExtractOptions<'a> {
 /// parse the central directory have their own cap.
 ///
 /// # Errors
-/// Mirrors [`safe_extract_tar_gz`]: [`ArtifactError::Io`] when
-/// `archive` cannot be opened, [`ArtifactError::Extract`] when the
-/// zip structure cannot be read, and the same
+/// Mirrors [`safe_extract_tar_gz`].  Returns [`ArtifactError::Io`] when
+/// `archive` cannot be opened, Cabin's own check of it before the zip
+/// library opens it cannot read it, a file or directory cannot be created,
+/// or the contents of an entry cannot be read or written, and
+/// [`ArtifactError::Extract`] when that check refuses the end record for a
+/// reason without a variant of its own, the zip library cannot read or parse
+/// the archive, or an entry is encrypted.  The same
 /// `UnsafeArchiveEntry` / `ArchiveEntryPathTooLong` /
 /// `DuplicateArchiveEntry` / `ConflictingArchiveEntry` /
 /// `UnsupportedArchiveEntry` / `ArchiveEntryTruncated` /
 /// `ArchiveEntryTooLarge` / `ArchiveTooLarge` /
-/// `ArchiveTooManyEntries` / `MissingStripPrefix` rejections;
+/// `ArchiveTooManyEntries` / `ArchiveTooManyDirectories` /
+/// `MissingStripPrefix` rejections apply;
 /// additionally [`ArtifactError::ArchiveFileTooLarge`] when the
 /// archive file itself exceeds the aggregate cap,
 /// [`ArtifactError::ArchiveDirectoryTooLarge`] when the central
@@ -367,7 +372,7 @@ pub struct SafeExtractOptions<'a> {
 /// [`ArtifactError::ArchiveDuplicateNames`] when two central-directory
 /// records share a name, and
 /// [`ArtifactError::ArchiveOverlappingEntries`] when two share file
-/// data.
+/// data or the file data of one reaches into the central directory.
 pub fn safe_extract_zip(
     archive: &Path,
     dest: &Path,
@@ -572,7 +577,8 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 /// - reject entries whose joined destination escapes `dest`;
 /// - reject entry paths longer than a fixed byte cap (which also
 ///   bounds nesting depth) and any two entries that resolve to the
-///   same destination (a duplicate would silently "last-win");
+///   same destination, unless both are directories (a duplicate would
+///   silently "last-win").  An entry that is left out has no destination;
 /// - reject long-name and PAX records that have more than one
 ///   reading, and a size on anything but a file;
 /// - accept only `Regular` files and `Directory` entries - every other
@@ -603,22 +609,31 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 /// into place on success).
 ///
 /// # Errors
-/// Returns [`ArtifactError::Io`] if `archive` cannot be opened and
-/// [`ArtifactError::Extract`] if the gzip/tar stream cannot be read.
+/// Returns [`ArtifactError::Io`] if `archive` cannot be opened, a file or
+/// directory cannot be created, or the contents of a regular file cannot be
+/// read or written, and [`ArtifactError::Extract`] if the gzip/tar stream
+/// cannot be read at another place before the tar terminator, as in a PAX
+/// record.
 /// Returns [`ArtifactError::UnsafeArchiveEntry`] for entries that are
 /// absolute, contain `..`, or escape `dest`;
+/// [`ArtifactError::AmbiguousArchiveEntry`] for a record or a size that
+/// the rules above refuse, unless the tar reader refuses it first with an
+/// [`ArtifactError::Extract`];
 /// [`ArtifactError::ArchiveEntryPathTooLong`] for an over-long entry
-/// path; [`ArtifactError::DuplicateArchiveEntry`] for a repeated
-/// destination; [`ArtifactError::ConflictingArchiveEntry`] for a
-/// regular file used as another entry's parent directory;
-/// [`ArtifactError::UnsupportedArchiveEntry`] for any
-/// entry that is not a regular file or directory;
-/// [`ArtifactError::ArchiveEntryTruncated`] for a regular file shorter
-/// than its header's size;
+/// path; [`ArtifactError::DuplicateArchiveEntry`] for a non-directory entry
+/// at the destination of an earlier file;
+/// [`ArtifactError::ConflictingArchiveEntry`] for a destination that is a
+/// directory for one entry and not for another;
+/// [`ArtifactError::UnsupportedArchiveEntry`] for an entry refused for
+/// its type, which is neither a regular file's nor a directory's;
+/// [`ArtifactError::ArchiveEntryTruncated`] for an extracted file shorter
+/// than its declared size: that of the PAX `size` record read for it, or of
+/// its header if there is none;
 /// [`ArtifactError::ArchiveEntryTooLarge`],
-/// [`ArtifactError::ArchiveTooLarge`], or
-/// [`ArtifactError::ArchiveTooManyEntries`] when the per-entry, aggregate,
-/// or entry-count cap is exceeded;
+/// [`ArtifactError::ArchiveTooLarge`],
+/// [`ArtifactError::ArchiveTooManyEntries`], or
+/// [`ArtifactError::ArchiveTooManyDirectories`] when the per-entry,
+/// aggregate, entry-count, or directory-count cap is exceeded;
 /// [`ArtifactError::ArchiveStreamTooLarge`] when the whole
 /// decompressed stream crosses the compressed-size-derived cap;
 /// [`ArtifactError::ArchiveMetadataTooLarge`] when tar framing and
