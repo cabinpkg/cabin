@@ -98,7 +98,14 @@ fn allow_via_config_selects_newest() {
         &dir.path().join("app"),
         "[resolver]\nincompatible-standards = \"allow\"\n",
     );
-    let value = run_json(cabin_on_app(&dir, UPDATE).env_remove("CABIN_NO_CONFIG"));
+    let value = run_json(
+        cabin_with_config()
+            .args(UPDATE)
+            .arg("--manifest-path")
+            .arg(dir.path().join("app/cabin.toml"))
+            .arg("--index-path")
+            .arg(dir.path().join("index")),
+    );
     assert_eq!(package_in(&value, "dep")["version"], "2.0.0");
     assert!(value["held_back"].as_array().unwrap().is_empty());
 }
