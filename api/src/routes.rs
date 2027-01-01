@@ -161,29 +161,18 @@ pub const SESSION_TOKENS_PATH: &str = "/api/v1/sessions/tokens";
 /// `/api/v1/admin/packages`, `/api/v1/admin/governor`, and
 /// `/api/v1/admin/cron`.
 pub fn match_api_route(path: &str) -> Option<ApiRoute<'_>> {
-    if path == TRUSTPUB_TOKENS_PATH {
-        return Some(ApiRoute::TrustPubTokens);
+    match path {
+        TRUSTPUB_TOKENS_PATH => return Some(ApiRoute::TrustPubTokens),
+        SESSION_TOKENS_PATH => return Some(ApiRoute::SessionTokens),
+        "/api/v1/packages" => return Some(ApiRoute::Search),
+        "/api/v1/admin/packages" => return Some(ApiRoute::AdminPackages),
+        "/api/v1/admin/governor" => return Some(ApiRoute::AdminGovernor),
+        "/api/v1/admin/cron" => return Some(ApiRoute::AdminCron),
+        "/api/v1/admin/versions" => return Some(ApiRoute::AdminVersions),
+        _ => {}
     }
-    if path == SESSION_TOKENS_PATH {
-        return Some(ApiRoute::SessionTokens);
-    }
-    if path == "/api/v1/packages" {
-        return Some(ApiRoute::Search);
-    }
-    if path == "/api/v1/admin/packages" {
-        return Some(ApiRoute::AdminPackages);
-    }
-    if path == "/api/v1/admin/governor" {
-        return Some(ApiRoute::AdminGovernor);
-    }
-    if path == "/api/v1/admin/cron" {
-        return Some(ApiRoute::AdminCron);
-    }
-    if let Some(rest) = path.strip_prefix("/api/v1/admin/versions") {
-        if rest.is_empty() {
-            return Some(ApiRoute::AdminVersions);
-        }
-        let (scope, name, version) = split_version_path(rest.strip_prefix('/')?)?;
+    if let Some(rest) = path.strip_prefix("/api/v1/admin/versions/") {
+        let (scope, name, version) = split_version_path(rest)?;
         return Some(ApiRoute::AdminVerdict {
             scope,
             name,
