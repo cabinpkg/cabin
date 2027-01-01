@@ -569,6 +569,18 @@ mod tests {
         );
     }
 
+    /// The list of a recipe is what `[package.upstream]` names, and an
+    /// empty one names nothing.
+    #[test]
+    fn a_recipe_without_patches_leaves_the_other_files_out() {
+        let dir = TempDir::new().unwrap();
+        for file in ["cabin.toml", "build.c", "config.h", "src/main.c"] {
+            dir.child(file).touch().unwrap();
+        }
+        let files = collect_recipe_files(dir.path(), &[]).unwrap();
+        assert_eq!(paths(&files), ["build.c", "cabin.toml"]);
+    }
+
     /// The root build script is archived whatever `include` lists, and
     /// only there is `build.c` a build script; a package has one.
     #[test]
@@ -766,6 +778,39 @@ mod tests {
         }
     }
 
+    /// Reading a FIFO would wait for its writer.
+    #[cfg(unix)]
+    #[test]
+    fn rejects_what_is_neither_a_file_nor_a_directory() {
+        use assert_cmd::prelude::OutputAssertExt as _;
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml").touch().unwrap();
+        let mut mkfifo = std::process::Command::new("mkfifo");
+        cabin_env::without_registry_credentials(mkfifo.arg(dir.path().join("fifo")))
+            .assert()
+            .success();
+        let err = collect_package_files(dir.path(), None, &[]).unwrap_err();
+        assert_matches!(&err, PackageError::UnsupportedFileType(path) if path == "fifo", "{err}");
+    }
+
+    #[test]
+    fn a_tree_that_holds_a_name_in_two_cases_is_refused() {
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml").touch().unwrap();
+        dir.child("README").touch().unwrap();
+        if dir.child("readme").exists() {
+            return; // This directory holds one of the two.
+        }
+        dir.child("readme").touch().unwrap();
+        let err = collect_package_files(dir.path(), None, &[]).unwrap_err();
+        assert_matches!(
+            &err,
+            PackageError::CaseConflictingPaths { first, second }
+                if matches!((&**first, &**second), ("README", "readme") | ("readme", "README")),
+            "{err}"
+        );
+    }
+
     #[test]
     fn rejects_case_folded_name_collision() {
         // `README` and `readme` coexist on a case-sensitive host but
@@ -866,26 +911,43 @@ mod tests {
             abs_path: dir.path().join("f"),
         };
         let longest = "p".repeat(MAX_PATH_BYTES);
-        let mut files: Vec<PackageFile> = (1..MAX_ENTRIES).map(|i| file(i.to_string())).collect();
+        let mut files: Vec<PackageFile> =
+            (1..MAX_ENTRIES).map(|i| file(format!("{i:05}"))).collect();
         files.push(file(longest.clone()));
         build_zip(&files, None).unwrap();
 
-        files.push(file("one-more".to_owned()));
+        files.push(file("q".to_owned()));
         assert_matches!(
             build_zip(&files, None),
             Err(PackageError::TooManyFiles { count }) if count == MAX_ENTRIES + 1
         );
-        // Directories have their own cap of the same size.
-        let deep: Vec<PackageFile> = (0..80)
-            .map(|i| file(format!("{i}{}/f", "/d".repeat(125))))
-            .collect();
-        assert_matches!(
-            build_zip(&deep, None),
-            Err(PackageError::TooManyDirectories { count: 10_080 })
-        );
+        // Directories have their own cap of the same size.  The first 79
+        // files take 9954.
+        let below = |i: usize, depth| file(format!("{i:02}{}/f", "/d".repeat(depth)));
+        let mut deep: Vec<PackageFile> = (0..80).map(|i| below(i, 125)).collect();
+        for (depth, directories) in [(125, 10_080), (46, 10_001)] {
+            deep[79] = below(79, depth);
+            assert_matches!(
+                build_zip(&deep, None),
+                Err(PackageError::TooManyDirectories { count }) if count == directories
+            );
+        }
+        deep[79] = below(79, 45);
+        deep.insert(0, file("00/a-second-file".to_owned()));
+        build_zip(&deep, None).unwrap();
         assert_matches!(
             build_zip(&[file(longest + "p")], None),
             Err(PackageError::PathTooLong { path }) if path.len() == MAX_PATH_BYTES + 1
+        );
+    }
+
+    #[test]
+    fn an_error_of_the_zip_writer_keeps_its_message() {
+        let source = zip::result::ZipError::UnsupportedArchive("an entry of an odd kind");
+        let expected = source.to_string();
+        assert_matches!(
+            zip_write_error(source),
+            PackageError::ArchiveWrite(err) if err.to_string().contains(&expected)
         );
     }
 

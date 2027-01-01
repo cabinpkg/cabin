@@ -221,6 +221,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use cabin_core::{CStandard, CxxStandard, InterfaceStandardContradiction, LanguageStandard};
     use std::assert_matches;
 
     fn load_and_validate(manifest_path: &Path) -> Result<ValidatedPackage, PackageError> {
@@ -309,11 +310,20 @@ fmt = ">=10.0.0 <11.0.0"
         assert_eq!(validated.package.dependencies.len(), 1);
     }
 
+    /// The path itself stays in the package, not only what it leads to.
     #[test]
     fn rejects_target_source_outside_root() {
-        for source in ["../outside.cc", "src/../../outside.cc"] {
-            let dir = TempDir::new().unwrap();
-            dir.child("cabin.toml")
+        let dir = TempDir::new().unwrap();
+        for source in ["outside.cc", "app/main.cc", "app/src/other.cc"] {
+            dir.child(source).touch().unwrap();
+        }
+        for source in [
+            "../missing.cc",
+            "absent/../../missing.cc",
+            "../outside.cc",
+            "src/../../app/main.cc",
+        ] {
+            dir.child("app/cabin.toml")
                 .write_str(&format!(
                     r#"[package]
 name = "app"
@@ -326,7 +336,7 @@ sources = ["{source}"]
 "#
                 ))
                 .unwrap();
-            let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
+            let err = load_and_validate(&dir.path().join("app/cabin.toml")).unwrap_err();
             assert_matches!(
                 err,
                 PackageError::SourceEscapesPackageRoot { .. },
@@ -367,31 +377,54 @@ include-dirs = ["../include"]
     #[test]
     fn rejects_interface_minimum_above_implementation_standard() {
         let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str(
-                r#"[package]
+        for (key, standard, minimum, source, named) in [
+            (
+                "cxx-standard",
+                "c++17",
+                "c++20",
+                "src/app.cc",
+                [CxxStandard::Cxx20, CxxStandard::Cxx17].map(LanguageStandard::Cxx),
+            ),
+            (
+                "c-standard",
+                "c11",
+                "c23",
+                "src/app.c",
+                [CStandard::C23, CStandard::C11].map(LanguageStandard::C),
+            ),
+        ] {
+            dir.child("cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
 name = "app"
 version = "0.1.0"
-cxx-standard = "c++17"
+{key} = "{standard}"
 
 [target.app]
 type = "library"
-sources = ["src/app.cc"]
-interface-cxx-standard = "c++20"
-"#,
-            )
-            .unwrap();
-        let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert_matches!(
-            err,
-            PackageError::InterfaceStandardContradiction(_),
-            "got {err:?}"
-        );
-        assert!(
-            err.to_string()
-                .contains("could not include its own public headers"),
-            "unexpected message: {err}"
-        );
+sources = ["{source}"]
+interface-{key} = "{minimum}"
+"#
+                ))
+                .unwrap();
+            let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
+            assert_matches!(
+                &err,
+                PackageError::InterfaceStandardContradiction(
+                    InterfaceStandardContradiction::MinAboveImplementation {
+                        interface_min,
+                        implementation,
+                        ..
+                    }
+                ) if [*interface_min, *implementation] == named,
+                "got {err:?}"
+            );
+            assert!(
+                err.to_string()
+                    .contains("could not include its own public headers"),
+                "unexpected message: {err}"
+            );
+        }
     }
 
     #[test]
