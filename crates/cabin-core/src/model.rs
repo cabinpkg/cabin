@@ -838,9 +838,8 @@ pub enum TargetKind {
     #[serde(rename = "test")]
     Test,
     /// An example executable.  Excluded from the default
-    /// `cabin build` selection.  The only way an example
-    /// reaches the build graph is as a transitive dep of another
-    /// selected target.
+    /// `cabin build` selection.  A command or a command-line flag
+    /// selects it; a target that depends on it does not.
     #[serde(rename = "example")]
     Example,
 }
@@ -945,9 +944,8 @@ impl TargetKind {
 
     /// Whether ordinary `cabin build` selects this kind by default.
     /// Dev-only kinds (`test` / `example`) are excluded
-    /// from the default set: tests are built by `cabin test`,
-    /// and examples only reach the build graph as a
-    /// transitive dep of another selected target.
+    /// from the default set: a command or a flag has to
+    /// select them.
     ///
     /// Header-only libraries are included so the dependency
     /// closure walk reaches them; the planner emits no compile or

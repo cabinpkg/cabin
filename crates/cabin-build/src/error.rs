@@ -247,8 +247,8 @@ pub enum BuildError {
         case_folded: bool,
     },
 
-    /// GNU tools on Windows can read another name than a registry package
-    /// has.
+    /// GNU tools on Windows can misread a non-ASCII name in a registry
+    /// package.
     #[error(
         "target {target:?} of a registry package has a file name, directory or define that is not ASCII, which tools of a GCC-style toolchain can misread on Windows; build for an MSVC target with cl or clang-cl instead"
     )]

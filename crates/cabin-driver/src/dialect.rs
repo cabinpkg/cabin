@@ -16,20 +16,22 @@ use vstd::prelude::*;
 
 use crate::BuildAction;
 
-/// A compiler command-line family.  Selected from the detected C++
-/// compiler and threaded through planning and Ninja generation so
-/// every artifact name and command line speaks one dialect.
+/// A compiler command-line family.  Selected from the detected lead
+/// compiler (C++, else C), or [`Self::host_default`] where a command goes
+/// on without a detection, and passed through planning and Ninja
+/// generation so every artifact name and command line speaks one dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[verus_verify]
 pub enum Dialect {
     /// GCC / Clang.  Object files end in `.o`, static libraries are
-    /// `lib<name>.a`, executables have no extension, and header
-    /// dependencies are tracked with GCC-style depfiles.
+    /// `lib<name>.a`, executables have no extension (`.exe` for
+    /// Windows), and header dependencies are tracked with GCC-style
+    /// depfiles.
     GnuLike,
     /// Microsoft Visual C++ (`cl.exe` / `lib.exe`).  Object files end
     /// in `.obj`, static libraries are `<name>.lib`, executables end
     /// in `.exe`, and header dependencies are tracked with
-    /// `/showIncludes`.
+    /// `/showIncludes`, or with a depfile that `clang-cl` writes.
     Msvc,
 }
 

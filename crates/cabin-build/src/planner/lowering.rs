@@ -171,7 +171,7 @@ pub(super) fn resolve_target_dep(
 
     // Otherwise a bare name that matches a visible dependency
     // package resolves to one of that package's library-like targets
-    // (library / header-only), whatever it is named
+    // (library, shared library or header-only), whatever it is named
     // (`deps = ["zlib"]` links `zlib:z`): the one [`bare_library`]
     // picks.  An executable contributes no include dirs or archives,
     // so depending on one needs the explicit `package:target`
@@ -220,10 +220,10 @@ pub(super) fn resolve_target_dep(
 /// Refuse a dev dependency that an ordinary target would link through
 /// a test or example in its `deps`: a link takes what those reach too.
 ///
-/// Resolving the `deps` of the tests and examples that ordinary targets
-/// reach without Dev edges again changes no edge, since an active Normal
-/// edge comes first either way, and fails where only a Dev edge had led
-/// on.
+/// This resolves once more, without Dev edges, the `deps` of the tests
+/// and examples that ordinary targets reach.  That changes no edge,
+/// since an active Normal edge comes first either way, and it fails where
+/// only a Dev edge had led on.
 ///
 /// The walk is proven, and so is [`TargetKind::is_dev_only`].  That the
 /// walk starts at every ordinary target, and that each test and example
@@ -288,9 +288,11 @@ pub(super) fn topo_sort_targets(
 /// direct dependency's, plus what that dependency re-exports through
 /// public edges, transitively.  A private edge's own dependencies stay
 /// invisible.  [`interface::visit`] proves which those are; targets
-/// compare and hash by value, as it asks.  It does not prove the order:
-/// the last-declared dependency comes first, the include search order
-/// Cabin has always emitted.
+/// compare and hash by value, as it asks.  It does not prove the order
+/// of its visits, which is the search order among the plain directories
+/// and among the system directories.  The planner test
+/// `conflicting_interface_defines_name_both_paths` checks that of two
+/// direct dependencies the last-declared one comes first.
 /// `reader` is the language of the sources it is for, or `None` for those
 /// that see every dependency.
 /// Two visible dependencies whose `interface-defines`, of the manifest or
@@ -1167,8 +1169,8 @@ pub(super) fn library_export(
         Utf8Path::new(""),
         &mut conflicts,
     )?;
-    // What a dependent is refused for is not exported with one of
-    // the two definitions picked.
+    // A dependent would be refused for this conflict, so the export is
+    // too, rather than pick one of the two definitions.
     if let Some(conflict) = conflicts.into_iter().next() {
         return Err(BuildError::PlannedStandard(conflict.error));
     }

@@ -6,7 +6,7 @@
 //! assertion.  So a first run of Ninja brings these files up to date.
 //!
 //! Ninja then loads each when it comes to a compile of its target.  Until
-//! that, it knows no writer of the target's compiled interfaces, and takes
+//! then, it knows no writer of the target's compiled interfaces, and takes
 //! an old one that another target imports for up to date.  A target imports
 //! only from collations that its own depends on.  So a run for a part of the
 //! graph is preceded by one for the interfaces of all these collations.

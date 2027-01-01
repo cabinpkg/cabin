@@ -3,10 +3,12 @@
 //! syntax-only check that produces a stamp instead of an object, which
 //! `cabin-ninja` lowers via [`cabin_driver::lower()`] and renders
 //! through the `c_check` / `cxx_check` rules. C++ module interfaces
-//! and header units still compile so importers can read them. Keep
-//! their scans and collations across package boundaries, and the
-//! precompiled headers still read in binary form. A selected target without scans
-//! still checks that its dependencies declare each module name once.
+//! and header units still compile so importers can read them. Their
+//! scans and collations stay, across package boundaries, and so do the
+//! precompiled headers that are still read in binary form. A selected
+//! target without scans still checks that its dependencies, plugins
+//! aside, declare each module name once, unless it has no sources or
+//! a build script supplies it.
 
 use std::path::PathBuf;
 
@@ -37,9 +39,9 @@ use crate::trusted::{path_from, starts_with};
 
 verus! {
 
-/// Whether `kept` has, in their order, what is kept of the wanted
-/// ones among `all`, the `k`th of them from `all[from[k]]` as `checks`
-/// has it: each wanted one once, and nothing else.
+/// Whether `kept` is what a check keeps of `all`: each wanted one
+/// once, in their order, and nothing else.  The `k`th comes from
+/// `all[from[k]]`, and `checks` relates the two.
 pub open spec fn kept_from<T>(
     all: Seq<T>,
     wanted: spec_fn(T) -> bool,
@@ -123,13 +125,13 @@ proof fn lemma_dropped<T>(
     }
 }
 
-/// Being kept as it is.
+/// The `checks` of [`kept_from`] for what is kept unchanged.
 pub open spec fn same<T>() -> spec_fn(T, T) -> bool {
     |one: T, kept: T| kept == one
 }
 
-/// What is kept as it is of `some`, themselves kept as they are of
-/// `all`, is kept as it is of `all`.
+/// When `some` is kept unchanged of `all`, and `kept` of `some`, then
+/// `kept` is kept unchanged of `all`.  `wanted` must imply `first`.
 proof fn lemma_kept_of_kept<T>(
     all: Seq<T>,
     first: spec_fn(T) -> bool,
@@ -1144,14 +1146,13 @@ proof fn lemma_check_targets(
     }
 }
 
-/// What a check runs of a source the planner placed
-/// ([`placed_at`]) among the first `end` actions, where its check of
-/// the source's target found it.  When the compile that makes its
-/// object is one the check wants, the check runs that compile as
-/// [`checks_compile`] has it, of the same source: the syntax check,
-/// whose stamp the check builds by default, or the compile itself when
-/// it stays.  Nothing is said of an assembly source: a check assembles
-/// nothing.
+/// What a check runs of a source the planner placed ([`placed_at`])
+/// in the target whose archive or link is the last of the first `end`
+/// actions.  When the compile that makes the source's object is one
+/// the check wants, the check runs that compile as [`checks_compile`]
+/// has it, of the same source: the syntax check, whose stamp the check
+/// builds by default, or the compile itself when it stays.  Nothing is
+/// said of an assembly source: a check assembles nothing.
 pub proof fn lemma_placed_source_is_checked(
     source: Utf8PathBuf,
     actions: Seq<BuildAction>,
@@ -1457,9 +1458,9 @@ mod tests {
 
         assert_eq!(out.actions.len(), 1);
         let stamp = Utf8PathBuf::from(format!("{object}.check"));
-        // The transform is semantic: the surviving action is still a
-        // compile, now in syntax-only mode with the stamp as its
-        // target.  Driver, depfile, and flags are untouched.
+        // The surviving action is still a compile, now in syntax-only
+        // mode with the stamp as its target.  Driver, depfile, and
+        // flags are untouched.
         let BuildAction::Compile(c) = &out.actions[0] else {
             panic!("expected a compile action");
         };

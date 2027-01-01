@@ -59,7 +59,7 @@ pub enum Step {
     Link,
 }
 
-/// A probe that could not ask its question.
+/// A probe that gave no answer.
 #[derive(Debug, Error)]
 pub enum ProbeError {
     #[error("failed to prepare probe directory {path}")]

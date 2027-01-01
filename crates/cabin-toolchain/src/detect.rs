@@ -38,9 +38,8 @@ use crate::path_search::{clang_cl_suffix, split_exe};
 /// runner is shared between threads.
 pub trait ToolRunner: Sync {
     /// Spawn `path` with `args` and capture its stdout/stderr.
-    /// The runner must not hang on hostile binaries: a deadline
-    /// or fast subprocess form is the implementation's
-    /// responsibility.
+    /// The tool may never exit, so the implementation must limit
+    /// how long it waits for the exit.
     ///
     /// # Errors
     /// Returns [`RunError`]: `Spawn` if `path` cannot be launched,
@@ -299,8 +298,8 @@ fn detect_cxx(
     let mut identity = parse_cxx_version_output(&combined);
     // `clang-cl` prints a `clang version …` banner, so the banner
     // parser classifies it as plain Clang.  Reclassify it by the
-    // invoked name: it is Clang under the hood but speaks the MSVC
-    // command line, so it must drive the MSVC dialect, not GNU.
+    // invoked name: it takes the MSVC command line, so it must drive
+    // the MSVC dialect, not GNU.
     if identity.kind == cabin_core::CompilerKind::Clang && invoked_as_clang_cl(tool) {
         identity.kind = cabin_core::CompilerKind::ClangCl;
     }
@@ -583,11 +582,11 @@ mod tests {
 
     #[test]
     fn version_suffixed_clang_cl_is_still_msvc_dialect() {
-        // LLVM ships version-suffixed driver names (`clang-cl-18`); the
+        // LLVM ships version-suffixed driver names (`clang-cl-18`).  The
         // `clang version` banner is identical to plain Clang's, so the
-        // suffixed name must still classify as the MSVC-dialect `ClangCl`
-        // - otherwise the build would pick the GNU dialect and reject the
-        //   paired `lib` archiver.
+        // suffixed name must classify as the MSVC-dialect `ClangCl`.
+        // Otherwise the build would pick the GNU dialect and reject the
+        // paired `lib` archiver.
         let cxx = tool(ToolKind::CxxCompiler, "/usr/bin/clang-cl-18", "clang-cl-18");
         let ar = tool(ToolKind::Archiver, "/usr/bin/llvm-lib", "llvm-lib");
         let runner = FakeRunner::new()

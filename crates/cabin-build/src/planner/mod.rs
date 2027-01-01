@@ -233,8 +233,8 @@ pub struct BuildScriptOutput {
 #[verus_verify]
 pub struct Probes {
     /// The absolute directories where GCC or MSVC searches for headers
-    /// under the settings in a command, in order. Asked only for header units, which these
-    /// name by where they find the header.
+    /// under the settings in a command, in order. Asked only for header
+    /// units, which these compilers name by where they find the header.
     pub include_dirs: fn(ModuleFormat, &[String]) -> Vec<Utf8PathBuf>,
     /// Discover the installed standard module for compiles with the given
     /// [`cabin_driver::std_module::settings`] in Ninja's working directory.
@@ -272,8 +272,8 @@ impl std::fmt::Debug for Probes {
 pub struct PlanRequest<'a> {
     pub graph: &'a PackageGraph,
     /// Resolved C/C++ toolchain.  The planner picks the compile
-    /// driver per source language (`toolchain.cc` for `.c`,
-    /// `toolchain.cxx` for `.cc` / `.cpp` / `.cxx` / `.c++` / `.C`)
+    /// driver per source language (`toolchain.cc` for C and
+    /// Objective-C, `toolchain.cxx` for C++ and Objective-C++)
     /// and the link driver per executable (C when its linked objects
     /// came from C sources and none from C++, otherwise the lead
     /// compiler).
@@ -351,8 +351,8 @@ pub struct PlanRequest<'a> {
     /// keeps seeing the underlying compiler.  Link and archive
     /// commands are never wrapped.
     pub compiler_wrapper: Option<&'a ResolvedCompilerWrapper>,
-    /// Compiler command-line dialect for this build.  Selected from
-    /// the detected C++ compiler (MSVC drives the `cl.exe` dialect).
+    /// Compiler command-line dialect for this build, as [`Dialect`]
+    /// says (MSVC and `clang-cl` take the `cl.exe` dialect).
     /// Governs object and archive naming (`.o` vs `.obj`, `lib<x>.a`
     /// vs `<x>.lib`), executable naming together with `platform`
     /// (`<x>.exe` under MSVC or for Windows), and the spelling of
@@ -914,9 +914,9 @@ fn emit_actions(
     };
     let mut shared_libraries: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
     let mut plugins: HashMap<TargetId, Vec<(String, Utf8PathBuf)>> = HashMap::new();
-    // Per-target source-language manifest, including transitive
-    // contributions through `target.deps`; picks each executable's
-    // link driver.
+    // The languages of the objects that each target brings to a link,
+    // those it takes in through `target.deps` included; picks each
+    // executable's link driver.
     let mut target_languages: HashMap<TargetId, BTreeSet<SourceLanguage>> = HashMap::new();
     // The table of its modules each target that declares any has its
     // collation write, for its dependents' collations.
@@ -1011,7 +1011,7 @@ fn emit_actions(
         // and `collect_interface` already walk dep targets by their
         // declared interfaces, so consumers still pick up the
         // headers and link the archives behind them, whose languages
-        // the manifest passes on.
+        // `linked_through` holds.
         if target.kind.is_header_only() {
             target_languages.insert(tid.clone(), linked_through);
             planned.pass();
@@ -1471,8 +1471,8 @@ fn emit_actions(
                 let linked_as = planned.link(&languages, parts, lib_paths);
                 let linked_as = linked_as.map_err(|reason| match reason {
                     link::Unlinkable::RunPath(dir) => BuildError::RunPathDirectory { dir },
-                    // Only a lowered C source puts C in the manifest, and
-                    // `compile_dispatch` fails its compile without `cc`.
+                    // Only a lowered C source puts C among the languages,
+                    // and `compile_dispatch` fails its compile without `cc`.
                     link::Unlinkable::Driver => {
                         unreachable!("a C object in the link closure was compiled with `cc`")
                     }

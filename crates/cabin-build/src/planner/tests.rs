@@ -2543,8 +2543,7 @@ fn conflicting_interface_defines_name_both_paths() {
     crate::validate_planned_standards(&bg).unwrap();
     let app = &compile_for(&bg, "main.c").arguments;
     assert_eq!(app.defines, ["MODE=1"]);
-    // Siblings keep the walk's existing search order, last `deps`
-    // entry first.
+    // Of two siblings, the search takes the last `deps` entry first.
     assert_eq!(
         app.include_dirs,
         [
@@ -6988,7 +6987,7 @@ fn standard_compat_judges_shared_c_library_per_consumer_language() {
     );
     let violations = standard_compat_violations(&graph);
     // Only the C consumer's edge is violated; the C++ consumer
-    // rides the permissive default silently.
+    // takes the permissive default.
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].consumer, "capp:capp");
     assert_eq!(violations[0].language, SourceLanguage::C);
@@ -7305,9 +7304,8 @@ fn output_conflicts_compare_paths_as_the_filesystem_does() {
     }
 }
 
-/// `target_outputs` keys each selected library and executable by its
-/// full package name and target name, and maps it to the archive or
-/// binary the plan produces for it.
+/// `target_outputs` keys each selected target that has an output by its
+/// full package name and target name, and maps it to that output.
 #[test]
 fn target_outputs_map_each_target_to_its_archive_or_binary() {
     let lib = target("core", TargetKind::Library, &["src/core.cc"], &[]);
@@ -10173,10 +10171,10 @@ fn disabled_optional_dependency_fix_follows_where_features_come_from() {
     );
 }
 
-/// What resolved before still resolves without the optional
-/// dependency: a same-package target of that name, and an activated
-/// dev edge under a dev-only target.  A declaration for another
-/// platform or another kind stays an unknown reference.
+/// Without the optional dependency, what else has its name still
+/// resolves: a same-package target, and an activated dev edge under a
+/// dev-only target.  A declaration for another platform or another kind
+/// stays an unknown reference.
 #[test]
 fn disabled_optional_dependency_leaves_other_lookups_alone() {
     let tc = toolchain_with_cc();
@@ -10535,8 +10533,8 @@ fn a_directory_has_no_choice_with_itself() {
     assert_ne!(stamps(), before);
 }
 
-/// Such a directory has no path of its own here, by which the walk could tell
-/// that it has been there.
+/// A directory whose name is not UTF-8 has no path here by which the walk
+/// could tell that it has been there.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_link_to_a_name_that_is_not_utf8_is_not_followed() {
@@ -10702,8 +10700,8 @@ fn a_stamp_says_where_a_link_leads() {
     assert_ne!(stamps("two.txt"), two);
 }
 
-/// Ninja sees by itself that it built a file again.  Would the stamp say
-/// so too, the build after that one would link once more, and so would each
+/// Ninja sees by itself that it built a file again.  If the stamp said so
+/// too, the build after that one would link once more, and so would each
 /// change between selections with and without the target.  A file of the
 /// user can be beside the packages, where the tools run.
 #[test]
@@ -10826,7 +10824,7 @@ fn the_stamp_of_a_linker_search_belongs_to_the_link() {
 }
 
 /// The linker of the first build finds the script through a directory that
-/// this build makes.  The next plan has to miss a script that is gone.
+/// this build makes.  The next plan has to notice when the script is gone.
 #[test]
 fn a_linker_search_goes_through_a_directory_that_is_not_there_yet() {
     let tmp = assert_fs::TempDir::new().unwrap();

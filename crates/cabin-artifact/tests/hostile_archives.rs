@@ -248,10 +248,10 @@ fn symlink_escape_followed_by_write_through_is_rejected() {
 
 #[test]
 fn skipped_symlink_is_not_a_write_through_hole() {
-    // Under the foundation-ports `skip_symlinks` opt-in the symlink
-    // is skipped, never materialized.  The follow-up entry therefore
-    // lands in a real directory *inside* the target rather than
-    // writing through a link that points outside it.
+    // With `skip_symlinks`, which the extraction of an upstream archive
+    // sets, the symlink is skipped, never materialized.  The follow-up
+    // entry therefore lands in a real directory *inside* the target
+    // rather than writing through a link that points outside it.
     let corpus = Corpus::new();
     let mut b = builder(corpus.archive().path());
     append_raw(&mut b, "escape", tar::EntryType::Symlink, Some(".."), b"");

@@ -659,10 +659,11 @@ pub struct CompileArguments {
     /// `AVX`) the list calls for, or nothing for SSE alone.
     pub instruction_sets: Vec<InstructionSet>,
     /// The target's `fp-contract` setting; `off` compiles without
-    /// contracting floating-point operations.  Spelled `-ffp-contract=off`, and
-    /// `/clang:-ffp-contract=off` by `clang-cl`; `cl.exe` takes no
-    /// flag, as its `/fp:precise` default contracts nothing from 19.30,
-    /// the version validation holds it to.
+    /// contracting floating-point operations.  Spelled
+    /// `-ffp-contract=off`, and `/clang:-ffp-contract=off` by
+    /// `clang-cl`.  `cl.exe` takes no flag: its `/fp:precise` default
+    /// contracts nothing from 19.30 on, and validation refuses a version
+    /// that it knows to be older.
     pub fp_contract: Option<FpContract>,
     /// Keep floating-point variables in memory (`float-store = true`),
     /// spelled `-ffloat-store`.  The planner sets it only for GCC

@@ -213,10 +213,10 @@ pub fn materialize_upstream(
 
     // A declared patch file is a publisher-authored input, never a
     // product of the upstream transformation: if its path names a
-    // file the assembled tree produced (under the collision fold -
-    // macOS resolves lookups case- and normalization-insensitively),
-    // the archive could only carry one file there, so the produced
-    // bytes would go unverified.
+    // file the assembled tree produced (under the collision fold, as
+    // a filesystem may ignore case or Unicode normalization), the
+    // archive could only carry one file there, so the produced bytes
+    // would go unverified.
     for patch in provenance.patches() {
         let conflicts = create_would_conflict(dest, patch.as_str())
             .map_err(MaterializeError::io(&dest.join(patch.as_std_path())))?;

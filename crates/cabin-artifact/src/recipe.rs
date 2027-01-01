@@ -81,8 +81,8 @@ impl Recipe {
     /// declares `[package.upstream]`.
     pub fn load(dir: &Path) -> Result<Self, RecipeError> {
         let path = dir.join(MANIFEST);
-        // `Cabin.toml` is not the manifest, where the filesystem
-        // ignores case either.
+        // `Cabin.toml` is not the manifest, not even where the
+        // filesystem ignores case.
         let parsed = if path_is_case_exact(dir, MANIFEST).map_err(RecipeError::io(dir))? {
             cabin_manifest::load_manifest(&path)
         } else {
@@ -344,8 +344,8 @@ include-dirs = ["include"]
     /// The tree holds the manifest, the patched upstream files the
     /// manifest's `include` selects, the patch and the recipe's build
     /// script - and nothing else of the upstream archive, nor of the
-    /// recipe: `Build.cpp` is not `build.cpp`, on a filesystem that
-    /// ignores case either.
+    /// recipe: `Build.cpp` is not `build.cpp`, not even on a filesystem
+    /// that ignores case.
     #[test]
     fn a_recipe_rebuilds_into_the_files_its_archive_would_hold() {
         let dir = TempDir::new().unwrap();

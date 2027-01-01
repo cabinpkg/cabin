@@ -43,11 +43,11 @@ fn find_ninja(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, Toolcha
 
 /// Whether the Ninja at `ninja` reads `build_file` as it is written,
 /// in UTF-8.  ASCII reads the same in every encoding, but for a response
-/// file's header see `ascii_but_for_header`.  For anything else a
-/// Windows Ninja is asked: one that reports another encoding decodes the
-/// file, and the command lines in it, in the system code page, and one
-/// older than 1.11 cannot say.  Only a Windows Ninja has the question,
-/// so call this only on Windows.
+/// file's header see `ascii_but_for_header`.  For anything else this runs
+/// `ninja -t wincodepage`: a Ninja that reports another encoding decodes
+/// the file, and the command lines in it, in the system code page.  One
+/// older than 1.11 does not have the tool, and the answer is then no.
+/// Only a Windows Ninja has it, so call this only on Windows.
 pub fn ninja_reads_as_written(ninja: &Path, build_file: &[u8]) -> bool {
     build_file
         .split(|byte| *byte == b'\n')

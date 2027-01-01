@@ -5,9 +5,9 @@
 //! - **Ownership.**  A path can be collected only if a plan Cabin ran
 //!   declared it as an action product ([`plan_products`]) and the run
 //!   recorded it in the catalog under `<build-dir>/.cabin-gc/`.  Nothing
-//!   is inferred from a directory, a file name, or a suffix, so files
-//!   Cabin did not plan - and outputs built before the catalog existed -
-//!   are never collected.
+//!   is inferred from a directory, a file name, or a suffix, so a
+//!   file without a record is not collected: one that Cabin did not plan,
+//!   or an output whose record was lost.
 //! - **Liveness.**  Commands that use build outputs hold [`BuildDirLock`]
 //!   shared from before they record their use until they stop using the
 //!   outputs; collection holds it exclusively.

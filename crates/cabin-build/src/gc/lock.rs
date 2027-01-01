@@ -9,11 +9,16 @@ use super::GcError;
 /// File under the build directory that [`BuildDirLock`] locks.
 pub const LOCK_FILENAME: &str = ".cabin-build.lock";
 
-/// An OS advisory lock on `<dir>/.cabin-build.lock`: the build
-/// directory's, the catalog's, which [`super::record_use`] holds while
-/// it records, and each profile directory's, which a build holds
-/// exclusively, under the build directory's held shared, while it runs
-/// Ninja there.
+/// An OS advisory lock on `<dir>/.cabin-build.lock`, where `<dir>` is
+/// one of these:
+///
+/// - the build directory;
+/// - the catalog, whose lock [`super::record_use`] holds while it
+///   records;
+/// - a profile directory, whose lock a build holds exclusively while it
+///   runs Ninja there.  It holds the build directory's shared meanwhile.
+///
+/// On a file system without file locks, commands run without any of them.
 ///
 /// Commands that use build outputs hold the build directory's lock
 /// shared for as long as they use them, including while `cabin run` and

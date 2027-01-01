@@ -689,9 +689,10 @@ fn shared_name_of(action: &BuildAction) -> (name: Option<String>)
     Some(fold(&kept_name_of(c)?))
 }
 
-/// The file with the text that `action` keeps of a module interface, as a
-/// file system that ignores the case if `fold_case` finds it.  A sigma at
-/// the end of a word has another lowercase, so the extension matters.
+/// The file with the text that `action` keeps of a module interface.  With
+/// `fold_case` it is in lowercase, for a file system that ignores the case.
+/// A sigma at the end of a word has another lowercase, so the extension
+/// matters.
 /// Clang takes two copies under one name for one text, if one source
 /// imports both.
 pub open spec fn kept_interface(action: BuildAction, fold_case: bool) -> Option<Seq<char>> {
