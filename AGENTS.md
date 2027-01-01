@@ -111,6 +111,12 @@ and reports.
   explains a contract, constraint, assumption, failure mode, or reason that
   the code does not show. Do not restate what the code already shows, and
   delete a comment that only does that.
+- State the rule and the conditions that determine the result. Separate
+  examples from guarantees. Omit incidental details about current callers,
+  counts, platforms, versions, and implementation choices. Keep the details a
+  reader needs to act correctly or to verify a claim. If a set, order,
+  default, or limit is itself the contract, state it exactly in the place
+  that owns it.
 - Keep implementation and task history in commits and pull requests. Mention
   past behavior only where a reader needs it to use, maintain, migrate, or
   verify the software. Preserve release notes and required records.
@@ -122,7 +128,9 @@ and reports.
   specifications, any of which can be wrong. Do not guess at reasons.
   Distinguish measured results from estimates and unverified claims.
 - In the final diff review, check changed English for accuracy, clarity,
-  repetition, and unnecessary history.
+  repetition, and unnecessary history. Ask whether a routine extension, such
+  as another caller, platform, or key, could make the wording false while the
+  contract stays the same.
 
 ## Cabin invariants
 
