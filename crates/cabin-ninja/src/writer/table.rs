@@ -2,7 +2,6 @@
 //! lines that Ninja reads as one variable and its value. [`accepted`]
 //! and [`distinct`] add what makes Ninja refuse a rule it has read.
 
-use super::rules::{lemma_reference, read_rule};
 use super::*;
 use crate::escape::{
     after, bad, esc, has_bad, lemma_eval_add, lemma_eval_one, lemma_eval_units, lemma_reads_back,
@@ -10,11 +9,11 @@ use crate::escape::{
 };
 use crate::lexer_model::*;
 use crate::manifest_model::{
-    CommandSource, edge_env, lookup_command, read_bindings, read_ident, token,
+    CommandSource, Token, edge_env, lookup_command, read_bindings, read_ident, token,
 };
 use crate::statement::{
-    command_selected, is_name, lemma_eat_space, lemma_read_assignment, lemma_read_ident,
-    lemma_read_no_bindings, lemma_token_indent, lemma_token_newline, rule_text,
+    command_selected, header, is_name, lemma_eat_space, lemma_read_assignment, lemma_read_ident,
+    lemma_read_no_bindings, lemma_run_name, lemma_token_indent, lemma_token_newline, rule_text,
 };
 use cabin_driver::LoweredActionKind;
 
@@ -73,6 +72,32 @@ pub(super) open spec fn table_text(rules: Seq<Written>) -> Seq<char>
 
 pub(super) open spec fn table(rules: Seq<Written>) -> Seq<Rule> {
     rules.map_values(|rule: Written| (rule.name, values(rule.lines)))
+}
+
+/// The form of ParseRule emitted here, through the following blank line
+/// (Ninja 1.10.0 and 1.13.2, src/manifest_parser.cc). What ParseRule
+/// also refuses is stated apart: see [`accepted`] and [`distinct`].
+pub(super) open spec fn read_rule(input: Seq<char>) -> Option<(Rule, Seq<char>)> {
+    let n = "rule "@.len() as int;
+    if input.len() < n || input.take(n) != "rule "@ {
+        None
+    } else {
+        match read_ident(input.skip(n)) {
+            Some((name, i)) => match token(input.skip(n + i)) {
+                Some((Token::Newline, j)) => match read_bindings(input.skip(n + i + j)) {
+                    Some((bindings, k)) => match token(input.skip(n + i + j + k)) {
+                        Some((Token::Newline, l)) => Some((
+                            (name, bindings), input.skip(n + i + j + k + l),
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// `count` rules, one after another, and what follows them.
@@ -303,6 +328,37 @@ proof fn lemma_text(s: Seq<char>, tail: Seq<char>)
     }
 }
 
+/// A simple reference consumes just the unbraced name before a space or LF.
+proof fn lemma_reference(name: Seq<char>, end: Seq<char>)
+    requires
+        name.len() > 0,
+        forall|i: int| 0 <= i < name.len() ==> is_name_char(#[trigger] name[i], false),
+        end.len() > 0, end[0] == '\n' || end[0] == ' ',
+    ensures
+        eat_whitespace(seq![' '] + (seq!['$'] + name + end)) == 1,
+        read(seq!['$'] + name + end, false) == after(
+            seq![Unit::Var(name)], name.len() + 1, read(end, false),
+        ),
+        end[0] == '\n' ==> read(seq!['$'] + name + end, false) == (Read::Done {
+            units: seq![Unit::Var(name)], consumed: name.len() + 2,
+        }),
+{
+    let word = seq!['$'] + name;
+    let text = word + end;
+    assert forall|i: int| 1 <= i < word.len() implies
+        is_name_char(#[trigger] word[i], false) by { assert(word[i] == name[i - 1]); }
+    lemma_run_name(word, end, 1, false);
+    assert(text[1] == name[0]);
+    assert(text.subrange(1, word.len() as int) =~= name);
+    assert(text.skip(word.len() as int) =~= end);
+    assert(step(text, false) == Step::Emit(Unit::Var(name), word.len()));
+    if end[0] == '\n' {
+        assert(read(end, false) == Read::Done { units: seq![], consumed: 1 });
+        assert(seq![Unit::Var(name)] + Seq::<Unit>::empty() =~= seq![Unit::Var(name)]);
+    }
+    lemma_eat_space(text);
+}
+
 proof fn lemma_pieces(pieces: Seq<Piece>, rest: Seq<char>)
     requires spelled_apart(pieces), rest.len() > 0, rest[0] == '\n',
     ensures read(text_of(pieces) + rest, false) == after(units_of(pieces), text_of(pieces).len(), read(rest, false)),
@@ -448,6 +504,15 @@ pub(super) open spec fn deps(dialect: Dialect) -> Seq<Line> {
     }
 }
 
+/// What `deps_lines` writes for `mode`.  For the mode of a dialect it is the
+/// text of [`deps`].
+pub(super) open spec fn deps_text(mode: NinjaDeps) -> Seq<char> {
+    match mode {
+        NinjaDeps::Gcc => "  depfile = $depfile\n  deps = gcc\n"@,
+        NinjaDeps::Msvc { prefix } => "  deps = msvc\n  msvc_deps_prefix = "@ + prefix@ + seq!['\n'],
+    }
+}
+
 /// The response file of an archive or a link, its inputs on lines of
 /// their own.
 pub(super) open spec fn input_lines() -> Seq<Line> {
@@ -472,11 +537,14 @@ pub(super) open spec fn archiving(runner: Seq<char>) -> Seq<Piece> {
     through(runner, " recreate "@, "archivecmd"@)
 }
 
-/// Every rule after the two compile rules, in order.
-pub(super) open spec fn rules(dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>) -> Seq<Written> {
+/// Every rule of the file, in order.
+pub(super) open spec fn every(dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>) -> Seq<Written> {
     let checking = through(runner, " stamp "@, "checkcmd"@);
     let inputs = if by_line { input_lines() } else { seq![] };
-    seq![rule("c_check"@, checking, deps(dialect)), rule("cxx_check"@, checking, deps(dialect))]
+    seq![
+        rule("c_compile"@, own(), deps(dialect)), rule("cxx_compile"@, own(), deps(dialect)),
+        rule("c_check"@, checking, deps(dialect)), rule("cxx_check"@, checking, deps(dialect)),
+    ]
         + (if assembles { seq![rule("assemble"@, own(), if dialect is GnuLike { deps(dialect) } else { seq![] })] } else { seq![] })
         + (if modules {
             seq![
@@ -718,33 +786,10 @@ proof fn lemma_deps_readable(dialect: Dialect)
     lemma_pieces_read(seq![Piece::Text("Note: including file:"@)]);
 }
 
-/// Theorem: a compile rule that `push_rule` writes reads as its name and
-/// its bindings.
-pub(super) proof fn lemma_compile_rule_reads(name: Seq<char>, mode: NinjaDeps, rest: Seq<char>)
-    requires
-        name == "c_compile"@ || name == "cxx_compile"@,
-        super::rules::supported(mode),
-    ensures
-        read_rule(head(name, "$command"@, super::rules::deps_text(mode)) + rest)
-            == Some(((name, super::rules::bindings(mode)), rest)),
-{
-    hide(read_rule);
-    let dialect = if mode is Gcc { Dialect::GnuLike } else { Dialect::Msvc };
-    lemma_names();
-    lemma_refs();
-    lemma_deps_readable(dialect);
-    lemma_fixed_lines();
-    lemma_command_texts(seq![]);
-    lemma_head(name, own(), deps(dialect));
-    lemma_rule_sound(name, own(), deps(dialect));
-    lemma_written(rule(name, own(), deps(dialect)), rest);
-    lemma_compile_rules(dialect, mode, name);
-}
-
 /// Theorem: the rules Cabin writes are sound whatever the build uses.
 pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>)
     requires runner.len() > 0, !has_bad(runner),
-    ensures sound(rules(dialect, assembles, modules, by_line, runner)),
+    ensures sound(every(dialect, assembles, modules, by_line, runner)),
 {
     hide(reads);
     hide(spelled_apart);
@@ -767,6 +812,8 @@ pub(super) proof fn lemma_rules_sound(dialect: Dialect, assembles: bool, modules
     let checking = through(runner, " stamp "@, "checkcmd"@);
     let inputs = if by_line { input_lines() } else { none };
     let asm = if dialect is GnuLike { deps(dialect) } else { none };
+    lemma_rule_sound("c_compile"@, own(), deps(dialect));
+    lemma_rule_sound("cxx_compile"@, own(), deps(dialect));
     lemma_rule_sound("c_check"@, checking, deps(dialect));
     lemma_rule_sound("cxx_check"@, checking, deps(dialect));
     lemma_rule_sound("assemble"@, own(), asm);
@@ -781,23 +828,19 @@ pub(super) open spec fn lists(text: Seq<char>, rules: Seq<Written>) -> bool {
     forall|rest: Seq<char>| #[trigger] read_rules(text + rest, rules.len()) == Some((table(rules), rest))
 }
 
-/// `text` is the version, `pipe` and compile rules of
-/// [`super::rules::preamble`], then every other rule. Together they are
-/// [`every`], with no name twice, and Ninja takes each.
+/// `text` is the version, `pipe` and the rules of [`every`], with no name
+/// twice, and Ninja takes each.
 pub(super) open spec fn section(
     text: Seq<char>, dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>,
 ) -> bool {
-    let rules = rules(dialect, assembles, modules, by_line, runner);
-    exists|start: Seq<char>, mode: NinjaDeps, more: Seq<char>| {
+    let rules = every(dialect, assembles, modules, by_line, runner);
+    &&& exists|start: Seq<char>, more: Seq<char>| {
         &&& text == start + more
-        &&& (mode is Gcc) == (dialect is GnuLike)
-        &&& super::rules::supported(mode) && #[trigger] super::rules::preamble(start, modules, mode)
+        &&& #[trigger] header(start, modules)
         &&& #[trigger] lists(more, rules)
-        &&& values(every(dialect, assembles, modules, by_line, runner)[0].lines) == super::rules::bindings(mode)
-        &&& values(every(dialect, assembles, modules, by_line, runner)[1].lines) == super::rules::bindings(mode)
-        &&& distinct(every(dialect, assembles, modules, by_line, runner))
-        &&& all_accepted(every(dialect, assembles, modules, by_line, runner))
     }
+    &&& distinct(rules)
+    &&& all_accepted(rules)
 }
 
 pub(super) proof fn lemma_none(start: Seq<char>)
@@ -834,52 +877,22 @@ pub(super) proof fn lemma_command_texts(runner: Seq<char>)
 }
 
 pub(super) proof fn lemma_section(
-    start: Seq<char>, mode: NinjaDeps, dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>,
+    start: Seq<char>, dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>,
 )
     requires
-        runner.len() > 0, !has_bad(runner), super::rules::supported(mode), (mode is Gcc) == (dialect is GnuLike),
-        super::rules::preamble(start, modules, mode),
+        runner.len() > 0, !has_bad(runner), header(start, modules),
     ensures
-        section(start + table_text(rules(dialect, assembles, modules, by_line, runner)), dialect, assembles, modules, by_line, runner),
+        section(start + table_text(every(dialect, assembles, modules, by_line, runner)), dialect, assembles, modules, by_line, runner),
 {
-    let rules = rules(dialect, assembles, modules, by_line, runner);
+    hide(header);
+    let rules = every(dialect, assembles, modules, by_line, runner);
     lemma_rules_sound(dialect, assembles, modules, by_line, runner);
     lemma_distinct(dialect, assembles, modules, by_line, runner);
     lemma_all_accepted(dialect, assembles, modules, by_line, runner);
-    lemma_compile_rules(dialect, mode, "c_compile"@);
-    lemma_compile_rules(dialect, mode, "cxx_compile"@);
     assert forall|rest: Seq<char>| #[trigger] read_rules(table_text(rules) + rest, rules.len()) == Some((table(rules), rest)) by {
         lemma_table_reads(rules, rest);
     }
     assert(lists(table_text(rules), rules));
-}
-
-/// Every rule of the file, the two compile rules first.
-pub(super) open spec fn every(dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>) -> Seq<Written> {
-    seq![rule("c_compile"@, own(), deps(dialect)), rule("cxx_compile"@, own(), deps(dialect))]
-        + rules(dialect, assembles, modules, by_line, runner)
-}
-
-proof fn lemma_text_units(s: Seq<char>)
-    ensures units(s, false) == Piece::Text(s).units(),
-    decreases s.len(),
-{
-    if s.len() > 0 {
-        lemma_text_units(s.drop_last());
-    }
-    assert(units(s, false) =~= Piece::Text(s).units());
-}
-
-/// The compile rules of the preamble are the first two of [`every`].
-pub(super) proof fn lemma_compile_rules(dialect: Dialect, mode: NinjaDeps, name: Seq<char>)
-    requires super::rules::supported(mode), (mode is Gcc) == (dialect is GnuLike),
-    ensures values(rule(name, own(), deps(dialect)).lines) == super::rules::bindings(mode),
-{
-    reveal_with_fuel(units_of, 2);
-    lemma_text_units("gcc"@);
-    lemma_text_units("msvc"@);
-    lemma_text_units("Note: including file:"@);
-    assert(values(rule(name, own(), deps(dialect)).lines) =~= super::rules::bindings(mode));
 }
 
 /// The keys Ninja 1.10.0 and 1.13.2 know in a rule (src/eval_env.cc,
