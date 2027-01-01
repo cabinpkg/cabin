@@ -445,6 +445,22 @@ impl PlanRequest<'_> {
             .active_edges(package, kind, &self.platform, enabled)
             .filter(move |_| !dev_in_build_context)
     }
+
+    /// The dependency edges of `package` that a target's `deps` can name,
+    /// in the order they are looked up: the normal ones, then, for a
+    /// target that sees them, the dev ones.
+    pub(crate) fn visible_edges(
+        &self,
+        package: usize,
+        dev_edges_visible: bool,
+    ) -> impl Iterator<Item = &cabin_workspace::DependencyEdge> {
+        let dev = dev_edges_visible
+            .then(|| self.active_edges(package, cabin_core::DependencyKind::Dev))
+            .into_iter()
+            .flatten();
+        self.active_edges(package, cabin_core::DependencyKind::Normal)
+            .chain(dev)
+    }
 }
 
 /// The names `enabled` lists for `package`: none for one it leaves out.
