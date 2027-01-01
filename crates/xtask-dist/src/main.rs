@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use xtask_dist::{build, check, notices, package};
 
@@ -41,9 +41,10 @@ struct BuildArgs {
     /// The target triple, which this host must be able to run.
     #[arg(long)]
     target: String,
-    /// `a` to `f` (crates/xtask-dist/src/build.rs).
+    /// `a` to `f` (crates/xtask-dist/src/build.rs), or what the target's
+    /// release archive ships.
     #[arg(long)]
-    config: build::Config,
+    config: Option<build::Config>,
     /// Optimize with this merged profile instead of training a new one.
     #[arg(long, value_name = "FILE")]
     profile: Option<std::path::PathBuf>,
@@ -58,6 +59,10 @@ struct CheckArgs {
     /// The target triple `package` was given.
     #[arg(long)]
     target: String,
+    /// The record that `cargo dist-build` wrote of the binary in the
+    /// archive.
+    #[arg(long, value_name = "FILE")]
+    record: Option<std::path::PathBuf>,
     /// `$GITHUB_REF_NAME`, which a tag build requires to be the
     /// workspace version.
     #[arg(long)]
@@ -112,18 +117,24 @@ fn main() -> ExitCode {
 fn run(command: &Command) -> Result<()> {
     match command {
         Command::Build(args) => {
+            let config = build::choose(args.config, &args.target)
+                .with_context(|| format!("no release archive is for {}", args.target))?;
             let record = build::run(&build::Arguments {
                 target: args.target.clone(),
-                config: args.config,
+                config,
                 profile: args.profile.clone(),
             })?;
             println!("{}", serde_json::to_string_pretty(&record)?);
             Ok(())
         }
         Command::Package(args) => package::run(&args.into()),
-        Command::Check(args) => {
-            check::run(&args.archive, &args.target, &args.ref_name, &args.ref_type)
-        }
+        Command::Check(args) => check::run(
+            &args.archive,
+            &args.target,
+            args.record.as_deref(),
+            &args.ref_name,
+            &args.ref_type,
+        ),
         Command::Notices { accept_origins } => notices::check(*accept_origins),
     }
 }

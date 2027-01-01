@@ -2,10 +2,10 @@
 //! [`xtask_dist::build::Config`] a release target should ship.
 //!
 //! `build` makes the binaries on their own target and `time` measures them
-//! against the present build, `a`, in one run whose rounds take turns. A
-//! build that gains enough is made and measured again in another job, and
-//! `select` takes one only if both runs agree. The rules are fixed here,
-//! not chosen after a look at the times:
+//! against the baseline `a`, the release profile, in one run whose rounds
+//! take turns. A build that gains enough is made and measured again in
+//! another job, and `select` takes one only if both runs agree. The rules
+//! are fixed here, not chosen after a look at the times:
 //!
 //! - Faster means at most 95% of `a`'s time in [`score::compare`]'s score,
 //!   with the whole 99% interval below 100%.
@@ -17,7 +17,7 @@
 //!   build out.
 //! - So does a difference in what Cabin does ([`behavior`]), a failed
 //!   scenario, and a size or build time past [`is_affordable`].
-//! - Without all scored scenarios, the present build stays.
+//! - Without all scored scenarios, the baseline is selected.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -217,7 +217,7 @@ fn build_all(repo: &Path, target: &str, configs: &[Config], out: &Path) -> Resul
             Ok(candidate) => {
                 candidates.insert(config, candidate);
             }
-            // Nothing can be compared without the present build.
+            // Nothing can be compared without the baseline.
             Err(error) if config == Config::A => return Err(error),
             Err(error) => {
                 eprintln!("perf: configuration {config} FAILED: {error:#}");
@@ -362,7 +362,7 @@ fn judge(
 ) -> Result<Run> {
     let of = |label: &str| results.iter().find(|results| results.label == label);
     let baseline = of("a").context("no results for a")?;
-    let present = &builds.candidates[&Config::A];
+    let base = &builds.candidates[&Config::A];
     let copy_differs = differences.get(COPY).is_some_and(|found| !found.is_empty());
     let mut candidates = BTreeMap::new();
     for (&config, candidate) in &builds.candidates {
@@ -379,7 +379,7 @@ fn judge(
                 &differences[&label]
             };
             let failed = failures(baseline, results);
-            (qualifies, rejected) = check(candidate, present, score, &failed, differs, smoke);
+            (qualifies, rejected) = check(candidate, base, score, &failed, differs, smoke);
         }
         let control = of(&config.control().to_string()).filter(|_| config.pgo());
         if let Some(control) = control.filter(|control| control.label != baseline.label) {
@@ -420,7 +420,7 @@ fn judge(
     }
     Ok(Run {
         target: builds.target.clone(),
-        source: present.record.source.clone(),
+        source: base.record.source.clone(),
         image: builds.image.clone(),
         smoke,
         candidates,
@@ -459,7 +459,7 @@ impl Judged {
 )]
 fn check(
     candidate: &Candidate,
-    present: &Candidate,
+    base: &Candidate,
     score: Option<Ratio>,
     failed: &[String],
     differs: &[String],
@@ -469,7 +469,7 @@ fn check(
     let checks = Checks {
         is_full_run: !smoke,
         is_faster: score.is_some_and(|score| score.is_within(FASTER)),
-        is_affordable: is_affordable(candidate.archive_bytes, present.archive_bytes, seconds),
+        is_affordable: is_affordable(candidate.archive_bytes, base.archive_bytes, seconds),
         is_complete: failed.is_empty(),
         is_equivalent: differs.is_empty(),
     };
@@ -481,7 +481,7 @@ fn check(
         ));
     }
     if !checks.is_affordable {
-        let growth = candidate.archive_bytes as f64 / present.archive_bytes as f64;
+        let growth = candidate.archive_bytes as f64 / base.archive_bytes as f64;
         missed.push(format!(
             "too costly: {growth:.2} times a's archive, built in {seconds} s"
         ));
@@ -566,7 +566,7 @@ fn decide(screen: Run, confirm: Option<Run>) -> Result<Decision> {
             "the runs are of different targets or sources"
         );
     }
-    // Without finalists the screen alone keeps the present build.
+    // Without finalists the screen alone selects the baseline.
     let mut both = evidence(&screen);
     if let Some(confirm) = &confirm {
         both = both.and(&evidence(confirm));
@@ -580,11 +580,11 @@ fn decide(screen: Run, confirm: Option<Run>) -> Result<Decision> {
             let regressed = &both.regressed[config as usize];
             let reason = if config == selected {
                 match config {
-                    Config::A => "the present build stays".to_owned(),
+                    Config::A => "no other build was selected".to_owned(),
                     _ => "selected: both runs agree".to_owned(),
                 }
             } else if config == Config::A {
-                "the present build".to_owned()
+                "the baseline".to_owned()
             } else if second.is_some() && !regressed.is_empty() {
                 format!("regressed in both runs: {}", regressed.join(", "))
             } else if !judged.rejected.is_empty() {
@@ -771,7 +771,7 @@ fn summary(run: &Run, results: &[Results]) -> Result<String> {
             write!(md, " {cell} |")?;
         }
         let result = if *config == Config::A {
-            "present".to_owned()
+            "baseline".to_owned()
         } else if judged.qualifies {
             "qualifies".to_owned()
         } else {
@@ -991,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn the_present_build_stays_without_a_finalist() {
+    fn the_baseline_is_selected_without_a_finalist() {
         let screen = plain(&[(Config::A, 1.0), (Config::B, 0.96)]);
         assert!(finalists(&screen).is_empty());
         assert_eq!(decide(screen, None).unwrap().selected, Config::A);

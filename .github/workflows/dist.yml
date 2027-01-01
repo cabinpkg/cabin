@@ -11,6 +11,14 @@ on:
 permissions:
   contents: read
 
+# No job restores or saves a cache: a release builds from its source alone.
+cache-mode: none
+
+env:
+  # Whether to build what a release ships. Pull requests and merge groups
+  # check the packaging, for which one plain compile is enough.
+  SHIPS: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+
 # A newer push to a PR branch cancels the PR's stale runs. Every other
 # event gets a per-run group: merge groups and calls are never
 # cancelled or queued at the workflow level.
@@ -57,8 +65,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # No caches: a release build restores nothing, and a pull request's
-      # saves serve only that pull request.
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           target: ${{ matrix.target }}
@@ -66,8 +72,16 @@ jobs:
           rustflags: ""
 
       - name: Build binary
+        if: env.SHIPS != 'true'
         shell: bash
         run: cargo build --bin cabin --release --locked --target "${{ matrix.target }}"
+
+      # The build that crates/xtask-dist/src/build.rs names for the target,
+      # with a profile of this source if it takes one.
+      - name: Build the binary to ship
+        if: env.SHIPS == 'true'
+        shell: bash
+        run: cargo dist-build --target "${{ matrix.target }}"
 
       - name: Package binary
         shell: bash
@@ -84,14 +98,34 @@ jobs:
       # the workspace version, which a tag must equal.
       - name: Run the packaged binary
         shell: bash
-        run: cargo dist-check "$PACKAGE_PATH" --target "${{ matrix.target }}" --ref-name "$GITHUB_REF_NAME" --ref-type "${GITHUB_REF_TYPE:-}"
+        run: cargo dist-check "$PACKAGE_PATH" --target "${{ matrix.target }}" --ref-name "$GITHUB_REF_NAME" --ref-type "${GITHUB_REF_TYPE:-}" ${{ env.SHIPS == 'true' && '--record target/dist-build/record.json' || '' }}
 
+      # What a replay needs (RELEASING.md). release.yml publishes every
+      # artifact whose name starts with `cabin-`, which this must not. Each
+      # attempt keeps its own: one after the release would otherwise delete
+      # the profile of the published binary.
+      - name: Upload the build's record and profile
+        if: env.SHIPS == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-build-record-${{ matrix.target }}-${{ github.run_attempt }}
+          path: |
+            target/dist-build/record.json
+            target/dist-build/merged.profdata
+          if-no-files-found: error
+          retention-days: 90
+
+      # Another attempt of this job can build another binary, and its
+      # archive replaces the one before: release.yml must not find two. The
+      # file names the artifact, and `name` says which one to replace.
       - name: Upload binary archive
         uses: actions/upload-artifact@v7.0.2
         with:
+          name: ${{ env.PACKAGE_PATH }}
           path: ${{ env.PACKAGE_PATH }}
           archive: false
           if-no-files-found: error
+          overwrite: true
 
   # A release needs this binary too. Pull requests and merge groups skip
   # it while GitHub's hosted macOS runners are short of capacity:
