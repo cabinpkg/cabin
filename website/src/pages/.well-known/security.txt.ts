@@ -15,10 +15,5 @@ export const GET: APIRoute = () => {
             "Policy: https://github.com/cabinpkg/cabin/blob/main/SECURITY.md",
             "",
         ].join("\n"),
-        {
-            headers: {
-                "content-type": "text/plain; charset=utf-8",
-            },
-        },
     );
 };

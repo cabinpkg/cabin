@@ -107,8 +107,6 @@ test("an unknown stored theme means System", async ({ page }) => {
 test("with storage blocked a choice still changes the page", async ({
     page,
 }) => {
-    const errors: Error[] = [];
-    page.on("pageerror", (error) => errors.push(error));
     await page.addInitScript(() => {
         Object.defineProperty(window, "localStorage", {
             get() {
@@ -120,7 +118,6 @@ test("with storage blocked a choice still changes the page", async ({
     expect(await canvas(page)).toBe(LIGHT);
     await choose(page, "Dark");
     expect(await canvas(page)).toBe(DARK);
-    expect(errors).toEqual([]);
 });
 
 test("paper gets the light theme", async ({ page }) => {

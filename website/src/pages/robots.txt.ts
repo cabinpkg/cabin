@@ -10,9 +10,4 @@ export const GET: APIRoute = () =>
             `Sitemap: ${new URL("/sitemap-index.xml", SITE_URL).toString()}`,
             "",
         ].join("\n"),
-        {
-            headers: {
-                "content-type": "text/plain; charset=utf-8",
-            },
-        },
     );

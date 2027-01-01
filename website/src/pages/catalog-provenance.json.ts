@@ -3,7 +3,4 @@ import { getCatalog } from "../lib/packages";
 
 // Which catalog this build rendered (scripts/fetch-catalog.mjs), so a
 // deployed site can be compared with what the registry serves now.
-export const GET: APIRoute = () =>
-    new Response(JSON.stringify(getCatalog().provenance), {
-        headers: { "content-type": "application/json; charset=utf-8" },
-    });
+export const GET: APIRoute = () => Response.json(getCatalog().provenance);
