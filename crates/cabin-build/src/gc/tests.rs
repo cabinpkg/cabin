@@ -922,22 +922,46 @@ fn legacy_depfile_claims_cannot_authorize_collection() {
     fx.file(path).assert("another tool's file");
 }
 
+/// Also when the newer Cabin stopped after the first of its two files,
+/// with or without the state of an older one beside it.
 #[test]
 fn a_newer_catalog_is_neither_recorded_into_nor_collected() {
-    let fx = Fixture::new();
-    fx.build(DAY, &[OLD_OBJ]);
-    let state = fx.build_dir().join(CATALOG_DIR).join(STATE_FILE);
-    let newer = format!(r#"{{"version":{},"anything":true}}"#, FORMAT_VERSION + 1);
-    std::fs::write(&state, &newer).unwrap();
-    let product = Utf8PathBuf::from_path_buf(fx.file(APP).to_path_buf()).unwrap();
-    assert!(!record_use(&fx.build_dir(), [product.as_path()], DAY + 9).unwrap());
-    assert_eq!(std::fs::read_to_string(&state).unwrap(), newer);
-    let err = fx.try_collect(max_age(1), false, None).unwrap_err();
-    assert_matches!(
-        err,
-        GcError::UnsupportedVersion { found, .. } if found == FORMAT_VERSION + 1,
-        "{err}"
-    );
+    for (file, other, beside) in [
+        (STATE_FILE, CATALOG_FILE, "an older one"),
+        (STATE_FILE, CATALOG_FILE, "a directory"),
+        (CATALOG_FILE, STATE_FILE, "an older one"),
+        (CATALOG_FILE, STATE_FILE, "nothing"),
+    ] {
+        let fx = Fixture::new();
+        fx.build(DAY, &[OLD_OBJ]);
+        // The second day makes a collection due.
+        fx.build(DAY + 1, &[OLD_OBJ]);
+        let dir = fx.build_dir().join(CATALOG_DIR);
+        if beside != "an older one" {
+            std::fs::remove_file(dir.join(other)).unwrap();
+        }
+        if beside == "a directory" {
+            std::fs::create_dir(dir.join(other)).unwrap();
+        }
+        let newer = format!(r#"{{"version":{},"anything":true}}"#, FORMAT_VERSION + 1);
+        std::fs::write(dir.join(file), &newer).unwrap();
+        let files = || [STATE_FILE, CATALOG_FILE].map(|f| std::fs::read(dir.join(f)).ok());
+        let before = files();
+        let product = Utf8PathBuf::from_path_buf(fx.file(APP).to_path_buf()).unwrap();
+        assert!(!record_use(&fx.build_dir(), [product.as_path()], DAY + 9).unwrap());
+        // The older state remembers today's plan and the collection it lacks.
+        let product = Utf8PathBuf::from_path_buf(fx.file(OLD_OBJ).to_path_buf()).unwrap();
+        let due = record_use(&fx.build_dir(), [product.as_path()], DAY + 1).unwrap();
+        assert_eq!(due, file == CATALOG_FILE && beside == "an older one");
+        let err = fx.try_collect(max_age(1), false, None).unwrap_err();
+        assert_matches!(
+            err,
+            GcError::UnsupportedVersion { path, found }
+                if path == dir.join(file) && found == FORMAT_VERSION + 1,
+            "{file} beside {beside}"
+        );
+        assert_eq!(files(), before, "{file} beside {beside}");
+    }
 }
 
 #[test]

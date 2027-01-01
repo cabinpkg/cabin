@@ -31,10 +31,11 @@
 //! synced (see `store`); one that cannot be read, or was written by a
 //! newer format, authorizes no removal.  Commands record one at a time
 //! under the catalog's own lock, since two rewriting `catalog.json` from
-//! the same snapshot would lose one's update.  A plan already recorded
-//! on the current active day is remembered by digest, and recording it
-//! again reads only `state.json`: collection never lowers a stamp of the
-//! current day, so `catalog.json` still holds everything it would write.
+//! the same snapshot would lose one's update.  The last plans recorded
+//! on the current active day are remembered by digest, and recording one of
+//! them again reads only `state.json`: collection never lowers a stamp of
+//! the current day, so the `catalog.json` that this Cabin wrote with it
+//! still holds everything it would write.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -160,11 +161,27 @@ struct Header {
     version: u32,
 }
 
+#[verus_verify]
 enum Loaded<T> {
     Missing,
     Unreadable,
     Newer(u32),
     Ok(T),
+}
+
+/// `loaded`, or the format of the newer Cabin that wrote it.
+#[verus_spec(known =>
+    ensures
+        known == match loaded {
+            Loaded::Newer(found) => Err(found),
+            _ => Ok(loaded),
+        },
+)]
+fn known<T>(loaded: Loaded<T>) -> Result<Loaded<T>, u32> {
+    match loaded {
+        Loaded::Newer(found) => Err(found),
+        loaded => Ok(loaded),
+    }
 }
 
 fn load<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>, GcError> {
@@ -182,6 +199,14 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>, GcError> {
     Ok(match serde_json::from_slice(&bytes) {
         Ok(value) if header.version == FORMAT_VERSION => Loaded::Ok(value),
         _ => Loaded::Unreadable,
+    })
+}
+
+/// [`load`] that refuses a file in the format of a newer Cabin.
+fn load_known<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>, GcError> {
+    known(load(path)?).map_err(|found| GcError::UnsupportedVersion {
+        path: path.to_path_buf(),
+        found,
     })
 }
 
@@ -312,7 +337,9 @@ pub fn plan_products<F>(
 /// holds [`BuildDirLock`] shared, from before this call until it stops
 /// using the products.  Returns whether a collection is due: the first
 /// use that advances the count makes one due until a complete collection
-/// runs.  A newer Cabin's catalog is left alone and never makes one due.
+/// runs.  A catalog in a newer format is left alone and makes none due, except
+/// that an older state beside it answers alone for a plan it remembers as
+/// recorded `today`.
 ///
 /// # Errors
 /// [`GcError::Io`] when the catalog cannot be read or written, and
@@ -500,20 +527,16 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
         Ok(_) => {}
     }
     let state_path = catalog.join(STATE_FILE);
-    let mut state = match load::<State>(&state_path)? {
-        Loaded::Ok(state) => state,
-        // Without the clock nothing can be judged old.
-        Loaded::Missing | Loaded::Unreadable => return Ok(report),
-        Loaded::Newer(found) => {
-            return Err(GcError::UnsupportedVersion {
-                path: state_path,
-                found,
-            });
-        }
-    };
-
     let catalog_path = catalog.join(CATALOG_FILE);
-    let mut tracked = match load::<Catalog>(&catalog_path)? {
+    let state = load_known::<State>(&state_path)?;
+    // Before the state counts: a newer Cabin that stopped while it recorded
+    // has written only the catalog.
+    let loaded = load_known::<Catalog>(&catalog_path)?;
+    // Without the clock nothing can be judged old.
+    let Loaded::Ok(mut state) = state else {
+        return Ok(report);
+    };
+    let mut tracked = match loaded {
         Loaded::Ok(tracked) if tracked.is_valid() => tracked,
         loaded => {
             if !matches!(loaded, Loaded::Missing) {
