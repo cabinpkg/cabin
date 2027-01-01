@@ -437,7 +437,8 @@ pub(crate) struct PreparedWorkspace {
     pub toolchain: cabin_core::ResolvedToolchain,
     pub detection_report: cabin_core::ToolchainDetectionReport,
     pub language_standards: HashMap<usize, cabin_core::ResolvedLanguageStandards>,
-    pub approx_standards: cabin_build::RequestedStandards,
+    /// See [`cabin_build::declares_c_sources`].
+    pub declares_c_sources: bool,
     pub prep: BuildPrep,
     /// The [`cabin_build::layout::platform_dir`] this build writes under.
     pub build_dir: PathBuf,
@@ -1029,20 +1030,13 @@ pub(crate) fn prepare_workspace_with(
     // Feature resolution's reach: the closure through edges active on
     // this platform, now that the graph also holds every other platform's.
     let selected_closure = &feature_resolution.included;
-    // Package-level approximation used only for the MSVC
-    // `/external:I` fallback decision; the authoritative toolchain
-    // validation runs against the *planned* compiles right after
-    // `plan()`, so an unbuilt sibling target's standard never gates
-    // the command.  Dev-only targets participate exactly when dev
-    // deps are activated (`cabin test` builds them; `cabin build` /
-    // `run` do not).
     let language_standards = super::resolve_per_package_language_standards(&graph);
-    let approx_standards = cabin_build::collect_requested_standards(
-        &graph,
-        selected_closure,
-        &language_standards,
-        &dev_for,
-    );
+    // Used only for the MSVC `/external:I` fallback decision: the
+    // toolchain validation runs against the *planned* compiles right
+    // after `plan()`, so an unbuilt sibling target's standard never
+    // gates the command.
+    let declares_c_sources =
+        cabin_build::declares_c_sources(&graph, selected_closure, &language_standards, &dev_for);
     cabin_build::validate_toolchain_for_backend(&toolchain, &detection_report)?;
     let ninja = cabin_toolchain::locate_ninja()?;
 
@@ -1146,7 +1140,7 @@ pub(crate) fn prepare_workspace_with(
         toolchain,
         detection_report,
         language_standards,
-        approx_standards,
+        declares_c_sources,
         prep,
         build_dir,
         build_root,
@@ -1625,7 +1619,7 @@ fn target_request<'a>(
             .is_some_and(|cxx| cxx.identity.zc_cplusplus()),
         msvc_external_includes: cabin_build::msvc_external_includes_supported(
             &prepared.detection_report,
-            prepared.approx_standards.has_c_sources(),
+            prepared.declares_c_sources,
         ),
         clang_cl: cabin_build::clang_cl_languages(&prepared.detection_report),
         gcc: cabin_build::gcc_languages(&prepared.detection_report),
@@ -1681,13 +1675,12 @@ pub(crate) fn plan_build_context(
             scripts
                 .iter()
                 .any(|script| script.source.extension() == Some("c"))
-                || cabin_build::collect_requested_standards(
+                || cabin_build::declares_c_sources(
                     &prepared.graph,
                     &context.features.included,
                     &prepared.language_standards,
                     &BTreeSet::new(),
-                )
-                .has_c_sources(),
+                ),
         ),
         clang_cl: cabin_build::clang_cl_languages(&context.detection_report),
         gcc: cabin_build::gcc_languages(&context.detection_report),

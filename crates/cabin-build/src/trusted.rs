@@ -1,7 +1,7 @@
-//! What the proofs in [`crate::gc`], [`crate::check`] and [`crate::planner`] assume of
-//! `std`, `camino` and `cabin-core`.  Verus runs with `--no-cheating`, so an
-//! assumption anywhere else in the crate fails verification, and
-//! nothing here may refer to the rest of the crate.
+//! What the proofs of this crate assume of `std` and `camino`.  Verus
+//! runs with `--no-cheating`, so an assumption anywhere else in the
+//! crate fails verification, and nothing here may refer to the rest of
+//! the crate.
 //!
 //! The case folding itself is not modeled: `lowercase` is an opaque
 //! function of the characters, and [`fold`] computes it. Path components
