@@ -18,16 +18,12 @@
 //! because the index rejects unknown fields.
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, MapAccess, Visitor};
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::language_standard::{
-    CStandard, CxxStandard, GnuExtensions, StandardLevel, StandardRequirement,
-    effective_gnu_extensions, resolve_language_standards,
+    CStandard, CxxStandard, GnuExtensions, InterfaceRequirement, StandardLevel,
+    StandardRequirement, effective_gnu_extensions, resolve_language_standards,
 };
 use crate::model::Package;
 use crate::standard_compatibility::{
@@ -39,12 +35,14 @@ use crate::standard_compatibility::{
 /// index consumers need.  Keyed by library-like target name in a
 /// `BTreeMap` for deterministic, sorted output.  An empty table is
 /// the same as absence: everything unconstrained.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StandardsMetadata {
     /// Per-target rows, keyed by target name.  `cabin publish` writes
     /// one entry per library-like target of the version (`library` and
     /// `header-only` kinds); executables, tests, and examples never
     /// constrain consumers and are omitted.
+    #[serde(default)]
     pub targets: BTreeMap<String, TargetStandards>,
 }
 
@@ -122,7 +120,8 @@ impl StandardsMetadata {
 /// language (D9's `ReqOf`, header-only inference applied) plus
 /// the two per-target flags.  A row whose requirements are all
 /// unconstrained and whose flags are false serializes as `{}`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawTarget", into = "RawTarget")]
 pub struct TargetStandards {
     /// D6 `kind`: whether the target is header-only.  Never
     /// enters the satisfaction predicate (D11 consumes only the
@@ -151,46 +150,7 @@ impl Default for TargetStandards {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Wire format.  A dedicated shape (rather than reusing the manifest's
-// `InterfaceRequirement` serde) because absence of a cell means
-// unconstrained, and because the cell enforces the `min <= max`
-// range invariant on read like every other wire format.
-// ---------------------------------------------------------------------------
-
-impl Serialize for StandardsMetadata {
-    fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
-        let raw = RawStandards {
-            targets: self
-                .targets
-                .iter()
-                .map(|(name, row)| (name.clone(), RawTarget::from(*row)))
-                .collect(),
-        };
-        raw.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for StandardsMetadata {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawStandards::deserialize(deserializer)?;
-        Ok(Self {
-            targets: raw
-                .targets
-                .into_iter()
-                .map(|(name, row)| (name, TargetStandards::from(row)))
-                .collect(),
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct RawStandards {
-    #[serde(default)]
-    targets: BTreeMap<String, RawTarget>,
-}
-
+/// The wire format of [`TargetStandards`].
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawTarget {
@@ -211,14 +171,15 @@ struct RawTarget {
 }
 
 /// The `interface` sub-table: a language key (`"c"`, `"c++"`, in that
-/// fixed order) maps to a cell.  A missing key is unconstrained.
+/// fixed order) maps to `"none"` for `Requirement::Forbidden`, or to the
+/// table of the bounds.  A missing key is unconstrained.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawInterface {
     #[serde(rename = "c", default, skip_serializing_if = "Option::is_none")]
-    c: Option<Cell<CStandard>>,
+    c: Option<InterfaceRequirement<CStandard>>,
     #[serde(rename = "c++", default, skip_serializing_if = "Option::is_none")]
-    cxx: Option<Cell<CxxStandard>>,
+    cxx: Option<InterfaceRequirement<CxxStandard>>,
 }
 
 impl RawInterface {
@@ -251,105 +212,28 @@ impl From<RawTarget> for TargetStandards {
     }
 }
 
-/// One serialized `(target, language)` cell: the literal string
-/// `"none"` for `Requirement::Forbidden`, or a
-/// `{ "min": "<level>" }` / `{ "min": "<level>", "max": "<level>" }`
-/// table for the two range shapes.  `Requirement::Unconstrained` is
-/// never a cell - the language key is omitted instead - so this type
-/// only encodes the constrained shapes, which are deliberately
-/// distinct wire forms (never the same requirement).
-#[derive(Debug, Clone, Copy)]
-enum Cell<S> {
-    Forbidden,
-    Range { min: S, max: Option<S> },
+fn cell_of<S: StandardLevel>(requirement: Requirement<S>) -> Option<InterfaceRequirement<S>> {
+    let range = match requirement {
+        Requirement::Unconstrained => return None,
+        Requirement::Forbidden => return Some(InterfaceRequirement::None),
+        Requirement::Min(min) => StandardRequirement::at_least(min),
+        Requirement::Bounded(range) => StandardRequirement::bounded(range.min(), Some(range.max()))
+            .expect("a bounded range is not empty"),
+    };
+    Some(InterfaceRequirement::Requirement(range))
 }
 
-fn cell_of<S: Copy + Ord>(requirement: Requirement<S>) -> Option<Cell<S>> {
-    match requirement {
-        Requirement::Unconstrained => None,
-        Requirement::Min(min) => Some(Cell::Range { min, max: None }),
-        Requirement::Bounded(range) => Some(Cell::Range {
-            min: range.min(),
-            max: Some(range.max()),
-        }),
-        Requirement::Forbidden => Some(Cell::Forbidden),
-    }
-}
-
-fn requirement_of<S: Copy + Ord>(cell: Option<Cell<S>>) -> Requirement<S> {
+fn requirement_of<S: StandardLevel>(cell: Option<InterfaceRequirement<S>>) -> Requirement<S> {
     match cell {
         None => Requirement::Unconstrained,
-        Some(Cell::Range { min, max: None }) => Requirement::Min(min),
-        Some(Cell::Range {
-            min,
-            max: Some(max),
-        }) => Requirement::bounded(min, max)
-            .expect("index cells validate `min <= max` when deserialized"),
-        Some(Cell::Forbidden) => Requirement::Forbidden,
-    }
-}
-
-impl<S: Serialize> Serialize for Cell<S> {
-    fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
-        match self {
-            Cell::Forbidden => serializer.serialize_str("none"),
-            // The table carries exactly the declared bounds: `max`
-            // appears only when the requirement is bounded.
-            Cell::Range { min, max } => {
-                let mut map = serializer.serialize_map(Some(1 + usize::from(max.is_some())))?;
-                map.serialize_entry("min", min)?;
-                if let Some(max) = max {
-                    map.serialize_entry("max", max)?;
-                }
-                map.end()
-            }
-        }
-    }
-}
-
-impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for Cell<S> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct CellVisitor<S>(PhantomData<S>);
-
-        impl<'de, S: Deserialize<'de> + StandardLevel> Visitor<'de> for CellVisitor<S> {
-            type Value = Cell<S>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(
-                    r#"`"none"` or a `{ "min": "<level>", "max": "<level>" }` requirement table"#,
-                )
-            }
-
-            // A bare level string (`"c++17"`) is not a valid cell:
-            // writers must use the object form for ranges.
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                if value == "none" {
-                    Ok(Cell::Forbidden)
-                } else {
-                    Err(E::invalid_value(
-                        de::Unexpected::Str(value),
-                        &r#"the string "none" or a `{ "min": "<level>" }` table (a bare standard string is not a valid requirement cell)"#,
-                    ))
-                }
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                let range = StandardRequirement::deserialize(MapAccessDeserializer::new(map))?;
-                Ok(Cell::Range {
-                    min: range.min(),
-                    max: range.max(),
-                })
-            }
-        }
-
-        deserializer.deserialize_any(CellVisitor(PhantomData))
+        Some(InterfaceRequirement::None) => Requirement::Forbidden,
+        Some(InterfaceRequirement::Requirement(range)) => Requirement::from_declared(range),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language_standard::{InterfaceRequirement, StandardLevel};
     use crate::model::{Package, PackageName, Target, TargetKind, TargetName};
     use crate::{GnuExtensions, LanguageStandardSettings, StandardDeclaration};
     use camino::Utf8PathBuf;
