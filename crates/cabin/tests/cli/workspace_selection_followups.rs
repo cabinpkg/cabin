@@ -66,40 +66,28 @@ spdlog = "^1"
 "#,
         )
         .unwrap();
-    let archive_path = root.join("index/archives/fmt-10.2.1.zip");
+    write_fmt_registry(&root.join("index"))
+}
+
+/// The index `index` with a real archive of `fmt` 10.2.1.  Returns the
+/// archive's sha256 hex.
+fn write_fmt_registry(index: &Path) -> String {
     let hex = make_archive(
-        &archive_path,
+        &index.join("archives/fmt-10.2.1.zip"),
         &[
             ("cabin.toml", FMT_PKG_MANIFEST),
             ("include/fmt.h", FMT_HEADER),
             ("src/fmt.cc", FMT_SRC),
         ],
     );
-    let rev = &hex[..16];
-    let index_body = format!(
-        r#"{{
-  "schema": 1,
-  "name": "fmt",
-  "versions": {{
-    "10.2.1": {{
-      "license": "MIT",
-      "dependencies": {{}},
-      "yanked": false,
-      "revision": "{rev}",
-      "revisions": {{
-        "{rev}": {{
-          "checksum": "sha256:{hex}",
-          "published-at": "2026-01-01T00:00:00Z",
-          "source": {{ "type": "archive", "path": "archives/fmt-10.2.1.zip", "format": "zip" }}
-        }}
-      }}
-    }}
-  }}
-}}"#
+    write_index_entry(
+        index,
+        "fmt",
+        "10.2.1",
+        "{}",
+        &hex,
+        "archives/fmt-10.2.1.zip",
     );
-    assert_fs::fixture::ChildPath::new(root.join("index/fmt.json"))
-        .write_str(&index_body)
-        .unwrap();
     hex
 }
 
@@ -255,22 +243,7 @@ spdlog = "^1"
 "#,
         )
         .unwrap();
-    let hex = make_archive(
-        &root.join("index/archives/fmt-10.2.1.zip"),
-        &[
-            ("cabin.toml", FMT_PKG_MANIFEST),
-            ("include/fmt.h", FMT_HEADER),
-            ("src/fmt.cc", FMT_SRC),
-        ],
-    );
-    write_index_entry(
-        &root.join("index"),
-        "fmt",
-        "10.2.1",
-        "{}",
-        &hex,
-        "archives/fmt-10.2.1.zip",
-    );
+    write_fmt_registry(&root.join("index"));
     write_index_entry_no_source(&root.join("index"), "spdlog", "1.13.0", &"1".repeat(64));
     cabin()
         .args(["resolve", "--workspace", "--manifest-path"])

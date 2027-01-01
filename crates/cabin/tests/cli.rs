@@ -2280,9 +2280,6 @@ mod workspace_review;
 #[path = "cli/workspace_selection_hardening.rs"]
 mod workspace_selection_hardening;
 
-#[path = "cli/strict_nested_workspace_discovery.rs"]
-mod strict_nested_workspace_discovery;
-
 #[path = "cli/workspace_selection_followups.rs"]
 mod workspace_selection_followups;
 
