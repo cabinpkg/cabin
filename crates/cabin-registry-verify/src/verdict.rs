@@ -10,9 +10,12 @@ use crate::{Reason, Verdict};
 verus! {
 
 /// The first of `items` that is not the same on both sides.  `same` compares
-/// an item only if all before it are.
+/// an item only if all before it are, so it may rely on that.
 pub(crate) fn first_difference<T: Copy, Same: Fn(T) -> bool>(items: &[T], same: Same) -> (first: Option<T>)
-    requires forall|item: T| same.requires((item,)),
+    requires
+        forall|i: int| 0 <= i < items@.len()
+            && (forall|k: int| 0 <= k < i ==> same.ensures((#[trigger] items@[k],), true))
+            ==> same.requires((#[trigger] items@[i],)),
     ensures
         match first {
             None => forall|i: int| 0 <= i < items@.len() ==> same.ensures((#[trigger] items@[i],), true),
@@ -24,7 +27,9 @@ pub(crate) fn first_difference<T: Copy, Same: Fn(T) -> bool>(items: &[T], same: 
 {
     for item in seen: items
         invariant
-            forall|item: T| same.requires((item,)),
+            forall|i: int| 0 <= i < items@.len()
+                && (forall|k: int| 0 <= k < i ==> same.ensures((#[trigger] items@[k],), true))
+                ==> same.requires((#[trigger] items@[i],)),
             forall|k: int| 0 <= k < seen.index@ ==> same.ensures((#[trigger] items@[k],), true),
     {
         if !same(*item) {
