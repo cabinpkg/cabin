@@ -213,13 +213,17 @@ type Reading = (FailedStep, String, String);
 /// build dir - `<build_dir>/<profile>/packages/<package>/<target>`
 /// for a bare package and `.../packages/<scope>/<name>/<target>` for
 /// a scoped one - and compile outputs under its `obj/<target>/`
-/// subdirectory, so the segments after `/packages/` are the
-/// load-bearing signal.  Anything before `/packages/` is
-/// platform-dependent build-root noise.  A two-component tail is a
-/// bare link output and a three-component tail a scoped one, since a
-/// bare package writes nothing at that depth; a deeper tail is an
-/// object file, or a shared library or plugin in the directory named
-/// after its target ([`SHARED_LIBRARY_DIR`], [`PLUGIN_DIR`]).
+/// subdirectory, so the segments after `/packages/` name the package
+/// and the target, and only they are read.  A two-component tail is
+/// read as a bare link output and a three-component tail as a scoped
+/// one.  Of the deeper tails, two kinds are read: what lies below
+/// `obj/<target>/`, and a shared library or plugin in the directory
+/// named after its target ([`SHARED_LIBRARY_DIR`], [`PLUGIN_DIR`]).
+///
+/// A name with a `+` directly below `obj/` is not a target's, so
+/// [`diagnose`] drops what is read from it, such as
+/// `<package>/obj/<target>+modules.*`, which has three components for a
+/// bare package.
 ///
 /// Only the first failure that names such an output is read: the user
 /// fixes one, runs again, and gets the next.  Its readings come in the
@@ -512,8 +516,7 @@ ld: symbol(s) not found for architecture arm64
         assert_eq!(step, FailedStep::Link);
     }
 
-    /// A three-component tail is a scoped package's link output: a
-    /// bare package writes nothing at that depth.
+    /// A three-component tail is read as a scoped package's link output.
     #[test]
     fn parses_scoped_failed_line_as_the_scoped_package() {
         let stderr = "FAILED: build/dev/packages/fmtlib/fmt/demo\nld: ...\n";

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Install roots: the executables a user installed with Cabin and their owners"
+description = "Install roots: the files a user installed with Cabin and the packages that own them"
 
 [lib]
 name = "cabin_install"

@@ -487,9 +487,8 @@ pub(super) fn rel_str(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-/// Fail packaging when `name`, the last component of `rel`, would name a
-/// different file on another platform (a Win32-reserved device name,
-/// a trailing dot or space, a forbidden character).  Run for every
+/// Fail packaging when `name`, the last component of `rel`, breaks a
+/// rule of [`cabin_fs::path::component_portability`].  Run for every
 /// collected file and directory so authors hit the named rule locally
 /// instead of an asynchronous registry rejection.
 fn reject_non_portable(rel: &str, name: &str) -> Result<(), PackageError> {
