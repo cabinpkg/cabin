@@ -1,13 +1,11 @@
 ---
 import { Content, getHeadings } from "../policies/usage-policy.md";
 import PolicyLayout from "../layouts/PolicyLayout.astro";
-import { POLICIES_PATH } from "../lib/constants";
 ---
 
 <PolicyLayout
     title="Usage Policy"
     description="Acceptable use policies for the Cabin registry."
-    path={POLICIES_PATH}
     headings={getHeadings()}
 >
     <Content />

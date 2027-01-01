@@ -1,23 +1,32 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { SITE_URL } from "../src/lib/constants.ts";
 import { findHtmlFiles } from "./lib/find-html-files.mjs";
 
-// Validates the built docs in two ways:
+// Validates the addresses in the built site in three ways:
 //  1. Every internal `/docs/...` link (sidebar, nav, rewritten cross-links)
 //     resolves to a generated docs page.
 //  2. No relative `*.md` link survives in a docs page — that would mean the
 //     remark rewriter did not run, and the link would 404 in the browser.
+//  3. Every page names the address at which it is served as the canonical
+//     one.  Any other spelling, such as `/search` for `/search/` or `/404/`
+//     for `/404`, redirects.
 
 const distDirectory = path.resolve(process.env.SITE_DIST ?? "dist");
 const docsDirectory = path.join(distDirectory, "docs");
+
+// The address at which the site serves `filePath`.
+const addressOf = (filePath) =>
+    `/${path.relative(distDirectory, filePath).split(path.sep).join("/")}`
+        .replace(/\/index\.html$/, "/")
+        .replace(/\.html$/, "");
 
 const generatedPages = new Set();
 for (const filePath of await findHtmlFiles(docsDirectory)) {
     if (path.basename(filePath) !== "index.html") {
         continue;
     }
-    const relativeDir = path.relative(distDirectory, path.dirname(filePath));
-    generatedPages.add(`/${relativeDir.split(path.sep).join("/")}/`);
+    generatedPages.add(addressOf(filePath));
 }
 
 const docsLink = /href="(\/docs\/[^"#]*)(?:#[^"]*)?"/gi;
@@ -40,6 +49,11 @@ for (const filePath of await findHtmlFiles(distDirectory)) {
         }
     }
 
+    const own = new URL(addressOf(filePath), SITE_URL);
+    if (!html.includes(`<link rel="canonical" href="${own}">`)) {
+        problems.push(`${where}: canonical address is not ${own}`);
+    }
+
     if (inDocs) {
         for (const match of html.matchAll(unrewrittenMarkdownLink)) {
             problems.push(
@@ -50,7 +64,7 @@ for (const filePath of await findHtmlFiles(distDirectory)) {
 }
 
 if (problems.length > 0) {
-    console.error("Docs link check failed:");
+    console.error("Address check failed:");
     for (const problem of problems) {
         console.error(`- ${problem}`);
     }
@@ -58,5 +72,5 @@ if (problems.length > 0) {
 }
 
 console.log(
-    `All internal docs links resolve (${generatedPages.size} docs pages).`,
+    `All internal docs links resolve (${generatedPages.size} docs pages), and every page names its own canonical address.`,
 );

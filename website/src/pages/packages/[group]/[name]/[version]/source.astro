@@ -30,7 +30,6 @@ const { pack } = Astro.props;
 <BaseLayout
     title={`${pack.name} (v${pack.version}) files`}
     description={`The published files of Cabin package ${pack.name} v${pack.version}`}
-    canonicalPath={getPackageSourceHref(pack.name, pack.version)}
     contentClass="container-shell py-8 md:py-12"
 >
     <header class="mb-6">

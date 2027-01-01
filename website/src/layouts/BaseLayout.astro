@@ -9,6 +9,7 @@ import "../styles/global.css";
 interface Props {
     title?: string;
     description?: string;
+    // Only for a page whose address is not its route with a final slash.
     canonicalPath?: string;
     contentClass?: string;
     // Forwarded to the header search box.  See Header.astro for semantics.
