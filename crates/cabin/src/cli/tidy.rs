@@ -17,6 +17,7 @@
 //! directly and a build is unnecessary for analysis.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -438,33 +439,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     if let Some(jobs) = jobs {
         reporter.verbose(format_args!("cabin: jobs = {}", jobs.get()));
     }
-    // The options as `run_tidy` passes them.  It passes patterns that
-    // match the files; the files themselves are listed below.
-    reporter.very_verbose(format_args!(
-        "cabin: running `{} -p {}{}{} <{} file{}>`",
-        executable.to_string_lossy(),
-        profile_build_root.display(),
-        match mode {
-            TidyMode::Fix => " -fix",
-            TidyMode::Check => "",
-        },
-        match (tidy_verbosity, jobs) {
-            (TidyVerbosity::Normal, Some(j)) => format!(" -quiet -j {}", j.get()),
-            (TidyVerbosity::Normal, None) => " -quiet".to_owned(),
-            (TidyVerbosity::Verbose, Some(j)) => format!(" -j {}", j.get()),
-            (TidyVerbosity::Verbose, None) => String::new(),
-        },
-        files.len(),
-        plural(files.len()),
-    ));
-    for file in &files {
-        reporter.very_verbose(format_args!(
-            "  {}",
-            display_workspace_relative(&graph.root_dir, file),
-        ));
-    }
-
-    let tidy_request = TidyRequest {
+    let request = TidyRequest {
         executable,
         compile_database_dir: profile_build_root,
         files,
@@ -472,8 +447,23 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         jobs,
         verbosity: tidy_verbosity,
     };
+    // The runner passes patterns that match the files; the files
+    // themselves are listed below.
+    reporter.very_verbose(format_args!(
+        "cabin: running `{} {} <{} file{}>`",
+        request.executable.to_string_lossy(),
+        request.options().join(OsStr::new(" ")).to_string_lossy(),
+        request.files.len(),
+        plural(request.files.len()),
+    ));
+    for file in &request.files {
+        reporter.very_verbose(format_args!(
+            "  {}",
+            display_workspace_relative(&graph.root_dir, file),
+        ));
+    }
 
-    match run_tidy(&tidy_request) {
+    match run_tidy(&request) {
         Ok(TidyReport::Tidied { files_processed }) => {
             reporter.status(
                 "Checked",
