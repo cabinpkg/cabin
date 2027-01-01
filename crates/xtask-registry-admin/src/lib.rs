@@ -181,6 +181,12 @@ pub fn wrangler(arguments: &[&str]) -> Command {
     command
 }
 
+/// `wrangler d1 execute DB <flag>` of one statement, which answers
+/// what [`results`] reads.
+pub(crate) fn d1_query(flag: &str, sql: &str) -> Command {
+    wrangler(&["d1", "execute", "DB", flag, "--json", "--command", sql])
+}
+
 /// The captured stdout of `command`, or an error naming it.
 ///
 /// # Errors

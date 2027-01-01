@@ -17,7 +17,9 @@ use serde::Deserialize;
 // verdict aligned with the gate's.
 use xtask_workflow_guard::migrations_pending;
 
-use crate::{display, key_value, output, registry_dir, repo_root, results, step, wrangler};
+use crate::{
+    d1_query, display, key_value, output, registry_dir, repo_root, results, step, wrangler,
+};
 
 // The stored total is what the breaker reads: the sum of what every
 // publisher is charged. Each analytics_* row is the breaker's last read
@@ -105,30 +107,14 @@ pub fn run() -> Result<()> {
     migrations_stamp();
 
     step("service state (meta; api/README.md \"Service mode\")");
-    let state = output(&mut wrangler(&[
-        "d1",
-        "execute",
-        "DB",
-        "--remote",
-        "--json",
-        "--command",
-        SERVICE_STATE,
-    ]))?;
+    let state = output(&mut d1_query("--remote", SERVICE_STATE))?;
     for row in results(&state)? {
         let (key, value) = key_value(&row)?;
         println!("    {key}: {value}");
     }
 
     step("corpus counts (D1)");
-    let counts = output(&mut wrangler(&[
-        "d1",
-        "execute",
-        "DB",
-        "--remote",
-        "--json",
-        "--command",
-        COUNTS,
-    ]))?;
+    let counts = output(&mut d1_query("--remote", COUNTS))?;
     let counts = results(&counts)?;
     // One row, always: the SELECT is a list of scalar sub-selects. No
     // row means the answer was not the one this asks for.
@@ -138,40 +124,10 @@ pub fn run() -> Result<()> {
     }
 
     step("alerts (D1; api/README.md \"Alerts\")");
-    let alerts = output(&mut wrangler(&[
-        "d1",
-        "execute",
-        "DB",
-        "--remote",
-        "--json",
-        "--command",
-        ALERTS,
-    ]))?;
-    for row in results(&alerts)? {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|(key, value)| format!("{key}={}", display(value)))
-            .collect();
-        println!("    {}", cells.join(" "));
-    }
+    print_rows(ALERTS)?;
 
     step("notifications (D1; api/README.md \"Notifications\")");
-    let notifications = output(&mut wrangler(&[
-        "d1",
-        "execute",
-        "DB",
-        "--remote",
-        "--json",
-        "--command",
-        NOTIFICATIONS,
-    ]))?;
-    for row in results(&notifications)? {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|(key, value)| format!("{key}={}", display(value)))
-            .collect();
-        println!("    {}", cells.join(" "));
-    }
+    print_rows(NOTIFICATIONS)?;
 
     governor_usage()?;
 
@@ -190,6 +146,18 @@ pub fn run() -> Result<()> {
     }
 
     println!("diagnose OK");
+    Ok(())
+}
+
+/// Prints each row of a live query on one line, as `column=value`.
+fn print_rows(sql: &str) -> Result<()> {
+    for row in results(&output(&mut d1_query("--remote", sql))?)? {
+        let cells: Vec<String> = row
+            .iter()
+            .map(|(key, value)| format!("{key}={}", display(value)))
+            .collect();
+        println!("    {}", cells.join(" "));
+    }
     Ok(())
 }
 

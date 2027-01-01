@@ -77,7 +77,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use xtask_workflow_guard::migrations_pending::{self, digest, migration_files};
 
 use crate::launch_guard::Mode;
-use crate::{column_lines, display, output, registry_root, results, status, step, wrangler};
+use crate::{
+    column_lines, d1_query, display, output, registry_root, results, status, step, wrangler,
+};
 
 /// Is there anything to read the applied names out of?  A first
 /// provisioning has no `d1_migrations` table, which is the one absence
@@ -361,18 +363,7 @@ fn basename(file: &Path) -> std::borrow::Cow<'_, str> {
 }
 
 fn d1(sql: &str) -> Result<String> {
-    output(
-        wrangler(&[
-            "d1",
-            "execute",
-            "DB",
-            "--remote",
-            "--json",
-            "--command",
-            sql,
-        ])
-        .current_dir(registry_root()),
-    )
+    output(d1_query("--remote", sql).current_dir(registry_root()))
 }
 
 /// `wrangler d1 migrations apply DB <flag>`, whose output is the
