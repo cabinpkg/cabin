@@ -28,15 +28,12 @@ const FAKE_SQLITE3_C: &str = include_str!("../fixtures/fake-port-smoke/sqlite3/s
 const SQLITE3_MANIFEST: &str = include_str!("../fixtures/fake-port-smoke/sqlite3/cabin.toml");
 const SQLITE3_MAIN_C: &str = include_str!("../fixtures/fake-port-smoke/sqlite3/main.c");
 
-const FAKE_PNG_H: &str =
-    include_str!("../fixtures/fake-libpng-transitive/archives/fake-libpng-1.6.50/png.h");
-const FAKE_PNG_C: &str =
-    include_str!("../fixtures/fake-libpng-transitive/archives/fake-libpng-1.6.50/png.c");
-const FAKE_PNGLIBCONF_H: &str = include_str!(
-    "../fixtures/fake-libpng-transitive/archives/fake-libpng-1.6.50/scripts/pnglibconf.h.prebuilt"
-);
+const FAKE_PNG_H: &str = include_str!("../fixtures/fake-port-smoke/libpng/png.h");
+const FAKE_PNG_C: &str = include_str!("../fixtures/fake-port-smoke/libpng/png.c");
+const FAKE_PNGLIBCONF_H: &str =
+    include_str!("../fixtures/fake-port-smoke/libpng/pnglibconf.h.prebuilt");
 const LIBPNG_MANIFEST: &str = include_str!("../fixtures/fake-port-smoke/libpng/cabin.toml");
-const LIBPNG_MAIN_C: &str = include_str!("../fixtures/fake-libpng-transitive/consumer/src/main.c");
+const LIBPNG_MAIN_C: &str = include_str!("../fixtures/fake-port-smoke/libpng/main.c");
 
 // The manifest of the fake stb port, inline like the header it ships.
 const STB_MANIFEST: &str = r#"[package]
@@ -203,6 +200,29 @@ fn build_and_run(staged: &StagedPorts, manifest: &Path, build_dir: &Path) -> Str
     };
     output("build");
     String::from_utf8(output("run").stdout).expect("stdout is utf-8")
+}
+
+/// The index document of `cabin-ports/<name>` in a file registry.
+#[track_caller]
+fn index_document(registry: &Path, name: &str) -> serde_json::Value {
+    let path = registry.join(format!("packages/cabin-ports/{name}.json"));
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The source tree of `cabin-ports/<name>` that a fetch rebuilt in `cache`.
+#[track_caller]
+fn rebuilt_source(cache: &Path, name: &str) -> PathBuf {
+    let sources = cache.join("recipes/sha256");
+    let declared = format!("name = \"cabin-ports/{name}\"");
+    fs::read_dir(&sources)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            fs::read_to_string(path.join("cabin.toml"))
+                .is_ok_and(|manifest| manifest.contains(&declared))
+        })
+        .unwrap_or_else(|| panic!("no rebuilt source of {name} under {}", sources.display()))
 }
 
 /// `deps = ["cabin-ports/zlib"]` resolves to the package's sole
@@ -426,12 +446,7 @@ fn fetch_caches_registry_archives_for_offline_reuse() {
 
     fetch(staged.cache(), &[]).assert().success();
 
-    let sources = staged.cache().join("recipes/sha256");
-    let extracted = fs::read_dir(&sources)
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|entry| entry.path().join("cabin.toml").is_file());
-    assert!(extracted, "no rebuilt source under {}", sources.display());
+    assert!(rebuilt_source(&staged.cache(), "zlib").is_dir());
 
     fs::rename(
         staged.registry().join("archives"),
@@ -488,11 +503,7 @@ fn vendor_reconstructs_offline_builds_from_scoped_registry() {
             .is_file()
     );
     let vendored_revision = |package: &str, version: &str| -> String {
-        let body =
-            fs::read_to_string(vendor_dir.join(format!("packages/cabin-ports/{package}.json")))
-                .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-        value["versions"][version]["revision"]
+        index_document(&vendor_dir, package)["versions"][version]["revision"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -622,10 +633,7 @@ fn patched_port_round_trips_through_the_staged_registry() {
         &root.path().join("stage"),
     );
 
-    let index: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(registry.join("packages/cabin-ports/zlib.json")).unwrap(),
-    )
-    .unwrap();
+    let index = index_document(&registry, "zlib");
     assert_eq!(
         index["versions"]["1.3.1"]["upstream"]["patches"],
         serde_json::json!(["patches/0001-fix.patch"])
@@ -650,16 +658,7 @@ fn patched_port_round_trips_through_the_staged_registry() {
         .assert()
         .success();
 
-    let sources = cache.join("recipes/sha256");
-    let fetched = fs::read_dir(&sources)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            fs::read_to_string(path.join("cabin.toml"))
-                .is_ok_and(|manifest| manifest.contains("name = \"cabin-ports/zlib\""))
-        })
-        .expect("fetched zlib source tree");
+    let fetched = rebuilt_source(&cache, "zlib");
     // The rebuilt tree carries the *patched* source and the patch
     // file itself at its declared path.
     assert_eq!(
@@ -695,10 +694,7 @@ fn provenance_round_trips_committed_pin_into_index_and_archived_manifest() {
         .and_then(|rest| rest.strip_suffix('"'))
         .expect("fixture manifest pins an upstream checksum");
 
-    let index: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(staged.registry().join("packages/cabin-ports/libpng.json")).unwrap(),
-    )
-    .unwrap();
+    let index = index_document(&staged.registry(), "libpng");
     let upstream = &index["versions"]["1.6.50"]["upstream"];
     assert_eq!(
         upstream["url"],
@@ -740,13 +736,8 @@ fn provenance_round_trips_committed_pin_into_index_and_archived_manifest() {
         .assert()
         .success();
 
-    let sources = staged.cache().join("recipes/sha256");
-    let archived_manifest = fs::read_dir(&sources)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter_map(|entry| fs::read_to_string(entry.path().join("cabin.toml")).ok())
-        .find(|manifest| manifest.contains("name = \"cabin-ports/libpng\""))
-        .expect("fetched libpng source holds its archived manifest");
+    let fetched = rebuilt_source(&staged.cache(), "libpng");
+    let archived_manifest = fs::read_to_string(fetched.join("cabin.toml")).unwrap();
     for expected in [
         "[package.upstream]",
         "url = \"https://ports.invalid/libpng-1.6.50.tar.gz\"",
