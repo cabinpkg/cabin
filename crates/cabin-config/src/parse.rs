@@ -1453,4 +1453,172 @@ max-size = "2 GiB"
         let err = parse_config_str("[resolver]\nprefer = \"newest\"\n").unwrap_err();
         assert_matches!(err, ConfigParseError::Toml(_));
     }
+
+    /// A misspelled key must not leave its setting at the default in
+    /// silence.
+    #[test]
+    fn every_table_refuses_a_key_that_it_does_not_have() {
+        for table in [
+            "[registry]\nindex-path = \"index\"\n",
+            "[paths]\n",
+            "[build]\n",
+            "[gc]\n",
+            "[resolver]\n",
+            "[toolchain]\n",
+            "[term]\n",
+            "[trust]\n",
+            "[upstream]\nmirrors = []\n",
+            "[patch.dep]\npath = \"dep\"\n",
+            "[source-replacement.\"https://example.com\"]\nindex-path = \"index\"\n",
+        ] {
+            parse_config_str(table).unwrap();
+            let refused = parse_config_str(&format!("{table}zebra = true\n")).unwrap_err();
+            let message = crate::error::error_chain(&refused);
+            let mut words = message.split(|c: char| !c.is_alphanumeric());
+            assert!(words.any(|word| word == "zebra"), "{table}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_blank_value_is_refused_under_its_own_key() {
+        for (text, expected) in [
+            (
+                "[registry]\nindex-path = \"\"",
+                ConfigParseError::EmptyIndexPath,
+            ),
+            (
+                "[registry]\nindex-path = \" \\t\"",
+                ConfigParseError::EmptyIndexPath,
+            ),
+            (
+                "[registry]\nindex-url = \"\"",
+                ConfigParseError::EmptyIndexUrl,
+            ),
+            (
+                "[registry]\nindex-url = \" \\t\"",
+                ConfigParseError::EmptyIndexUrl,
+            ),
+            (
+                "[paths]\nbuild-dir = \"\"",
+                ConfigParseError::EmptyPath { key: "build-dir" },
+            ),
+            (
+                "[toolchain]\ncc = \" \"",
+                ConfigParseError::EmptyToolSpec { key: "cc" },
+            ),
+            (
+                "[toolchain]\nar = \" \"",
+                ConfigParseError::EmptyToolSpec { key: "ar" },
+            ),
+        ] {
+            assert_eq!(parse_config_str(text).unwrap_err(), expected, "{text}");
+        }
+        parse_config_str("[build]\nprofile = \" \\t\"").unwrap_err();
+        assert_eq!(parse_config_str("[registry]").unwrap().registry, None);
+    }
+
+    /// The first refused counts would be 0 and 1 in 32 bits.
+    #[test]
+    fn a_job_count_is_never_cut_to_fit() {
+        let jobs = |count: u64| parse_config_str(&format!("[build]\njobs = {count}"));
+        let largest = jobs(4_294_967_295).unwrap().build.jobs.unwrap();
+        assert_eq!(largest.get(), u32::MAX);
+        for count in [4_294_967_296, 4_294_967_297] {
+            let value = count.to_string();
+            assert_eq!(
+                jobs(count).unwrap_err(),
+                ConfigParseError::InvalidBuildJobs { value }
+            );
+        }
+    }
+
+    #[test]
+    fn a_patch_without_a_package_or_a_path_is_refused() {
+        let refused = |row: &str| parse_config_str(&format!("[patch]\n{row}")).unwrap_err();
+        assert_matches!(
+            refused("\"not a name\" = { path = \"dep\" }"),
+            ConfigParseError::InvalidPatchPackageName(_)
+        );
+        for source in ["", "path = \"\"", "path = \" \""] {
+            let package = "acme/dep".to_owned();
+            assert_eq!(
+                refused(&format!("\"acme/dep\" = {{ {source} }}")),
+                ConfigParseError::InvalidPatch {
+                    package: package.clone(),
+                    source: cabin_core::PatchValidationError::MissingSource { package },
+                },
+                "{source}"
+            );
+        }
+    }
+
+    /// What a project may not lead to the network on Windows.  A bare tool
+    /// name, a URL and a runner's arguments are no paths.
+    #[test]
+    fn every_declared_path_is_listed() {
+        let parsed = parse_config_str(
+            r#"
+            [registry]
+            index-path = "index"
+            [paths]
+            cache-dir = "cache"
+            build-dir = "out"
+            [build]
+            compiler-wrapper = "./wrapper"
+            [toolchain]
+            cc = "./cc"
+            cxx = "./cxx"
+            ar = "./ar"
+            [patch]
+            dep = { path = "dep" }
+            other = { path = "fork" }
+            [source-replacement]
+            "/original" = { index-path = "mirror" }
+            "https://example.com/a" = { index-url = "https://example.com/b" }
+            "https://example.com/c" = { index-path = "second" }
+            [runner]
+            aarch64-unknown-linux-gnu = ["./run", "./argument"]
+            riscv64gc-unknown-linux-gnu = ["./qemu"]
+            [sysroot]
+            aarch64-unknown-linux-gnu = "arm"
+            riscv64gc-unknown-linux-gnu = "riscv"
+            "#,
+        )
+        .unwrap();
+        let mut paths = parsed.declared_paths().collect::<Vec<_>>();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "./ar",
+                "./cc",
+                "./cxx",
+                "./qemu",
+                "./run",
+                "./wrapper",
+                "/original",
+                "arm",
+                "cache",
+                "dep",
+                "fork",
+                "index",
+                "mirror",
+                "out",
+                "riscv",
+                "second"
+            ]
+        );
+        let names = parse_config_str(
+            r#"
+            [registry]
+            index-url = "https://example.com"
+            [build]
+            compiler-wrapper = "ccache"
+            [toolchain]
+            cc = "cc"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(names.declared_paths().count(), 0);
+    }
 }
