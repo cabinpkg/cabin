@@ -98,6 +98,8 @@ mod tests {
     use crate::{SourceContext, parse_package_entry};
     use std::path::Path;
 
+    /// It asks for no name that is known, that only an optional edge or a
+    /// yanked version needs, or that it asked for before.
     #[test]
     fn the_walk_batches_build_and_normal_edges_and_asks_once_even_on_cycles() {
         let name = |s: &str| PackageName::new(s).unwrap();
@@ -108,7 +110,11 @@ mod tests {
             r#"{
             "schema": 1, "name": "app", "versions": {
                 "1.0.0": { "license": "MIT", "build-dependencies": { "tool": "^1" } },
-                "2.0.0": { "license": "MIT", "dependencies": { "lib": "^1" } }
+                "2.0.0": { "license": "MIT", "dependencies": {
+                    "known": "^1", "lib": "^1",
+                    "optional": { "version": "^1", "optional": true }
+                } },
+                "3.0.0": { "license": "MIT", "yanked": true, "dependencies": { "gone": "^1" } }
             }
         }"#,
         );
@@ -119,18 +125,20 @@ mod tests {
             }
         }"#,
         );
-        let roots = [name("other"), name("app"), name("app")];
+        let roots = ["other", "app", "known", "app"].map(name);
+        let known = BTreeSet::from([name("known")]);
         let mut waves = [
             (["app", "other"], vec![Some(app.clone()), None]),
             (["lib", "tool"], vec![None, Some(tool.clone())]),
         ]
         .into_iter();
-        let loaded = walk_dependencies(&roots, &BTreeSet::new(), false, |names| {
+        let loaded = walk_dependencies(&roots, &known, false, |names| {
             let (expected, entries) = waves.next().expect("no repeated lookups");
             assert_eq!(names, expected.map(name));
             Ok::<_, ()>(entries)
         })
         .unwrap();
+        assert!(loaded.keys().eq(&["app", "lib", "other", "tool"].map(name)));
         assert_eq!(loaded[&name("app")], app);
         assert_eq!(loaded[&name("tool")], tool);
         for absent in ["lib", "other"] {
@@ -140,34 +148,53 @@ mod tests {
         }
     }
 
+    /// Any other index fails there, and asks for nothing more.
     #[test]
     fn a_saved_index_leaves_out_what_it_cannot_read_unless_asked_for_it() {
         let name = |s: &str| PackageName::new(s).unwrap();
-        let app = parse_package_entry(
+        let entry = |text: &str| {
+            let place = SourceContext::LocalDir(Path::new("."));
+            parse_package_entry(text, None, &place, None).unwrap()
+        };
+        let app = entry(
             r#"{
             "schema": 1, "name": "app", "versions": {
                 "1.0.0": { "license": "MIT", "dependencies": { "tool": "^1" } },
                 "2.0.0": { "license": "MIT", "dependencies": { "lib": "^1" } }
             }
         }"#,
-            None,
-            &SourceContext::LocalDir(Path::new(".")),
-            None,
-        )
-        .unwrap();
+        );
+        let tool = entry(
+            r#"{
+            "schema": 1, "name": "tool", "versions": {
+                "1.0.0": { "license": "MIT", "dependencies": { "next": "^1" } }
+            }
+        }"#,
+        );
         let walk = |root: &str, saved| {
-            walk_dependencies(&[name(root)], &BTreeSet::new(), saved, |names| {
+            let mut asked = Vec::new();
+            let walked = walk_dependencies(&[name(root)], &BTreeSet::new(), saved, |names| {
+                asked.extend(names.iter().map(ToString::to_string));
                 let entry = |name: &PackageName| match name.as_str() {
                     "app" => Ok(Some(app.clone())),
-                    "tool" => Ok(None),
+                    "tool" => Ok(Some(tool.clone())),
+                    "next" => Ok(None),
                     missing => Err(missing.to_owned()),
                 };
                 names.iter().map(entry).collect()
-            })
-            .map(|packages| packages.into_keys().collect::<Vec<_>>())
+            });
+            let found = walked.map(|packages| packages.into_keys().collect::<Vec<_>>());
+            (found, asked.join(" "))
         };
-        assert_eq!(walk("app", true), Ok(vec![name("app"), name("tool")]));
-        assert_eq!(walk("app", false), Err("lib".to_owned()));
-        assert_eq!(walk("lib", true), Err("lib".to_owned()));
+        let lib = || Err("lib".to_owned());
+        assert_eq!(
+            walk("app", true),
+            (
+                Ok(["app", "next", "tool"].map(name).to_vec()),
+                "app lib tool next".to_owned()
+            )
+        );
+        assert_eq!(walk("app", false), (lib(), "app lib tool".to_owned()));
+        assert_eq!(walk("lib", true), (lib(), "lib".to_owned()));
     }
 }

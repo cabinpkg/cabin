@@ -104,9 +104,13 @@ impl HttpClient {
     /// disabled.  Disabling redirects keeps fetches pinned to the
     /// origins the registry's own configuration names.
     pub fn new() -> Self {
+        Self::with_timeout(DEFAULT_TIMEOUT)
+    }
+
+    fn with_timeout(timeout: Duration) -> Self {
         let agent = ureq::AgentBuilder::new()
             .user_agent(cabin_core::registry::USER_AGENT)
-            .timeout(DEFAULT_TIMEOUT)
+            .timeout(timeout)
             .redirects(0)
             // Each parallel index fetch keeps its connection for the next wave.
             .max_idle_connections_per_host(crate::source::PARALLEL_FETCHES)
@@ -636,6 +640,71 @@ mod tests {
         assert!(err.to_string().contains("exceeded 4 bytes"), "{err}");
     }
 
+    /// The cap counts what all reads together return.
+    #[test]
+    fn the_cap_holds_across_small_reads() {
+        let read = |body: &'static [u8]| {
+            let mut capped = Capped {
+                body: Box::new(body),
+                limit: 4,
+                read: 0,
+            };
+            let mut read = Vec::new();
+            let mut byte = [0];
+            loop {
+                match capped.read(&mut byte) {
+                    Ok(0) => return (read, "complete"),
+                    Ok(_) => read.push(byte[0]),
+                    Err(_) => return (read, "refused"),
+                }
+            }
+        };
+        assert_eq!(read(b"four"), (b"four".to_vec(), "complete"));
+        assert_eq!(read(b"fives"), (b"five".to_vec(), "refused"));
+    }
+
+    #[test]
+    fn a_new_client_takes_up_to_64_mib() {
+        const CAP: usize = 64 * 1024 * 1024;
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let listener = Arc::clone(&server);
+        let thread = std::thread::spawn(move || {
+            while let Ok(req) = listener.recv() {
+                let size = req.url()[1..].parse().unwrap();
+                let body = std::io::repeat(0).take(size as u64);
+                let response = tiny_http::Response::new(200.into(), vec![], body, Some(size), None);
+                // The client hangs up past the cap.
+                let _ = req.respond(response);
+            }
+        });
+        let client = HttpClient::new();
+        let read = |size: usize| {
+            let mut body = client
+                .download_stream(&format!("{url}/{size}"), "pkg")
+                .unwrap();
+            std::io::copy(&mut body, &mut std::io::sink())
+        };
+        assert_eq!(read(CAP).unwrap(), CAP as u64);
+        assert!(read(CAP + 1).is_err());
+        server.unblock();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_registry_that_does_not_answer_ends_the_request() {
+        // Connections wait in the backlog of a listener that accepts none.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/pkg.json", listener.local_addr().unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let client = HttpClient::with_timeout(Duration::from_millis(50));
+            sender.send(client.get_bytes(&url, "pkg"))
+        });
+        let answer = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(matches!(answer, Err(IndexHttpError::Transport { .. })));
+    }
+
     /// A connection that closes before the declared length fails the
     /// stream, so a cut-off archive never reads as a complete one.
     #[test]
@@ -789,6 +858,33 @@ mod tests {
             .get_bytes(&format!("{}/echo-auth", server.url), "pkg")
             .unwrap();
         assert_eq!(body, b"none");
+    }
+
+    #[test]
+    fn a_credential_needs_the_url_of_a_registry() {
+        for (url, shown, reason) in [
+            // The reason is in the words of the URL parser.
+            ("registry.example.com", "registry.example.com", ""),
+            (
+                "ftp://registry.example.com",
+                "ftp://registry.example.com",
+                "scheme",
+            ),
+            (
+                "https://user:sesame@registry.example.com",
+                "https://***@registry.example.com",
+                "credentials",
+            ),
+        ] {
+            let err =
+                RegistryAuth::for_index_url(url, Token::parse(TEST_TOKEN).unwrap()).unwrap_err();
+            assert!(!err.to_string().contains("sesame"), "{err}");
+            let IndexHttpError::InvalidUrl { url, message } = err else {
+                panic!("expected InvalidUrl, got {err:?}");
+            };
+            assert_eq!(url, shown);
+            assert!(message.contains(reason), "{message}");
+        }
     }
 
     /// The cleartext rule, exercised as a pure predicate: plain
@@ -1164,6 +1260,12 @@ mod tests {
                 r#"{"errors":[{"detail":"nope","code":"registry_over_budgets"}]}"#.to_owned(),
             ),
             (503, r#"{"errors":[]}"#.to_owned()),
+            // The first entry is the one that counts.
+            (
+                503,
+                r#"{"errors":[{"detail":"no"},{"detail":"no","code":"registry_over_budget"}]}"#
+                    .to_owned(),
+            ),
             (
                 503,
                 "<html><body>Service Unavailable</body></html>".to_owned(),
