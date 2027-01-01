@@ -126,24 +126,12 @@ pub async fn resolve_github_id(
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-
     use rusqlite::OptionalExtension as _;
 
     use super::*;
     use crate::test_db::migrated_connection;
+    use crate::test_executor::block_on;
     use crate::{allowlist, auth, sql};
-
-    /// The test provider's futures are always immediately ready, so one
-    /// poll is the whole executor.
-    fn block_on<F: Future>(future: F) -> F::Output {
-        match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(output) => output,
-            Poll::Pending => unreachable!("test futures never pend"),
-        }
-    }
 
     /// A fake GitHub: one known access token proving one numeric id,
     /// everything else refused - or a provider-level failure, the

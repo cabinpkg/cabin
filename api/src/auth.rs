@@ -188,44 +188,30 @@ mod tests {
     }
 
     #[test]
-    fn format_trustpub_token_has_the_documented_shape() {
-        // 32 bytes render as ceil(32 / 3) * 4 - 1 = 43 unpadded
-        // base64url characters.
-        let token = format_trustpub_token(&[0xA5; 32]);
-        let digits = token.strip_prefix("cabin_tp_").expect("cabin_tp_ prefix");
-        assert_eq!(digits.len(), 43);
-        assert!(
-            digits
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "token: {token}"
-        );
-        // Every input byte reaches the rendered secret.
-        let baseline = format_trustpub_token(&[0; 32]);
-        for position in 0..32 {
-            let mut bytes = [0u8; 32];
-            bytes[position] = 1;
-            assert_ne!(format_trustpub_token(&bytes), baseline, "byte {position}");
-        }
-    }
-
-    #[test]
-    fn format_session_token_has_the_documented_shape() {
-        let token = format_session_token(&[0xA5; 32]);
-        let digits = token.strip_prefix("cabin_ses_").expect("cabin_ses_ prefix");
-        assert_eq!(digits.len(), 43);
-        assert!(
-            digits
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "token: {token}"
-        );
-        // Every input byte reaches the rendered secret.
-        let baseline = format_session_token(&[0; 32]);
-        for position in 0..32 {
-            let mut bytes = [0u8; 32];
-            bytes[position] = 1;
-            assert_ne!(format_session_token(&bytes), baseline, "byte {position}");
+    fn issued_tokens_have_the_documented_shape() {
+        type Format = fn(&[u8; 32]) -> String;
+        for (prefix, format_token) in [
+            ("cabin_tp_", format_trustpub_token as Format),
+            ("cabin_ses_", format_session_token),
+        ] {
+            // 32 bytes render as ceil(32 / 3) * 4 - 1 = 43 unpadded
+            // base64url characters.
+            let token = format_token(&[0xA5; 32]);
+            let digits = token.strip_prefix(prefix).expect(prefix);
+            assert_eq!(digits.len(), 43, "token: {token}");
+            assert!(
+                digits
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                "token: {token}"
+            );
+            // Every input byte reaches the rendered secret.
+            let baseline = format_token(&[0; 32]);
+            for position in 0..32 {
+                let mut bytes = [0u8; 32];
+                bytes[position] = 1;
+                assert_ne!(format_token(&bytes), baseline, "{prefix} byte {position}");
+            }
         }
     }
 

@@ -602,6 +602,7 @@ impl JwksProvider for GithubJwks {
 mod tests {
     use super::*;
     use crate::test_db::migrated_connection;
+    use crate::test_executor::block_on;
     use crate::{auth, sql};
     use rsa::PrivateKey;
     use rsa::pkcs1v15::SigningKey;
@@ -610,27 +611,13 @@ mod tests {
     use rusqlite::OptionalExtension as _;
     use serde_json::{Value, json};
     use std::cell::Cell;
-    use std::future::Future;
-    use std::pin::pin;
     use std::sync::OnceLock;
-    use std::task::{Context, Poll, Waker};
 
     /// Far ahead of any real clock: the jti ledger's statements judge
     /// a window by the database's own.
     const NOW: i64 = 4_000_000_000;
     const KID_A: &str = "key-a";
     const KID_B: &str = "key-b";
-
-    /// The test provider's futures are always immediately ready, so one
-    /// poll with a no-op waker is a complete executor.
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut future = pin!(future);
-        let mut cx = Context::from_waker(Waker::noop());
-        match future.as_mut().poll(&mut cx) {
-            Poll::Ready(value) => value,
-            Poll::Pending => unreachable!("test futures never pend"),
-        }
-    }
 
     struct TestKey {
         signing: SigningKey<Sha256>,
@@ -744,12 +731,20 @@ mod tests {
         })
     }
 
-    fn verify_claims(claims: &Value) -> Result<GithubClaims, VerifyError> {
+    /// Verifies an exchange token against a key set that holds [`key_a`].
+    fn verify_token(token: &str) -> Result<GithubClaims, VerifyError> {
         let provider = TestJwks::new(&[key_a()], None);
-        let token = sign_token(key_a(), &rs256_header(KID_A), claims);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(provider.bypass_calls.get(), 0, "no refetch on a known kid");
+        let result = block_on(verify(token, &provider, DEFAULT_AUDIENCE, NOW));
+        assert_eq!(
+            provider.bypass_calls.get(),
+            0,
+            "only an unknown kid causes a refetch"
+        );
         result
+    }
+
+    fn verify_claims(claims: &Value) -> Result<GithubClaims, VerifyError> {
+        verify_token(&sign_token(key_a(), &rs256_header(KID_A), claims))
     }
 
     #[test]
@@ -993,39 +988,30 @@ mod tests {
     }
 
     #[test]
-    fn the_expected_audience_parameter_is_what_is_enforced() {
-        // The audience is a parameter so the module's two consumers keep
-        // distinct audiences.
-        let custom = "verifier.cabinpkg.com";
-        let mut claims = base_claims();
-        claims["aud"] = json!(custom);
-        let token = sign_token(key_a(), &rs256_header(KID_A), &claims);
-        let provider = TestJwks::new(&[key_a()], None);
-        assert!(block_on(verify(&token, &provider, custom, NOW)).is_ok());
+    fn a_token_verifies_only_for_its_own_audience() {
+        let admit = |audience: &str, expected: &str| {
+            let mut claims = base_claims();
+            claims["aud"] = json!(audience);
+            let token = sign_token(key_a(), &rs256_header(KID_A), &claims);
+            let provider = TestJwks::new(&[key_a()], None);
+            block_on(verify(&token, &provider, expected, NOW)).map(|_| ())
+        };
+        // The verdict endpoint refuses a valid exchange token, and the
+        // exchange a valid verifier token, for the audience alone.
         assert_eq!(
-            block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW)),
-            Err(VerifyError::Audience),
+            admit(DEFAULT_AUDIENCE, VERIFIER_AUDIENCE),
+            Err(VerifyError::Audience)
         );
-    }
-
-    #[test]
-    fn the_exchange_and_verifier_audiences_are_mutually_dead() {
-        // A perfectly valid exchange token presented to the verdict
-        // endpoint (and vice versa) must die on the audience alone.
-        let provider = TestJwks::new(&[key_a()], None);
-        let exchange = sign_token(key_a(), &rs256_header(KID_A), &base_claims());
+        assert_eq!(admit(VERIFIER_AUDIENCE, VERIFIER_AUDIENCE), Ok(()));
         assert_eq!(
-            block_on(verify(&exchange, &provider, VERIFIER_AUDIENCE, NOW)),
-            Err(VerifyError::Audience),
+            admit(VERIFIER_AUDIENCE, DEFAULT_AUDIENCE),
+            Err(VerifyError::Audience)
         );
-        let mut claims = base_claims();
-        claims["aud"] = json!(VERIFIER_AUDIENCE);
-        let verifier = sign_token(key_a(), &rs256_header(KID_A), &claims);
-        assert!(block_on(verify(&verifier, &provider, VERIFIER_AUDIENCE, NOW)).is_ok());
-        assert_eq!(
-            block_on(verify(&verifier, &provider, DEFAULT_AUDIENCE, NOW)),
-            Err(VerifyError::Audience),
-        );
+        // The parameter decides, also for an audience the module does
+        // not define.
+        let other = "verifier.cabinpkg.com";
+        assert_eq!(admit(other, other), Ok(()));
+        assert_eq!(admit(other, DEFAULT_AUDIENCE), Err(VerifyError::Audience));
     }
 
     #[test]
@@ -1074,22 +1060,22 @@ mod tests {
     }
 
     #[test]
-    fn alg_none_is_rejected() {
-        let header = json!({ "alg": "none", "kid": KID_A });
-        let token = format!("{}.{}.", encode(&header), encode(&base_claims()));
-        let provider = TestJwks::new(&[key_a()], None);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(result, Err(VerifyError::Algorithm));
-    }
-
-    #[test]
-    fn alg_hs256_is_rejected() {
-        let header = json!({ "alg": "HS256", "kid": KID_A });
+    fn alg_none_and_hs256_are_rejected() {
         let forged = Base64UrlUnpadded::encode_string(b"not-an-rsa-signature");
-        let token = format!("{}.{}.{forged}", encode(&header), encode(&base_claims()));
-        let provider = TestJwks::new(&[key_a()], None);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(result, Err(VerifyError::Algorithm));
+        for (header, signature) in [
+            (json!({ "alg": "none", "kid": KID_A }), ""),
+            (json!({ "alg": "HS256", "kid": KID_A }), forged.as_str()),
+            // The header checks are ordered like the claims: alg answers
+            // first even when kid is type garbage.
+            (json!({ "alg": "none", "kid": false }), ""),
+        ] {
+            let token = format!("{}.{}.{signature}", encode(&header), encode(&base_claims()));
+            assert_eq!(
+                verify_token(&token),
+                Err(VerifyError::Algorithm),
+                "header: {header}"
+            );
+        }
     }
 
     #[test]
@@ -1099,21 +1085,12 @@ mod tests {
             json!({ "alg": "RS256", "kid": false }),
         ] {
             let token = sign_token(key_a(), &header, &base_claims());
-            let provider = TestJwks::new(&[key_a()], None);
-            let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-            assert_eq!(result, Err(VerifyError::MissingKid), "header: {header}");
+            assert_eq!(
+                verify_token(&token),
+                Err(VerifyError::MissingKid),
+                "header: {header}"
+            );
         }
-    }
-
-    #[test]
-    fn a_garbage_kid_cannot_preempt_the_alg_check() {
-        // The header checks are ordered like the claims: alg answers
-        // first even when kid is type garbage.
-        let header = json!({ "alg": "none", "kid": false });
-        let token = format!("{}.{}.", encode(&header), encode(&base_claims()));
-        let provider = TestJwks::new(&[key_a()], None);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(result, Err(VerifyError::Algorithm));
     }
 
     #[test]
@@ -1142,9 +1119,7 @@ mod tests {
         let mut tampered = base_claims();
         tampered["repository_id"] = json!(1);
         let token = format!("{header}.{}.{signature}", encode(&tampered));
-        let provider = TestJwks::new(&[key_a()], None);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(result, Err(VerifyError::Signature));
+        assert_eq!(verify_token(&token), Err(VerifyError::Signature));
     }
 
     #[test]
@@ -1167,9 +1142,7 @@ mod tests {
             exp = NOW + 600,
         );
         let token = sign_raw(key_a(), &header, &claims);
-        let provider = TestJwks::new(&[key_a()], None);
-        let parsed =
-            block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW)).expect("valid token");
+        let parsed = verify_token(&token).expect("valid token");
         assert_eq!(parsed.jti, "jti-0001");
         assert_eq!(parsed.repository_id, 119_684_778);
     }
@@ -1181,9 +1154,7 @@ mod tests {
             encode(&rs256_header(KID_A)),
             encode(&base_claims())
         );
-        let provider = TestJwks::new(&[key_a()], None);
-        let result = block_on(verify(&token, &provider, DEFAULT_AUDIENCE, NOW));
-        assert_eq!(result, Err(VerifyError::Malformed));
+        assert_eq!(verify_token(&token), Err(VerifyError::Malformed));
     }
 
     #[test]
@@ -1434,6 +1405,29 @@ mod tests {
         .expect("auth lookup")
     }
 
+    /// The migrated schema with a second user, and the cabin-ports scope
+    /// claimed by `claimant` and owned by `owners`.
+    fn ports_claimed(claimant: i64, owners: &[i64]) -> rusqlite::Connection {
+        let conn = migrated_connection();
+        conn.execute_batch(&format!(
+            "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
+             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
+               VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
+             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
+               VALUES ('cabin-ports', {claimant}, '2026-08-15T00:00:00.000Z');"
+        ))
+        .expect("seed the claimed scope");
+        for owner in owners {
+            conn.execute(
+                "INSERT INTO scope_members (scope_name, user_id, role)
+                   VALUES ('cabin-ports', ?1, 'owner')",
+                [owner],
+            )
+            .expect("seed the owner");
+        }
+        conn
+    }
+
     fn load_configs(conn: &rusqlite::Connection, claims: &GithubClaims) -> Vec<TrustpubConfig> {
         let mut statement = conn
             .prepare(sql::TRUSTPUB_CONFIGS_BY_REPOSITORY)
@@ -1506,20 +1500,9 @@ mod tests {
     /// uniform 401, auth exemption - is `cargo registry-smoke`'s job.)
     #[test]
     fn the_exchange_flow_mints_authenticates_revokes_and_refuses_replay() {
-        let conn = migrated_connection();
-        // The cabin-ports scope claimed by user 2, whose own class
-        // stays 'default' - the granted tier must come from the token
-        // row, not the backing user.
-        conn.execute_batch(
-            "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
-               VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
-               VALUES ('cabin-ports', 2, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_members (scope_name, user_id, role)
-               VALUES ('cabin-ports', 2, 'owner');",
-        )
-        .expect("seed the claimed scope");
+        // User 2's own class stays 'default' - the granted tier must come
+        // from the token row, not the backing user.
+        let conn = ports_claimed(2, &[2]);
 
         let claims = parsed_claims();
         let configs = load_configs(&conn, &claims);
@@ -1538,11 +1521,13 @@ mod tests {
         let hash = auth::token_hash(&token);
         let created_at = "2026-08-15T00:00:00.000Z";
         let expires_at = "2026-08-15T00:30:00.000Z";
-        let (consumed, minted) = exchange_batch(
-            &conn, &claims, "tok-tp-1", &hash, created_at, expires_at, owner, config,
-        )
-        .expect("the exchange batch commits");
-        assert_eq!((consumed, minted), (1, 1));
+        let exchange = |token_id: &str, token_hash: &str| {
+            exchange_batch(
+                &conn, &claims, token_id, token_hash, created_at, expires_at, owner, config,
+            )
+            .expect("the exchange batch commits")
+        };
+        assert_eq!(exchange("tok-tp-1", &hash), (1, 1));
         // Its own jti row survived the prune: the JWT is still inside
         // its acceptance window.
         let jtis: i64 = conn
@@ -1575,18 +1560,7 @@ mod tests {
         // nothing AND mints nothing - the in-SQL guard, not the glue,
         // is what keeps a replay from producing a second token.
         let replay_hash = auth::token_hash(&auth::format_trustpub_token(&[8; 32]));
-        let (consumed, minted) = exchange_batch(
-            &conn,
-            &claims,
-            "tok-tp-2",
-            &replay_hash,
-            created_at,
-            expires_at,
-            owner,
-            config,
-        )
-        .expect("the replay batch commits");
-        assert_eq!((consumed, minted), (0, 0));
+        assert_eq!(exchange("tok-tp-2", &replay_hash), (0, 0));
         assert_eq!(auth_lookup(&conn, &replay_hash, created_at), None);
 
         // Revocation deletes the row; the token no longer
@@ -1611,17 +1585,7 @@ mod tests {
     /// the default rate.
     #[test]
     fn the_operator_backed_ports_flow_publishes_on_the_operator_bucket() {
-        let conn = migrated_connection();
-        conn.execute_batch(
-            "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
-               VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
-               VALUES ('cabin-ports', 1, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_members (scope_name, user_id, role)
-               VALUES ('cabin-ports', 2, 'owner'), ('cabin-ports', 1, 'owner');",
-        )
-        .expect("seed the claimed scope");
+        let conn = ports_claimed(1, &[2, 1]);
 
         let claims = parsed_claims();
         let configs = load_configs(&conn, &claims);
@@ -1662,17 +1626,7 @@ mod tests {
     /// left.
     #[test]
     fn only_the_claiming_owner_backs_a_scope() {
-        let conn = migrated_connection();
-        conn.execute_batch(
-            "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
-               VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
-               VALUES ('cabin-ports', 2, '2026-08-15T00:00:00.000Z');
-             INSERT INTO scope_members (scope_name, user_id, role)
-               VALUES ('cabin-ports', 2, 'owner'), ('cabin-ports', 1, 'owner');",
-        )
-        .expect("seed the claimed scope");
+        let conn = ports_claimed(2, &[2, 1]);
         let backing = || {
             conn.query_row(sql::TRUSTPUB_BACKING_OWNER, ["cabin-ports"], |row| {
                 row.get::<_, i64>(0)
@@ -1718,28 +1672,31 @@ mod tests {
         let hash = auth::token_hash(&token);
         let created_at = "2026-08-15T00:00:00.000Z";
         let expires_at = "2026-08-15T00:30:00.000Z";
-        let tx = conn.unchecked_transaction().expect("open the batch");
-        let consumed = tx
-            .execute(
-                sql::CONSUME_OIDC_JTI,
-                rusqlite::params![claims.jti, claims.verifiable_until],
-            )
-            .expect("consume the jti");
-        let minted = tx
-            .execute(
-                sql::INSERT_TRUSTPUB_VERIFY_TOKEN,
-                rusqlite::params![
-                    "tok-tv-1",
-                    backing,
-                    "trusted-publishing: registry-verify.yml",
-                    hash,
-                    created_at,
-                    expires_at
-                ],
-            )
-            .expect("mint the verify token");
-        tx.commit().expect("commit the batch");
-        assert_eq!((consumed, minted), (1, 1));
+        let exchange = |token_id: &str, token_hash: &str| {
+            let tx = conn.unchecked_transaction().expect("open the batch");
+            let consumed = tx
+                .execute(
+                    sql::CONSUME_OIDC_JTI,
+                    rusqlite::params![claims.jti, claims.verifiable_until],
+                )
+                .expect("consume the jti");
+            let minted = tx
+                .execute(
+                    sql::INSERT_TRUSTPUB_VERIFY_TOKEN,
+                    rusqlite::params![
+                        token_id,
+                        backing,
+                        "trusted-publishing: registry-verify.yml",
+                        token_hash,
+                        created_at,
+                        expires_at
+                    ],
+                )
+                .expect("mint the verify token");
+            tx.commit().expect("commit the batch");
+            (consumed, minted)
+        };
+        assert_eq!(exchange("tok-tv-1", &hash), (1, 1));
 
         let (scopes, quota_class, scope_limit) =
             auth_lookup(&conn, &hash, "2026-08-15T00:15:00.000Z").expect("the token is live");
@@ -1755,28 +1712,7 @@ mod tests {
         // as the publish shape, so a replay cannot even leave an orphan
         // row behind.
         let replay_hash = auth::token_hash(&auth::format_trustpub_token(&[10; 32]));
-        let tx = conn.unchecked_transaction().expect("open the replay batch");
-        let consumed = tx
-            .execute(
-                sql::CONSUME_OIDC_JTI,
-                rusqlite::params![claims.jti, claims.verifiable_until],
-            )
-            .expect("replay consume executes");
-        let minted = tx
-            .execute(
-                sql::INSERT_TRUSTPUB_VERIFY_TOKEN,
-                rusqlite::params![
-                    "tok-tv-2",
-                    backing,
-                    "trusted-publishing: registry-verify.yml",
-                    replay_hash,
-                    created_at,
-                    expires_at
-                ],
-            )
-            .expect("replay mint executes");
-        tx.commit().expect("commit the replay batch");
-        assert_eq!((consumed, minted), (0, 0));
+        assert_eq!(exchange("tok-tv-2", &replay_hash), (0, 0));
         assert_eq!(auth_lookup(&conn, &replay_hash, created_at), None);
     }
 
@@ -1791,39 +1727,31 @@ mod tests {
         )
         .expect("seed the backing user");
         let claims = parsed_claims();
-        let config = base_config();
+        let exchange_until = |expires_at: &str| {
+            exchange_batch(
+                &conn,
+                &claims,
+                "tok-tp-1",
+                "hash-x",
+                "2026-08-15T00:00:00.000Z",
+                expires_at,
+                2,
+                &base_config(),
+            )
+        };
         // An expiry past the schema's one-day trustpub ceiling makes
         // the mint - the statement AFTER the consume - abort the
         // transaction.
-        let err = exchange_batch(
-            &conn,
-            &claims,
-            "tok-tp-1",
-            "hash-x",
-            "2026-08-15T00:00:00.000Z",
-            "2026-08-17T00:00:00.000Z",
-            2,
-            &config,
-        )
-        .expect_err("an over-ceiling mint must abort the batch");
+        let err = exchange_until("2026-08-17T00:00:00.000Z")
+            .expect_err("an over-ceiling mint must abort the batch");
         assert!(err.to_string().contains("CHECK"), "{err}");
         let jtis: i64 = conn
             .query_row("SELECT COUNT(*) FROM oidc_used_jtis", [], |row| row.get(0))
             .expect("count jtis");
         assert_eq!(jtis, 0, "the rollback must cover the consume");
         // The identical JWT exchanges cleanly on retry.
-        let (consumed, minted) = exchange_batch(
-            &conn,
-            &claims,
-            "tok-tp-1",
-            "hash-x",
-            "2026-08-15T00:00:00.000Z",
-            "2026-08-15T00:30:00.000Z",
-            2,
-            &config,
-        )
-        .expect("the retry batch commits");
-        assert_eq!((consumed, minted), (1, 1));
+        let retried = exchange_until("2026-08-15T00:30:00.000Z").expect("the retry batch commits");
+        assert_eq!(retried, (1, 1));
     }
 
     /// The glue's verdict-authn transaction: the once-only jti consume
@@ -1865,34 +1793,25 @@ mod tests {
         assert_eq!(verdict_authn_batch(&conn, &claims), 1);
         assert_eq!(verdict_authn_batch(&conn, &claims), 0);
         let hash = auth::token_hash(&auth::format_trustpub_token(&[9; 32]));
-        let (consumed, minted) = exchange_batch(
-            &conn,
-            &claims,
-            "tok-tp-9",
-            &hash,
-            "2026-08-15T00:00:00.000Z",
-            "2026-08-15T00:30:00.000Z",
-            2,
-            &base_config(),
-        )
-        .expect("the batch commits");
-        assert_eq!((consumed, minted), (0, 0));
+        let exchange = |claims: &GithubClaims, token_id: &str| {
+            exchange_batch(
+                &conn,
+                claims,
+                token_id,
+                &hash,
+                "2026-08-15T00:00:00.000Z",
+                "2026-08-15T00:30:00.000Z",
+                2,
+                &base_config(),
+            )
+            .expect("the batch commits")
+        };
+        assert_eq!(exchange(&claims, "tok-tp-9"), (0, 0));
 
         // Exchange first with a fresh jti: the verdict side refuses it.
         let mut exchanged = claims;
         exchanged.jti = "jti-0002".to_owned();
-        let (consumed, minted) = exchange_batch(
-            &conn,
-            &exchanged,
-            "tok-tp-10",
-            &hash,
-            "2026-08-15T00:00:00.000Z",
-            "2026-08-15T00:30:00.000Z",
-            2,
-            &base_config(),
-        )
-        .expect("the batch commits");
-        assert_eq!((consumed, minted), (1, 1));
+        assert_eq!(exchange(&exchanged, "tok-tp-10"), (1, 1));
         assert_eq!(verdict_authn_batch(&conn, &exchanged), 0);
     }
 
