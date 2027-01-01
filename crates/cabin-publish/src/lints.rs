@@ -934,4 +934,110 @@ mod tests {
             Requirement::Min(CxxStandard::Cxx98),
         ));
     }
+
+    /// `name`, whose two interfaces are both newer than the standards that it
+    /// declares.
+    fn contradictory(name: &str) -> Target {
+        target(
+            name,
+            TargetKind::HeaderOnly,
+            &[],
+            LanguageStandardSettings {
+                c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
+                interface_c_standard: Some(StandardDeclaration::Declared(interface_min(
+                    CStandard::C17,
+                ))),
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
+                interface_cxx_standard: Some(StandardDeclaration::Declared(interface_min(
+                    CxxStandard::Cxx20,
+                ))),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn findings_come_by_target_name_and_c_before_cxx() {
+        let targets = ["z", "a", "m"].map(contradictory);
+        let findings = manifest_findings(&package(targets.into()));
+        let of = findings.iter().map(|finding| {
+            let target = ["a", "m", "z"]
+                .into_iter()
+                .find(|name| finding.message.contains(&format!("target `{name}`")));
+            let fields = ["interface-c-standard", "interface-cxx-standard"];
+            let field = fields.into_iter().find(|it| finding.message.contains(it));
+            (target.unwrap(), field.unwrap())
+        });
+        assert_eq!(
+            of.collect::<Vec<_>>(),
+            [
+                ("a", "interface-c-standard"),
+                ("a", "interface-cxx-standard"),
+                ("m", "interface-c-standard"),
+                ("m", "interface-cxx-standard"),
+                ("z", "interface-c-standard"),
+                ("z", "interface-cxx-standard"),
+            ]
+        );
+    }
+
+    /// The author sees every reason at once, and no warning among them.
+    #[test]
+    fn a_refusal_lists_every_error_and_no_warning() {
+        let inferred = target(
+            "inferred",
+            TargetKind::HeaderOnly,
+            &[],
+            LanguageStandardSettings {
+                c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
+                interface_c_standard: Some(StandardDeclaration::Declared(interface_min(
+                    CStandard::C11,
+                ))),
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
+                ..Default::default()
+            },
+        );
+        let (warned, a, z) = (inferred, contradictory("a"), contradictory("z"));
+        let findings = manifest_findings(&package(vec![warned, z, a]));
+        let (errors, warnings): (Vec<_>, Vec<_>) =
+            findings.iter().cloned().partition(LintFinding::is_error);
+        assert_eq!((errors.len(), warnings.len()), (4, 1));
+
+        let refused = split(findings).unwrap_err();
+        assert_eq!(refused, errors);
+        let text = crate::PublishError::StandardCompatibility(refused).to_string();
+        let place = |error: &LintFinding| {
+            let mut places = text.match_indices(&error.message);
+            let first = places.next().unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(places.next(), None, "{text}");
+            first.0
+        };
+        assert!(errors.iter().map(place).is_sorted(), "{text}");
+        assert!(!text.contains(&warnings[0].message), "{text}");
+
+        let expected = warnings.iter().map(|warning| warning.message.clone());
+        let expected = expected.collect::<Vec<_>>();
+        assert_eq!(split(warnings), Ok(expected));
+    }
+
+    #[test]
+    fn a_narrowed_interface_is_reported_with_what_it_was_and_is() {
+        let (open, none) = (Requirement::Unconstrained, Requirement::Forbidden);
+        let least = Requirement::Min(CxxStandard::Cxx17);
+        for (old, new, names) in [
+            (open, none, ["unconstrained", "none"]),
+            (open, least, ["unconstrained", "c++17"]),
+            (least, none, ["c++17", "none"]),
+        ] {
+            let new = table(&[("lib", row(Requirement::Unconstrained, new))]);
+            let old = table(&[("lib", row(Requirement::Unconstrained, old))]);
+            let findings = patch_release_findings(&ver("1.0.1"), &new, &[(ver("1.0.0"), old)]);
+            let [finding] = &findings[..] else {
+                panic!("{findings:?}");
+            };
+            for name in names {
+                assert!(finding.message.contains(name), "{}", finding.message);
+            }
+        }
+    }
 }

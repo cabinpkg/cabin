@@ -1378,7 +1378,18 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
         }
         cmd
     };
-    let all = packages.map(|(name, _, _)| name);
+    let names = packages.map(|(name, _, _)| name);
+    // `script` has `dep` as a build dependency alone.
+    let script = dir.path().join("script");
+    write_library(&script, "script", &[], fine);
+    let manifest = fs::read_to_string(script.join("cabin.toml")).unwrap();
+    assert!(manifest.contains("[dev-dependencies]"));
+    fs::write(
+        script.join("cabin.toml"),
+        manifest.replace("[dev-dependencies]", "[build-dependencies]"),
+    )
+    .unwrap();
+    let all = [&names[..], &["script"]].concat();
 
     // An upload is never part of it, whatever the record says.
     publish(&dir.path().join("cache"))
@@ -1394,12 +1405,22 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     assert!(stderr.contains("Verifying acme/other 1.0.0"), "{stderr}");
     assert!(!stderr.contains("Verifying acme/top"), "{stderr}");
     assert!(!stderr.contains("Verifying acme/user"), "{stderr}");
+    assert!(!stderr.contains("Verifying acme/script"), "{stderr}");
     let summary = stderr
-        .split_once("error: 5 of the 6 packages were not verified:\n")
+        .split_once("error: 6 of the 7 packages were not verified:\n")
         .unwrap_or_else(|| panic!("no summary in {stderr}"))
         .1;
+    let (script, others): (Vec<_>, Vec<_>) = summary
+        .lines()
+        .partition(|line| line.contains("`acme/script 1.0.0`"));
+    let [script] = script[..] else {
+        panic!("{stderr}");
+    };
+    for said in ["skipped", "acme/dep"] {
+        assert!(script.contains(said), "{stderr}");
+    }
     assert_eq!(
-        summary.lines().collect::<Vec<_>>(),
+        others,
         [
             "  `acme/dep 1.0.0` failed: no code",
             "  `acme/user 1.0.0` skipped: it depends on `acme/dep`, which was not verified",
@@ -1420,7 +1441,7 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     assert!(!record.exists());
     // Side by side, the failures under way are reported too, the first
     // in the batch's order last.
-    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "6").output().unwrap();
+    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "7").output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     let last = stderr

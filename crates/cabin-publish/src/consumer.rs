@@ -365,4 +365,159 @@ interface-cxx-standard = { min = "c++11", max = "c++14" }"#;
             Err(PublishError::MissingConsumerTest { file: "main.c", .. })
         );
     }
+
+    fn package(manifest: &str) -> Package {
+        let parsed = cabin_manifest::parse_manifest_str(manifest).unwrap();
+        parsed.package.unwrap()
+    }
+
+    /// The consumer, read back, of a port with `targets`.
+    fn consumer_of(targets: &str) -> (GeneratedConsumer, Package) {
+        let port = package(&format!(
+            r#"[package]
+name = "cabin-ports/answer"
+version = "1.2.3"
+c-standard = "c11"
+cxx-standard = "c++20"
+
+[features]
+default = ["on"]
+on = ["deeper"]
+deeper = []
+off = []
+{targets}"#
+        ));
+        // A test in C is for a library with an interface in C.
+        let has_c = targets.contains("interface-c-");
+        let has_test = |file: &str| file == "main.cc" || file == "main.c" && has_c;
+        let consumer = generated_consumer(&port, has_test, false).unwrap();
+        let generated = package(&consumer.manifest);
+        (consumer, generated)
+    }
+
+    fn library(name: &str, rest: &str) -> String {
+        format!("\n[target.{name}]\ntype = \"library\"\nsources = [\"{name}.cc\"]\n{rest}\n")
+    }
+
+    fn links<'a>(consumer: &'a Package, test: &str) -> Vec<&'a str> {
+        let mut targets = consumer.targets.iter();
+        let test = targets.find(|target| target.name.as_str() == test).unwrap();
+        let mut links: Vec<_> = test.deps.iter().map(|dep| dep.reference.as_str()).collect();
+        links.sort_unstable();
+        links
+    }
+
+    /// Another version of the port that the same run stages could otherwise
+    /// be what is tested.
+    #[test]
+    fn the_consumer_requires_the_very_version_and_links_what_each_language_can_use() {
+        let c = "interface-c-standard = \"c11\"\n";
+        let no_cxx = "interface-cxx-standard = \"none\"\n";
+        let cxx = "interface-cxx-standard = \"c++17\"\n";
+        let (_, generated) = consumer_of(
+            &[
+                library("both", &[c, cxx].concat()),
+                library("c-only", &[c, no_cxx].concat()),
+                library("cxx-only", cxx),
+            ]
+            .concat(),
+        );
+        let [dependency] = &generated.dependencies[..] else {
+            panic!("{generated:?}");
+        };
+        assert_eq!(dependency.name.as_str(), "cabin-ports/answer");
+        assert!(dependency.default_features);
+        assert_eq!(
+            dependency.source,
+            cabin_core::DependencySource::Version("=1.2.3".parse().unwrap())
+        );
+        assert_eq!(
+            links(&generated, "c"),
+            ["cabin-ports/answer:both", "cabin-ports/answer:c-only"]
+        );
+        assert_eq!(
+            links(&generated, "cxx"),
+            ["cabin-ports/answer:both", "cabin-ports/answer:cxx-only"]
+        );
+    }
+
+    /// The build refuses to link a target whose features are off.
+    #[test]
+    fn a_target_whose_features_are_not_on_by_default_is_not_tested() {
+        let interface = "interface-c-standard = \"c11\"\ninterface-cxx-standard = \"c++17\"\n";
+        let with = |feature: &str| format!("{interface}required-features = [\"{feature}\"]\n");
+        let (mut consumer, generated) = consumer_of(
+            &[
+                library("always", interface),
+                library("by-default", &with("on")),
+                library("by-another", &with("deeper")),
+                library("never", &with("off")),
+            ]
+            .concat(),
+        );
+        consumer.port_targets.sort_unstable();
+        assert_eq!(
+            consumer.port_targets,
+            ["always", "by-another", "by-default"]
+        );
+        for test in ["c", "cxx"] {
+            assert_eq!(
+                links(&generated, test),
+                [
+                    "cabin-ports/answer:always",
+                    "cabin-ports/answer:by-another",
+                    "cabin-ports/answer:by-default"
+                ]
+            );
+        }
+    }
+
+    /// One test links them all, so it compiles where every one of them
+    /// can be used, whichever comes first.
+    #[test]
+    fn the_levels_of_a_test_suit_every_library_that_it_links() {
+        let wide = r#"interface-c-standard = "c89"
+interface-cxx-standard = { min = "c++11", max = "c++20" }"#;
+        let narrow = r#"cxx-standard = "c++17"
+interface-c-standard = "c99"
+interface-cxx-standard = { min = "c++14", max = "c++17" }"#;
+        let both = ["cabin-ports/answer:first", "cabin-ports/answer:second"];
+        for [first, second] in [[wide, narrow], [narrow, wide]] {
+            let (consumer, generated) =
+                consumer_of(&[library("first", first), library("second", second)].concat());
+            for test in ["c", "c-min", "cxx", "cxx-min"] {
+                assert_eq!(links(&generated, test), both, "{test}");
+            }
+            let mut levels = compiled_at(&consumer);
+            levels.sort_unstable();
+            assert_eq!(
+                levels,
+                [
+                    ("c", "c11"),
+                    ("c-min", "c99"),
+                    ("cxx", "c++17"),
+                    ("cxx-min", "c++14")
+                ]
+            );
+        }
+        let up_to = |max: &str| {
+            format!(
+                r#"cxx-standard = "{max}"
+interface-cxx-standard = {{ min = "c++11", max = "{max}" }}"#
+            )
+        };
+        for [first, second] in [["c++17", "c++14"], ["c++14", "c++17"]] {
+            let libraries = [
+                library("first", &up_to(first)),
+                library("second", &up_to(second)),
+            ];
+            let (consumer, generated) = consumer_of(&libraries.concat());
+            for test in ["cxx", "cxx-min"] {
+                assert_eq!(links(&generated, test), both, "{test}");
+            }
+            let mut levels = compiled_at(&consumer);
+            levels.sort_unstable();
+            assert_eq!(levels, [("cxx", "c++14"), ("cxx-min", "c++11")]);
+        }
+    }
 }

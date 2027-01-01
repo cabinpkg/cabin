@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cabin_core::{UpstreamFormat, UpstreamProvenance};
+use cabin_index_http::upstream::UpstreamFetchError;
 use thiserror::Error;
 
 use crate::{PublishError, RegistryPublishReport};
@@ -52,7 +53,7 @@ pub enum UpstreamStageError {
     CacheMiss { package: String, path: PathBuf },
 
     #[error(transparent)]
-    Download(#[from] cabin_index_http::upstream::UpstreamFetchError),
+    Download(#[from] UpstreamFetchError),
 
     #[error("downloaded archive for {label} hashes to {actual}, expected {expected}")]
     ChecksumMismatch {
@@ -83,6 +84,25 @@ fn resolve_archive(
     archive_cache: &Path,
     fetch: ArchiveFetch,
 ) -> Result<PathBuf, UpstreamStageError> {
+    resolve_with(label, upstream, archive_cache, fetch, |url, staging| {
+        cabin_index_http::upstream::fetch(
+            url,
+            staging,
+            Instant::now() + cabin_index_http::upstream::TRANSFER_CAP,
+            &mut |notice| eprintln!("warning: {notice}"),
+        )
+    })
+}
+
+/// [`resolve_archive`] with the download as an argument, as the real one
+/// takes only `https` URLs, which no local server of a test can serve.
+fn resolve_with(
+    label: &str,
+    upstream: &UpstreamProvenance,
+    archive_cache: &Path,
+    fetch: ArchiveFetch,
+    download: impl FnOnce(&str, &Path) -> Result<(), UpstreamFetchError>,
+) -> Result<PathBuf, UpstreamStageError> {
     let expected_hex = upstream.checksum().hex();
     let cached = cached_archive_path(archive_cache, expected_hex, upstream.format());
     if archive_matches(&cached, expected_hex)? {
@@ -104,7 +124,7 @@ fn resolve_archive(
     // this is a miss); the rename replaces it, so cache corruption
     // self-heals.
     let staging = cached.with_extension(format!("part.{}", std::process::id()));
-    let staged = download_pinned(label, upstream, &staging).and_then(|()| {
+    let staged = download_pinned(label, upstream, &staging, download).and_then(|()| {
         fs::rename(&staging, &cached).map_err(|source| io_error("moving into", &cached, source))
     });
     if staged.is_err() {
@@ -119,14 +139,10 @@ fn download_pinned(
     label: &str,
     upstream: &UpstreamProvenance,
     staging: &Path,
+    download: impl FnOnce(&str, &Path) -> Result<(), UpstreamFetchError>,
 ) -> Result<(), UpstreamStageError> {
     let url = upstream.url().as_str();
-    cabin_index_http::upstream::fetch(
-        url,
-        staging,
-        Instant::now() + cabin_index_http::upstream::TRANSFER_CAP,
-        &mut |notice| eprintln!("warning: {notice}"),
-    )?;
+    download(url, staging)?;
     let actual = fs::File::open(staging)
         .and_then(cabin_core::hash::hash_reader)
         .map_err(|source| io_error("hashing the download at", staging, source))?;
@@ -304,5 +320,140 @@ sources = ["zlib.c"]
         );
         let index = fs::read_to_string(registry.join("packages/cabin-ports/zlib.json")).unwrap();
         assert!(index.contains(r#""type": "recipe""#), "{index}");
+    }
+
+    const ARCHIVE: &[u8] = b"upstream bytes";
+
+    /// Resolves an archive whose pin is that of [`ARCHIVE`] with `download`,
+    /// in a cache whose slot for it holds `cached`.  Returns the result with
+    /// what the slot then holds.
+    fn resolved(
+        cached: Option<&[u8]>,
+        download: impl FnOnce(&Path) -> Result<(), UpstreamFetchError>,
+    ) -> (Result<(), UpstreamStageError>, Option<Vec<u8>>) {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let pin = cabin_core::Checksum::of_bytes(ARCHIVE);
+        let slot = cache.child(format!("archives/sha256/{}.tar.gz", pin.hex()));
+        if let Some(bytes) = cached {
+            slot.write_binary(bytes).unwrap();
+        }
+        let url = "https://ports.invalid/zlib-1.3.1.tar.gz";
+        let upstream =
+            UpstreamProvenance::new(url, pin.as_str(), "tar.gz", None, Vec::new(), Vec::new());
+        let (label, upstream) = ("cabin-ports/zlib 1.3.1", &upstream.unwrap());
+        let fetch = ArchiveFetch::CacheOrDownload;
+        let resolved = resolve_with(label, upstream, cache.path(), fetch, |asked, staging| {
+            assert_eq!(asked, url);
+            assert_ne!(staging, slot.path());
+            download(staging)
+        });
+        let resolved = resolved.map(|path| {
+            assert_eq!(path, slot.path());
+            assert_eq!(fs::read(path).unwrap(), ARCHIVE);
+        });
+        let held = match fs::read(slot.path()) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            read => Some(read.unwrap()),
+        };
+        (resolved, held)
+    }
+
+    #[test]
+    fn a_cached_archive_is_used_only_while_it_has_its_checksum() {
+        let (found, held) = resolved(Some(ARCHIVE), |_| panic!("a download"));
+        found.unwrap();
+        assert_eq!(held.as_deref(), Some(ARCHIVE));
+
+        for cached in [None, Some(&b"damaged"[..])] {
+            let (found, held) = resolved(cached, |staging| {
+                fs::write(staging, ARCHIVE).unwrap();
+                Ok(())
+            });
+            found.unwrap();
+            assert_eq!(held.as_deref(), Some(ARCHIVE));
+        }
+    }
+
+    #[test]
+    fn a_failed_or_wrong_download_adds_nothing_to_the_cache() {
+        for cached in [None, Some(&b"damaged"[..])] {
+            // The damaged archive may stay or go.
+            let nothing_new = |held: Option<Vec<u8>>| held.is_none() || held.as_deref() == cached;
+
+            let (wrong, held) = resolved(cached, |staging| {
+                fs::write(staging, "other bytes").unwrap();
+                Ok(())
+            });
+            let Err(UpstreamStageError::ChecksumMismatch {
+                actual, expected, ..
+            }) = wrong
+            else {
+                panic!("{wrong:?}");
+            };
+            // With or without the name of the algorithm.
+            let shown = [actual, expected].map(|sum| sum.replace("sha256:", ""));
+            let hex = |bytes: &[u8]| cabin_core::Checksum::of_bytes(bytes).hex().to_owned();
+            assert_eq!(shown, [hex(b"other bytes"), hex(ARCHIVE)]);
+            assert!(nothing_new(held));
+
+            let (failed, held) = resolved(cached, |staging| {
+                fs::write(staging, &ARCHIVE[..4]).unwrap();
+                let url = "https://ports.invalid".to_owned();
+                Err(UpstreamFetchError::TimedOut { url })
+            });
+            assert!(
+                matches!(
+                    failed,
+                    Err(UpstreamStageError::Download(
+                        UpstreamFetchError::TimedOut { .. }
+                    ))
+                ),
+                "{failed:?}"
+            );
+            assert!(nothing_new(held));
+        }
+    }
+
+    /// Before anything is written to the registry.
+    #[test]
+    fn a_manifest_that_pins_no_archive_is_not_staged() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (committed, registry) = (dir.path().join("port"), dir.path().join("registry"));
+        let manifest = committed.join("cabin.toml");
+        let stage = || {
+            let cache = dir.path().join("cache");
+            let staged =
+                stage_committed_package(&committed, &cache, &registry, ArchiveFetch::CacheOnly);
+            dir.child("registry").assert(predicates::path::missing());
+            staged.unwrap_err()
+        };
+        match stage() {
+            UpstreamStageError::Io { path, source, .. } => {
+                assert_eq!(path, manifest);
+                assert_eq!(source.kind(), io::ErrorKind::NotFound);
+            }
+            other => panic!("{other:?}"),
+        }
+        for (text, missing) in [
+            ("[workspace]\nmembers = []\n", "[package]"),
+            (
+                r#"[package]
+name = "cabin-ports/zlib"
+version = "1.3.1"
+license = "Zlib"
+"#,
+                "[package.upstream]",
+            ),
+        ] {
+            fs::create_dir_all(&committed).unwrap();
+            fs::write(&manifest, text).unwrap();
+            match stage() {
+                UpstreamStageError::Manifest { path, message } => {
+                    assert_eq!(path, manifest);
+                    assert!(message.contains(missing), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }
