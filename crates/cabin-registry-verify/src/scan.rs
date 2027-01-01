@@ -3,7 +3,8 @@
 //! discipline and every container rule without extracting to disk.
 //!
 //! The container is read into memory once.  [`layout`] finds the files
-//! in it; the rules for their names, types and contents are here.
+//! in it, [`names`] has the rules for their names and types, and
+//! [`contents`] those for what is in them.
 //! A general library is deliberately not used: its conveniences -
 //! last-wins deduplication, transparent zip64, hidden local/central
 //! mismatch - are exactly the hostile shapes this profile forbids.
@@ -23,26 +24,28 @@
 #[vstd::prelude::verus_verify]
 mod budget;
 #[vstd::prelude::verus_verify]
+mod contents;
+#[vstd::prelude::verus_verify]
 mod layout;
-
-use std::collections::{BTreeSet, HashSet};
+#[vstd::prelude::verus_verify]
+mod names;
 
 use flate2::{Decompress, FlushDecompress, Status};
+#[cfg(verus_only)]
+use vstd::laws_cmp::obeys_cmp;
+use vstd::prelude::*;
+
+use contents::Decoded;
+#[cfg(verus_only)]
+use contents::filled;
+use layout::Entry;
+#[cfg(verus_only)]
+use layout::{File, archive, known, unread};
+pub(crate) use names::Contents;
+#[cfg(verus_only)]
+use names::{Names, folds_to, named_as, parted, reads};
 
 use crate::{Limits, Reason};
-
-/// The archive root entry the consistency pass parses; the one
-/// layout invariant `cabin-artifact` extraction relies on.
-const ROOT_MANIFEST: &str = "cabin.toml";
-
-// Unix `st_mode` type field, read from the high 16 bits of the
-// external attributes independently of the version-made-by system
-// byte (see the archive-format spec's "Entry types").
-const S_IFMT: u32 = 0o170_000;
-const S_IFREG: u32 = 0o100_000;
-/// DOS directory attribute, in the low byte of the external
-/// attributes.
-const DOS_DIRECTORY: u32 = 0x10;
 
 /// What the structure pass concluded.
 pub(crate) enum ScanOutcome {
@@ -57,187 +60,167 @@ pub(crate) enum ScanOutcome {
     Reject(Reason),
 }
 
-/// The paths of the regular-file entries the scan saw.
-pub(crate) type Contents = BTreeSet<String>;
-
 /// Inspect the archive `bytes`.  Every parse failure is a verdict, not
 /// an error: a container that will not parse in the strict profile is
-/// a hostile or corrupt archive.
+/// a hostile or corrupt archive.  What `parse` is given depends on its
+/// arguments alone, as `steady` asks.
 pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> ScanOutcome {
-    let cap = budget::decompressed_cap(bytes.len(), limits);
-    match parse(bytes, cap, limits) {
+    let text = |name: &[u8]| std::str::from_utf8(name).ok().map(str::to_owned);
+    match parse(
+        bytes,
+        limits,
+        text,
+        cabin_core::upstream::collision_fold,
+        decode_entry,
+    ) {
         Ok((bytes, files)) => ScanOutcome::Manifest { bytes, files },
         Err(reason) => ScanOutcome::Reject(reason),
     }
 }
 
+verus! {
+
+/// Each of these functions has one answer to a question.  The contracts know
+/// an answer only by what its function promises, so a promise that fits two
+/// answers would let them describe a scan that never ran.
+#[verifier::prophetic]
+spec fn steady<Text, Fold, Decode>(text: Text, fold: Fold, decode: Decode) -> bool
+    where
+        Text: Fn(&[u8]) -> Option<String>,
+        Fold: Fn(&str) -> String,
+        Decode: Fn(&Entry<'_>, u64, bool) -> Result<Decoded, Reason>,
+{
+    &&& forall|bytes: Seq<u8>, a: Option<Seq<char>>, b: Option<Seq<char>>|
+        #[trigger] reads(text, bytes, a) && #[trigger] reads(text, bytes, b) ==> a == b
+    &&& forall|name: Seq<char>, a: Seq<char>, b: Seq<char>|
+        #[trigger] folds_to(fold, name, a) && #[trigger] folds_to(fold, name, b) ==> a == b
+    &&& contents::steady(decode)
+}
+
+/// No part finds a fault in `files`, whose names are `names`.  `found` has
+/// the content of the root manifest, and the names.
+#[verifier::prophetic]
+spec fn passes<Text, Fold, Decode>(
+    files: Seq<File>, compressed: nat, limits: Limits, text: Text, fold: Fold, decode: Decode, names: Names, found: (Vec<u8>, Contents),
+) -> bool
+    where
+        Text: Fn(&[u8]) -> Option<String>,
+        Fold: Fn(&str) -> String,
+        Decode: Fn(&Entry<'_>, u64, bool) -> Result<Decoded, Reason>,
+{
+    &&& named_as(files, limits.max_path_len, text, fold, Ok(names))
+    &&& parted(names, limits.max_entries, fold, Ok(()))
+    &&& filled(files, budget::cap(compressed, limits) as u64, names.manifest, decode, Ok(found.0))
+    &&& found.1 == names.files
+}
+
+/// `result` is what a scan of `bytes` comes to.  Its parts run in this
+/// order, and the first one that finds a fault decides.
+#[verifier::prophetic]
+spec fn scanned<Text, Fold, Decode>(
+    bytes: Seq<u8>, limits: Limits, text: Text, fold: Fold, decode: Decode, result: Result<(Vec<u8>, Contents), Reason>,
+) -> bool
+    where
+        Text: Fn(&[u8]) -> Option<String>,
+        Fold: Fn(&str) -> String,
+        Decode: Fn(&Entry<'_>, u64, bool) -> Result<Decoded, Reason>,
+{
+    ||| result matches Err(reason) && unread(bytes, limits.max_entries as int, reason)
+        && forall|files: Seq<File>| #[trigger] archive(bytes, files) ==> files.len() > limits.max_entries
+    ||| exists|files: Seq<File>| #[trigger] archive(bytes, files) && files.len() <= limits.max_entries && {
+        let (longest, most, cap) = (limits.max_path_len, limits.max_entries, budget::cap(bytes.len(), limits) as u64);
+        match result {
+            Ok(found) => exists|names: Names| #[trigger] passes(files, bytes.len(), limits, text, fold, decode, names, found),
+            Err(reason) => {
+                ||| named_as(files, longest, text, fold, Err(reason))
+                ||| exists|names: Names| #[trigger] named_as(files, longest, text, fold, Ok(names)) && {
+                    ||| parted(names, most, fold, Err(reason))
+                    ||| parted(names, most, fold, Ok(())) && filled(files, cap, names.manifest, decode, Err(reason))
+                }
+            },
+        }
+    }
+}
+
 /// Parse the strict-profile container.  `Ok((manifest, files))` on
 /// success; `Err(reason)` is a rejection verdict.
-fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents), Reason> {
+fn parse<Text, Fold, Decode>(bytes: &[u8], limits: &Limits, text: Text, fold: Fold, decode: Decode)
+    -> (result: Result<(Vec<u8>, Contents), Reason>)
+    where
+        Text: Fn(&[u8]) -> Option<String>,
+        Fold: Fn(&str) -> String + Copy,
+        Decode: Fn(&Entry<'_>, u64, bool) -> Result<Decoded, Reason>,
+    requires
+        obeys_cmp::<String>(),
+        steady(text, fold, decode),
+        forall|name: &[u8]| text.requires((name,)),
+        forall|name: &str| fold.requires((name,)),
+        forall|entry: &Entry<'_>, budget: u64, keep: bool| known(entry.method) ==> decode.requires((entry, budget, keep)),
+    ensures
+        scanned(bytes@, *limits, text, fold, decode, result),
+{
+    hide(archive);
+    hide(unread);
+    hide(named_as);
+    hide(parted);
+    hide(filled);
+    let cap = budget::decompressed_cap(bytes.len(), limits);
     let entries = layout::entries(bytes, limits.max_entries)?;
-
-    let mut files: Contents = BTreeSet::new();
-    let mut folded: HashSet<String> = HashSet::new();
-    for entry in &entries {
-        // Name rules (raw-byte length cap, UTF-8, portability).
-        if entry.name.len() > limits.max_path_len {
-            return Err(Reason::PathTooLong);
-        }
-        let Ok(name) = std::str::from_utf8(entry.name) else {
-            return Err(Reason::InvalidPath(None));
-        };
-        if let Some(reason) = classify_path(name) {
-            return Err(reason);
-        }
-        // Type gate: regular files only.
-        if let Some(reason) = entry_type_gate(entry.attributes) {
-            return Err(reason);
-        }
-
-        if !files.insert(name.to_owned()) {
-            return Err(Reason::DuplicatePath);
-        }
-        if !folded.insert(cabin_core::upstream::collision_fold(name)) {
-            return Err(Reason::CaseConflict);
-        }
-    }
-
-    // A regular file used as another entry's parent directory has no
-    // consistent extraction.  Exact-name form is `path_conflict`;
-    // case-folded form (`a` vs `A/b`) is `case_conflict`, checked
-    // second so the more specific exact form wins.
-    // The same pass counts the directories extraction would make,
-    // which the entry limit caps too.
-    let mut directories: HashSet<&str> = HashSet::new();
-    for path in &files {
-        let mut boundary = 0;
-        while let Some(slash) = path[boundary..].find('/') {
-            boundary += slash;
-            let prefix = &path[..boundary];
-            if !directories.insert(prefix) {
-                boundary += 1;
-                continue;
-            }
-            if directories.len() > limits.max_entries {
-                return Err(Reason::TooManyEntries);
-            }
-            if files.contains(prefix) {
-                return Err(Reason::PathConflict);
-            }
-            if folded.contains(&cabin_core::upstream::collision_fold(prefix)) {
-                return Err(Reason::CaseConflict);
-            }
-            boundary += 1;
-        }
-    }
-
-    // A cheap pre-check on the sum of declared uncompressed sizes,
-    // before inflating anything.
-    let declared: u64 = entries
-        .iter()
-        .map(|entry| u64::from(entry.size))
-        .fold(0, u64::saturating_add);
-    if declared > cap {
-        return Err(Reason::DecompressedTooLarge);
-    }
-
-    // Decompress each entry against the archive-global budget and
-    // verify its sizes and CRC.
-    let mut budget = cap;
-    let mut manifest: Option<Vec<u8>> = None;
-    for entry in &entries {
-        // The root manifest is retained: the consistency pass parses
-        // it.
-        let mut collector = (entry.name == ROOT_MANIFEST.as_bytes()).then(Vec::new);
-        let (crc, produced, consumed) =
-            decode_entry(entry.method, entry.data, budget, collector.as_mut())?;
-        if entry.method == 8
-            && (consumed != entry.data.len() as u64 || produced != u64::from(entry.size))
-        {
-            return Err(Reason::HeaderMismatch("deflate"));
-        }
-        if crc != entry.crc {
-            return Err(Reason::HeaderMismatch("crc"));
-        }
-        budget -= produced;
-        if collector.is_some() {
-            manifest = collector;
-        }
-    }
-
-    // The archive root manifest must be present.
-    manifest
-        .map(|bytes| (bytes, files))
-        .ok_or(Reason::ManifestMissing)
+    let names = names::named(&entries, limits.max_path_len, text, fold)?;
+    names::parents(&names, limits.max_entries, fold)?;
+    let manifest = contents::checked(&entries, cap, names.manifest, decode)?;
+    let ghost (all, sound) = (layout::files(entries@), names);
+    let result = Ok((manifest, names.files));
+    assert(archive(bytes@, all) && all.len() <= limits.max_entries);
+    assert(passes(all, bytes@.len(), *limits, text, fold, decode, sound, result->Ok_0));
+    assert(scanned(bytes@, *limits, text, fold, decode, result));
+    result
 }
 
-/// Read the external attributes' type bits independently of the
-/// version-made-by system byte and reject any present non-regular
-/// type or the DOS directory attribute.  An absent or zero mode is a
-/// regular file; permission bits are ignored.
-fn entry_type_gate(external_attrs: u32) -> Option<Reason> {
-    let fmt = (external_attrs >> 16) & S_IFMT;
-    if (fmt != 0 && fmt != S_IFREG) || external_attrs & DOS_DIRECTORY != 0 {
-        return Some(Reason::ForbiddenEntryType);
-    }
-    None
-}
+} // verus!
 
-/// Decompress one entry against the archive-global `budget`,
-/// returning `(crc, produced, consumed)` where `consumed` is
-/// the compressed input the deflate layer read (equal to `produced`
-/// for a stored entry).  The manifest's bytes are collected into
-/// `collect`.
-fn decode_entry(
-    method: u16,
-    data: &[u8],
-    budget: u64,
-    collect: Option<&mut Vec<u8>>,
-) -> Result<(u32, u64, u64), Reason> {
-    match method {
+/// Decompress one entry against the archive-global `budget`.
+fn decode_entry(entry: &Entry<'_>, budget: u64, keep: bool) -> Result<Decoded, Reason> {
+    match entry.method {
         // Store: the compressed and uncompressed bytes are identical
         // (`layout` admits no other sizes), so the slice itself is the
-        // output.  The budget check is unreachable while
-        // the declared-sum pre-check bounds the total, but it is what
-        // keeps the archive-global cap honest if that pre-check is
-        // ever loosened.
+        // output.
         0 => {
-            if data.len() as u64 > budget {
-                return Err(Reason::DecompressedTooLarge);
-            }
-            let mut hasher = crc32fast::Hasher::new();
-            hasher.update(data);
-            if let Some(sink) = collect {
-                sink.extend_from_slice(data);
-            }
-            Ok((hasher.finalize(), data.len() as u64, data.len() as u64))
+            let len = entry.data.len() as u64;
+            Ok(Decoded {
+                crc: crc32fast::hash(entry.data),
+                produced: len,
+                consumed: len,
+                kept: if keep {
+                    entry.data.to_vec()
+                } else {
+                    Vec::new()
+                },
+            })
         }
         // Deflate: `flate2`'s reader maps an input EOF that arrives
         // mid-stream to a silent `Ok(0)`, so reading to EOF does not
         // prove the stream ended - a non-final block followed by EOF
         // could produce exactly the declared bytes and pass.  Hence
         // the raw inflater in `inflate`.
-        8 => inflate(data, budget, collect),
+        8 => inflate(entry.data, budget, keep),
         _ => unreachable!("`layout` admits no method but store and deflate"),
     }
 }
 
 /// Inflate a raw-deflate span, requiring it to reach `Status::StreamEnd`
-/// rather than merely exhaust its input. Returns `(crc, produced,
-/// consumed)`; the caller checks those against the declared sizes.
+/// rather than merely exhaust its input.  The caller checks what comes out
+/// against the declared sizes.
 /// Output is metered against the archive-global `budget`, and any
 /// stall short of the stream end is a rejection, so a truncated or
 /// non-terminated stream cannot pass by producing the declared byte
 /// count.
-fn inflate(
-    data: &[u8],
-    budget: u64,
-    mut collect: Option<&mut Vec<u8>>,
-) -> Result<(u32, u64, u64), Reason> {
+fn inflate(data: &[u8], budget: u64, keep: bool) -> Result<Decoded, Reason> {
     let mut dec = Decompress::new(false);
     let mut hasher = crc32fast::Hasher::new();
     let mut out = [0u8; 16 * 1024];
     let mut produced = 0u64;
+    let mut kept = Vec::new();
     loop {
         let (in_before, out_before) = (dec.total_in(), dec.total_out());
         let input = &data[usize::try_from(in_before).map_err(|_| Reason::ArchiveInvalid)?..];
@@ -246,17 +229,19 @@ fn inflate(
             .map_err(|_| Reason::HeaderMismatch("deflate"))?;
         let written = usize::try_from(dec.total_out() - out_before).expect("output fits usize");
         if written > 0 {
-            produced += written as u64;
-            if produced > budget {
-                return Err(Reason::DecompressedTooLarge);
-            }
+            produced = contents::metered(produced, written, budget)?;
             hasher.update(&out[..written]);
-            if let Some(sink) = collect.as_deref_mut() {
-                sink.extend_from_slice(&out[..written]);
+            if keep {
+                kept.extend_from_slice(&out[..written]);
             }
         }
         if status == Status::StreamEnd {
-            return Ok((hasher.finalize(), produced, dec.total_in()));
+            return Ok(Decoded {
+                crc: hasher.finalize(),
+                produced,
+                consumed: dec.total_in(),
+                kept,
+            });
         }
         // No forward progress and the stream has not ended: the input is
         // exhausted mid-stream (truncation) or wedged on garbage.
@@ -266,45 +251,21 @@ fn inflate(
     }
 }
 
-/// Classify an entry name against the safe-relative-path rules and
-/// the shared portability set.  `cabin package` emits forward-slash
-/// relative paths with `Normal` components only, so anything else is
-/// rejected: absolute paths (POSIX or Windows-drive form), `..`
-/// traversal, structural hazards (`\`, empty or `.` components, a
-/// trailing directory marker), and - via the shared `cabin-fs`
-/// predicate that pack time enforces too - the Windows-hostile
-/// component shapes, whose violated rule becomes the parenthesized
-/// detail.
-fn classify_path(path: &str) -> Option<Reason> {
-    if path.is_empty() {
-        return Some(Reason::InvalidPath(None));
-    }
-    if path.starts_with('/') {
-        return Some(Reason::AbsolutePath);
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Some(Reason::AbsolutePath);
-    }
-    if path.contains('\\') {
-        return Some(Reason::InvalidPath(None));
-    }
-    for component in path.split('/') {
-        match component {
-            ".." => return Some(Reason::PathTraversal),
-            // Covers empty (`a//b`), a `.` component, and the empty
-            // last component a trailing `/` directory marker leaves.
-            "" | "." => return Some(Reason::InvalidPath(None)),
-            _ => {}
-        }
-    }
-    cabin_fs::path::relative_path_portability(path)
-        .map(|violation| Reason::InvalidPath(Some(violation.detail())))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use names::{classify_path, is_regular};
+
+    fn entry(method: u16, data: &[u8], size: u32) -> Entry<'_> {
+        Entry {
+            name: b"cabin.toml",
+            method,
+            crc: crc32fast::hash(b"hello"),
+            size,
+            attributes: 0,
+            data,
+        }
+    }
 
     #[test]
     fn an_overflowing_ratio_is_clamped_to_the_absolute_limit() {
@@ -331,15 +292,17 @@ mod tests {
 
     #[test]
     fn a_stored_slice_over_the_budget_is_rejected() {
-        let err = decode_entry(0, b"hello", 4, None).unwrap_err();
+        // Understated, or the sum of the sizes would refuse it before.
+        let entries = [entry(0, b"hello", 4)];
+        let err = contents::checked(&entries, 4, Some(0), decode_entry).unwrap_err();
         assert_eq!(err, Reason::DecompressedTooLarge);
     }
 
     #[test]
     fn a_stored_slice_exactly_filling_the_budget_is_accepted() {
-        let (_, produced, consumed) =
-            decode_entry(0, b"hello", 5, None).expect("exactly at the budget");
-        assert_eq!((produced, consumed), (5, 5));
+        let entries = [entry(0, b"hello", 5)];
+        let kept = contents::checked(&entries, 5, Some(0), decode_entry);
+        assert_eq!(kept.expect("exactly at the budget"), b"hello");
     }
 
     #[test]
@@ -351,8 +314,8 @@ mod tests {
         compressor
             .compress_vec(&payload, &mut compressed, FlushCompress::Finish)
             .expect("compress the fixture payload");
-        let err = decode_entry(8, &compressed, 1024, None).unwrap_err();
-        assert_eq!(err, Reason::DecompressedTooLarge);
+        let err = decode_entry(&entry(8, &compressed, 0), 1024, false);
+        assert_eq!(err.err(), Some(Reason::DecompressedTooLarge));
     }
 
     #[test]
@@ -400,22 +363,16 @@ mod tests {
     }
 
     #[test]
-    fn entry_type_gate_accepts_regular_and_absent_modes() {
-        assert_eq!(entry_type_gate(0), None);
-        assert_eq!(entry_type_gate((S_IFREG | 0o644) << 16), None);
+    fn the_type_gate_accepts_regular_and_absent_modes() {
+        assert!(is_regular(0));
+        assert!(is_regular(0o100_644 << 16));
     }
 
     #[test]
-    fn entry_type_gate_rejects_non_regular_types_and_the_dos_dir_attr() {
+    fn the_type_gate_rejects_non_regular_types_and_the_dos_dir_attr() {
         // S_IFLNK in the high bits, and the DOS directory attribute
         // in the low byte, are both forbidden.
-        assert_eq!(
-            entry_type_gate(0o120_777 << 16),
-            Some(Reason::ForbiddenEntryType)
-        );
-        assert_eq!(
-            entry_type_gate(DOS_DIRECTORY),
-            Some(Reason::ForbiddenEntryType)
-        );
+        assert!(!is_regular(0o120_777 << 16));
+        assert!(!is_regular(0x10));
     }
 }

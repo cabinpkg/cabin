@@ -17,7 +17,8 @@ use vstd::string::StringSliceAdditionalSpecFns;
 mod portable;
 #[cfg(verus_only)]
 pub use portable::{
-    above, components, joined, lemma_longer, lemma_no_slash, portable, views, violates,
+    above, components, joined, lemma_longer, lemma_no_slash, lemma_walk, portable, reported, views,
+    violates,
 };
 pub use portable::{
     component_portability, is_portable_file_path, leading_paths, relative_path_portability,
@@ -417,11 +418,35 @@ pub enum PortabilityViolation {
     WindowsShortName,
 }
 
+verus! {
+
+/// The text for `rule`.
+pub open spec fn worded(rule: PortabilityViolation) -> &'static str {
+    match rule {
+        PortabilityViolation::Backslash => "backslash",
+        PortabilityViolation::Colon => "colon",
+        PortabilityViolation::ControlCharacter => "control character",
+        PortabilityViolation::WindowsForbiddenCharacter => "windows-forbidden character",
+        PortabilityViolation::TrailingDot => "trailing dot",
+        PortabilityViolation::TrailingSpace => "trailing space",
+        PortabilityViolation::LeadingSpace => "leading space",
+        PortabilityViolation::WindowsDeviceName => "windows device name",
+        PortabilityViolation::IgnorableCodePoint => "ignorable code point",
+        PortabilityViolation::GitDirectory => "git directory name",
+        PortabilityViolation::PrecompiledHeader => "precompiled header name",
+        PortabilityViolation::WindowsShortName => "windows short name",
+    }
+}
+
+} // verus!
+
+#[verus_verify]
 impl PortabilityViolation {
     /// Short, lower-case, fixed diagnostic text naming the violated
     /// rule.  Callers surface it verbatim - `cabin package` in a
     /// pack-time error, the registry verifier as the parenthesized
     /// reason detail - so the wording is a stable contract.
+    #[verus_spec(text => ensures text == worded(*self))]
     pub fn detail(&self) -> &'static str {
         match self {
             PortabilityViolation::Backslash => "backslash",
