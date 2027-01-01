@@ -93,6 +93,20 @@ deps = ["fmt"]
         .unwrap();
 }
 
+/// `cabin vendor` on the project at `<root>/proj`, from `index` into the
+/// project's own `vendor` directory.
+fn vendor_proj(root: &Path, index: &Path) -> Command {
+    let mut cmd = cabin();
+    cmd.args(["vendor", "--manifest-path"])
+        .arg(root.join("proj/cabin.toml"))
+        .arg(root.join("proj/vendor"))
+        .arg("--index-path")
+        .arg(index)
+        .arg("--cache-dir")
+        .arg(root.join("cache"));
+    cmd
+}
+
 #[test]
 fn vendor_writes_deterministic_file_registry() {
     let dir = TempDir::new().unwrap();
@@ -109,16 +123,7 @@ fn vendor_writes_deterministic_file_registry() {
     });
     fs::write(&source_index, source.to_string()).unwrap();
     stage_consumer_project(&dir.path().join("proj"));
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(dir.path().join("proj/vendor"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
+    vendor_proj(dir.path(), &index).assert().success();
     let vendor = dir.path().join("proj/vendor");
     assert!(vendor.join("config.json").is_file());
     assert!(vendor.join("packages/fmt.json").is_file());
@@ -156,14 +161,7 @@ fn vendor_writes_deterministic_file_registry() {
     };
     let first = files();
     for flags in [&[][..], &["--locked"]] {
-        cabin()
-            .args(["vendor", "--manifest-path"])
-            .arg(dir.path().join("proj/cabin.toml"))
-            .arg(&vendor)
-            .arg("--index-path")
-            .arg(&index)
-            .arg("--cache-dir")
-            .arg(dir.path().join("cache"))
+        vendor_proj(dir.path(), &index)
             .args(flags)
             .assert()
             .success();
@@ -187,16 +185,7 @@ fn vendor_from_a_hosted_registry_mirror_needs_no_flag() {
         )
         .unwrap();
     stage_consumer_project(&dir.path().join("proj"));
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(dir.path().join("proj/vendor"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
+    vendor_proj(dir.path(), &index).assert().success();
     // The vendored registry resolves offline like any other.
     cabin()
         .args(["resolve", "--offline", "--manifest-path"])
@@ -215,16 +204,7 @@ fn vendor_then_offline_build_links_against_the_vendored_dependency() {
     let index = stage_fmt_index(dir.path());
     stage_consumer_project(&dir.path().join("proj"));
 
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(dir.path().join("proj/vendor"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
+    vendor_proj(dir.path(), &index).assert().success();
 
     // With the source index deleted, the offline build can read only
     // the vendored directory and a fresh cache.
