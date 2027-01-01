@@ -2,10 +2,10 @@
 //! run by `.github/workflows/rust.yml`'s lint job,
 //! `.github/workflows/registry.yml`'s conformance job, and `cargo ci`.
 //!
-//! One list in `.github/path-filters.yml` scopes jobs by what those jobs
-//! build instead of by every crate: `registry-build` (registry.yml's
-//! build and Kani jobs), the registry workspace and `REGISTRY_ROOTS`,
-//! plus `REGISTRY_INPUTS`.
+//! `registry-build` in `.github/path-filters.yml` scopes registry.yml's
+//! build and Kani jobs by what those jobs build instead of by every
+//! crate: the registry workspace and `REGISTRY_ROOTS`, plus
+//! `REGISTRY_INPUTS`.
 //!
 //! The coarse `registry` list (the conformance job and the main-push
 //! deploy) is checked against `registry-build`'s closure and inputs too,

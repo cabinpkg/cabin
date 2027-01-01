@@ -45,13 +45,11 @@
 //!   readings of the stamp cannot drift.
 //!
 //! Diagnostics split in two: every refusal this module makes itself is
-//! `FAIL: <message>` on stderr and exit 1, through `or_fail` - as
-//! `xtask-registry-guard` and `xtask-registry-smoke` write theirs, and
-//! as [`crate::verify`]'s `abort` keeps its own text.  An *incidental*
-//! failure - a wrangler spawn, an unreadable stamp file, a
-//! `migrations/` that will not list - carries no such text, and reports
-//! through this crate's `Result` and the shim's `error:` prefix
-//! instead.
+//! `FAIL: <message>` on stderr and exit 1, through `or_fail`.  An
+//! *incidental* failure that no refusal wraps, such as an unreadable
+//! stamp file or a `migrations/` that will not list, carries no such
+//! text, and reports through this crate's `Result` and the shim's
+//! `error:` prefix instead.
 //!
 //! Ceilings:
 //!
@@ -107,9 +105,9 @@ fn or_fail<T>(result: Result<T>) -> T {
 ///
 /// # Errors
 ///
-/// On the incidental failures - a wrangler invocation that will not
-/// run, an unreadable `migrations/` or stamp file.  This module's own
-/// refusals leave through `or_fail` instead.
+/// On the incidental failures that no refusal wraps, such as an
+/// unreadable `migrations/` or stamp file.  This module's own refusals
+/// leave through `or_fail` instead.
 pub fn run(mode: Mode) -> Result<()> {
     match mode {
         Mode::Local => local(),

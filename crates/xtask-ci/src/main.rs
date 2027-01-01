@@ -3,8 +3,10 @@
 //!   `cargo ci`          run the checks; exits non-zero on failure
 //!   `cargo ci --hook`   agent Stop-hook adapter: reads the hook JSON
 //!                       on stdin, always exits 0, and prints `{}` on
-//!                       success or a "block" decision naming the
-//!                       failed step
+//!                       success or JSON naming the failed step: a
+//!                       "block" decision, or only a warning when a
+//!                       line of the JSON says that the hook has
+//!                       already blocked
 
 use std::process::{Command, ExitCode, Stdio};
 
@@ -323,7 +325,7 @@ fn test_phase(nextest: bool, target: std::path::PathBuf, jobs: &str) -> Command 
     command
 }
 
-/// The website leg, which mirrors `website.yml` exactly.
+/// The website leg: the checks of `website.yml`'s `build-work` job.
 fn website(
     gate: &mut Gate,
     surfaces: &scope::Surfaces,

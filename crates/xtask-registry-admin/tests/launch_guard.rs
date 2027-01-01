@@ -329,8 +329,8 @@ fn rejects_an_unknown_mode_without_querying() {
 }
 
 /// A JSON boolean and a one-element array both coerce to `false`
-/// through `String()`, so both pass.  D1 returns TEXT today, but the
-/// guard's contract is the coercion.
+/// through `String()`, so both pass.  D1 answers with a string for a
+/// value stored as text, but the guard's contract is the coercion.
 #[test]
 fn the_flag_is_read_through_javascript_string_coercion() {
     for (name, body, passes) in [

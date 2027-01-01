@@ -1,7 +1,7 @@
-//! How the gate's concurrent phases split the CPUs, so concurrent cargo
-//! invocations do not each default `--jobs` to the full count.
+//! How the gate divides the CPUs among the phases that [`Jobs`] names, so
+//! that they do not each default to the full count.
 
-/// The shares each concurrent phase passes to `--jobs`.
+/// Each named phase's share of the CPUs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Jobs {
     /// False below four cores, where four phases of at least one job

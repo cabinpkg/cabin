@@ -1,9 +1,9 @@
 const crypto = require("crypto");
 const http = require("http");
 const port = process.argv[2];
-// The Actions OIDC issuer for the verdict endpoint: one keypair per
-// run, served as the JWKS the worker's GITHUB_JWKS_URL override points
-// at, with a local-only mint endpoint in place of Actions' token URL.
+// The Actions OIDC issuer: one keypair per run, served as the JWKS the
+// worker's GITHUB_JWKS_URL override points at, with a local-only mint
+// endpoint in place of Actions' token URL.
 // Claim defaults mirror the production VERIFIER_* pins in
 // api/wrangler.jsonc so the deployed pin values are what the run
 // exercises; the negative legs override individual claims.
@@ -104,10 +104,10 @@ let jwksHits = 0;
 // then reverted within one run.
 let drift = false;
 // POST /__signin/<mode> swaps /user between the seeded account and the
-// sign-up age gate's profiles; "off" restores the default. The young
-// created_at is relative to now (the gate compares against the clock),
-// trimmed to GitHub's second-precision shape - the registry's strict
-// parser rejects toISOString's milliseconds.
+// sign-in leg's profiles; "off" restores the default. The young
+// created_at is relative to now (the sign-up age gate compares against
+// the clock), trimmed to GitHub's second-precision shape - the
+// registry's strict parser rejects toISOString's milliseconds.
 let signin = "off";
 const signinUsers = () => {
   const young = new Date(Date.now() - 5 * 86400000)
@@ -126,11 +126,12 @@ const signinUsers = () => {
 // GET /user/emails, which a sign-in and a session mint read for the
 // account's notification address. POST /__emails/<mode> swaps the listing:
 // "listed" (the default) puts the verified primary address on the
-// second page, behind a full page of secondary ones; "down" answers
-// 500; "stalled" never answers; and "unscoped" is a token without
-// user:email - the code exchange and check-token grant no scope, and
-// the listing stays readable so that a registry which read it anyway
-// would be caught storing it.
+// second page, behind a full page of secondary ones; "moved" has
+// another verified primary address; "unverified" has no verified
+// primary one; "down" answers 500; "stalled" never answers; and
+// "unscoped" is a token without user:email - the code exchange and
+// check-token grant no scope, and the listing stays readable so that a
+// registry which read it anyway would be caught storing it.
 let emails = "listed";
 const secondary = (n) => ({ email: `old${n}@example.com`, primary: false, verified: true, visibility: null });
 const primary = (email, verified) => ({ email, primary: true, verified, visibility: "private" });

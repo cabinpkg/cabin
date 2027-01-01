@@ -1,8 +1,8 @@
 //! Fuzz-target maintenance (`fuzz/README.md`).
 //!
 //!   `cargo fuzz-seeds`     regenerate `fuzz/seeds/` from in-tree
-//!                          packages and manifests, and the pinned
-//!                          foundation ports' manifests (`--ports`)
+//!                          inputs and the pinned foundation ports'
+//!                          manifests (`--ports`)
 //!   `cargo fuzz-check`     lint and test the fuzz workspace and replay
 //!                          every target's seeds
 //!   `cargo fuzz-campaign`  fuzz every target on its kept corpus, then

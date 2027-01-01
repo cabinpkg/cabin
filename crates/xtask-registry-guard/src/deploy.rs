@@ -30,8 +30,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// The bindings the Worker code looks up by name (`src/glue/`,
-/// `src/web_glue.rs`, `src/governor_client.rs`).
+/// The name of the account's database that `DB` must bind: the launch
+/// guard (`xtask-registry-admin`) finds the database by it.
 const DATABASE: &str = "registry";
 
 /// (binding, bucket).  The wipe tooling empties the buckets by these
@@ -55,11 +55,11 @@ const DEPLOYED_V1_MIGRATION: &str = r#"{"tag":"v1","new_sqlite_classes":["Govern
 
 /// The ratelimit bindings the OIDC admission control looks up by name
 /// (`src/glue/mod.rs` `oidc_admitted`, `src/trustpub.rs` `GithubJwks`).
-/// Both fail closed at runtime when missing - no `OIDC_LIMITER` refuses the
-/// exchange, verdict, and session-mint endpoints and the OAuth callback's code
-/// exchange outright, no `JWKS_LIMITER` refuses every cache-bypass JWKS
-/// refetch - so a lost or renamed binding belongs to CI, not to an
-/// undrainable verification queue.
+/// Both fail closed at runtime when missing - no `OIDC_LIMITER` refuses
+/// every request that `oidc_admitted` gates, verdicts among them, and no
+/// `JWKS_LIMITER` refuses every cache-bypass JWKS refetch - so CI must
+/// find a lost or renamed binding, before it keeps uploads from being
+/// verified.
 const RATE_LIMITERS: [&str; 2] = ["OIDC_LIMITER", "JWKS_LIMITER"];
 
 /// The exact sets the Rust code reads. A misspelled name parses fine and
@@ -143,9 +143,8 @@ pub fn check(registry_dir: &Path, require_bundle: bool) -> Report {
     validate_limit_vars(&config, &mut failures);
     validate_verifier_vars(&config, &mut failures);
 
-    // The wasm build catches a class that fails to compile; only
-    // wrangler's deploy-time export check catches one that compiles
-    // without being exported. The bundle scan moves that failure to CI.
+    // The wasm build catches a class that fails to compile, but not one
+    // that compiles without being exported. The bundle scan does.
     if !local_classes.is_empty() {
         if bundle_path.is_file() {
             notes.push(

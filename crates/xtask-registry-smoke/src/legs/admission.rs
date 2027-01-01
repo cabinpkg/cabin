@@ -26,13 +26,14 @@ use crate::text::{capture, grep_lines, text};
 /// kid buys the same bypass attempt a fresh one would.
 const UNKNOWN_KID_JWT: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImFkbWlzc2lvbi11bmtub3duIn0.e30.AAAA";
 
-/// The verdict route the leg drives; every refusal here is pre-authn,
-/// so the version under it never matters.
+/// The verdict route the leg drives; every answer here comes before the
+/// version is looked up, so which one it names never matters.
 const VERDICT_PATH: &str = "/api/v1/admin/versions/smoke/withdep/0.1.0";
 
-/// The fixed refusal every gated endpoint must answer once admission
+/// The fixed refusal every gated API endpoint must answer once admission
 /// refuses: `quota::OIDC_RATE_LIMITED` through the error envelope,
-/// decided before any credential is read.
+/// decided before any credential is read.  The OAuth callback denies the
+/// sign-in with a redirect instead.
 const EXPECTED_429: &str =
     r#"{"errors":[{"detail":"request rate limit exceeded; retry later","code":"rate_limited"}]}"#;
 
@@ -115,7 +116,7 @@ fn jwks_budget(smoke: &mut Smoke) -> Result<()> {
 /// 429 appears, then hold that the verdict endpoint and the session
 /// mint answer the byte-identical refusal out of the same bucket - one
 /// fixed shape with a `Retry-After` on all three, before any
-/// credential is read.
+/// credential is read - and that the OAuth callback denies a sign-in.
 fn exhaustion(smoke: &mut Smoke) -> Result<()> {
     step("an admission-exhausting burst answers one fixed 429 on the oidc endpoints and the mint");
     let url = smoke.url(Base::Web, TRUSTPUB_TOKENS_PATH);

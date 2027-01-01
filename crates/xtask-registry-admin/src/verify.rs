@@ -84,7 +84,7 @@
 //!   until rejected;
 //! - the token plane's connect ceiling covers the TCP connect alone,
 //!   never DNS or TLS - `ureq` draws that line - and the workflow's
-//!   15-minute job timeout backstops it;
+//!   job timeout backstops it;
 //! - a run that returns through `main` - a clean finish or an abort a
 //!   tool diagnosed - drops the work directory and the corpus file,
 //!   while one that ends in `abort` exits through
@@ -495,7 +495,7 @@ fn mint_url(request_url: &str, audience: &str) -> String {
 /// `PUT /api/v1/trusted_publishing/tokens` rather than carried as a
 /// repository secret: the JWT in the body is the request's only
 /// credential, and the answered token is verify-scoped with a
-/// 30-minute lifetime the workflow's 15-minute job timeout sits well
+/// 30-minute lifetime that the workflow's job timeout sits well
 /// inside.  The exchange consumes the JWT's `jti` exactly as a
 /// verdict does, so the JWT it spends is minted for it alone.  A
 /// deliberate re-implementation, not a `cabin-registry-api` call: the
@@ -1127,14 +1127,12 @@ fn field(value: &Value, key: &str) -> Result<String> {
     Ok(captured(&raw(&index(value, key)?)))
 }
 
-/// What a captured child's stdout holds: a *stream* of JSON documents,
-/// each read once.  A capture that is empty or all whitespace is no
-/// input at all - every field read off it is the empty string, which
-/// reaches the `unknown advice ''` / `unknown verdict ''` arm and
-/// counts one failure - where a capture that will not parse is an error,
-/// any documents before the malformed one notwithstanding.
-/// A child exiting 0 with nothing on stdout is the difference between
-/// those two, so the empty case cannot be folded into the parse.
+/// What a captured answer holds, a child's stdout or a response body: a
+/// *stream* of JSON documents, each read once.  A capture that is empty
+/// or all whitespace is `None`, no input at all, and the caller decides
+/// what that means: for a child that exited 0 it counts one failure, as
+/// an unknown advice or verdict does.  A capture that will not parse is
+/// an error, any documents before the malformed one notwithstanding.
 fn answer(text: &str, what: &str) -> Result<Option<Vec<Value>>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // "No input" is JSON's own whitespace alone, not the wider Unicode

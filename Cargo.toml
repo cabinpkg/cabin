@@ -52,7 +52,7 @@ members = [
 ]
 default-members = ["crates/cabin"]
 # The hosted registry service is a standalone wasm32-targeted workspace
-# (api/Cargo.toml); host-side builds and tests never touch it.
+# (api/Cargo.toml), which builds of this workspace do not compile.
 exclude = ["api"]
 
 [workspace.package]

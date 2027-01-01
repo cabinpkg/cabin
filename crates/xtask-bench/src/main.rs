@@ -1,5 +1,5 @@
 //! `cargo perf`: Cabin's end-to-end benchmark harness.  It times
-//! commands with hyperfine 2 (`cargo install hyperfine --locked`) and
+//! commands with hyperfine 2 (`cargo install "hyperfine@^2" --locked`) and
 //! needs Ninja, a C/C++ compiler and a system on which Cabin can confine
 //! a build script (`docs/build-scripts.md`).  From the repository root:
 //!

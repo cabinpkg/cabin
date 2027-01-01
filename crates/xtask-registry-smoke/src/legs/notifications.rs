@@ -3,10 +3,10 @@
 //! recorded the mail it owes, and the cron sends it; a served revision
 //! owes its publisher one, which the cron sends once the publish pass
 //! has completed the change (`legs/blobs.rs` calls
-//! [`expect_publications`] around that pass). A claim, a change to a
-//! scope's members, and a change of a yank flag owe theirs at once, and
-//! the two of them that grant - an addition and an un-yank - stop at a
-//! scope's daily limit ([`at_daily_limit`]). A row reads as
+//! [`expect_publications`] around that pass). A claim, an invitation to
+//! a scope, a change to its members, and a change of a yank flag owe
+//! theirs at once. An invitation and an un-yank stop at a scope's daily
+//! limit ([`at_daily_limit`]). A row reads as
 //! sent once the local `NOTIFY_EMAIL` binding has accepted its mail and
 //! the pass has recorded the message. What the local binding shows of
 //! a mail is the dev tool's own log, which is no contract to assert on,

@@ -81,7 +81,8 @@ const NOTIFICATIONS: &str = "
 
 /// # Errors
 ///
-/// If a D1 read fails or answers in an unexpected shape.  A failing
+/// If a D1 read or, with `CABIN_REGISTRY_TOKEN` set, the governor's
+/// snapshot fails or answers in an unexpected shape.  A failing
 /// deploy-configuration check, a pending migrations stamp and an
 /// unavailable deployments listing are reported, not errors: the point
 /// of the bundle is to describe a service that may be unwell.

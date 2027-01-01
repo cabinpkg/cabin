@@ -1,5 +1,5 @@
 //! The release-packaging contracts a published archive depends on
-//! (cargo-binstall declares `pkg-fmt = "txz"` against these names).
+//! (`crates/cabin/Cargo.toml` gives cargo-binstall these names).
 //!
 //! Unix-only: the archive on this path is `tar -cJf`'s, and `tar` is
 //! what unpacks it for the layout assertion.
