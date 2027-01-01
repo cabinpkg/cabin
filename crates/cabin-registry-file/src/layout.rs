@@ -173,6 +173,12 @@ impl FileRegistry {
     /// Create `config.json` and the layout directories if
     /// [`Self::inspect`] found no `config.json`.
     ///
+    /// Outside Verus: the only decision is what `Path::is_file`, which has
+    /// no specification, answered in [`Self::inspect`].  The answer must
+    /// still hold here: this replaces a `config.json` that was written in
+    /// between.  `initialize_creates_layout` and
+    /// `initialize_leaves_an_existing_registry_alone` cover both answers.
+    ///
     /// # Errors
     /// Returns [`RegistryError::Io`] if creating a directory or writing
     /// `config.json` fails, or [`RegistryError::Json`] if serializing
@@ -365,6 +371,18 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["schema"], 2);
         assert_eq!(value["kind"], "file-registry");
+    }
+
+    #[test]
+    fn initialize_leaves_an_existing_registry_alone() {
+        let dir = TempDir::new().unwrap();
+        let written = r#"{"schema":2,"kind":"file-registry","packages":"meta","archives":"blobs"}"#;
+        let config = dir.child(REGISTRY_CONFIG_FILENAME);
+        config.write_str(written).unwrap();
+        assert!(!initialized(dir.path()).was_initialized_now());
+        config.assert(written);
+        dir.child("meta").assert(predicate::path::missing());
+        dir.child("blobs").assert(predicate::path::missing());
     }
 
     #[test]
