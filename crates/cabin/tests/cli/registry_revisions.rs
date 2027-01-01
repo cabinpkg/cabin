@@ -136,7 +136,7 @@ fn fmt_revisions(registry: &Path) -> (String, Vec<String>) {
 }
 
 /// Edit the document of `fmtlib/fmt` in `registry`.
-fn edit_fmt(registry: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+pub(crate) fn edit_fmt(registry: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut document = fmt_document(registry);
     edit(&mut document);
     write(registry, "packages/fmtlib/fmt.json", &document.to_string());

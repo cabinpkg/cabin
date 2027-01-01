@@ -598,7 +598,8 @@ fn package_creates_archive_and_metadata() {
         assert!(value.get(field).is_none(), "{field}");
     }
     let checksum = value["checksum"].as_str().unwrap();
-    assert!(checksum.starts_with("sha256:"));
+    let digest = cabin_core::hash::hash_reader(fs::File::open(&archive).unwrap()).unwrap();
+    assert_eq!(checksum, format!("sha256:{digest}"));
     assert_eq!(value["source"]["type"], "archive");
     assert_eq!(value["source"]["format"], "zip");
     // The canonical source path embeds the packaging revision (the

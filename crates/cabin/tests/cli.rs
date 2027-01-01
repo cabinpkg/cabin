@@ -390,8 +390,6 @@ fn write_index_entry_of(
 /// declares a `[target.app]` executable linking against `fmt` and
 /// `app/src/main.cc` is written with the given body; with `None`
 /// the package has no targets (resolver / registry-only tests).
-/// Shared by the artifact-fetch, file-registry, and sparse-HTTP
-/// test modules.
 fn write_app_using_fmt(dir: &Path, app_main: Option<&str>) {
     write_app_using(dir, "fmt", "fmt", app_main);
 }
