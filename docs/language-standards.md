@@ -216,8 +216,9 @@ declare `interface-cxx-standard = "c++17"` to relax that when the public headers
 Between two dependencies, `cabin check` reports what the [post-resolution
 check](#post-resolution-compatibility-errors) finds.  A requirement that a compiled library takes
 from its implementation standard it reports only for the [dependency sources that it
-compiles](check.md#what-gets-checked), such as module interfaces.  `cabin build`, `run`, `test` and
-`tidy` always report that one too, before they compile the target.
+compiles](check.md#what-gets-checked), such as module interfaces.  Every other command that plans a
+build, such as `cabin build` or `cabin tidy`, always reports that one too, before it compiles the
+target.
 
 ## The conflict rule
 
@@ -239,10 +240,10 @@ like `true`, even with `cl` and `clang-cl`.
 ## Metadata
 
 `cabin metadata` reports the effective standards, and where each comes from, in the `configuration`
-block of each package that declares features or a language setting, and `cabin explain build-config
-<package> --format json` prints the same.  Neither shows the standards of a package from a registry,
-unless a [`[patch]`](patch-overrides.md) supplies it from a local directory.  For a library `codec`
-with C and C++ sources:
+block of each package that declares features or a language setting other than `import-std = false`,
+and `cabin explain build-config <package> --format json` prints the same.  Neither shows the
+standards of a package from a registry, unless a [`[patch]`](patch-overrides.md) supplies it from a
+local directory.  For a library `codec` with C and C++ sources:
 
 ```json
 "language": {
@@ -284,9 +285,10 @@ inside it or with `--manifest-path`: without the workspace, the marker is an err
 
 ## Post-resolution compatibility errors
 
-After resolution, `cabin build`, `check`, `run` and `test` check every edge between the targets they
-use, and report each violation as an error, per language.  A target imposes on its consumers, for
-each language, the first requirement that matches:
+After resolution, a command that builds or checks, such as `cabin build` or `cabin check`, examines
+every edge between the targets it uses, and reports each violation as an error, per language.
+`cabin tidy` does not.  A target imposes on its consumers, for each language, the first requirement
+that matches:
 
 | The target's interface declaration for the language | Requirement on consumers |
 | --- | --- |
@@ -369,7 +371,7 @@ verbose output (`-v`, `CABIN_TERM_VERBOSE`, or `[term] verbose`).
 When the resolver orders the versions of a dependency, it can prefer those whose standards fit the
 workspace.  `[resolver] incompatible-standards` in `.cabin/config.toml` (see
 [`config.md`](config.md#resolver)) or the `CABIN_RESOLVER_INCOMPATIBLE_STANDARDS` environment
-variable says whether it does.  The values are those of Cargo's
+variable says whether it does.  The value names follow Cargo's
 `resolver.incompatible-rust-versions`:
 
 - `fallback` (the default) prefers versions whose declared interface standards the workspace

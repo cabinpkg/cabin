@@ -35,10 +35,9 @@ config, or `CABIN_BUILD_DIR`, and defaults to `build/` in the workspace root.
 as in `cargo build --target`.  To pick a target of the manifest, use `--bin`, `--lib`, `--test` or
 `--example` with its name ([Flags](#flags--options)).  `--bins`, `--tests`, `--examples` and
 `--all-targets` pick all of a kind, or all.  Without any of these flags, `cabin build` builds every
-`library`, `shared-library`, `plugin`, `header-only` and `executable` target of the selected
-packages, and leaves out `test` and `example` targets.  A command given `--test`, `--tests`,
-`--example`, `--examples` or `--all-targets` also uses the packages' `[dev-dependencies]`, as `cabin
-test` does.
+target of the selected packages except the `test` and `example` targets.  A command given `--test`,
+`--tests`, `--example`, `--examples` or `--all-targets` also uses the packages'
+`[dev-dependencies]`, as `cabin test` does.
 
 ### Per-language separation
 
@@ -168,10 +167,10 @@ is `CABIN_BUILD_DIR`, after the `--build-dir` flag.
 
 `{ workspace = true }` works per field, as in Cargo:
 
-- for a dependency in any of the three dependency tables, from `[workspace.dependencies]`;
+- for a dependency in any dependency table, from `[workspace.dependencies]`;
 - for the [shared package fields](workspaces.md#workspace-package-fields), from
   `[workspace.package]`;
-- for the four [language standards](workspaces.md#workspace-standard-defaults), from `[workspace]`
+- for the [language-standard fields](workspaces.md#workspace-standard-defaults), from `[workspace]`
   itself.
 
 A path dependency takes the values from [its own
@@ -190,5 +189,5 @@ no workspace.  Cabin keeps no copy of the original, where Cargo adds `Cargo.toml
 - `cargo owner`: the hosted registry's [scopes](remote-registry.md#scopes) say who may publish a
   package.
 - `cargo rustc`, `cargo rustdoc`, `cargo fix`, `cargo miri` and doctests are specific to Rust.
-- `[alias]` tables and external subcommands: the only aliases are `b`, `r` and `t`, and Cabin does
-  not run a `cabin-<name>` program as a subcommand.
+- `[alias]` tables and external subcommands: the only aliases are built in, such as `b` for `build`,
+  and Cabin does not run a `cabin-<name>` program as a subcommand.

@@ -71,10 +71,9 @@ Without a package selection flag, `cabin check` uses the
 
 ## What gets checked
 
-Cabin syntax-checks C, C++ and Objective-C sources in the selected packages.  Headers from
-header-only targets, dependencies, and [foundation ports](foundation-ports.md) are checked where
-those sources include them.  Cabin skips assembly and ordinary implementation files of unselected
-dependencies.
+Cabin syntax-checks the sources in the selected packages, except assembly.  Headers from header-only
+targets, dependencies, and [foundation ports](foundation-ports.md) are checked where those sources
+include them.  Cabin skips ordinary implementation files of unselected dependencies.
 
 Some inputs must be built even for a check:
 
@@ -126,5 +125,5 @@ configuration, the compiler or its flags, or a build script.
 
 ## Toolchain support
 
-`cabin check` works with the same [toolchains](toolchains.md) as `cabin build`.  It passes
-`-fsyntax-only` to GCC, Clang and Apple Clang, and `/Zs` to MSVC `cl`.
+`cabin check` works with the same [toolchains](toolchains.md) as `cabin build`.  It passes `/Zs` to
+`cl` and `clang-cl`, and `-fsyntax-only` to compilers with GCC-style options.

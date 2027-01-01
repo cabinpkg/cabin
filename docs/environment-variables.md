@@ -16,11 +16,11 @@ For variables of your own, use another prefix.  Of the `CABIN_*` names, only tho
 | Name | Default | Meaning |
 |---|---|---|
 | `CABIN_CONFIG` | unset | Path of the only [config file](config.md#file-locations) to load. |
-| `CABIN_CONFIG_HOME` | platform user config home with `cabin` suffix | Override for the per-user config home.  Used as given, without a further `cabin` directory.  The default is `$XDG_CONFIG_HOME/cabin` or `$HOME/.config/cabin` on Linux and macOS, and `%APPDATA%\cabin` on Windows. |
+| `CABIN_CONFIG_HOME` | platform user config home with `cabin` suffix | Override for the per-user config home.  Used as given, without a further `cabin` directory.  The default is `$XDG_CONFIG_HOME/cabin` or `$HOME/.config/cabin` on Unix-like systems, and `%APPDATA%\cabin` on Windows. |
 | `CABIN_NO_CONFIG` | unset | When truthy, no config files load at all |
 | `CABIN_BUILD_DIR` | `build` in the workspace root | Build output directory.  A relative value is taken against the current directory. |
 | `CABIN_CACHE_DIR` | unset | Artifact cache directory for this invocation.  Wins over `CABIN_CACHE_HOME` and the platform fallback. |
-| `CABIN_CACHE_HOME` | platform user cache home with `cabin` suffix | Per-user cache home (the directory the global cache lives under).  Used as given, without a further `cabin` directory.  The default is `$XDG_CACHE_HOME/cabin` or `$HOME/.cache/cabin` on Linux and macOS, and `%LOCALAPPDATA%\cabin` on Windows. |
+| `CABIN_CACHE_HOME` | platform user cache home with `cabin` suffix | Per-user cache home (the directory the global cache lives under).  Used as given, without a further `cabin` directory.  The default is `$XDG_CACHE_HOME/cabin` or `$HOME/.cache/cabin` on Unix-like systems, and `%LOCALAPPDATA%\cabin` on Windows. |
 | `CABIN_NET_OFFLINE` | unset | Forbid network access this invocation |
 | `CABIN_REGISTRY_TOKEN` | unset | Bearer token for registry access.  When set and non-empty, it wins over the stored login session for the default hosted registry, and for a loopback registry that Cabin takes from `--index-url` or your user-level config.  Every other registry uses the stored session, also a loopback one that comes from a project's config or a `[source-replacement]`.  See [Environment override](remote-registry.md#environment-override). |
 | `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | set by the GitHub Actions runner | Read (never set) by `cabin publish` to run the [trusted-publishing auto-exchange](remote-registry.md#publishing-from-github-actions) when no explicit token is set.  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is a credential and is scrubbed from spawned tools like `CABIN_REGISTRY_TOKEN`. |
@@ -220,11 +220,12 @@ cannot break those.  With `--target` they do not reach build dependencies and bu
 
 #### Commands and reproducibility
 
-`cabin build`, `cabin check`, `cabin run`, `cabin test`, `cabin tidy`, and `cabin install` read the
-four variables, and so does the build with which `cabin publish` verifies a package.  The flags are
-part of the build configuration, so a changed value rebuilds what it affects.
+A command that plans a build, such as `cabin build`, `cabin check` or `cabin tidy`, reads these
+variables, and so does the build with which `cabin publish` verifies a package.  The flags are
+part of the build configuration, so a changed value rebuilds what it affects.  `cabin metadata` and
+`cabin explain build-config` read them to report that configuration.
 
-`cabin fmt`, `cabin clean`, `cabin new`, and `cabin init` ignore them.
+Other commands, such as `cabin fmt` and `cabin clean`, ignore them.
 
 #### Output policy
 

@@ -236,7 +236,7 @@ for a `cabin build`, `cabin check`, or `cabin run` that names a test or an examp
 
 - It does not run examples.  `cabin run --example <NAME>` builds and runs one, and `cabin build
   --example <NAME>` builds one without running it.
-- It does not parse GoogleTest / Catch2 / doctest output; its [JUnit report](#junit-reports) has one
-  test case per executable.
+- It does not parse the output of a test framework; its [JUnit report](#junit-reports) has one test
+  case per executable.
 - It does not filter test cases inside an executable itself - `--test <NAME>` selects whole `test`
   targets; arguments after `--` let the test framework filter its own cases.

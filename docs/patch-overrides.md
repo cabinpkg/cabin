@@ -174,7 +174,7 @@ publish` and `cabin yank` with [`-Z remote-registry`](remote-registry.md) go to 
 fail if that is an `index-path`.  `cabin search`, `login` and `logout` use the replacement too, and
 fail in the same case, but `login` and `logout` [read only the user-level
 configuration](remote-registry.md#cabin-login-and-cabin-logout), so they miss one that the project
-declares.  With `--index-url`, these five commands use exactly the registry that it names, whatever
+declares.  With `--index-url`, these commands use exactly the registry that it names, whatever
 the replacements say.  `cabin login` signs in [only to the hosted registry or a loopback
 one](remote-registry.md#minting-a-session-token), however it was chosen.
 

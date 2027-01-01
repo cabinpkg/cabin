@@ -81,13 +81,12 @@ The file-registry writer:
 - keeps each revision's archive checksum in the index so the artifact
   pipeline can verify bytes before extraction.
 
-The read commands (`cabin resolve`, `cabin fetch`,
-`cabin build --index-path`) accept either a registry root with
-`config.json` or the flat layout described in
-[`package-index.md`](package-index.md#flat-layout), so a registry written by
-`cabin publish --registry-dir` can be consumed end to end without
-any conversion step
-([end-to-end example](package-index.md#end-to-end-example)).
+A command that reads packages with `--index-path`, such as `cabin build`,
+accepts either a registry root with `config.json` or the flat layout
+described in [`package-index.md`](package-index.md#flat-layout), so a
+registry written by `cabin publish --registry-dir` can be consumed end to
+end without any conversion step ([end-to-end
+example](package-index.md#end-to-end-example)).
 
 ## Sparse HTTP Read Path
 

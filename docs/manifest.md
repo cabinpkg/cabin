@@ -70,14 +70,14 @@ deps = ["greet", "fmt"]
 | `keywords` | array of strings | no | Up to five [search terms](#catalog-fields). |
 | `license` | string | no | [SPDX license expression](#license) describing the package's licensing, such as `"MIT OR Apache-2.0"`.  Omitted means unspecified.  A package that is published must declare it; see [`license`](#license). |
 | `license-file` | string | no | [Path in the package](#catalog-fields) to a file supplementing the [license expression](#license). |
-| `c-standard` | string | no | Package-wide C implementation standard (`c89`, `c99`, `c11`, `c17`, `c23`; `c90` is an alias of `c89`).  There is no built-in default: every target that compiles C sources needs an effective value from this field or its own `[target.<name>]` override.  See [Language standards](language-standards.md). |
-| `cxx-standard` | string | no | Package-wide C++ implementation standard (`c++98` … `c++26`; `c++03` is an alias of `c++98`).  There is no built-in default: every target that compiles C++ sources needs an effective value from this field or its own `[target.<name>]` override. |
+| `c-standard` | string | no | Package-wide C implementation standard (one of the [accepted values](language-standards.md#accepted-values), such as `c11`).  There is no built-in default: every target that compiles C sources needs an effective value from this field or its own `[target.<name>]` override.  See [Language standards](language-standards.md). |
+| `cxx-standard` | string | no | Package-wide C++ implementation standard (one of the [accepted values](language-standards.md#accepted-values), such as `c++17`).  There is no built-in default: every target that compiles C++ sources needs an effective value from this field or its own `[target.<name>]` override. |
 | `interface-c-standard` | string or `{ min, max }` table | no | Package-wide default C interface requirement for `library` / `shared-library` / `header-only` targets: a string minimum (`"c11"`), a bounded inclusive range (`{ min = "c99", max = "c17" }`, `max` optional), or `"none"` (headers not consumable from C). |
 | `interface-cxx-standard` | string or `{ min, max }` table | no | Package-wide default C++ interface requirement for `library` / `shared-library` / `header-only` targets; same forms as the C field. |
 | `gnu-extensions` | boolean or `"if-available"` | no | Package-wide default for the GNU extensions of each target (default `false`): `true` requires the compiler's GNU dialect, `"if-available"` uses it where the compiler has one.  See [Language standards](language-standards.md). |
 | `include` | array of strings | no | The files and directories, relative to the package root, that `cabin package` archives besides the root `cabin.toml` and the root [build script](build-scripts.md).  An omitted or empty list uses the default selection, which can refuse ignored untracked files.  For a package that declares [`[package.upstream]`](#packageupstream) the list selects from the tree rebuilt from the upstream archive instead.  Of the package directory itself only the manifest, the declared patches and the build script are archived.  Each entry is a literal forward-slash path (no `.` or `..` component, no trailing `/`, and no `*` or `?`).  List the `patches` directory too when the package declares patches.  See [Package format](package-format.md#include--exclude-policy). |
 
-Inside a workspace, each of the four standard fields also accepts `{ workspace = true }` and then
+Inside a workspace, each language-standard field also accepts `{ workspace = true }` and then
 takes its value from the root's `[workspace]` table (see [Language
 standards](language-standards.md#workspace-defaults)).  `gnu-extensions` does not.  `version`,
 `license` and the [catalog fields](#catalog-fields) that name no file accept the same form and take
@@ -131,7 +131,7 @@ file references.  Absent values and empty keyword lists are omitted.  These fiel
 affect version selection or compiler flags.  Editing `cabin.toml` changes the archive checksum
 and [packaging revision](lockfile.md#packaging-revisions).
 
-Cabin 0.18 rejects these seven keys, so a package that declares one needs a newer Cabin to build it.  Existing manifests need no changes.
+Cabin 0.18 rejects these keys, so a package that declares one needs a newer Cabin to build it.  Existing manifests need no changes.
 
 ### `license`
 
@@ -188,8 +188,7 @@ The field is a declaration, and Cabin treats it as metadata only:
 
 Tools can read the declaration without unpacking a source archive:
 
-- `cabin metadata` reports it as `license` on each package in `packages` (the workspace's members
-  and local-path dependencies).
+- `cabin metadata` reports it as `license` on each package in `packages` (the local packages).
 - `cabin package` and `cabin publish --dry-run` write it to the canonical metadata document
   ([`package-format.md`](package-format.md#canonical-metadata)).
 - A registry's package index carries it on each version entry, as `versions.<version>.license` in
@@ -286,8 +285,9 @@ declaration too ([`package-format.md`](package-format.md)), and the hosted regis
 [verifier](remote-registry.md#the-verifiers-checks) rebuilds the tree the same way.  The hosted
 registry admits the table only from the `cabin-ports` scope, and fetching refuses a source archive
 whose manifest declares it, such as a revision an earlier Cabin published with its whole source
-tree.  The pinned archive must be at most 256 MiB.  The registry cannot verify a larger one, and
-[rejects the revision](remote-registry.md#verification-lifecycle) after fourteen days.
+tree.  The pinned archive must be at most 256 MiB.  The registry cannot verify a larger one: the
+revision stays pending until the [verification
+lifecycle](remote-registry.md#verification-lifecycle) rejects it.
 
 ## `[target.<name>]`
 
@@ -567,7 +567,8 @@ so `{ name = "fmt", public = true }` declares a public edge to the library targe
 package that the bare name means.
 
 Visibility decides which compiles see a dependency's consumer interface - its `include-dirs`,
-`interface-defines`, and interface standards ([Language standards](language-standards.md)):
+`interface-defines`, interface standards ([Language standards](language-standards.md)), and
+[C++ modules](targets.md#c-modules):
 
 - a **private** edge applies it to the depending target's own compiles only;
 - a **public** edge applies it there too and re-exports it to that target's consumers, and theirs,

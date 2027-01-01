@@ -10,7 +10,7 @@ not check that a target stays C-only.
 
 | Type             | Output                              | Built by `cabin build` (default) | Run by `cabin test` |
 | ---------------- | ----------------------------------- | -------------------------------- | ------------------- |
-| `library`        | static archive (`.a`)               | yes                              | no                  |
+| `library`        | static archive (`.a` or `.lib`)     | yes                              | no                  |
 | `shared-library` | [shared library](#shared-libraries) | yes                              | no                  |
 | `plugin`         | [plugin](#plugins)                  | yes                              | no                  |
 | `header-only`    | none                                | nothing to build                 | no                  |
@@ -300,8 +300,8 @@ Only the target's defines and include dirs reach the assembler: standards, optim
 escape-hatch flags (`cflags` / `cxxflags`, `CPPFLAGS` / `CFLAGS` / `CXXFLAGS`) are compiler flags.
 Each syntax assembles only on its own toolchain, so a portable target lists its assembly in
 [platform-conditional sources](#platform-conditional-sources), and a source the active toolchain
-cannot assemble is a build error.  `cabin check` skips assembly sources, and `compile_commands.json` lists only C and
-C++ translation units.  `ml64` reports no included files, so editing a file a MASM source pulls in
+cannot assemble is a build error.  `cabin check` skips assembly sources, and `compile_commands.json`
+has no entry for them.  `ml64` reports no included files, so editing a file a MASM source pulls in
 with `INCLUDE` does not re-assemble it.  The GNU driver tracks `#include`s like a C compile, but not
 the files that the assembler itself reads, with `.include` or `.incbin`.  The same goes for inline
 assembly in C and C++.  After you edit such a file, save each source again that Cabin assembles or
@@ -327,7 +327,7 @@ defines = ["GREET_BUILD"]    # this target's own compiles only
 | Platform                      | Built file        | What a dependent links               |
 | ----------------------------- | ----------------- | ------------------------------------ |
 | Linux and other ELF platforms | `lib<name>.so`    | the same file                        |
-| macOS                         | `lib<name>.dylib` | the same file                        |
+| Apple platforms               | `lib<name>.dylib` | the same file                        |
 | Windows, MSVC                 | `<name>.dll`      | the import library `<name>.lib`      |
 | Windows, MinGW-w64            | `lib<name>.dll`   | the import library `lib<name>.dll.a` |
 
@@ -384,11 +384,12 @@ a [build script supplies](build-scripts.md#supplying-a-library).
 ### Finding a shared library at run time
 
 A shared library is recorded under its file name alone: `SONAME` `lib<name>.so` on ELF, install name
-`@rpath/lib<name>.dylib` on macOS.  On those platforms every program and shared library Cabin links
-records, as its run path, the build directories of the shared libraries it loads, so a built
-program runs on the machine that built it without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`.  An ELF
-run path separates its directories with `:` and gives `$` a meaning, so there a build with a shared
-library is refused when the path of the build directory contains either.
+`@rpath/lib<name>.dylib` on Apple platforms.  In a build directory of these platforms, every program
+and shared library records, as its run path, the build directories of the shared libraries it loads,
+so on the machine that built it a program finds them without `LD_LIBRARY_PATH` or
+`DYLD_LIBRARY_PATH`.  An ELF run path separates its directories with `:` and gives `$` a meaning, so
+there a program or library that loads a shared library is refused when the path of the build
+directory contains either.
 
 Windows has no run path.  `cabin run` and `cabin test` put those directories at the front of the
 program's `PATH`; a program started another way needs the same.
@@ -425,8 +426,8 @@ runtime.
 ## Plugins
 
 A `plugin` target is a file that a program loads while it runs, with `dlopen`, `LoadLibrary`, or an
-interpreter's `import`.  Nothing links it.  The file is `<name>.so` on Linux and macOS and
-`<name>.dll` on Windows, without a `lib` prefix.
+interpreter's `import`.  Nothing links it.  The file is `<name>.dll` on Windows and
+`<name>.so` on every other platform, without a `lib` prefix.
 
 ```toml
 [target.answer]
@@ -445,14 +446,14 @@ A plugin is linked as a [shared library](#shared-libraries) is.  Its link takes
 compile [position-independent](#position-independent-code), it
 [finds the shared libraries](#finding-a-shared-library-at-run-time) it links the same way, and a
 build with one uses the same [Windows C runtime](#windows-c-runtime) rule.  On Windows the program
-looks up only what the plugin [exports](#exported-symbols).  On macOS the file is a bundle
+looks up only what the plugin [exports](#exported-symbols).  On Apple platforms the file is a bundle
 (`-bundle`).  A plugin is built in a directory of its own,
 `<build-dir>/<profile>/packages/<package>/.plugins/<target>/`.
 
 A symbol the plugin uses and does not define is left for the program that loads it to define, as
-an interpreter does for its extensions.  A Linux link does that by itself, and on macOS Cabin
-links the plugin with `-undefined dynamic_lookup`.  A Windows link resolves every symbol, so there
-the plugin links what defines them.
+an interpreter does for its extensions.  An ELF link does that by itself, and on Apple platforms
+Cabin links the plugin with `-undefined dynamic_lookup`.  A Windows link resolves every symbol, so
+there the plugin links what defines them.
 
 A plugin has no interface: it takes no `interface-*` field and no `public` entry in `deps`, and a
 target that names one in `deps` neither links it nor compiles with its `include-dirs`.  Its
@@ -550,8 +551,7 @@ thread = ["src/pthread/thread.cc"]
 
 The build compiles the target's `sources` plus the list of every matching table, in the
 [order of the conditions](target-dependencies.md#order-of-the-conditions).  Predicates may test only
-the platform keys (`os`, `arch`, `family`, `env`, `abi`, `endian`, `target`; see
-[the `cfg` grammar](target-dependencies.md#supported-cfg-grammar)), because a target's sources must
+the [platform keys](target-dependencies.md#supported-cfg-grammar), because a target's sources must
 not depend on its features or the detected compiler.  A table that names an unknown target, or a
 `header-only` one, is a manifest error.
 
@@ -613,7 +613,8 @@ keep such a source out of inline functions and templates that other sources also
 keeps one copy of each, and it may be the one built with the instruction set.  GCC, Clang, and
 `clang-cl` compile the source with `-m<name>` (`-msse4.1`); `cl.exe` compiles it with the highest
 `/arch:` the list calls for, and with no flag for SSE alone: `/arch:AVX512` for any `avx512` name,
-which turns on all five, so the CPU check must cover them all; `/arch:AVX2` for `avx2`; and
+which turns on `avx512f`, `avx512cd`, `avx512bw`, `avx512dq` and `avx512vl`, so the CPU check must
+cover them all; `/arch:AVX2` for `avx2`; and
 `/arch:AVX` for `avx`, and for `f16c` and `fma`, which have no `/arch:` of their own.  Off x86 (an
 `arch` other than `x86` and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source
 that guards its intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry
@@ -818,8 +819,8 @@ GCC.  It is part of GCC, and GCC finds it by itself.  GCC 16 or later cannot
 build such a source when its path below the package or that of the build directory contains a
 single or double quotation mark, or a backslash outside Windows.
 
-Two kinds of source cannot import header units, because of how Clang loads them.  Cabin refuses
-them with every compiler:
+Because of how Clang loads header units, these C++ sources cannot import them, and Cabin refuses it
+with every compiler:
 
 - A C++ [module interface or partition](#c-modules).  Clang refuses to load two compiled forms of
   one header, and an interface would pass its own to every importer.  Write `#include` in the
@@ -992,8 +993,8 @@ without a workspace; `<profile>` is the name of the [profile](profiles.md), `dev
 `--target <triple>` build puts the same tree under `<build-dir>/.targets/<triple>/`.
 
 Cabin resolves a relative `--build-dir` or `CABIN_BUILD_DIR` against the current directory, and a
-relative `[paths] build-dir` against the directory of its config file.  On Linux and macOS, `..` in
-the path follows symlinks; on Windows it does not.
+relative `[paths] build-dir` against the directory of its config file.  On Unix, `..` in the path
+follows symlinks; on Windows it does not.
 
 A build refuses two outputs that would share a path, before it writes either (see [target
 names](manifest.md#targetname)).

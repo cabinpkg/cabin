@@ -140,8 +140,8 @@ any other tag.  The release workflow refuses a tag on a commit that is not on `m
 release commit from before its squash merge.
 
 Once the release commit is on `main`, the "Release archives" workflow builds and checks every
-archive of it. Pull requests skip macOS, so this is the first run that covers all targets. Find its
-run by the commit's title and wait until it is green:
+archive of it. CI on a pull request need not build them all, so this is the first run that covers
+every target. Find its run by the commit's title and wait until it is green:
 
 ```sh
 gh run list --workflow release-archives.yml

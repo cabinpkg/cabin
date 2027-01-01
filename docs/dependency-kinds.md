@@ -94,7 +94,7 @@ gen = { path = "../gen", targets = ["gen"] }
 
 The build machine then builds the listed targets, and the libraries a listed executable links,
 instead of the dependency's other targets.  Each name must be a library, header-only, or executable target of that dependency
-(the build machine does not build a `shared-library` or `plugin` target yet);
+(the build machine does not build a `shared-library` or `plugin` target);
 an unknown name, a test or example target, or a target whose `required-features` the build context
 leaves off is an error.  When several edges reach one dependency, the build machine builds every
 listed target, plus the default targets if any edge omits `targets`.  A member's
@@ -102,11 +102,11 @@ listed target, plus the default targets if any edge omits `targets`.  A member's
 `[dev-dependencies]`, and an empty list is an error.  `cabin metadata` reports the list as the
 dependency's `targets`.
 
-`cabin build`, `run`, and `test` build the packages in `[build-dependencies]`.  What runs a build
-dependency's executable, or links its library, is the package's [build script](build-scripts.md);
-without one, the package uses neither.  A package taken from a registry has its build dependencies
-resolved, fetched, and built the same way, for the build script its index entry
-[declares](build-scripts.md#which-build-scripts-run).  `cabin check` checks only the selected
+A command that builds, such as `cabin build`, builds the packages in `[build-dependencies]`.  What
+runs a build dependency's executable, or links its library, is the package's [build
+script](build-scripts.md); without one, the package uses neither.  A package taken from a registry
+has its build dependencies resolved, fetched, and built the same way, for the build script its index
+entry [declares](build-scripts.md#which-build-scripts-run).  `cabin check` checks only the selected
 packages' own sources, and builds build dependencies only when one of those packages, or one that
 their other dependencies reach, has a build script.
 
@@ -183,7 +183,7 @@ Cabin reports an error naming the dependency, the package, and the section.
 | `cabin build`, `check`, `run` | Normal and build.  Also dev with `--test <name>`, `--example <name>`, `--tests`, `--examples` or `--all-targets`, where the command has the flag (Cabin 0.18.0 has none of them). |
 | `cabin test` | Normal, build and dev.  With `--allow-no-tests` and without `--test`, it resolves none if the selected packages declare no test target. |
 | `cabin tidy` | Normal and dev, because it reads test and example sources.  Registry packages among them [do not work](tidy.md#versioned-dependencies).  It builds no build dependencies, because it runs no [build script](tidy.md), so what one generates is missing.  The directory of a local one must exist all the same.  Cabin 0.18.0 fails when a test links a dev dependency. |
-| `cabin resolve`, `cabin update` | Normal and build. |
+| `cabin resolve`, `cabin update`, `cabin install` | Normal and build. |
 | `cabin fetch`, `cabin vendor` | Normal and build.  Also dev with [`--include-dev`](vendoring-offline.md#selection), which Cabin 0.18.0 lacks. |
 | `cabin metadata` | Lists all three, each with its `dependency_kind`: normal, then dev, then build, and by name within a kind. |
 | `cabin package`, `cabin publish` | Write all three into the package's [metadata](#package-and-index-metadata).  `cabin publish` also [builds the package](package-format.md#publish-verification) by default, with normal and build dependencies. |

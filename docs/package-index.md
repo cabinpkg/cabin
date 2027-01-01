@@ -7,10 +7,10 @@ to find out why Cabin refuses one.
 
 ## Index sources
 
-`cabin resolve`, `fetch`, `vendor`, `build` and `update` take the package index from one of two
-flags, else from the [`[registry]`](config.md#registry) setting,
+A command with the flags `--index-path` and `--index-url`, such as `cabin build`, takes the package
+index from one of them, else from the [`[registry]`](config.md#registry) setting,
 else from the [default registry](remote-registry.md#the-default-registry).  The flags are mutually
-exclusive - passing both fails with `use either --index-path or --index-url, not both`.
+exclusive: pass at most one.
 
 | Flag | Backend | Section |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ against the updated local index. For other dependencies, follow the steps for
 [updating omitted pins](lockfile.md#updating-omitted-pins). Review all version and checksum
 changes. Never change the bytes of an existing revision.
 
-`config.json` may also carry three optional fields of the
+`config.json` may also carry optional fields of the
 [remote-registry protocol](remote-registry.md): [`auth-required` and
 `api`](remote-registry.md#registry-configuration), and `dl` (string; absolute base URL of the host
 that serves the archives over HTTP, see [Sparse HTTP index](#sparse-http-index)).  Both index
@@ -114,8 +114,8 @@ loaders - this local loader and the sparse HTTP client - recognize the fields un
 vendored or mirrored copy of a hosted registry loads like any other file registry.  This local loader
 reads archives from the directory whatever `dl` says.
 
-In both layouts the filename stem (`fmt` for `fmt.json`) must equal the package's declared `name`
-field.  Mismatches produce a clear error.
+In both layouts the package's declared `name` must match its file: `fmt` for `fmt.json`, and
+`fmtlib/fmt` for `fmtlib/fmt.json`.  A mismatch is an error.
 
 ## Package file shape
 
@@ -157,7 +157,7 @@ field.  Mismatches produce a clear error.
 | Field | Required | Description |
 | --- | --- | --- |
 | `schema` | yes | Schema version: `1`, or `2` when a revision carries its own [`resolution`](#packaging-revisions).  Other values produce a clear error, and a reader that predates schema 2 refuses such a file rather than resolve a pinned revision with another revision's metadata. |
-| `name` | yes | Package name.  Must equal the file's stem. |
+| `name` | yes | Package name, with its scope if it has one.  Must match the file, as [Directory layouts](#directory-layouts) says. |
 | `versions` | yes | Map from SemVer version string to version metadata.  May be empty.  Keys are plain upstream versions; a key carrying SemVer build metadata (`10.2.1+anything`) is rejected. |
 
 Each version's metadata:
@@ -270,8 +270,8 @@ Published artifact filenames are `<scope>-<name>-<version>-<revision>.zip` for a
 `<name>-<version>-<revision>.zip` for a bare one, inside a per-package directory.  Embedding the
 revision keeps a downloaded archive self-identifying and lets superseded revisions coexist.
 
-`cabin fetch` and `cabin build` copy each archive into the artifact cache, hashing as they go, and
-reject any archive whose bytes do not match the revision's `checksum`.  The cache layout is
+Cabin copies each archive that a command needs into the artifact cache, hashing as it goes, and
+rejects any archive whose bytes do not match the revision's `checksum`.  The cache layout is
 documented in [`artifacts.md`](artifacts.md).
 
 ## Standard metadata
@@ -293,7 +293,7 @@ downloading the source archive:
 ```
 
 - `targets` is keyed by the version's **library-like** target names (`library`, `shared-library`
-  and `header-only` kinds); executables, tests, and examples never constrain consumers and are omitted.
+  and `header-only` kinds); targets of other kinds never constrain consumers and are omitted.
 - `interface` maps a language key (`"c"`, `"c++"`) to a requirement cell.  A **missing** key is
   unconstrained; `"none"` marks the target's headers as not consumable from that language; a
   `{ "min": "<level>" }` table is a minimum-only requirement, and
@@ -394,7 +394,7 @@ the command needs the document:
 
 - the document has unknown fields beside `versions`
 - `schema` is neither `1` nor `2`
-- the declared `name` doesn't equal the filename stem
+- the declared `name` doesn't match the file
 - a version key is not a valid SemVer string, or carries SemVer build metadata
 
 ### Unreadable versions
@@ -462,7 +462,7 @@ The index format does not support:
   [`remote-registry.md`](remote-registry.md);
 - append-only / immutable indexes;
 - artifact signing or trust configuration;
-- platform-specific dependency data beyond the current serialized dependency records;
+- platform-specific dependency data other than a dependency's `target`;
 - a published JSON schema (`$schema`): this page describes the format.
 
 ## Sparse HTTP index

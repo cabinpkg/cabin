@@ -92,12 +92,13 @@ the requested feature; see the [publish rules](package-format.md#file-registry-p
 
 Effects on commands:
 
-- **`cabin resolve`, `fetch` and `vendor`** carry the selected features into dependency
-  resolution (see [Registry packages](#registry-packages)). `cabin update` uses default
-  features. A disabled optional dependency, local or registry, adds nothing to the
-  resolver's selection or the fetch plan.  Whether an entry that the lockfile already has for it
-  stays is described under [`cabin resolve`](lockfile.md#cabin-resolve).  Dev
-  dependencies remain excluded by default.
+- **Commands that resolve dependencies**, such as `cabin resolve`, `fetch` and `vendor`, carry the
+  selected features into dependency resolution (see [Registry packages](#registry-packages)).  A
+  command without feature flags, such as `cabin update`, uses default features.  A disabled optional
+  dependency, local or registry, adds nothing to the resolver's selection or the fetch plan.
+  Whether an entry that the lockfile already has for it stays is described under [`cabin
+  resolve`](lockfile.md#cabin-resolve).  Whether dev dependencies take part
+  [depends on the command](dependency-kinds.md#command-behavior).
 - **`cabin build`** neither builds nor links a disabled optional dependency.  A build that reaches a
   target naming one in `deps` fails; see
   [Targets that use an optional dependency](#targets-that-use-an-optional-dependency).
@@ -191,10 +192,10 @@ required-features = ["ssl"]
 The gating rules are:
 
 - **A command that picks targets by itself skips gated ones.**  A target whose required features
-  are not all enabled is left out by `cabin build` and `cabin check`, also with `--bins`, `--tests`,
-  `--examples`, or `--all-targets`, by `cabin test` without `--test`, by `cabin run` when it picks
-  the only executable, and by `cabin tidy`.  When that leaves *no* target, the command fails with an
-  error naming the gated targets and their missing features, unless it is
+  are not all enabled is left out, for example, by `cabin build` and `cabin check`, also with
+  `--bins`, `--tests`, `--examples`, or `--all-targets`, by `cabin test` without `--test`, by
+  `cabin run` when it picks the only executable, and by `cabin tidy`.  When that leaves *no* target,
+  each of these fails with an error naming the gated targets and their missing features, except
   `cabin test --allow-no-tests`.
 - **Naming a gated target is an error.**  This holds for a `deps` entry and for a flag that selects
   a target by name, such as `cabin run --bin` and `cabin test --test`.  The message names the
@@ -263,8 +264,8 @@ unknown feature "missing" for package "demo"
 ## `cabin metadata`
 
 `cabin metadata --format json` includes a per-package `features` block (omitted when empty) and a
-resolved `configuration` block whenever the package declares features or a
-[language setting](language-standards.md#metadata):
+resolved `configuration` block whenever the package declares features or certain
+[language settings](language-standards.md#metadata):
 
 ```json
 {

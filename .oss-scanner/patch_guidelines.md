@@ -1,11 +1,10 @@
 # How we would like patches made
 
 Follow the code, test, comment, and documentation rules in `AGENTS.md` at the
-repository root and in the scoped `AGENTS.md` of every path the patch changes
-(`crates/AGENTS.md`, `crates/cabin/AGENTS.md`, `api/AGENTS.md`,
-`website/AGENTS.md`); their worktree, branch, pull-request, and merge steps do
-not apply to a patch sent with a report. This file adds what a security fix
-needs.
+repository root and in the scoped `AGENTS.md` of every path the patch changes,
+such as `crates/AGENTS.md`; their worktree, branch, pull-request, and merge
+steps do not apply to a patch sent with a report. This file adds what a
+security fix needs.
 
 ## Size and scope of a fix
 
@@ -21,11 +20,12 @@ needs.
   the wire protocol unless changing one is the fix; then say so.
 - Where client, server, and verifier must agree (archive rules, metadata,
   paths), change every side the defect spans: the shared crate where one owns
-  the rule (`cabin-package`, `cabin-artifact`, `cabin-core`, `cabin-fs`), and
+  the rule (such as `cabin-package`, `cabin-artifact`, `cabin-core`, or
+  `cabin-fs`), and
   `api/src/publish.rs`, which re-implements the server's checks.
 - Cover C and C++ alike, and every platform the code runs on. Keep platform
-  policy in the crates that own it (`cabin-sandbox`, `cabin-driver`,
-  `cabin-toolchain`).
+  policy in the crates that own it (such as `cabin-sandbox`, `cabin-driver`,
+  and `cabin-toolchain`).
 
 ## Formally verified code
 
@@ -66,8 +66,8 @@ needs.
 ## Documentation
 
 - When the fix changes user-visible behavior or a documented contract, update
-  the document that states it (`docs/` or a crate's `//!` docs)
-  in the same patch.
+  the document that states it, such as a page of `docs/` or a crate's `//!`
+  docs, in the same patch.
 
 ## Commit message
 

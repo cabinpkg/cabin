@@ -1,6 +1,7 @@
-# Shared per-component change filters. Two consumers: the shared
-# `changes` gate (.github/workflows/changes.yml, dorny/paths-filter),
-# which each workflow calls to gate its work jobs on these lists, and
+# Shared per-component change filters. The shared `changes` gate
+# (.github/workflows/changes.yml, dorny/paths-filter), which each
+# workflow calls to gate its work jobs on these lists, reads them, and
+# so do the xtask guards, such as
 # `cargo workflow-superseded --relevant-to <filter>`, which scopes the
 # deploy freshness guard. Keep entries double-quoted on
 # comment-free lines (in the lists the guards read, the strict parser
@@ -15,7 +16,7 @@
 
 # rust.yml: the workspace and everything its tests stage (examples/
 # run under the CLI tests, the WAF rules under xtask-registry-guard's). Carries
-# the .github entries for rust.yml's three lists: every rust.yml job
+# the .github entries for every list that rust.yml uses: each rust.yml job
 # condition includes `rust`.
 rust:
   - "crates/**"

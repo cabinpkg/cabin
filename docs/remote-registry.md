@@ -38,7 +38,7 @@ sends and expects, and so what a compatible registry server must implement.  Acc
 issuance, and storage are the server's own ([Registry Interface](registry-design.md)); a section
 that describes only the hosted registry at `registry.cabinpkg.com` says so.
 
-Client status today: the [`config.json` fields](#registry-configuration) below and client-side
+Client status: the [`config.json` fields](#registry-configuration) below and client-side
 token handling - `cabin login` / `cabin logout` plus
 [token-optional reads](#client-side-token-handling) - are stable, and the hosted registry is the
 [default index origin](#the-default-registry) when no explicit override applies.
@@ -66,9 +66,9 @@ private alpha, a project that needs the default registry fails with the
 ## Registry configuration
 
 A remote registry serves the same registry-root layout as the sparse HTTP index documented in
-[`package-index.md`](package-index.md).  Its `config.json` may carry three additional fields,
-the two below and [`dl`](package-index.md#sparse-http-index), which names a separate host for
-the archives:
+[`package-index.md`](package-index.md).  Its `config.json` may also carry the fields
+below and [`dl`](package-index.md#sparse-http-index), which names a separate host for the
+archives:
 
 ```json
 {
@@ -84,7 +84,7 @@ the archives:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `auth-required` | bool | `false` | When `true`, every request to this registry's index origin **except `config.json` itself** - package metadata and artifact downloads included - must carry `Authorization: Bearer <token>`.  Artifacts served from a `dl` on another origin are requested without it, and when the field is `false` or absent these requests carry no credential at all.  `config.json` stays publicly readable so `cabin login` can discover the `api` origin before any credential exists: sessions are the only credential, so a registry that authenticated its own configuration could never be logged in to.  The hosted registry serves `true` during its private alpha (see [Read routes](#read-routes)); the declaration informs clients, and the server enforces it. |
-| `api` | string | absent | Absolute base URL of the registry's API origin - on the hosted registry the **website origin** `"https://cabinpkg.com"`, following crates.io's `"api": "https://crates.io"` discipline (see [One role per hostname](#one-role-per-hostname)).  Non-`http(s)` schemes and URLs with `userinfo` credentials are rejected, and `cabin publish`, `cabin login` and `cabin search` refuse plain `http` for a host other than loopback, as the sparse HTTP client does for the index URL.  The read routes never consult it.  A loopback index (which project config or `[source-replacement]` can select) may only declare a loopback `api`: `cabin login`, `cabin search`, the trusted-publishing exchange, `cabin publish` and `cabin yank` refuse any other before sending a credential, while reads of that index keep working.  When absent, `cabin publish` fails with an error naming the field: mutation requests are only ever sent to an explicitly declared API origin. |
+| `api` | string | absent | Absolute base URL of the registry's API origin - on the hosted registry the **website origin** `"https://cabinpkg.com"` (see [One role per hostname](#one-role-per-hostname)).  Non-`http(s)` schemes and URLs with `userinfo` credentials are rejected, and `cabin publish`, `cabin login` and `cabin search` refuse plain `http` for a host other than loopback, as the sparse HTTP client does for the index URL.  The read routes never consult it.  A loopback index (which project config or `[source-replacement]` can select) may only declare a loopback `api`: `cabin login`, `cabin search`, the trusted-publishing exchange, `cabin publish` and `cabin yank` refuse any other before sending a credential, while reads of that index keep working.  When absent, `cabin publish` fails with an error naming the field: mutation requests are only ever sent to an explicitly declared API origin. |
 
 Both index parsers (the local `--index-path` loader and the sparse HTTP client) recognize the
 fields unconditionally: a vendored or mirrored copy of a hosted registry loads like any other
@@ -96,13 +96,11 @@ that it does not know.
 
 ## One role per hostname
 
-The hosted registry splits its hostnames by role, exactly crates.io's discipline
-(`index.crates.io` serves the index, `static.crates.io` the downloads, and `crates.io` the web
-UI plus the entire API, glued together by `config.json`'s `dl`/`api` fields):
+The hosted registry splits its hostnames by role:
 
 | Hostname | Role |
 | --- | --- |
-| `registry.cabinpkg.com` | The machine read plane **only**: `config.json`, package metadata, the [catalog](#the-catalog), artifact downloads, and `/healthz`.  During the private alpha only `config.json` and the bodyless `/healthz` answer without an admitted credential.  The hosted registry keeps artifacts on the index host and declares no `dl`, so this one hostname covers what crates.io splits across `index.crates.io` and `static.crates.io`. |
+| `registry.cabinpkg.com` | The machine read plane **only**: `config.json`, package metadata, the [catalog](#the-catalog), artifact downloads, and `/healthz`.  During the private alpha only `config.json` and the bodyless `/healthz` answer without an admitted credential.  The hosted registry keeps artifacts on the index host and declares no `dl`. |
 | `cabinpkg.com` | The website, plus everything else the registry serves: the browser sign-in flow, the session-cookie user API, the Bearer mutation routes, [package search](#search), `GET /api/v1/stats`, aggregate download/package totals, and `GET /api/v1/stats/packages/<scope>/<name>`, one package's download total and its downloads on each UTC day from where counting started, at most the last 90 (service-local; not part of the client protocol; during the private alpha Bearer routes like the others).  `config.json`'s [`api`](#registry-configuration) field names this origin. |
 
 On the index host, every path outside the read plane - the mutation routes included - answers
@@ -125,10 +123,10 @@ Authorization: Bearer cabin_ses_<base64url>
   the uniform `401` rather than being ignored, so a rotated or revoked credential fails loudly
   instead of silently reading as anonymous.
 - During the private alpha the hosted registry admits only the GitHub accounts on its operator
-  allowlist (today, the maintainer's), checked on **every** request against the account a
-  token belongs to - not only when it is minted - so a credential issued to any other account
-  is refused with the `403` [private-alpha refusal](#error-envelope).  Trusted-publishing and
-  verifier tokens are backed by an admitted account and keep their own narrower scopes.
+  allowlist, checked on **every** request against the account a token belongs to - not only when it
+  is minted - so a credential issued to any other account is refused with the `403` [private-alpha
+  refusal](#error-envelope).  Trusted-publishing and verifier tokens are backed by an admitted
+  account and keep their own narrower scopes.
 - Every token is short-lived and machine-minted; there are no standing API keys.
   [Login sessions](#login-sessions) mint `cabin_ses_<base64url>` tokens from a GitHub access
   token (the human flow), and [trusted publishing](#trusted-publishing) mints
@@ -359,7 +357,7 @@ The read routes are the same shapes as the sparse HTTP index in
 An edge rule can block an archive before these checks.  A `403` on that path does not
 establish whether a token was valid, or even present.
 
-On a public registry all three serve unauthenticated `GET`s, and non-`GET` methods answer
+On a public registry these routes serve unauthenticated `GET`s, and non-`GET` methods answer
 `405`.  A request that *does* present a token gets it validated - an invalid one is the uniform
 `401` with the [error envelope](#error-envelope) body
 `{"errors":[{"detail":"authentication required"}]}` and the
@@ -596,8 +594,8 @@ Server-side behavior is part of the contract:
   A version holding only released reservations is published as usual.  The admission re-checks it
   in its one transaction, so of two first publications racing for a version only one is admitted.
   Every other conflict keeps its own `409` without that code.
-- **Per-revision resolution metadata.**  A revision may change what resolution consumes:
-  `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, and `links`.  Each revision keeps its own stored
+- **Per-revision resolution metadata.**  A revision may change the [metadata that
+  resolution consumes](package-index.md#packaging-revisions).  Each revision keeps its own stored
   document, and the package document gives a superseded revision whose fields differ from the
   current revision's its own `resolution`, which makes the document `"schema": 2`
   ([packaging revisions](package-index.md#packaging-revisions)).  A lockfile pinning that revision
@@ -768,7 +766,7 @@ registry, as the hosted registry's does; `cabin` does not call them.  A registry
 revisions internally serves the CLI without them, and one with a separate verifier serves the
 operations that verifier calls.
 
-The two admin listings below and pending-artifact downloads take a token with the `verify` scope.
+The admin listings below and pending-artifact downloads take a token with the `verify` scope.
 The listings authenticate it like publish and yank, with `Authorization: Bearer` on the API
 origin, and the [artifact route](#read-routes) on the index origin serves a pending revision only
 to such a token (ordinary tokens cannot download one; rejected revisions are downloadable by no
@@ -950,8 +948,7 @@ writes or how the container parses - rejecting the zip64, extra-field, data-desc
 non-contiguous-layout constructions the client's extractor tolerates in some form - and leaves unchecked
 only the producer's cosmetic byte pins ([Determinism](archive-format.md#determinism)).  It applies
 the client's own path-portability rules, one shared implementation, so the two reject the same
-Windows-hostile shapes (`:`, control characters, `< > " | ? *`, leading or trailing spaces,
-trailing dots, reserved device names, `.git`, precompiled header and 8.3 short names, and code points HFS+ ignores).
+names, those of the [portability set](archive-format.md#entry-names).
 It additionally rejects names that differ only by case or Unicode normalization form, which the
 client deliberately tolerates (they would refuse archives legitimate on case-sensitive Linux).  Its
 default limits (a 10x ratio above a floor of about 23.5 MiB, 256 MiB in all, 10000 entries,
@@ -1041,8 +1038,8 @@ Actions](#publishing-from-github-actions); nothing below needs a manual caller.
 PUT /api/v1/trusted_publishing/tokens
 ```
 
-One of the two Bearer-plane routes that take no `Authorization` header (the other is the
-[login-session mint](#login-sessions)): the credential is the GitHub Actions OIDC JWT itself,
+Like the [login-session mint](#login-sessions), this Bearer-plane route takes no `Authorization`
+header: the credential is the GitHub Actions OIDC JWT itself,
 requested by the workflow with audience `cabinpkg.com` and sent as the body:
 
 ```json

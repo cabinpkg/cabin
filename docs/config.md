@@ -11,15 +11,15 @@ package file.
 
 | Source     | Location                                                                        |
 | ---------- | ------------------------------------------------------------------------------- |
-| User       | `$CABIN_CONFIG_HOME/config.toml`; otherwise the platform user config home with the `cabin` suffix - Linux and macOS: `$XDG_CONFIG_HOME/cabin/config.toml` (fallback `$HOME/.config/cabin/config.toml`); Windows: `%APPDATA%\cabin\config.toml` |
+| User       | `$CABIN_CONFIG_HOME/config.toml`; otherwise the platform user config home with the `cabin` suffix - Unix-like systems: `$XDG_CONFIG_HOME/cabin/config.toml` (fallback `$HOME/.config/cabin/config.toml`); Windows: `%APPDATA%\cabin\config.toml` |
 | Workspace  | `<workspace-root>/.cabin/config.toml` when the entry-point manifest declares `[workspace]` |
 | Package    | `<package-root>/.cabin/config.toml` when the entry-point manifest is a single-package project |
 | Explicit   | `$CABIN_CONFIG=<path>` - exactly one file, missing files are a hard error      |
 
-When `CABIN_CONFIG_HOME` is unset, Cabin looks in the platform's user config directory.  On Linux
-and macOS the lookup follows the XDG Base Directory specification (`$XDG_CONFIG_HOME`, falling back
-to `$HOME/.config`); empty or relative values are treated as unset.  Cabin does not read system-wide
-XDG config directories (`/etc/xdg`, `$XDG_CONFIG_DIRS`).
+When `CABIN_CONFIG_HOME` is unset, Cabin looks in the platform's user config directory.  On
+Unix-like systems the lookup follows the XDG Base Directory specification (`$XDG_CONFIG_HOME`,
+falling back to `$HOME/.config`); empty or relative values are treated as unset.  Cabin does not
+read system-wide XDG config directories (`/etc/xdg`, `$XDG_CONFIG_DIRS`).
 
 Discovery does **not** walk arbitrary parent directories beyond the workspace root.  Member-local
 `.cabin/config.toml` files inside a workspace are ignored - only the workspace-root file applies.
@@ -36,17 +36,18 @@ If `CABIN_NO_CONFIG=1` is set, no files load at all.  `cabin metadata` then show
 
 ## Precedence
 
-For every setting Cabin's config layer can supply (registry source, paths, build defaults,
-toolchain, compiler wrapper) the precedence order is, highest to lowest (`[term]` skips the
-package-local and workspace layer, which cannot set it; see [`[term]`](#term)):
+For every setting Cabin's config layer can supply, the precedence order is, highest to lowest
+([`[term]`](#term) and [`[trust]`](#trust) skip the package-local and workspace layer, which cannot
+set them):
 
 1. **CLI flag** - e.g., `--profile`, `--cxx`, `--compiler-wrapper`, `--index-path`, `--cache-dir`.
 2. **Environment variable** - e.g., `CXX`, `AR`, `CABIN_COMPILER_WRAPPER`.  Empty values are treated
    as unset.
 3. **Package-local or workspace config** - `<root>/.cabin/config.toml`.  Workspace files when
    `[workspace]` is declared, project files otherwise.
-4. **User config** - the platform user config home (on Linux `$XDG_CONFIG_HOME/cabin/config.toml` or
-   its `$HOME/.config/` fallback) unless `CABIN_CONFIG_HOME` overrides it.
+4. **User config** - the platform user config home (on Unix-like systems
+   `$XDG_CONFIG_HOME/cabin/config.toml` or its `$HOME/.config/` fallback) unless `CABIN_CONFIG_HOME`
+   overrides it.
 5. **Manifest-declared package defaults** - e.g., `[toolchain]`, `[profile]`, `[profile.<name>]`,
    and `[build] compiler-wrapper` on the entry-point manifest.
 6. **Built-in defaults** - Cabin's documented fallbacks, such as the `dev` profile and the
@@ -123,11 +124,11 @@ Every other top-level table - and every unknown field inside a known table - is 
 
 ### `[registry]`
 
-Selects the index source for the resolver / fetch family when neither `--index-path` nor
-`--index-url` is supplied on the CLI.  When the config declares nothing either, commands that
-need an index fall back to Cabin's default hosted registry,
-`https://registry.cabinpkg.com` ([`remote-registry.md`](remote-registry.md#the-default-registry));
-the full precedence is CLI flag > config `[registry]` > built-in default.
+Selects the package index when the command line does not, with `--index-path`, `--index-url` or,
+for [`cabin publish`](package-format.md#publish-verification), `--registry-dir`.  When the config
+declares nothing either, commands that need an index fall back to Cabin's default hosted registry,
+`https://registry.cabinpkg.com`; the full precedence is CLI flag > config `[registry]` > built-in
+default.  Publishing and yanking have [no default](remote-registry.md#the-default-registry).
 
 | Key          | Type    | Notes                                                                 |
 | ------------ | ------- | --------------------------------------------------------------------- |
@@ -157,7 +158,7 @@ against the config file's directory.
 | Key         | Type | Notes                                                              |
 | ----------- | ---- | ------------------------------------------------------------------ |
 | `cache-dir` | path | Cache for downloaded [artifacts](artifacts.md#cache-layout) and for the documents of an HTTP index.  `--cache-dir` and `CABIN_CACHE_DIR` override it; the per-user cache home ([`CABIN_CACHE_HOME`](environment-variables.md)) applies when none is set. |
-| `build-dir` | path | Override the build-output directory for commands that plan, run, or remove build outputs (`build`, `check`, `clean`, `run`, `test`, `tidy`, `fmt`).  `--build-dir` and `CABIN_BUILD_DIR` override it; the default, `build` in the workspace root, applies when none is set. |
+| `build-dir` | path | Override the build-output directory for every command that takes `--build-dir`.  `--build-dir` and `CABIN_BUILD_DIR` override it; the default, `build` in the workspace root, applies when none is set. |
 
 Absolute paths pass through unchanged.  Cabin never serializes absolute local paths into package or
 index metadata.
@@ -197,8 +198,8 @@ For `cabin test` the job count limits the build only; `--test-jobs` limits how m
 `--profile`, is `profiles.selected`).  It reports the configured job count as
 `config.build.jobs`: `{"value": 8, "value_source": "env"}` when `CABIN_BUILD_JOBS` sets it, a config
 source when `build.jobs` does, and `null` when neither does.
-`-j` belongs to one `build`, `check`, `run`, `test`, or `tidy` invocation, so it never appears there,
-and an invalid `CABIN_BUILD_JOBS` fails `cabin metadata` the way it fails a build.
+`-j` belongs to one invocation, so it never appears there, and an invalid `CABIN_BUILD_JOBS` fails
+`cabin metadata` the way it fails a build.
 
 `compiler-wrapper` accepts any single executable name or path and is not
 shell-split; [`compiler-cache.md`](compiler-cache.md#selection-precedence) lists
@@ -210,7 +211,7 @@ Policy for removing [unused build outputs](profiles.md#unused-build-outputs).
 
 | Key        | Type    | Notes                                                                 |
 | ---------- | ------- | --------------------------------------------------------------------- |
-| `auto`     | boolean | Whether `build`, `check`, `run`, and `test` collect on their own.  Default `true`; `false` leaves collection to `cabin clean --gc`. |
+| `auto`     | boolean | Whether Cabin removes unused outputs on its own.  Default `true`; `false` leaves collection to `cabin clean --gc`. |
 | `max-age`  | integer | Active days an output may go unused before it is removed.  Default `30`; must be positive. |
 | `max-size` | string  | Size budget for the recorded outputs, such as `"10 GiB"`: a whole number with an optional `B`, `KB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, or `TiB` unit.  No budget by default. |
 
@@ -219,8 +220,8 @@ one run.  `cabin metadata` reports the effective values under `config.gc`, with 
 
 ### `[resolver]`
 
-Standard-aware version preference for the resolver.  The value vocabulary is **deliberately
-identical to Cargo's `resolver.incompatible-rust-versions`**.
+Standard-aware version preference for the resolver.  The value names follow Cargo's
+`resolver.incompatible-rust-versions`.
 
 | Key                      | Type   | Notes                                                       |
 | ------------------------ | ------ | ----------------------------------------------------------- |
@@ -344,14 +345,15 @@ mirrors = [
 When neither the cache nor the file registry holds an archive a recipe pins, Cabin asks each
 mirror once, in order, and then the recipe's own URL, for
 [each try](artifacts.md#cabin-fetch-workflow) of the package.  A mirror is held to upstream's rules:
-`https` for every redirect, the 256 MiB cap, and the stall timeout.  The mirrors share half of
-the download's ten minutes, each getting an equal part of what is left of that half when its turn
-comes, so a slow mirror leaves the later ones their time and upstream the other half and its
-retries; a mirror is not retried within a try.  A mirror that answers `404` or `410` is passed over silently.  One that fails
-otherwise, or serves bytes that do not hash to the pin, is named in a warning - with the SHA-256 of
-what it served - and its bytes are discarded before the next source is asked.  When no source
-delivers, the error and its code are upstream's.  `--offline` asks no mirror.  A higher-priority
-config file's list replaces a lower one's, and `cabin metadata` reports the list in effect under
+`https` for every redirect, the size cap, and the stall timeout.  The mirrors share half of the
+[download's time](foundation-ports.md#downloading-the-archive), each getting an equal part of what
+is left of that half when its turn comes, so a slow mirror leaves the later ones their time and
+upstream the other half and its retries; a mirror is not retried within a try.  A mirror that
+answers `404` or `410` is passed over silently.  One that fails otherwise, or serves bytes that do
+not hash to the pin, is named in a warning - with the SHA-256 of what it served - and its bytes are
+discarded before the next source is asked.  When no source delivers, the error and its code are
+upstream's.  `--offline` asks no mirror.  A higher-priority config file's list replaces a lower
+one's, and `cabin metadata` reports the list in effect under
 `config.upstream`.
 
 A mirror is not trusted with the build.  Its bytes are kept only when they hash to the pin, which

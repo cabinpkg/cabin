@@ -2,7 +2,7 @@
 
 Two commands write the files that a distribution package of Cabin usually wants:
 
-- `cabin compgen` - shell completion scripts (bash, zsh, fish, powershell, elvish);
+- `cabin compgen` - shell completion scripts;
 - `cabin mangen` - man pages (`cabin(1)` plus one `cabin-<sub>(1)` per subcommand).
 
 `cabin --list` shows them, but `cabin --help` does not.

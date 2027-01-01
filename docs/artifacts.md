@@ -158,7 +158,8 @@ directories ([`[paths]`](config.md#paths)).
 
 ## HTTP artifact downloads
 
-`cabin fetch` and `cabin build` use the same artifact cache with `--index-url <url>`.
+A command that fetches packages from an HTTP index, such as `cabin fetch --index-url <url>`, uses
+the same artifact cache.
 1. Cabin resolves each version's `source.path` into an absolute URL and rejects it unless it stays
    on the same origin as the package metadata URL and contains no `userinfo` credentials.  A
    registry that declares `dl` then serves that path from its `dl` host
@@ -176,10 +177,10 @@ run fails with `checksum mismatch for ...: the archive does not hash to sha256:.
 upstream archive the code is `cabin::artifact::upstream_checksum_mismatch`, but when a
 [mirror](config.md#upstream) serves the wrong bytes, Cabin warns and asks the next source.
 
-A damaged archive in the cache is fetched again, or with `--frozen` counts as not cached.  Cabin
-reads a recipe's upstream archive only to assemble the source tree, for `cabin vendor`, and for
-`cabin publish --dry-run` with [`--fetch-first`](package-format.md#publish-verification): while the
-tree is intact, `cabin fetch` does not notice that the archive is damaged or gone.
+A damaged archive in the cache is fetched again, or with `--frozen` counts as not cached.  A command
+that needs only a recipe's source tree, such as `cabin fetch`, reads the upstream archive to
+assemble that tree: while the tree is intact, it does not notice that the archive is damaged or
+gone.  A command that needs the archive itself, such as `cabin vendor`, always reads it.
 
 There is no way to skip this check.
 

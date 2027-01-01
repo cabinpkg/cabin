@@ -234,8 +234,9 @@ it.  As such a run cannot tell which entries are obsolete, the entry of a depend
 removed can stay unused until a run leaves nothing out. To remove obsolete entries while
 updating selected versions, see [`cabin update`](#cabin-update).
 
-The artifact commands (`cabin fetch`, `cabin vendor`, and `cabin build` / `run` / `test`) write the
-lockfile the same way.
+Commands that fetch a project's packages, such as `cabin fetch`, `cabin vendor` and `cabin build`,
+write its lockfile the same way.  `cabin install` and the verification of `cabin publish` leave it
+as it is.
 
 ### `cabin resolve --locked`
 
