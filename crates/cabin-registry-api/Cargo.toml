@@ -21,9 +21,13 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
 url = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 tiny_http = { workspace = true }
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

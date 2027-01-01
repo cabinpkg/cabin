@@ -187,11 +187,11 @@ waiting for the login to be approved on github.com ...
 Cabin asks GitHub for the `user:email` scope alone, which the registry uses for the account's
 [notification address](#notification-address).  The URL and the code go to stderr, also with
 `--quiet`.  On a terminal it offers to open the page in the browser after you press Enter.  Then it
-asks GitHub for the result, at the interval that GitHub sets and five seconds slower after each
-`slow_down`, until you approve or deny the login or the code expires.  It passes the GitHub token to
-the registry's [mint route](#minting-a-session-token) once and stores only the session: its
-`cabin_ses_` token, the expiry, and the `api` origin.  When a session expires, run `cabin login`
-again.
+asks GitHub for the result, at the interval that GitHub sets (every five seconds if it sets none)
+and five seconds slower after each `slow_down`, until you approve or deny the login or the code
+expires.  It passes the GitHub token to the registry's [mint route](#minting-a-session-token) once
+and stores only the session: its `cabin_ses_` token, the expiry, and the `api` origin.  When a
+session expires, run `cabin login` again.
 
 `cabin login` signs in to a registry account that already exists and never creates one.  The
 first sign-in on the registry's website creates the account.  For a GitHub account the hosted
