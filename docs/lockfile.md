@@ -174,14 +174,21 @@ release lands as a new [packaging revision](package-index.md#packaging-revisions
 replaced bytes.  There is no separate lockfile field for this: **`checksum` is the pin**, because a
 revision id is its digest's first 16 hex characters.
 
+| Case | Revision whose metadata resolution reads |
+| --- | --- |
+| a version without a pin; every version that a plain `cabin update` resolves | the current revision |
+| a pinned version, with or without `--locked` or `--frozen` | the pinned revision |
+| `cabin update --package <name>` | the current revision for `<name>`; for every other package, the pinned revision, or the current one without a pin |
+
+A command that writes `cabin.lock` records that revision.
+
 - Plain `cabin resolve` **keeps** a recorded checksum as long as the index still lists that
-  revision, and resolves that revision's own dependencies, features, standards, and `links` - a
-  respin may change them ([packaging revisions](package-index.md#packaging-revisions)).  Someone
-  else's respin therefore never churns your lockfile: re-resolving after one rewrites nothing.
+  revision.  Someone else's respin, which may change dependencies, features, standards, and `links`
+  ([packaging revisions](package-index.md#packaging-revisions)), therefore never churns your
+  lockfile: re-resolving after one rewrites nothing.
 - [`cabin update`](#cabin-update) selects current revisions for the dependencies it resolves
   and can move them to newer versions. To refresh one direct dependency in that selection,
   use `cabin update --package <name>`.
-- A first resolution locks the version's current revision.
 - If the index no longer lists a pinned version or revision, resolution fails when it needs
   that package unless you explicitly update it. An [ordinary build](package-index.md#when-builds-contact-the-registry)
   can validate pins against saved metadata. To check the live index, run `cabin fetch --locked`
@@ -191,9 +198,11 @@ revision id is its digest's first 16 hex characters.
   with. Verify the source before adopting any other bytes. See
   [updating omitted pins](#updating-omitted-pins) for dependencies outside an update.
 - On an ordinary run a listed pin moves only when a requirement or a requested feature
-  in the resolved graph rules it out. One that Cabin
-  [cannot read](package-index.md#unreadable-versions) does not move even then: a run that needs the
-  package fails. `--locked` refuses every move.
+  in the resolved graph rules it out. It then moves to another version, never to another revision
+  of the same version, even if a later revision declares what the graph needs. If no other version
+  fits, the run fails. A pin that Cabin [cannot read](package-index.md#unreadable-versions) does
+  not move even when it is ruled out: a run that needs the package fails. `--locked` refuses every
+  move.
 - `--locked`, `--frozen`, `--offline`, and a vendored index all select the pinned revision
   exactly, including a revision that has since been superseded.  If the registry blocks that
   archive and you have no local copy, the download fails.  Cabin keeps the pin.

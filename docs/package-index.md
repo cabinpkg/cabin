@@ -197,20 +197,8 @@ A respin may change what resolution reads - `dependencies`, `build-dependencies`
 `features`, `standards`, and `links` - because a revision's archive and the graph resolved for it always agree.
 The version-level fields belong to the current revision; a revision whose resolution metadata
 differs carries its own in a `resolution` object (schema 2), so a lockfile that pins it keeps
-resolving exactly what its archive declares:
-
-| Mode | Revision whose metadata resolution reads |
-| --- | --- |
-| first resolution, `cabin update` | the current revision |
-| plain resolution with a lockfile | the pinned revision; a pin the index no longer lists is an error naming `cabin update` |
-| `cabin update --package <name>` | the current revision for `<name>`; the pinned revision for every other package |
-| `--locked`, `--frozen` | the pinned revision; a pin the index no longer lists is an error |
-
-Plain resolution never moves a listed pin to another revision of its version: for that lockfile,
-the pinned revision's metadata is what the version declares.  When a manifest change needs what only
-a later revision declares, plain resolution chooses another version or fails.
-[`cabin update`](lockfile.md#cabin-update) moves the pins of dependencies it resolves.
-For a dev or disabled optional dependency, see [updating omitted pins](lockfile.md#updating-omitted-pins).
+resolving exactly what its archive declares.  See the lockfile's [packaging
+revisions](lockfile.md#packaging-revisions) for the revision that each command reads.
 
 The version-level fields resolution does not read, such as `license` and `upstream`, are recorded
 for the current revision only.  A respin that changes one replaces the version's value without
