@@ -242,9 +242,9 @@ pub(super) open spec fn unlisted(bytes: Seq<u8>, listing: int, end: int, local: 
     }
 }
 
-/// `reason` is the first why `bytes` are no archive of at most `most` files:
-/// that of the end record, of the first file that has one, or of the space
-/// that the files leave.
+/// `reason` is the first one for which `bytes` are no archive of at most
+/// `most` files: that of the end record, of the first file that has one, or
+/// of the space that the files leave.
 pub(super) open spec fn unread(bytes: Seq<u8>, most: int, reason: Reason) -> bool {
     let end = bytes.len() - 22;
     let (count, start) = (le16(bytes, end + 10), le32(bytes, end + 16) as int);
@@ -534,7 +534,7 @@ proof fn lemma_next_placed(bytes: Seq<u8>, count: int, start: int, end: int, kno
     }
 }
 
-/// So it is `file` if that is there.
+/// If `file` is at the next place, it is the next file of the archive.
 proof fn lemma_begins(bytes: Seq<u8>, count: int, start: int, end: int, known: Seq<File>, file: File)
     requires
         outlined(bytes, count, start, end),
@@ -552,7 +552,7 @@ proof fn lemma_begins(bytes: Seq<u8>, count: int, start: int, end: int, known: S
     }
 }
 
-/// Nothing is known of the files at first,
+/// Before the first file is read, `begins` holds with none known.
 proof fn lemma_begins_empty(bytes: Seq<u8>, count: int, start: int, end: int)
     requires outlined(bytes, count, start, end),
     ensures begins(bytes, count, seq![]),
@@ -562,7 +562,9 @@ proof fn lemma_begins_empty(bytes: Seq<u8>, count: int, start: int, end: int)
     }
 }
 
-/// and everything after the last one.
+/// Once `known` has all `count` files, `bytes` can be the archive of no
+/// others, and are that of `known` exactly if their records fill the file
+/// up to the end record.
 proof fn lemma_whole(bytes: Seq<u8>, count: int, start: int, end: int, known: Seq<File>)
     requires
         outlined(bytes, count, start, end),
@@ -739,7 +741,7 @@ pub(super) open spec fn parts(files: Seq<File>) -> Seq<(Seq<u8>, Seq<u8>)> {
     files.map_values(|file: File| (file.name, file.data))
 }
 
-/// Such a reader finds the files that the directory lists.
+/// A reader that never looks at the directory finds the files that it lists.
 pub(super) proof fn lemma_streamed(bytes: Seq<u8>, files: Seq<File>)
     requires archive(bytes, files),
     ensures streamed(bytes, 0) == parts(files),

@@ -100,9 +100,8 @@ pub struct PendingVersion {
 #[vstd::prelude::verus_verify]
 pub enum Verdict {
     Verified,
-    /// Rejected, with the machine-readable reason codes (the first
-    /// failing check short-circuits, so today this carries exactly
-    /// one code; the shape leaves room for collecting more).
+    /// Rejected, with the machine-readable reason codes.  The first
+    /// failing check decides, so there is exactly one.
     Rejected(Vec<Reason>),
 }
 
@@ -169,7 +168,8 @@ pub enum Reason {
     /// No `cabin.toml` at the archive root.
     ManifestMissing,
     /// The embedded manifest does not parse as a publishable single
-    /// package.
+    /// package, or names a `readme` or `license-file` that the archive
+    /// lacks.
     ManifestInvalid,
     /// The manifest's package name disagrees with the canonical
     /// metadata or the listing row.
@@ -187,14 +187,14 @@ pub enum Reason {
     /// The archive bytes do not hash to the checksum the registry
     /// recorded.
     ChecksumMismatch,
-    /// Any other canonical-metadata field (schema, features,
-    /// profiles, toolchain, build, compiler wrapper, links, license,
-    /// yanked flag, source block) disagrees with what the manifest
-    /// derives.
+    /// Any other canonical-metadata field, such as `features`, `links`
+    /// or `license`, disagrees with what the manifest derives, or
+    /// `build-script` with the build script in the archive's root.
     MetadataMismatch,
     /// The bytes are not a well-formed zip container in the strict
     /// profile: a bad or misplaced EOCD, a non-contiguous layout, or
-    /// bytes outside the tiled regions.
+    /// bytes outside the tiled regions.  Or Cabin's extractor refuses
+    /// a recipe's archive.
     ArchiveInvalid,
     /// The metadata's `upstream` block disagrees with the archived
     /// manifest's `[package.upstream]` declaration.

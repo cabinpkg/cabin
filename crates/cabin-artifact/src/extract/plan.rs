@@ -2,8 +2,8 @@
 //!
 //! Verus proves that an [`Extraction`] gives each entry the answer of
 //! [`Extraction::early`] or else of [`settled`], and that what it accepts is
-//! consistent, stays below the destination and keeps the limits.  Both
-//! archive formats use it; reading an archive and writing files stay with
+//! consistent, stays below the destination and keeps the limits.  Every
+//! archive format uses it; reading an archive and writing files stay with
 //! the caller.
 
 #[cfg(verus_only)]
@@ -199,7 +199,7 @@ pub(super) struct Extraction<'a> {
 }
 
 impl<'a> Extraction<'a> {
-    /// Each function here keeps this.
+    /// Each function here keeps this unless it refuses.
     pub(super) closed spec fn holds(self) -> bool {
         &&& self.tree.holds() && self.tree.sourced(None)
         &&& self.tree.dirs().len() <= self.limits.max_entries && self.entries <= self.limits.max_entries

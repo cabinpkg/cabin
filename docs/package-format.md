@@ -42,14 +42,15 @@ the upstream archive of a [recipe](artifacts.md#recipes) against the recipe's ma
 treats the archive as **hostile**, whichever registry served it.  The hosted registry [inspects what
 it serves](remote-registry.md#the-verifiers-checks), but Cabin does not rely on that.
 
-An archive is refused when any entry:
+An archive is refused when any entry matches a row of this table.  The PAX and GNU long-name records
+of a tar are not entries in this sense:
 
 | Rejected | Why |
 | --- | --- |
 | has an absolute path, a `..` component, or a joined destination outside the target | directory traversal |
-| is not a regular file or a directory | symlinks, hard links, devices, fifos, and sparse entries can redirect writes outside the target or materialize special files.  Foundation ports opt into *skipping* symlink entries (never materializing them); see [`foundation-ports.md`](foundation-ports.md) |
+| is not a regular file or a directory | symlinks, hard links, devices, fifos, and sparse entries can redirect writes outside the target or materialize special files.  In a [recipe](artifacts.md#recipes)'s upstream archive, symlink entries are left out instead |
 | resolves to a destination another entry already claimed, unless both are directories.  Two directories of a zip may not have the same name bytes in the central directory either, after a valid Unicode Path field there has replaced them | a duplicate would silently "last-win", so the bytes a reviewer read are not the bytes the build gets |
-| is a regular file that another entry uses as a parent directory (`foo` plus `foo/bar`) | no consistent extraction exists |
+| is a regular file whose path another entry uses as a directory (`foo` plus `foo/` or `foo/bar`) | no consistent extraction exists |
 | is a regular file to extract whose declared size disagrees with the bytes the archive holds.  In a tar, a PAX `size` that Cabin reads for the file takes the place of its header's | a short read would silently truncate a source file |
 | (tar) carries a global PAX `path` or `size`, or one that differs from the name or size read, a `GNU.sparse.` record, a PAX key starting with a space or tab, a `path`, `size` or sparse record read after a fragment that does not parse, a global header between a record and its file, a long-name or PAX record in neither GNU nor ustar format, or a `ustar` header with a prefix and a version other than `00` | tar readers disagree on the name or extent of what follows |
 | (tar) is not a regular file yet declares a size | readers disagree on where the next entry starts |
@@ -385,9 +386,9 @@ Rules:
   entries that do not fit, and so do local builds that do not enable the feature.
 - The immutable unit is `(name, version, revision)`.  Republishing byte-identical bytes is a no-op
   onto the recorded revision; changed bytes for an already-published version require
-  `--new-revision`.  A respin may change `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, or `links`;
-  every superseded revision keeps resolving as it was published.  See
-  [`package-index.md`](package-index.md#packaging-revisions).
+  `--new-revision`.  A respin may change the
+  [resolution metadata](package-index.md#packaging-revisions); every superseded revision keeps
+  resolving as it was published.
 - Publishing never changes the bytes of a revision, but publishing the same bytes again replaces a
   missing or damaged archive in the registry directory.  An archive file without a matching index
   entry is an error: remove the file and publish again.

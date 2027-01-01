@@ -1,10 +1,16 @@
 //! A zip that no rule of the extraction refuses.
 //!
 //! The registry verifier proves with [`lemma_extracts`] and [`lemma_ends`]
-//! that the extractor takes the archives that it accepts.  Both follow from
-//! the contracts of the functions that the extraction calls, so a stricter
-//! rule there breaks them here.  How the zip parser and the decoder read an
-//! archive, and what the file system does, is not part of them.
+//! that the extractor, with its released limits and no options, takes each
+//! archive of at most `MAX_TOTAL_BYTES` bytes that the verifier accepts under
+//! its default limits.  The lemmas use the contracts of
+//! `Extraction::read_limit` and `Extraction::finish`, and for the other
+//! proved functions that a zip goes through the specifications that their
+//! contracts promise.  A rule in any of these that refuses such an archive
+//! breaks them here.  They do not notice a function that stops promising its
+//! specification, or a check in the code around the proved functions.  How
+//! the zip parser and the decoder read an archive, and what the file system
+//! does, is not part of them.
 
 use cabin_fs::path::{above, components, joined, lemma_joined, portable};
 use vstd::prelude::*;
@@ -31,7 +37,8 @@ pub ghost struct Listed {
     pub size: nat,
 }
 
-/// The mode of a file, or of a directory if only the name counts.
+/// With this mode, or without one, the name alone tells a file from a
+/// directory.
 pub open spec fn unremarkable(mode: Option<u32>) -> bool {
     mode matches Some(mode) ==> mode & 0o170_000 == 0 || mode & 0o170_000 == 0o100_000 || mode & 0o170_000 == 0o040_000
 }

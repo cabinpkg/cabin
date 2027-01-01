@@ -157,10 +157,10 @@ fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
     })
 }
 
-/// Scratch directory the upstream archive extracts into: a sibling
-/// of the downloaded file, so the cleanup of `cargo registry-verify`'s
-/// per-version work directory removes it even if this process dies
-/// mid-pass.
+/// The scratch directory for the recipe and the tree rebuilt from it:
+/// a sibling of the downloaded file, so the cleanup of `cargo
+/// registry-verify`'s per-version work directory removes it even if
+/// this process dies mid-pass.
 fn scratch_dir(upstream_archive: &Path) -> PathBuf {
     let mut name = upstream_archive
         .file_name()
@@ -234,11 +234,8 @@ mod tests {
         assert_matches!(outcome, Ok(Some(Reason::UpstreamChecksumMismatch)));
     }
 
-    /// Pin the `MaterializeDefect` → `Reason` mapping: every detail
-    /// string the shared pipeline emits surfaces verbatim as the
-    /// documented stable reason.  The pipeline's own tests prove
-    /// each defect fires; the integration suite proves them
-    /// end-to-end through real archives.
+    /// Each `MaterializeDefect` is rejected for the documented reason,
+    /// with the same detail.
     #[test]
     fn materialize_defects_map_to_stable_reasons() {
         assert_eq!(

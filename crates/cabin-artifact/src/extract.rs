@@ -56,9 +56,10 @@ const MAX_ZIP_DIRECTORY_BYTES: u64 = 10 * 1024 * 1024;
 /// compressed byte (see `ExtractLimits::stream_cap`).  Source
 /// archives gzip at single-digit ratios; 32x leaves wide margin for
 /// unusually compressible trees while still refusing a small
-/// download that inflates toward the absolute cap.  Deliberately
-/// looser than the hosted-registry verifier's 10x: the client cap
-/// must never reject an archive the verifier accepted.
+/// download that inflates toward the absolute cap.  It may not be
+/// below the registry verifier's default ratio: the proof that the
+/// client extracts what verifies (`scan/client.rs` in
+/// `cabin-registry-verify`) needs that.
 #[verus_verify]
 pub const MAX_DECOMPRESSION_RATIO: u64 = 32;
 
@@ -72,8 +73,8 @@ pub const MAX_DECOMPRESSION_RATIO: u64 = 32;
 /// framing alone; zip framing is stored uncompressed and only adds to
 /// the compressed size.  The floor keeps such archives clear of the
 /// ratio cap while still bounding what a small hostile download can
-/// write.  Covers the verifier's floor (4 MiB + 2 KiB per permitted
-/// entry, about 23.5 MiB by default) with room to spare.
+/// write.  For the same proof as [`MAX_DECOMPRESSION_RATIO`], it may
+/// not be below the verifier's default floor.
 #[verus_verify]
 pub const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -282,7 +283,7 @@ impl io::Seek for DirectoryReader {
 /// Options accepted by [`safe_extract_tar_gz`] and
 /// [`safe_extract_zip`].
 ///
-/// `Default` strips no prefix and rejects symlink entries.
+/// `Default` strips no prefix and sets none of the `skip_*` options.
 #[derive(Debug, Clone, Copy, Default)]
 #[verus_verify]
 pub struct SafeExtractOptions<'a> {
@@ -294,7 +295,8 @@ pub struct SafeExtractOptions<'a> {
     ///
     /// An entry that does not begin with `strip_prefix`, or an
     /// archive with no entry that does, produces
-    /// [`ArtifactError::MissingStripPrefix`].
+    /// [`ArtifactError::MissingStripPrefix`].  An entry for the root of
+    /// the archive itself (`./`) needs no prefix.
     pub strip_prefix: Option<&'a str>,
     /// If `true`, symlink entries are silently skipped instead of
     /// failing the extraction.  Nothing is ever materialized on
@@ -302,11 +304,10 @@ pub struct SafeExtractOptions<'a> {
     /// is unchanged; the option only decides between "refuse the
     /// whole archive" (default, right for Cabin-produced package
     /// archives, which never contain symlinks) and "extract
-    /// everything else" (used for foundation-port upstream
-    /// archives, where a stray convenience symlink like uthash's
-    /// `include -> src` is common and never referenced by the
-    /// overlay).  Every other special entry type (hard links,
-    /// devices, fifos, ...) is still rejected.
+    /// everything else" (used for upstream archives, which may hold
+    /// a convenience symlink such as uthash's `include -> src`).
+    /// Every other special entry type (hard links, devices, fifos,
+    /// ...) is still rejected.
     pub skip_symlinks: bool,
     /// If `true`, an entry is skipped when its path, or a directory
     /// above it, differs from an earlier entry's only in letter case
@@ -314,8 +315,9 @@ pub struct SafeExtractOptions<'a> {
     /// extracted.  A filesystem that ignores case writes such an entry
     /// over the earlier one, and one that respects case writes it
     /// beside it, so the default extracts a different tree on each.
-    /// Used for upstream archives, whose tree a registry verifies on
-    /// one host and users rebuild on others.
+    /// For an archive whose tree has to come out the same on every
+    /// host, as those of a recipe and of its upstream do: a registry
+    /// verifies that tree on one host and users rebuild it on others.
     ///
     /// Paths are compared under [`cabin_core::upstream::collision_fold`].
     /// A filesystem that equates more than that fold does still
@@ -335,8 +337,9 @@ pub struct SafeExtractOptions<'a> {
 /// an unsafe or over-long entry path is rejected before the optional
 /// prefix strip, and a second file for one destination after it;
 /// only regular files and directories are accepted
-/// (a zip entry whose recorded Unix mode is a symlink - or any
-/// other non-file, non-directory type - is refused), and the same
+/// (a zip entry whose recorded Unix mode is a symlink is refused unless
+/// [`SafeExtractOptions::skip_symlinks`] is set, and one of any other
+/// non-file, non-directory type always is), and the same
 /// per-entry / aggregate / entry-count decompression-bomb caps are
 /// enforced against the *actual* decompressed bytes, not the sizes
 /// the zip headers claim.  The aggregate cap is additionally scaled
@@ -441,7 +444,7 @@ fn safe_extract_zip_with_limits(
     // The `zip` crate keys entries by raw name, collapsing duplicate
     // records "last wins" before the extraction below could see them - the
     // zip alias that lets one set of bytes be inspected while another is
-    // extracted.  Published registry package archives extract here.
+    // extracted.
     if zip.has_duplicate_names() {
         return Err(ArtifactError::ArchiveDuplicateNames);
     }
@@ -555,10 +558,10 @@ pub(crate) fn zip_file_names(archive: &Path) -> Result<Vec<String>, ArtifactErro
     Ok(names)
 }
 
-/// Safely extract a `.zip` archive into `dest` with the default
-/// production caps and no prefix stripping.  The crate-internal entry
-/// point used by the source-archive fetcher: published registry
-/// package archives are zip (see `docs/remote-registry.md`).
+/// [`safe_extract_zip`] with the default options, for the archive of a
+/// package with sources of its own (`docs/artifacts.md`, "Source archive
+/// format").  A recipe's archive needs
+/// [`SafeExtractOptions::skip_case_collisions`].
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactError> {
     safe_extract_zip_with_limits(
@@ -572,18 +575,23 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 /// Safely extract a `.tar.gz` archive into `dest`, with caller-
 /// supplied options.
 ///
-/// Fail-closed rules:
-/// - reject entries with absolute paths or `..` components;
-/// - reject entries whose joined destination escapes `dest`;
+/// Fail-closed rules, stated for the default options; for what another
+/// option changes, see [`SafeExtractOptions`]:
+/// - reject entries with absolute paths, or with a component that is
+///   not a portable name ([`cabin_fs::path`]), such as `..`.  Empty and
+///   `.` components do not count, but without a prefix to strip a file's
+///   name may not end in one.  An entry with an empty name is left out;
 /// - reject entry paths longer than a fixed byte cap (which also
-///   bounds nesting depth) and any two entries that resolve to the
-///   same destination, unless both are directories (a duplicate would
-///   silently "last-win").  An entry that is left out has no destination;
+///   bounds nesting depth), any two entries that resolve to the same
+///   destination, unless both are directories (a duplicate would
+///   silently "last-win"), and a path that would be both a file and a
+///   directory.  An entry that is left out has no destination;
 /// - reject long-name and PAX records that have more than one
 ///   reading, and a size on anything but a file;
-/// - accept only `Regular` files and `Directory` entries - every other
-///   tar entry type (symlinks, hard links, char/block devices, fifos,
-///   sparse, etc.) is rejected;
+/// - accept only `Regular` files and `Directory` entries, and skip a PAX
+///   global header, which names no file.  Every other tar entry type
+///   (symlinks, hard links, char/block devices, fifos, sparse, etc.) is
+///   rejected;
 /// - cap per-entry decompressed bytes, aggregate decompressed
 ///   bytes, total entry count, and the directories the entry paths
 ///   make so a decompression-bomb archive
@@ -594,19 +602,15 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 ///   cap the tar framing and metadata records separately, bounding
 ///   the memory the tar reader can spend buffering them as well as
 ///   the total disk written;
-/// - when [`SafeExtractOptions::strip_prefix`] is set, require
-///   every entry to begin with that single directory component,
-///   once the whole path is known to be safe.  An archive whose
-///   entries never match the declared prefix surfaces
-///   [`ArtifactError::MissingStripPrefix`].
+/// - when [`SafeExtractOptions::strip_prefix`] is set, require that
+///   prefix, once the whole path is known to be safe.
 ///
 /// The rules are lexical by design: no destination ever needs
 /// `fs::canonicalize`, because nothing that could redirect a path
 /// (a symlink, a hard link) is ever materialized, so a validated
 /// destination under `dest` cannot be re-pointed elsewhere.
 /// Callers are expected to extract into a directory they created
-/// empty, and the fetch path does so (a sibling temp dir renamed
-/// into place on success).
+/// empty.
 ///
 /// # Errors
 /// Returns [`ArtifactError::Io`] if `archive` cannot be opened, a file or
@@ -730,7 +734,7 @@ fn extract_tar_entries<R: Read>(
             .into_owned();
         let display = entry_path.to_string_lossy().into_owned();
 
-        // `cabin package` never emits a name that is not UTF-8.
+        // No package can hold a name that is not UTF-8.
         let Some(name) = entry_path.to_str() else {
             return Err(ArtifactError::UnsafeArchiveEntry(display));
         };
@@ -2240,8 +2244,8 @@ version = "10.2.1"
 
     #[test]
     fn zip_rejects_archive_with_too_many_entries() {
-        // The zip central directory states the count up front, so
-        // the cap fires before any entry is materialized.
+        // The end record states the number of entries, so the cap
+        // fires before any of them is extracted.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("many.zip");
         make_zip(
@@ -2824,8 +2828,7 @@ version = "10.2.1"
 
     #[test]
     fn zip_rejects_an_over_large_archive_file() {
-        // The archive-file cap bounds the central-directory memory
-        // the parser allocates before any per-entry check runs.
+        // The archive file itself may not exceed the aggregate cap.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("big.zip");
         make_zip(archive.path(), &[("cabin.toml", "x")]);
@@ -2847,8 +2850,8 @@ version = "10.2.1"
 
     #[test]
     fn zip_garbage_bytes_surface_extract_error() {
-        // No EOCD anywhere: the pre-check finds nothing and the full
-        // parser reports the malformed archive.
+        // There is no end record, so the archive is refused before
+        // the zip parser reads it.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("garbage.zip");
         fs::write(archive.path(), b"not a zip at all").unwrap();
