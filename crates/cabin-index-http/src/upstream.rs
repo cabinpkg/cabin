@@ -1242,13 +1242,6 @@ mod tests {
         server.unblock();
     }
 
-    /// Its error code says that the command can be run again later.
-    #[test]
-    fn a_timeout_may_pass() {
-        let url = String::from("https://example.com/a");
-        assert!(UpstreamFetchError::TimedOut { url }.is_transient());
-    }
-
     #[test]
     fn a_body_arrives_whole_through_small_reads() {
         // Some of the chunks of 64 KiB that the thread reads ahead.

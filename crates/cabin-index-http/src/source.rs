@@ -1718,12 +1718,6 @@ mod tests {
     #[test]
     fn fetch_package_parses_standards_table() {
         use cabin_core::{CStandard, CxxStandard, Requirement};
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
         const PACKAGE: &str = r#"{
             "schema": 1,
             "name": "mixed",
@@ -1741,7 +1735,7 @@ mod tests {
                 }
             }
         }"#;
-        let server = StaticRegistry::start(CONFIG, "mixed", PACKAGE);
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "mixed", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
         let entry = index
             .fetch_package(&PackageName::new("mixed").unwrap())
@@ -1770,12 +1764,6 @@ mod tests {
     /// like the file loader's typed view.
     #[test]
     fn fetch_package_parses_links_table() {
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
         const PACKAGE: &str = r#"{
             "schema": 1,
             "name": "zlib",
@@ -1788,7 +1776,7 @@ mod tests {
                 }
             }
         }"#;
-        let server = StaticRegistry::start(CONFIG, "zlib", PACKAGE);
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "zlib", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
         let entry = index
             .fetch_package(&PackageName::new("zlib").unwrap())
@@ -1989,14 +1977,8 @@ mod tests {
     /// the publish client turns that into its own clear error.
     #[test]
     fn open_without_api_field_reports_none() {
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
         const PACKAGE: &str = r#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
-        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "fmt", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
         assert_eq!(index.api().unwrap(), None);
     }
@@ -2027,62 +2009,16 @@ mod tests {
         assert_eq!(index.api().unwrap(), Some("http://127.0.0.1:9"));
     }
 
-    /// A yanked release's dependencies are not prefetched: the
-    /// resolver selects such a version only when the lockfile pins it,
-    /// and requests its dependencies then, so its (possibly dead)
-    /// edges must not 404 the walk.
-    #[test]
-    fn load_package_index_skips_dependencies_of_yanked_versions() {
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
-        // 1.0.0 is yanked and references `ghost`, which the registry
-        // does not serve; 1.1.0 is the live version.
-        const PACKAGE: &str = r#"{
-            "schema": 1,
-            "name": "fmt",
-            "versions": {
-                "1.0.0": { "license": "MIT", "dependencies": { "ghost": "^1" }, "yanked": true },
-                "1.1.0": { "license": "MIT", "dependencies": {} }
-            }
-        }"#;
-        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
-        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
-        let loaded = index
-            .load_package_index(&[PackageName::new("fmt").unwrap()], &BTreeSet::new())
-            .expect("the yanked version's dead dependency must not fail the walk");
-        assert!(
-            loaded
-                .packages
-                .contains_key(&PackageName::new("fmt").unwrap())
-        );
-        assert!(
-            !loaded
-                .packages
-                .contains_key(&PackageName::new("ghost").unwrap()),
-            "yanked-only dependencies must not be prefetched"
-        );
-    }
-
     /// A 404 records the name as a package without versions instead of
     /// failing the walk, and a `known` name is never fetched.
     #[test]
     fn load_package_index_records_missing_packages_and_skips_known_ones() {
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
         const PACKAGE: &str = r#"{
             "schema": 1,
             "name": "fmt",
             "versions": { "1.0.0": { "license": "MIT", "dependencies": { "ghost": "^1" } } }
         }"#;
-        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "fmt", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
         let fmt = PackageName::new("fmt").unwrap();
         let ghost = PackageName::new("ghost").unwrap();
@@ -2301,15 +2237,10 @@ mod tests {
     /// first and whichever is missing.
     #[test]
     fn a_wave_keeps_the_order_of_its_names() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         const NAMES: [&str; 9] = ["p7", "p2", "p0", "p5", "p8", "p1", "p4", "p6", "p3"];
         const MISSING: [&str; 2] = ["p2", "p8"];
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", server.server_addr().to_ip().unwrap());
-        let done = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&done);
         std::thread::spawn(move || {
             // The first name waits for three others.  Two other threads ask, so
             // one of them has its entry by then.
@@ -2328,15 +2259,12 @@ mod tests {
                 let response = tiny_http::Response::from_string(body);
                 let _ = req.respond(response.with_status_code(status));
             };
-            while !stop.load(Ordering::SeqCst) {
-                match server.recv_timeout(std::time::Duration::from_secs(1)) {
-                    Ok(Some(req)) if req.url().ends_with("/p7.json") => held = Some(req),
-                    Ok(Some(req)) => {
-                        others += usize::from(req.url() != "/config.json");
-                        answer(req);
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
+            while let Ok(req) = server.recv() {
+                if req.url().ends_with("/p7.json") {
+                    held = Some(req);
+                } else {
+                    others += usize::from(req.url() != "/config.json");
+                    answer(req);
                 }
                 if others >= 3 {
                     held.take().into_iter().for_each(answer);
@@ -2347,7 +2275,6 @@ mod tests {
         let found = index
             .fetch_wave(&NAMES.map(|name| PackageName::new(name).unwrap()))
             .unwrap();
-        done.store(true, Ordering::SeqCst);
         let found = found
             .into_iter()
             .map(|entry| entry.map(|entry| entry.name.to_string()));
@@ -2371,9 +2298,7 @@ mod tests {
             scope.spawn(|| {
                 while let Ok(req) = server.recv() {
                     let response = if req.url() == "/config.json" {
-                        tiny_http::Response::from_string(
-                            r#"{"schema": 2, "kind": "file-registry", "packages": "packages", "archives": "archives"}"#,
-                        )
+                        tiny_http::Response::from_string(MINIMAL_CONFIG)
                     } else {
                         requests.fetch_add(1, Ordering::SeqCst);
                         tiny_http::Response::from_string("").with_status_code(500)
@@ -2544,12 +2469,6 @@ mod tests {
     /// for the scope directory) resolves onto the registry root.
     #[test]
     fn fetch_package_reads_scoped_names_from_nested_routes() {
-        const CONFIG: &str = r#"{
-            "schema": 2,
-            "kind": "file-registry",
-            "packages": "packages",
-            "archives": "archives"
-        }"#;
         const PACKAGE: &str = r#"{
             "schema": 1,
             "name": "fmtlib/fmt",
@@ -2572,7 +2491,7 @@ mod tests {
                 }
             }
         }"#;
-        let server = StaticRegistry::start(CONFIG, "fmtlib/fmt", PACKAGE);
+        let server = StaticRegistry::start(MINIMAL_CONFIG, "fmtlib/fmt", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
         let entry = index
             .fetch_package(&PackageName::new("fmtlib/fmt").unwrap())

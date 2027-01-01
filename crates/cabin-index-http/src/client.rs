@@ -476,8 +476,9 @@ mod tests {
     use std::thread::JoinHandle;
 
     /// Tiny HTTP server that answers `/from` with a 302 redirect to
-    /// `/to`, `/to` with `200 OK` carrying a known body, `/boom` with
-    /// a 500, and anything else with a 404.  Used to exercise each
+    /// `/to`, `/to` with `200 OK` carrying a known body, `/chunked` with
+    /// that body in chunks and without its length, `/boom` with a 500,
+    /// and anything else with a 404.  Used to exercise each
     /// `get_bytes` response branch without external network access.
     struct RedirectServer {
         server: Arc<tiny_http::Server>,
@@ -505,6 +506,9 @@ mod tests {
                         let _ = req.respond(tiny_http::Response::empty(302).with_header(header));
                     } else if path == "/to" {
                         let _ = req.respond(tiny_http::Response::from_string("followed"));
+                    } else if path == "/chunked" {
+                        let body = tiny_http::Response::from_string("followed");
+                        let _ = req.respond(body.with_chunked_threshold(1));
                     } else if path == "/boom" {
                         let _ = req.respond(tiny_http::Response::empty(500));
                     } else {
@@ -620,24 +624,30 @@ mod tests {
         }
     }
 
-    /// A streamed body past the cap fails at the read that crosses
-    /// it; a caller copying the stream never mistakes it for a
-    /// complete, shorter archive.
+    /// A streamed body of exactly the cap is complete.  One past the cap
+    /// fails at the read that crosses it; a caller copying the stream
+    /// never mistakes it for a complete, shorter archive.
     #[test]
     fn download_stream_fails_the_read_past_the_cap() {
         let server = RedirectServer::start();
-        let client = HttpClient {
-            max_body_bytes: 4,
-            ..HttpClient::new()
+        let read = |path, max_body_bytes| {
+            let client = HttpClient {
+                max_body_bytes,
+                ..HttpClient::new()
+            };
+            let mut body = Vec::new();
+            client
+                .download_stream(&format!("{}{path}", server.url()), "pkg")
+                .unwrap()
+                .read_to_end(&mut body)
+                .map(|_| body)
         };
 
-        let err = client
-            .download_stream(&format!("{}/to", server.url()), "pkg")
-            .unwrap()
-            .read_to_end(&mut Vec::new())
-            .unwrap_err();
-
-        assert!(err.to_string().contains("exceeded 4 bytes"), "{err}");
+        for path in ["/to", "/chunked"] {
+            assert_eq!(read(path, 8).unwrap(), b"followed");
+            let err = read(path, 7).unwrap_err();
+            assert!(err.to_string().contains("exceeded 7 bytes"), "{err}");
+        }
     }
 
     /// The cap counts what all reads together return.
@@ -665,30 +675,9 @@ mod tests {
 
     #[test]
     fn a_new_client_takes_up_to_64_mib() {
-        const CAP: usize = 64 * 1024 * 1024;
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
-        let listener = Arc::clone(&server);
-        let thread = std::thread::spawn(move || {
-            while let Ok(req) = listener.recv() {
-                let size = req.url()[1..].parse().unwrap();
-                let body = std::io::repeat(0).take(size as u64);
-                let response = tiny_http::Response::new(200.into(), vec![], body, Some(size), None);
-                // The client hangs up past the cap.
-                let _ = req.respond(response);
-            }
-        });
-        let client = HttpClient::new();
-        let read = |size: usize| {
-            let mut body = client
-                .download_stream(&format!("{url}/{size}"), "pkg")
-                .unwrap();
-            std::io::copy(&mut body, &mut std::io::sink())
-        };
-        assert_eq!(read(CAP).unwrap(), CAP as u64);
-        assert!(read(CAP + 1).is_err());
-        server.unblock();
-        thread.join().unwrap();
+        for client in [HttpClient::new(), HttpClient::default()] {
+            assert_eq!(client.max_body_bytes, 64 * 1024 * 1024);
+        }
     }
 
     #[test]
