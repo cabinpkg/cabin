@@ -1065,20 +1065,20 @@ fn emit_dry_run_output(
 fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Result<()> {
     outln!(
         "Publish dry-run for {} {}",
-        report.name.as_str(),
-        report.version
+        report.artifact.name.as_str(),
+        report.artifact.version
     )?;
     outln!("")?;
     outln!("Generated:")?;
     outln!(
         "  archive: {}",
-        cabin_core::escape_control_chars(&report.archive_path.display().to_string())
+        cabin_core::escape_control_chars(&report.artifact.archive_path.display().to_string())
     )?;
     outln!(
         "  metadata: {}",
-        cabin_core::escape_control_chars(&report.metadata_path.display().to_string())
+        cabin_core::escape_control_chars(&report.artifact.metadata_path.display().to_string())
     )?;
-    outln!("  checksum: {}", report.checksum)?;
+    outln!("  checksum: {}", report.artifact.checksum)?;
     outln!("")?;
     outln!("This was a dry run. No registry was modified.")?;
     if report.standards_check_skipped {
@@ -1090,12 +1090,12 @@ fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Result<()> {
 fn print_dry_run_json(report: &cabin_publish::DryRunReport) -> Result<()> {
     let value = serde_json::json!({
         "dry_run": true,
-        "name": report.name.as_str(),
-        "version": report.version.to_string(),
-        "archive_path": report.archive_path,
-        "metadata_path": report.metadata_path,
-        "checksum": report.checksum,
-        "registry_modified": report.registry_modified,
+        "name": report.artifact.name.as_str(),
+        "version": report.artifact.version.to_string(),
+        "archive_path": report.artifact.archive_path,
+        "metadata_path": report.artifact.metadata_path,
+        "checksum": report.artifact.checksum,
+        "registry_modified": false,
         "warnings": report.warnings,
         "standards_check_skipped": report.standards_check_skipped,
     });
@@ -1134,7 +1134,7 @@ fn print_registry_publish_human(report: &cabin_publish::RegistryPublishReport) -
             report.name.as_str(),
             report.version
         )?;
-    } else if report.no_op {
+    } else if report.outcome.no_op {
         // Mirror the remote flow's idempotent wording: the bytes are
         // already recorded under this revision, so the run succeeds
         // without rewriting anything.
@@ -1152,25 +1152,25 @@ fn print_registry_publish_human(report: &cabin_publish::RegistryPublishReport) -
     }
     outln!(
         "  registry: {}",
-        cabin_core::escape_control_chars(&report.registry_dir.display().to_string())
+        cabin_core::escape_control_chars(&report.outcome.registry_dir.display().to_string())
     )?;
     outln!(
         "  package index: {}",
-        cabin_core::escape_control_chars(&report.package_index_path.display().to_string())
+        cabin_core::escape_control_chars(&report.outcome.package_index_path.display().to_string())
     )?;
     outln!(
         "  artifact: {}",
-        cabin_core::escape_control_chars(&report.artifact_path.display().to_string())
+        cabin_core::escape_control_chars(&report.outcome.artifact_path.display().to_string())
     )?;
-    outln!("  checksum: {}", report.checksum)?;
-    outln!("  revision: {}", report.revision)?;
+    outln!("  checksum: {}", report.outcome.checksum)?;
+    outln!("  revision: {}", report.outcome.revision)?;
     if report.dry_run {
         outln!("")?;
-        if report.registry_initialized {
+        if report.outcome.registry_initialized {
             outln!("Registry would be initialized at this path.")?;
         }
         outln!("This was a dry run. No registry was modified.")?;
-    } else if report.registry_initialized {
+    } else if report.outcome.registry_initialized {
         outln!("")?;
         outln!("Registry was initialized at this path.")?;
     }
@@ -1183,15 +1183,15 @@ fn print_registry_publish_json(report: &cabin_publish::RegistryPublishReport) ->
         "dry_run": report.dry_run,
         "name": report.name.as_str(),
         "version": report.version.to_string(),
-        "registry_dir": report.registry_dir,
-        "package_index_path": report.package_index_path,
-        "artifact_path": report.artifact_path,
-        "checksum": report.checksum,
-        "revision": report.revision,
-        "no_op": report.no_op,
-        "source_path": report.source_path,
-        "registry_modified": report.registry_modified,
-        "registry_initialized": report.registry_initialized,
+        "registry_dir": report.outcome.registry_dir,
+        "package_index_path": report.outcome.package_index_path,
+        "artifact_path": report.outcome.artifact_path,
+        "checksum": report.outcome.checksum,
+        "revision": report.outcome.revision,
+        "no_op": report.outcome.no_op,
+        "source_path": report.outcome.source_path,
+        "registry_modified": report.outcome.registry_modified,
+        "registry_initialized": report.outcome.registry_initialized,
         "warnings": report.warnings,
     });
     crate::print_json_line(&value, "failed to serialize publish output as JSON")

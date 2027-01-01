@@ -424,27 +424,28 @@ fn publish_json_format_emits_machine_readable_summary() {
             .arg(&registry)
             .args(["--format", "json"]),
     );
-    assert_eq!(value["published"], true);
-    assert_eq!(value["dry_run"], false);
-    assert_eq!(value["registry_modified"], true);
-    assert_eq!(value["name"], "fmtlib/fmt");
-    assert_eq!(value["version"], "10.2.1");
-    assert_eq!(value["no_op"], false);
-    let revision = value["revision"].as_str().unwrap();
-    let checksum = value["checksum"].as_str().unwrap();
-    assert!(checksum.starts_with("sha256:"));
-    assert_eq!(&checksum["sha256:".len()..][..16], revision);
-    assert!(
-        value["artifact_path"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("fmtlib-fmt-10.2.1-{revision}.zip"))
-    );
-    assert!(
-        value["package_index_path"]
-            .as_str()
-            .unwrap()
-            .ends_with("fmt.json")
+    let archive = fs::read(value["artifact_path"].as_str().unwrap()).unwrap();
+    let checksum = cabin_core::Checksum::of_bytes(&archive).to_string();
+    let revision = &checksum["sha256:".len()..][..16];
+    let file_name = format!("fmtlib-fmt-10.2.1-{revision}.zip");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "published": true,
+            "dry_run": false,
+            "name": "fmtlib/fmt",
+            "version": "10.2.1",
+            "registry_dir": registry,
+            "package_index_path": registry.join("packages").join("fmtlib").join("fmt.json"),
+            "artifact_path": registry.join("archives").join("fmtlib").join("fmt").join(&file_name),
+            "checksum": checksum,
+            "revision": revision,
+            "no_op": false,
+            "source_path": format!("../../archives/fmtlib/fmt/{file_name}"),
+            "registry_modified": true,
+            "registry_initialized": true,
+            "warnings": [],
+        })
     );
 }
 

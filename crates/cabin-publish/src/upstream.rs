@@ -17,20 +17,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cabin_core::{PackageName, UpstreamFormat, UpstreamProvenance};
+use cabin_core::{UpstreamFormat, UpstreamProvenance};
 use thiserror::Error;
 
 use crate::{PublishError, RegistryPublishReport};
 
-/// A package and the upstream archive its manifest pins.
-#[derive(Debug, Clone, Copy)]
-pub struct UpstreamPackage<'a> {
-    pub name: &'a PackageName,
-    pub version: &'a semver::Version,
-    pub upstream: &'a UpstreamProvenance,
-}
-
-/// Where [`resolve_archive`] may get a package's pinned archive.
+/// Where [`stage_committed_package`] may get a package's pinned archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFetch {
     /// Reuse a cached archive, downloading on a miss.
@@ -79,27 +71,18 @@ pub enum UpstreamStageError {
     },
 }
 
-impl UpstreamPackage<'_> {
-    fn label(&self) -> String {
-        format!("{} {}", self.name.as_str(), self.version)
-    }
-}
-
-/// The pinned archive for `package`, cache-first: a cached archive
+/// The archive that `upstream` pins, cache-first: a cached archive
 /// whose bytes hash to the declared SHA-256 is reused, otherwise it
-/// downloads into the shared content-addressed slot under
-/// `archive_cache` (`archives/sha256/<hex>.<format>`).
-///
-/// # Errors
-/// A cache miss under [`ArchiveFetch::CacheOnly`], a failed download
-/// or a downloaded archive that does not hash to the pin, and cache
-/// I/O failures.
-pub fn resolve_archive(
-    package: &UpstreamPackage<'_>,
+/// downloads, unless `fetch` allows only the cache, into the shared
+/// content-addressed slot under `archive_cache`
+/// (`archives/sha256/<hex>.<format>`).  `label` names the package in an
+/// error.
+fn resolve_archive(
+    label: &str,
+    upstream: &UpstreamProvenance,
     archive_cache: &Path,
     fetch: ArchiveFetch,
 ) -> Result<PathBuf, UpstreamStageError> {
-    let upstream = package.upstream;
     let expected_hex = upstream.checksum().hex();
     let cached = cached_archive_path(archive_cache, expected_hex, upstream.format());
     if archive_matches(&cached, expected_hex)? {
@@ -107,7 +90,7 @@ pub fn resolve_archive(
     }
     if fetch == ArchiveFetch::CacheOnly {
         return Err(UpstreamStageError::CacheMiss {
-            package: package.label(),
+            package: label.to_owned(),
             path: cached,
         });
     }
@@ -121,7 +104,7 @@ pub fn resolve_archive(
     // this is a miss); the rename replaces it, so cache corruption
     // self-heals.
     let staging = cached.with_extension(format!("part.{}", std::process::id()));
-    let staged = download_pinned(package, &staging, expected_hex).and_then(|()| {
+    let staged = download_pinned(label, upstream, &staging).and_then(|()| {
         fs::rename(&staging, &cached).map_err(|source| io_error("moving into", &cached, source))
     });
     if staged.is_err() {
@@ -130,14 +113,14 @@ pub fn resolve_archive(
     staged.map(|()| cached)
 }
 
-/// Download `package`'s archive to `staging` and require it to hash to
-/// the pin.
+/// Download the archive that `upstream` pins to `staging` and require it
+/// to hash to the pin.
 fn download_pinned(
-    package: &UpstreamPackage<'_>,
+    label: &str,
+    upstream: &UpstreamProvenance,
     staging: &Path,
-    expected_hex: &str,
 ) -> Result<(), UpstreamStageError> {
-    let url = package.upstream.url().as_str();
+    let url = upstream.url().as_str();
     cabin_index_http::upstream::fetch(
         url,
         staging,
@@ -147,11 +130,12 @@ fn download_pinned(
     let actual = fs::File::open(staging)
         .and_then(cabin_core::hash::hash_reader)
         .map_err(|source| io_error("hashing the download at", staging, source))?;
-    if actual != expected_hex {
+    let expected = upstream.checksum().hex();
+    if actual != expected {
         return Err(UpstreamStageError::ChecksumMismatch {
-            label: format!("{}-{}", package.name.base_name(), package.version),
+            label: label.to_owned(),
             actual,
-            expected: expected_hex.to_owned(),
+            expected: expected.to_owned(),
         });
     }
     eprintln!("fetched {url}");
@@ -160,13 +144,16 @@ fn download_pinned(
 
 /// Stage the committed package at `committed_dir` into the file
 /// registry at `registry_dir`: publish its recipe, and copy the
-/// upstream archive [`resolve_archive`] finds under `archive_cache` to
-/// the registry's `upstream/sha256/<hex>.<format>`.
+/// upstream archive it pins to the registry's
+/// `upstream/sha256/<hex>.<format>`.  The archive comes from
+/// `archive_cache`, or, as `fetch` allows, from a download into it.
 ///
 /// # Errors
 /// An unreadable or unparsable manifest, one without a `[package]`
-/// table or `[package.upstream]` provenance, and every error of the
-/// steps it runs.
+/// table or `[package.upstream]` provenance, a cache miss under
+/// [`ArchiveFetch::CacheOnly`], a failed download or a downloaded
+/// archive that does not hash to the pin, a refused publish, and I/O
+/// failures.
 pub fn stage_committed_package(
     committed_dir: &Path,
     archive_cache: &Path,
@@ -189,16 +176,12 @@ pub fn stage_committed_package(
         .upstream
         .as_ref()
         .ok_or_else(|| invalid("no [package.upstream] provenance".to_owned()))?;
-    let package = UpstreamPackage {
-        name: &declared.name,
-        version: &declared.version,
-        upstream,
-    };
-    let archive = resolve_archive(&package, archive_cache, fetch)?;
+    let label = format!("{} {}", declared.name.as_str(), declared.version);
+    let archive = resolve_archive(&label, upstream, archive_cache, fetch)?;
     let report =
         crate::publish_to_file_registry(&manifest_path, registry_dir).map_err(|source| {
             UpstreamStageError::Publish {
-                package: package.label(),
+                package: label,
                 source,
             }
         })?;

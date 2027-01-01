@@ -893,7 +893,7 @@ fn publish_dry_run_creates_archive_and_reports_no_registry_modified() {
 fn publish_dry_run_json_format_is_valid_json() {
     let dir = TempDir::new().unwrap();
     write_scoped_package(dir.path());
-    let dist = dir.path().join("dist");
+    let dist = std::path::absolute(dir.path()).unwrap().join("dist");
     let value = run_json(
         cabin()
             .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
@@ -902,10 +902,22 @@ fn publish_dry_run_json_format_is_valid_json() {
             .arg(&dist)
             .args(["--format", "json"]),
     );
-    assert_eq!(value["dry_run"], true);
-    assert_eq!(value["registry_modified"], false);
-    assert_eq!(value["name"], "acme/fmt");
-    assert_eq!(value["version"], "10.2.1");
+    let archive_path = dist.join("acme-fmt-10.2.1.zip");
+    let archive = fs::read(&archive_path).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "dry_run": true,
+            "name": "acme/fmt",
+            "version": "10.2.1",
+            "archive_path": archive_path,
+            "metadata_path": dist.join("acme-fmt-10.2.1.json"),
+            "checksum": cabin_core::Checksum::of_bytes(&archive),
+            "registry_modified": false,
+            "warnings": [],
+            "standards_check_skipped": true,
+        })
+    );
 }
 
 #[test]
