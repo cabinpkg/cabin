@@ -2471,11 +2471,11 @@ version = "0.1.0"
 }
 
 // -----------------------------------------------------------------
-// selection-aware registry materialization.
+// a registry policy that is strict for some parents only.
 // -----------------------------------------------------------------
 
 #[test]
-fn for_selection_skips_versioned_deps_outside_strict_set() {
+fn a_strict_set_skips_missing_versioned_deps_of_other_parents() {
     // app needs fmt; unrelated `b` declares spdlog.  The
     // strict set is {app}; the registry only has fmt.  Loading
     // must succeed because b's spdlog dep is skipped.
@@ -2534,7 +2534,7 @@ version = "10.2.1"
             include_dev_for: &BTreeSet::new(),
         },
     )
-    .expect("selection-aware load should not require spdlog");
+    .expect("a parent outside the strict set should not require spdlog");
     let names: BTreeSet<&str> = graph
         .packages
         .iter()
@@ -2547,10 +2547,9 @@ version = "10.2.1"
 }
 
 #[test]
-fn for_selection_still_errors_when_strict_dep_missing() {
-    // app is strict and depends on fmt, but the registry is
-    // empty.  The selection-aware loader must still error on
-    // app's missing fmt.
+fn a_strict_set_errors_on_a_missing_dep_of_its_parent() {
+    // app is strict and depends on fmt, but the registry has no
+    // fmt.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(

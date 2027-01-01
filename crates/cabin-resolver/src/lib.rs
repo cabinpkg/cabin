@@ -799,8 +799,8 @@ mod tests {
     }
 
     /// A version that was not selected can bring in a package whose newest
-    /// version is unreadable.  That is no news for a run that keeps every
-    /// pin.
+    /// version is unreadable.  A run in which each selected version is a
+    /// kept pin does not report it.
     #[test]
     fn a_run_that_keeps_every_pin_reports_nothing() {
         let mut other = entry(
@@ -1124,7 +1124,7 @@ mod tests {
     }
 
     /// A scoped name and a bare name sharing the base part are
-    /// simply distinct packages: the resolver keys on the full
+    /// distinct packages: the resolver keys on the full
     /// `PackageName` and never splits or normalizes the scope, so
     /// both resolve side by side with their own versions.
     #[test]
@@ -3614,7 +3614,7 @@ mod tests {
         assert_eq!(fallback_out.is_ok(), allow_out.is_ok());
         let (fallback_out, allow_out) = (fallback_out.unwrap(), allow_out.unwrap());
         // Same packages resolved (solvability + graph shape), different
-        // versions (the whole point of fallback).
+        // versions.
         let names = |o: &ResolveOutput| {
             o.packages
                 .iter()

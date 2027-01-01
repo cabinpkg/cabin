@@ -13,31 +13,29 @@
 //! - [`RegistryApi::set_yanked`] -
 //!   `PATCH /api/v1/packages/<scope>/<name>/<version>/yank` with a
 //!   JSON `{"yanked": bool}` body;
-//! - [`exchange_trusted_publishing`] / -
+//! - [`exchange_trusted_publishing`] and
 //!   [`RegistryApi::revoke_trusted_publishing`] -
-//!   `PUT` / `DELETE /api/v1/trusted_publishing/tokens`, plus
-//!   [`fetch_github_actions_jwt`], the GitHub Actions runner OIDC
-//!   fetch the exchange consumes;
-//! - [`exchange_login_session`] / [`RegistryApi::revoke_session`] -
-//!   `PUT` / `DELETE /api/v1/sessions/tokens`, plus
-//!   [`request_device_authorization`] and [`poll_device_token`], the
-//!   GitHub OAuth device flow `cabin login` drives to obtain the
-//!   access token the mint consumes.  The GitHub calls are the
-//!   crate's non-registry calls, kept here for the shared transport
-//!   rules and secret hygiene.
+//!   `PUT` and `DELETE /api/v1/trusted_publishing/tokens`;
+//! - [`exchange_login_session`] and [`RegistryApi::revoke_session`] -
+//!   `PUT` and `DELETE /api/v1/sessions/tokens`.
 //!
-//! Every route lives on the registry's `api` origin (the `api` field
-//! of its `config.json`) and, package routes and revocation alike,
-//! authenticates with the `Authorization: Bearer <token>` credential -
-//! except the two token exchanges (trusted publishing and the
-//! login-session mint), which send no `Authorization` header: the
-//! OIDC JWT or GitHub access token in the body is the credential, and
-//! API discovery on those legs is an unauthenticated `config.json`
-//! read (there is no token yet).  The caller resolves credentials
-//! through `cabin-credentials` (and decides *whether* to exchange -
-//! the GitHub Actions detection and precedence live in the CLI's
-//! orchestration layer) and hands in typed values; this crate never
-//! reads `credentials.toml` or the environment itself.
+//! It also makes the GitHub calls that yield what an exchange sends:
+//! [`fetch_github_actions_jwt`] for trusted publishing, and
+//! [`request_device_authorization`] and [`poll_device_token`], the
+//! OAuth device flow of `cabin login`.  They follow the same rules for
+//! transport and secrets.
+//!
+//! Every route is on the registry's `api` origin (the `api` field of
+//! its `config.json`).  The package routes and the revocations send the
+//! caller's token, if there is one, as `Authorization: Bearer <token>`.
+//! The two exchanges send no `Authorization` header: the credential is
+//! the OIDC JWT or the GitHub access token in the body.  There is no
+//! token yet at that point, so the caller reads `config.json` for them
+//! without one, too.
+//!
+//! The caller finds the credentials (`cabin-credentials`) and decides
+//! whether to exchange one.  This crate reads neither
+//! `credentials.toml` nor the environment.
 //!
 //! Crate boundaries:
 //! - no staging, validation, or lint logic - `cabin-package` /
@@ -146,9 +144,8 @@ impl RegistryApi {
     /// `http` beyond loopback hosts - a bearer token must never
     /// travel in cleartext, mirroring the read path's rule.
     pub fn new(api_url: &str, token: Option<Token>) -> Result<Self, RegistryApiError> {
-        // `normalize_origin` performs the full hygiene check
-        // (scheme, host, userinfo) with userinfo redacted from its
-        // own error messages, so this crate cannot drift on the rule.
+        // `normalize_origin` checks scheme, host and userinfo, and
+        // redacts userinfo in its error messages.
         let origin = cabin_credentials::normalize_origin(api_url).map_err(|err| {
             RegistryApiError::InvalidApiUrl {
                 message: err.to_string(),
@@ -367,11 +364,10 @@ impl RegistryApi {
     }
 
     /// [`Self::send`] for the minted-token routes (trusted publishing
-    /// and login sessions), which have no package to name in
-    /// `404`/`409` diagnostics and whose `401` is the registry's
-    /// deliberately uniform refusal - advising `cabin login` there
-    /// would point at the wrong fix, so `refused` maps it to the
-    /// route family's own wording.
+    /// and login sessions).  They have no package to name for a `404`
+    /// or `409`.  Their `401` does not tell the reason, and `cabin login`
+    /// would be the wrong advice for it, so `refused` gives the route
+    /// family's own error.
     fn send_minted(
         &self,
         result: Result<ureq::Response, ureq::Error>,
@@ -385,11 +381,9 @@ impl RegistryApi {
 
     /// `<api>/api/v1/packages/<scope>/<name>/<version><suffix>`.  The
     /// hosted routes have no bare-name form, so a bare name fails
-    /// here, before any request; the scoped name is re-validated
-    /// against the `PackageName` grammar - the registry's own - at
-    /// this URL boundary (defense in depth, mirroring
-    /// `cabin-index-http`), so both segments it embeds are path-safe
-    /// by construction.
+    /// here, before any request.  `name` is checked against the
+    /// `PackageName` grammar again, so that both segments are safe in
+    /// a path whatever the caller checked.
     fn package_route(
         &self,
         name: &str,
@@ -614,16 +608,15 @@ impl std::fmt::Debug for RegistryApi {
 /// tokenless.
 ///
 /// # Errors
-/// Returns [`RegistryApiError::TrustedPublishingRefused`] on the
-/// registry's deliberately uniform `401`, and
+/// Returns [`RegistryApiError::TrustedPublishingRefused`] on a `401`,
+/// which does not tell the reason, and
 /// [`RegistryApiError::ServerError`] when a success response carries
-/// no parseable minted token; URL hygiene and the shared protocol
-/// mappings otherwise.  No error carries the registry's envelope
-/// detail.
+/// no token that can be parsed.  Otherwise the errors of
+/// [`RegistryApi::new`] and those every route shares.  No error
+/// carries the detail of the registry's envelope.
 pub fn exchange_trusted_publishing(api_url: &str, jwt: &str) -> Result<Token, RegistryApiError> {
-    /// Serde shape of the exchange success body; `expires_at` is
-    /// deliberately ignored - the token's server-side lifetime needs
-    /// no client bookkeeping.
+    /// Serde shape of the exchange success body.  `expires_at` is
+    /// ignored: the client does not track the token's lifetime.
     #[derive(Deserialize)]
     struct ExchangeSuccessBody {
         token: String,
@@ -666,22 +659,22 @@ pub struct SessionGrant {
 /// Exchange a GitHub access token for a login-session registry token:
 /// `PUT <api>/api/v1/sessions/tokens` with `{"github_token": ...}` as
 /// the body (`docs/remote-registry.md`, "Minting a session token").
-/// Like the trusted-publishing exchange the route carries no
-/// `Authorization` header - the GitHub token in the body is the
-/// credential - so the client is built tokenless on purpose, and the
-/// GitHub token lives only on this call's stack.
+/// As in the trusted-publishing exchange, the credential is the token
+/// in the body, so the client is built without a token and the request
+/// has no `Authorization` header.  The GitHub token is not kept after
+/// this call.
 ///
 /// # Errors
-/// Returns [`RegistryApiError::SessionRefused`] on the registry's
-/// deliberately uniform `401`, and [`RegistryApiError::ServerError`]
-/// when a success response carries no parseable minted token; URL
-/// hygiene and the shared protocol mappings otherwise.
+/// Returns [`RegistryApiError::SessionRefused`] on a `401`, which does
+/// not tell the reason, and [`RegistryApiError::ServerError`] when a
+/// success response carries no usable session.  Otherwise the errors
+/// of [`RegistryApi::new`] and those every route shares.
 pub fn exchange_login_session(
     api_url: &str,
     github_token: &str,
 ) -> Result<SessionGrant, RegistryApiError> {
-    /// Serde shape of the mint success body; unknown fields are the
-    /// registry's business.
+    /// Serde shape of the mint success body; unknown fields are
+    /// ignored.
     #[derive(Deserialize)]
     struct MintSuccessBody {
         token: String,
@@ -699,14 +692,13 @@ pub fn exchange_login_session(
         session_refused,
         unusable,
     )?;
-    // `expires_at` gets stored on disk and echoed in the login
-    // confirmation.  The accepted shape is deliberately UTC-only RFC
-    // 3339 (`Z` or `+00:00`, `humantime`'s parse; the hosted registry
-    // mints the millisecond `Z` form) - a non-UTC offset refuses.  The
-    // grant carries Cabin's rendering of the parsed instant, never the
-    // registry's bytes: those could be arbitrary text (even the GitHub
-    // token, reflected), and the parse leaves some bytes unchecked
-    // (`2999-01-01T00:00:00Z\x1b[2JZ` parses).
+    // `expires_at` is stored on disk and printed when the login is
+    // confirmed.  The protocol asks for RFC 3339 in UTC, which
+    // `humantime` parses with `Z` or `+00:00` and no other offset; the
+    // hosted registry sends milliseconds and `Z`.  The grant carries the
+    // parsed time as Cabin prints it, never the registry's bytes: those
+    // could be any text, even the GitHub token sent back, and the parser
+    // leaves some bytes unchecked (`2999-01-01T00:00:00Z\x1b[2JZ` parses).
     let expiry = match humantime::parse_rfc3339(&minted.expires_at) {
         Err(_) => {
             return Err(RegistryApiError::ServerError {
@@ -827,22 +819,20 @@ pub fn request_device_authorization(
 /// at the current interval, `slow_down` adds five seconds to it, as
 /// does a poll without an answer from GitHub itself (a dropped
 /// connection, a server error), and `expired_token` / `access_denied`
-/// end the flow with an actionable error.  `sleep` runs before every
-/// poll (tests inject a recorder); the loop gives up before the next
-/// poll once the slept time - or the real elapsed time, since slow
-/// responses consume lifetime no sleep accounts for - exceeds the
-/// device code's own lifetime, so a server that answers pending
-/// forever (or slowly) cannot hang the login.  A token the server does
-/// grant is still accepted: GitHub is the authority on the code's real
-/// lifetime.  The slept-time leg keeps the bound deterministic under
-/// the tests' no-op sleep.
+/// end the flow with an error that names the cause.  `sleep` runs
+/// before every poll (tests inject a recorder).  The loop gives up
+/// before the next poll once the time slept, or the time elapsed,
+/// exceeds the device code's lifetime, so a server that answers pending
+/// forever, or slowly, cannot hang the login.  The time slept is
+/// counted for the tests, whose `sleep` returns at once.  A token that
+/// GitHub grants in the last poll is accepted even if the time ran out
+/// meanwhile: GitHub decides when the code expires.
 ///
 /// The returned GitHub access token is a secret: callers use it for
-/// exactly one [`exchange_login_session`] call and drop it - never
-/// stored, never logged.  GitHub's response may also carry
-/// `refresh_token` fields (the OAuth app has token expiration
-/// enabled); the tolerant parse discards them unread, since Cabin
-/// re-runs the device flow instead of refreshing.
+/// exactly one [`exchange_login_session`] call and drop it, and never
+/// store or log it.  GitHub's response may also carry `refresh_token`
+/// fields (the OAuth app has token expiration enabled).  They are
+/// ignored: Cabin runs the device flow again instead of refreshing.
 ///
 /// # Errors
 /// Returns [`RegistryApiError::GithubDeviceFlow`] naming the terminal
@@ -1026,10 +1016,10 @@ pub fn fetch_github_actions_jwt(
     let endpoint = "the runner's OIDC endpoint";
     let agent = agent();
     let url = format!("{request_url}&audience={audience}");
-    // The runner's token service is known-flaky under load: GitHub's
-    // own OIDC client retries this exact GET on 5xx.  A short bounded
-    // retry (idempotent request), never on 4xx - those are the
-    // misconfiguration answers the caller must surface unchanged.
+    // The runner's token service can fail under load, and GitHub's own
+    // OIDC client retries this GET, which changes nothing, on a 5xx.  So
+    // does this loop, a few times, and after a failed connection too.
+    // Any other status is reported at once.
     let mut attempt = 0;
     let response = loop {
         attempt += 1;
@@ -1281,20 +1271,20 @@ pub enum RegistryApiError {
     GithubDeviceFlow { message: String },
 
     #[error(
-        "registry API `{origin}` refused the session request; the refusal is deliberately \
-         uniform - for a login, check that the GitHub account is admitted and already has a \
-         registry account: `cabin login` does not create one, signing in on the registry's \
-         website does, and the hosted registry accepts that sign-in only from a GitHub account \
-         at least 90 days old; for a revocation, the session was likely already expired or \
-         revoked"
+        "registry API `{origin}` refused the session request without giving a reason; for a \
+         login, check that the GitHub account is admitted and already has a registry account: \
+         `cabin login` does not create one, signing in on the registry's website does, and the \
+         hosted registry accepts that sign-in only from a GitHub account at least 90 days old; \
+         for a revocation, the session was likely already expired or revoked"
     )]
     SessionRefused { origin: String },
 
     #[error(
-        "registry API `{origin}` refused the trusted-publishing request; the refusal is \
-         deliberately uniform, so check that this repository, workflow file, and ref are \
-         registered for trusted publishing on the registry and that the run's OIDC token was not \
-         already exchanged"
+        "registry API `{origin}` refused the trusted-publishing request without giving a \
+         reason; for an exchange, check that exactly one trusted-publishing config of the \
+         registry matches this repository, workflow file, ref, and environment, and that the \
+         run's OIDC token was not already exchanged; for a revocation, the token was likely \
+         already expired or revoked"
     )]
     TrustedPublishingRefused { origin: String },
 }
@@ -1731,10 +1721,9 @@ mod tests {
         assert_eq!(receipt.verification, None);
     }
 
-    /// 409: the server's envelope detail is authoritative - the
-    /// refusal has several distinct causes and only the server knows
-    /// which fired, so the client must not paper over (say) a
-    /// revision-id collision with `--new-revision` advice.
+    /// 409: the refusal has several causes and only the server knows
+    /// which applies, so its detail is shown.  Advice to pass
+    /// `--new-revision` would be wrong for a revision-id collision.
     #[test]
     fn publish_maps_409_to_version_conflict() {
         let mock = MockApi::respond_with(
@@ -2011,13 +2000,11 @@ mod tests {
     /// The code, not the status, identifies the breaker: Cloudflare's
     /// edge and the Workers runtime emit bare 503s of their own, and a
     /// platform outage must not be reported as the registry being over
-    /// budget. A different code, a near-miss code, no entry, no code, an
-    /// envelope-less body, and a body past the read cap all stay the
-    /// generic server error - as does the breaker's old 402, which has
-    /// no mapping left (the registry is pre-launch, so there is no
-    /// legacy arm to keep).
+    /// budget. A different code, one that only begins like it, no entry,
+    /// no code, a body without an envelope, and one past the read cap all
+    /// stay the generic server error, as does any 402.
     #[test]
-    fn publish_keeps_uncoded_503s_and_the_old_402_generic() {
+    fn publish_keeps_uncoded_503s_and_coded_402s_generic() {
         for (status, body) in [
             (
                 503,
@@ -2349,9 +2336,8 @@ mod tests {
         assert_eq!(captured.body, br#"{"jwt":"header.payload.signature"}"#);
     }
 
-    /// The registry's refusal is a deliberately uniform `401`; the
-    /// mapped error must explain the trusted-publishing failure modes
-    /// rather than advising `cabin login`.
+    /// A `401` does not tell the reason.  The error names causes that
+    /// trusted publishing has and does not advise `cabin login`.
     #[test]
     fn exchange_trusted_publishing_maps_the_uniform_401() {
         let mock = MockApi::respond_with(401, r#"{"errors":[{"detail":"unauthorized"}]}"#);
@@ -2613,8 +2599,8 @@ mod tests {
         assert_eq!(captured.body, br#"{"github_token":"gho_secret1"}"#);
     }
 
-    /// The registry's refusal is a deliberately uniform `401`; a
-    /// mint the client cannot parse is a server-shaped failure.
+    /// A `401` does not tell the reason.  A success response that cannot
+    /// be parsed is a server error.
     #[test]
     fn exchange_login_session_maps_the_uniform_401_and_unparsable_grants() {
         let mock = MockApi::respond_with(401, r#"{"errors":[{"detail":"unauthorized"}]}"#);

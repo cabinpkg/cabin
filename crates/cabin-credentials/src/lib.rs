@@ -540,10 +540,9 @@ impl CredentialStore {
 /// no session this client can use - the pre-session `token`-only
 /// shape (whose long-lived keys no registry accepts any more), an
 /// unparsable or hand-edited file, a malformed token or key.  As a
-/// `SessionStore` such a file mirrors the keychain doctrine: it reads
-/// as absent (with a warning naming the state), the next store
-/// replaces it wholesale, and a removal is a no-op - so `cabin login`
-/// recovers from it.  I/O failures stay errors.
+/// `SessionStore` such a file reads as absent (with a warning naming
+/// the state), the next store replaces it wholesale, and a removal is a
+/// no-op - so `cabin login` recovers from it.  I/O failures stay errors.
 fn file_unreadable(err: &CredentialsError) -> bool {
     match err {
         CredentialsError::Parse { .. }

@@ -405,7 +405,8 @@ fn pin_declarations(
 
 /// The declarations that accept a pre-release which another one rejects,
 /// one for each version: a search for those that could opt in for others.
-/// None can any more, so this only serves [`PinSources::pin_activation`].
+/// None can, since each requirement has to admit a version by itself;
+/// [`local_pin_sources`] says why the search stays.
 /// Use declarations for reverse edges. A dev patch can accept one
 /// via a helper even when the loader left the dev edge inactive.
 fn possible_opt_ins<'a>(
@@ -557,8 +558,8 @@ fn interacting_members(
 pub enum SelectionMode {
     /// Default behavior:
     ///
-    /// - inside a single-package package (no `[workspace]`), select
-    ///   the root package;
+    /// - outside a workspace (no `[workspace]`), select the root
+    ///   package;
     /// - at a workspace root, select `[workspace.default-members]`
     ///   when present, otherwise fall back to **all** workspace
     ///   members.  The fallback rule is documented in
@@ -740,9 +741,9 @@ pub fn resolve_package_selection(
             if graph.is_workspace_root {
                 Cow::Borrowed(graph.primary_packages.as_slice())
             } else {
-                // `--workspace` against a single-package package
-                // selects that package - keeps CI users from
-                // having to special-case a non-workspace tree.
+                // Outside a workspace, `--workspace` selects the one
+                // package, so that the same CI command works in both
+                // cases.
                 Cow::Borrowed(current_package_default(graph))
             }
         }
@@ -888,7 +889,7 @@ where
     // predicate, so an otherwise-active edge onto an excluded
     // (patched) name is still *observed*: callers use the
     // referenced set to fold in only the patches this invocation
-    // actually reaches.
+    // reaches.
     for &idx in closure {
         let pkg = &graph.packages[idx];
         // Skip registry packages - their declared deps are already
@@ -936,7 +937,7 @@ where
 
 /// [`collect_closure_versioned_deps`]'s result:
 /// the requirements on each name plus the excluded (patched) names the
-/// walk actually reached on active edges - the set that decides
+/// walk reached on active edges - the set that decides
 /// which patches' own dependencies join resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureVersionedDeps {

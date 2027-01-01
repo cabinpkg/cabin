@@ -160,9 +160,8 @@ impl HttpClient {
         self.auth.take()
     }
 
-    /// `GET` `url` and return the raw response body. `package` is
-    /// embedded into errors so HTTP failures surface a useful
-    /// caller-provided context.
+    /// `GET` `url` and return the raw response body. `package` is what
+    /// an error says was requested.
     ///
     /// When a credential is attached ([`HttpClient::with_auth`]) and
     /// [`RegistryAuth`]'s origin / cleartext rules allow it for this
@@ -422,10 +421,10 @@ struct ErrorEntry {
 /// intermediary that replaced the response with its own error page can
 /// never be mistaken for a coded refusal.
 ///
-/// The cap is a rejection, not a truncation: reading one byte past it and
-/// refusing what overflows is what stops an oversized body whose first
-/// 64 KiB happens to parse - a coded envelope followed by padding - from
-/// being accepted as the envelope it is not.
+/// This reads one byte past the cap and refuses a body that has it.  If
+/// the body were cut off at the cap instead, an oversized one whose first
+/// 64 KiB parse (a coded envelope followed by padding) would be accepted
+/// as an envelope.
 fn envelope_code(response: ureq::Response) -> Option<String> {
     let mut body = Vec::new();
     response
@@ -1239,11 +1238,10 @@ mod tests {
     /// platform outage must not be reported as the registry's budget.
     /// A different code, a near-miss code, no entry, no code, an
     /// unparsable body, a body past the read cap, and the governor's
-    /// code all stay the generic server error - as do the breaker's old
-    /// 402, which has no mapping left, and a 429 carrying the breaker's
-    /// code.
+    /// code all stay the generic server error, as do a 402 and a 429
+    /// that carry the breaker's code.
     #[test]
-    fn get_bytes_keeps_uncoded_503s_and_the_old_402_generic() {
+    fn get_bytes_keeps_uncoded_503s_and_coded_402s_generic() {
         for (status, body) in [
             (
                 503,

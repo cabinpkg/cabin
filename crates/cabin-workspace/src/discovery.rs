@@ -214,18 +214,20 @@ pub(crate) fn root_trusted(root_manifest: &Path, anchor: &Path) -> bool {
     private_to_owner(root_manifest, anchor).unwrap_or(false)
 }
 
-/// The checks behind [`root_trusted`]: the manifest itself - not a
-/// symlink target, which another user could point at a file the
-/// anchor's owner does own - and its directory have the anchor's owner, the manifest has a single link (a hard link is
-/// the same borrowing trick on hosts that allow linking to another
-/// user's file), and neither is world-writable, so no other user could
-/// have planted, edited or swapped the entry (`/tmp` and shared drop
-/// directories fail this; group-writable team checkouts pass).  The root's `.cabin/config.toml`
-/// is read for every package below the root too, so it and its directory
-/// pass the same checks when present.  None of the four may be a symlink:
-/// the link's own metadata says nothing about who controls the target
-/// (a link into a shared directory would pass every check above while
-/// another user swaps the file it resolves to).
+/// The checks behind [`root_trusted`]: the manifest itself - not a symlink
+/// target, which another user could point at a file the anchor's owner does
+/// own - and its directory have the anchor's owner, the manifest has a
+/// single link (on hosts that allow linking to another user's file, a hard
+/// link could likewise name one that the anchor's owner owns), and neither
+/// is world-writable, so only the owner, or someone to whom the group bits
+/// or an ACL give write access, could have planted, edited or swapped the
+/// entry (`/tmp` and shared drop directories fail this; group-writable
+/// team checkouts pass).
+/// The root's `.cabin/config.toml` applies to the packages that the root
+/// claims, so it and its directory pass the same checks when present.  None
+/// of the four may be a symlink: the link's own metadata says nothing about
+/// who controls the target (a link into a shared directory would pass every
+/// check above while another user swaps the file it resolves to).
 #[cfg(unix)]
 fn private_to_owner(root_manifest: &Path, anchor: &Path) -> std::io::Result<bool> {
     use std::fs::Metadata;

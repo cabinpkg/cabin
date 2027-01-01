@@ -12,10 +12,10 @@
 //! Three lints:
 //! - **PL1** (error): a target's declared implementation standard
 //!   falls outside its own interface range - below the declared
-//!   minimum or above the declared maximum.  Duplicates the
-//!   load-time `cabin::language::interface_standard_contradiction` by
-//!   design - defense in depth at the publish boundary - and also
-//!   covers the header-only direct pair the load-time check never sees.
+//!   minimum or above the declared maximum.  Repeats the load-time
+//!   `cabin::language::interface_standard_contradiction` at the publish
+//!   boundary, and covers header-only targets, whose own pair of
+//!   standards the load-time check never sees.
 //! - **PL2** (warning): a header-only target leaves an implemented
 //!   language's interface requirement to inference (D9 row 3).
 //! - **PL3** (warning): a patch release narrows a declared
@@ -266,13 +266,11 @@ pub fn patch_release_findings(
 
     // PL3 compares only targets recorded in both stored tables.  A
     // target absent from the baseline's table is an addition, not a
-    // raise - `from_package` records a row for every library-like
-    // target, so a target genuinely present in the baseline is never
-    // missing.  A baseline with no stored table at all (a version
-    // published before the field existed, or one with no library-like
-    // targets) therefore yields no comparison: reading it as
-    // unconstrained-everywhere would flag a package's first library
-    // target added in a patch as a false raise.
+    // raise: `from_package` records a row for every library-like
+    // target.  A baseline without a stored table (its index entry has no
+    // `standards` field, or it has no library-like targets) yields no
+    // comparison: read as unconstrained everywhere, it would turn a
+    // package's first library target, added in a patch, into a raise.
     let mut findings = Vec::new();
     for (target, new_row) in &new_table.targets {
         let Some(old_row) = baseline.targets.get(target) else {
@@ -723,11 +721,9 @@ mod tests {
         assert!(patch_release_findings(&ver("1.1.0"), &new, &[(ver("1.0.9"), older)]).is_empty());
     }
 
-    /// A baseline whose index entry stores no `standards` table (a
-    /// version published before the field existed, or one with no
-    /// library-like targets) offers no rows to compare, so PL3 makes no
-    /// comparison against it - deliberately, so a package's first
-    /// library target added in a patch is not flagged as a false raise.
+    /// PL3 makes no comparison against a baseline whose index entry
+    /// stores no `standards` table, so a package's first library target,
+    /// added in a patch, is no raise.
     #[test]
     fn pl3_does_not_compare_against_an_unrecorded_baseline() {
         // An empty baseline table: no `standards` field, which

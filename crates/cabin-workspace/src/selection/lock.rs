@@ -803,8 +803,10 @@ pub fn entry_stays(retention: &Retention, i: usize, supply: Supply) -> (stays: b
     }
 }
 
-/// Reconcile previously listed edges only when pruning. In
-/// particular, a local override no longer has a lockfile entry.
+/// Whether an edge that a kept entry lists stays. Without pruning each
+/// one does. With pruning it stays if the run selects the dependency from
+/// the registry or the dependency's own entry stays; an edge to a local
+/// override then goes, because pruning leaves that no entry.
 pub fn keeps_edge(retention: &Retention, supply: Supply, stays: bool) -> (keep: bool)
     ensures keep == (retention is All || supply is Registry || (supply is Unused && stays)),
 {

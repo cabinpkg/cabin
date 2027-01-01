@@ -1,5 +1,4 @@
-//! `clang-format` runner used by Cabin's developer-tools
-//! commands.
+//! `clang-format` runner behind `cabin fmt`.
 //!
 //! Crate boundaries:
 //!

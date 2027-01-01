@@ -13,11 +13,10 @@
 //! directory as its index looks for it
 //! (`<vendor>/upstream/sha256/<hex>.<format>`).
 //!
-//! This means an offline workflow needs no new resolver, no new
-//! registry protocol, and no new on-disk format:
+//! An offline build reads it like any other file registry:
 //!
 //! ```text
-//! cabin vendor # populate ./vendor
+//! cabin vendor --include-dev # populate ./vendor, for the tests too
 //! cabin build --offline --index-path ./vendor
 //! cabin test --offline --index-path ./vendor
 //! ```
@@ -536,8 +535,7 @@ pub struct VendorSummaryEntry {
 }
 
 /// Errors produced while planning or materializing a vendor
-/// directory.  Wording is stable so integration tests can match
-/// substrings.
+/// directory.
 #[derive(Debug, Error)]
 pub enum VendorError {
     /// Two entries of the plan are different packaging revisions of one
@@ -1497,8 +1495,9 @@ mod tests {
         }
     }
 
-    /// A checkout-planted file at the old predictable staging name is
-    /// never opened: the sentinel it points at keeps its bytes.
+    /// A symlink that a checkout plants at a guessable staging name,
+    /// `<archive>.partial`, is never opened: the sentinel it points at
+    /// keeps its bytes.
     #[cfg(unix)]
     #[test]
     fn materialize_ignores_planted_staging_symlink() {

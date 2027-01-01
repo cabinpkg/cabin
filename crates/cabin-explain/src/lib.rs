@@ -1141,8 +1141,7 @@ pub fn render_explanation_human(exp: &Explanation) -> String {
     }
 }
 
-/// Errors produced by the explain queries.  Wording is stable
-/// so integration tests can match on substrings.
+/// Errors produced by the explain queries.
 #[derive(Debug, Error)]
 pub enum ExplainError {
     /// The named package is not in the graph, which holds what the

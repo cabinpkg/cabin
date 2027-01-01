@@ -664,8 +664,6 @@ mod tests {
 
     #[test]
     fn comma_intersection() {
-        // The comma form `>=10, <11` is what the existing
-        // resolver test corpus uses.
         assert_matches(
             ">=10, <11",
             &[

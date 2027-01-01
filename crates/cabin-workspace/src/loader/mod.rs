@@ -76,9 +76,7 @@ pub fn load_workspace(manifest_path: impl AsRef<Path>) -> Result<PackageGraph, W
     )
 }
 
-/// Options bag for the workspace loader.  Threads custom policy
-/// (registry / patches / dev-dep activation) through
-/// a single call.
+/// The options of [`load_workspace_with_options`].
 #[derive(Debug, Clone)]
 pub struct WorkspaceLoadOptions<'a> {
     /// Already-resolved registry package sources.
@@ -264,9 +262,9 @@ pub fn load_workspace_with_options(
             .expect("canonicalized manifest path has a parent")
             .to_path_buf();
 
-        // Registry-materialized manifests never reach the workspace
-        // rewrites: their markers (dependency or `[package]` field) are
-        // rejected defensively first.
+        // The manifest of a registry package never reaches the workspace
+        // rewrites: a marker in it (dependency or `[package]` field) is
+        // an error here.
         reject_external_workspace_markers(&package, &manifest_path, &registry_lookup)?;
 
         let (package, inherits_from) = if package.workspace_marker().is_some() {

@@ -1,10 +1,10 @@
 //! Parse a `.cabin/config.toml` file into a typed
 //! [`ParsedConfig`] value.
 //!
-//! Validation runs at parse time so the rest of the workspace
-//! never sees raw TOML or a half-typed shape.  Every parse failure
-//! travels through [`crate::ConfigParseError`] with stable wording
-//! so integration tests can match substrings.
+//! The rest of the workspace gets typed values.  Parsing refuses an
+//! index URL that is empty or holds credentials; the index client checks
+//! the rest when it opens it.  Every failure is a
+//! [`crate::ConfigParseError`].
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

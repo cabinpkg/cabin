@@ -98,8 +98,7 @@ pub enum ConfigError {
 
 /// Parse / validation errors for a single config file.
 ///
-/// Wording is deliberately stable so integration tests can match
-/// substrings.
+/// Integration tests match parts of these messages.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigParseError {
     /// TOML syntax error.

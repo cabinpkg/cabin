@@ -1,11 +1,4 @@
-//! `run-clang-tidy` runner used by Cabin's developer-tools
-//! commands.
-//!
-//! Today the only consumer is `cabin tidy`.  The crate is split
-//! out from `cabin` so the executable-resolution rule, the
-//! `run-clang-tidy` command-line shape, and the typed jobs
-//! forwarding can be reused without dragging in the
-//! workspace-loader, build-planner, and config layers.
+//! `run-clang-tidy` runner behind `cabin tidy`.
 //!
 //! Crate boundaries:
 //!

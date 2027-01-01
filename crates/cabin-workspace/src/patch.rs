@@ -120,9 +120,7 @@ impl ActivePatchSet {
         Ok(())
     }
 
-    /// Patched package names as owned strings.  Convenient for
-    /// callers that need to hold the set across the loader /
-    /// artifact-pipeline boundary without lifetime juggling.
+    /// Patched package names as owned strings.
     pub fn owned_patched_names(&self) -> BTreeSet<String> {
         self.entries
             .iter()
@@ -168,7 +166,7 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
 /// are excluded.
 ///
 /// Only patches in `referenced_names` contribute - the names the
-/// closure walk actually reached on active edges.  A `[patch]`
+/// closure walk reached on active edges.  A `[patch]`
 /// entry for a package this invocation never depends on is dormant
 /// and must not inject dependencies (phantom fetches, lockfile
 /// entries, false `links` collisions).  A referenced patch whose
@@ -210,7 +208,7 @@ pub fn collect_patched_versioned_deps(
 }
 
 /// [`collect_patched_versioned_deps`]'s result: the folded
-/// requirements plus every patch the fold actually reached - the
+/// requirements plus every patch the fold reached - the
 /// referenced seed AND the patches discovered through fork
 /// dependency chains.  Consumers that attribute per-patch state
 /// (fork `links` claims, upstream-claim suppression) must use
