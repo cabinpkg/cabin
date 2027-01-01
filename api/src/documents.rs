@@ -121,7 +121,7 @@ fn push_key(out: &mut String, key: &str) {
 ///
 /// When a stored entry is not valid JSON or not a JSON object - an internal
 /// invariant break the caller reports as a 500, never a client error.
-// ponytail: lexicographic, not semver, order - the client treats `versions`
+// Lexicographic, not semver, order: the client treats `versions`
 // as a map; switch to semver ordering if a consumer ever compares bytes with
 // the local file registry.
 pub fn package_json(

@@ -24,14 +24,15 @@ const HOST: &str = "archives.smoke.invalid";
 /// (`api/src/download_log.rs`, `LIMITS`).
 const LIMIT: usize = 10_000_000;
 
-/// The pass counts one version's downloads from a file, records the
-/// files it cannot count as errors, passes over Logpush's destination
-/// check, and adds nothing from them: the
-/// truncated file holds the same downloads as the counted one, and
-/// warns of them. The counted file stays in the bucket and is not listed
-/// again, while a file whose error row is deleted is read again. A rerun
-/// clears the rows of these keys, whose objects it puts again, the
-/// progress and the alert.
+/// The pass counts one version's downloads from a file. It records each
+/// file that it cannot count as an error, warns of these files, and adds
+/// nothing from them: the truncated file holds the counted file's two
+/// downloads again, so adding them would show in the totals. It passes
+/// over Logpush's destination check. The counted file stays in the
+/// bucket: the second pass lists it once more and moves the progress past
+/// it, and the third no longer lists it. A file whose error row is
+/// deleted is read again. A rerun clears the rows of these keys, whose
+/// objects it puts again, the progress and the alert.
 ///
 /// # Errors
 ///

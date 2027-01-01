@@ -197,7 +197,7 @@ async fn try_refresh_website(env: &Env, db: &D1Database, hook: &str) -> worker::
         .await?;
     let provenance = match deployed.status_code() {
         200 => deployed.text().await?,
-        // A deployment from before the record existed is stale, not unreachable.
+        // The site answers but has no record of its catalog: it is stale.
         404 => String::new(),
         status => {
             return Err(worker::Error::RustError(format!("{url} answered {status}")));

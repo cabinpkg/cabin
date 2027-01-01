@@ -361,13 +361,13 @@ fn writes_blocked(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &
     smoke.verdict_patch(&unknown, inputs.verdict_verified, &[404])?;
     smoke.as_publisher();
     // The trusted-publishing exchange gates only its config arm, and
-    // only past the backing owner's private-alpha admission: an
-    // unverifiable JWT, and a configured one whose scope owner is not
-    // admitted (user 3), stay the uniform 401 (the gate
-    // speaks only to admitted callers, here as everywhere); an admitted
-    // scope's run is the gate's 503; and the verifier arm mints
-    // straight through - the verification pipeline's bootstrap is
-    // exempt like the verdicts above.
+    // only past the backing owner's private-alpha admission:
+    // - an unverifiable JWT, and a configured one whose scope owner is
+    //   not admitted (user 3), stay the uniform 401, since the gate
+    //   answers only admitted callers, here as everywhere;
+    // - an admitted scope's run gets the gate's 503;
+    // - the verifier arm still mints: the verification pipeline needs
+    //   that token, so it is exempt like the verdicts above.
     let exchange = smoke.url(Base::Web, TRUSTPUB_TOKENS_PATH);
     uniform_401_with(
         smoke,

@@ -13,7 +13,7 @@
 //! reported path exactly, so a nested `src/x/src/glue/read.rs` does not
 //! inherit `src/glue/read.rs`'s pins.
 //!
-//! ponytail: pins where handles are acquired, not that every use is
+//! Limit: it pins where handles are acquired, not that every use is
 //! admitted - a new call inside an already-pinned function passes, and a
 //! call assembled by a macro would pass.  It is a regression tripwire
 //! that forces diff review at the seam; make it syntax-aware only if

@@ -1559,10 +1559,11 @@ mod verification {
             kani::cover!(!retried.allowed && prev.is_some_and(|prev| now_ms >= prev.updated_at_ms));
         }
 
-        // Non-vacuity (reported, never enforced): the fresh bucket, both
-        // verdicts, refill, the burst cap, both Retry-After extremes of
-        // each class (the operator's coincide: one token refills in a
-        // second), and the backwards clock.
+        // Non-vacuity (CI's `cargo check-kani-report` fails on an
+        // unsatisfied cover, as above): the fresh bucket, both
+        // verdicts, refill, the burst cap, a Retry-After of one second,
+        // the longest Retry-After of each class (the operator's is one
+        // second too), and the backwards clock.
         kani::cover!(outcome.allowed && prev.is_none());
         kani::cover!(outcome.allowed && prev.is_some_and(|prev| now_ms > prev.updated_at_ms));
         kani::cover!(
