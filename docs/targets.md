@@ -239,7 +239,7 @@ module sources and module metadata.
   `modules\modules.json` in the directory that `%VCToolsInstallDir%` names.
 
 In each source, put the `#include`s of standard headers before these imports,
-because GCC and MSVC can reject them after it.
+because GCC and MSVC can reject them after an import.
 
 Cabin refuses `import-std` with `clang-cl` and Apple Clang, even
 where it supports [user-defined modules](#toolchains-for-user-defined-modules).
@@ -313,8 +313,8 @@ first](toolchains.md#changes-that-a-build-misses).
 A `shared-library` target links its objects into a shared library, which other targets link and
 programs load when they run.  It is declared as a `library` is: it lists `sources`, hands its
 `include-dirs`, `interface-defines` and interface standards to its consumers, and may claim
-[`links`](manifest.md#links).  `library` still means a static archive.  A package that offers both
-forms declares two targets, and a consumer names the one it links (`deps = ["z:z_shared"]`).
+[`links`](manifest.md#links).  Cabin builds a `library` as a static archive.  A package that offers
+both forms declares two targets, and a consumer names the one it links (`deps = ["z:z_shared"]`).
 
 ```toml
 [target.greet]
@@ -375,10 +375,11 @@ library that exports nothing cannot be linked by another target.
 
 ### Position-independent code
 
-With GCC and Clang, off Windows, the sources of a shared library and of every static library linked
-into one compile with `-fPIC`.  Other targets compile as before.  An assembly source is preprocessed
-with `-fPIC`, which defines `__PIC__`; whether what it assembles to is position-independent is the
-source's matter, as it is for an archive a [build script supplies](build-scripts.md#supplying-a-library).
+With GCC and Clang, off Windows, the sources of a shared library or a [plugin](#plugins), and of
+every target that one reaches through `deps` for its link, compile with `-fPIC`.  Other targets
+compile without it.  An assembly source is preprocessed with `-fPIC`, which defines `__PIC__`;
+whether what it assembles to is position-independent is the source's matter, as it is for an archive
+a [build script supplies](build-scripts.md#supplying-a-library).
 
 ### Finding a shared library at run time
 
@@ -423,8 +424,8 @@ runtime.
 
 ## Plugins
 
-A `plugin` target is a file a program loads while it runs, with `dlopen`, `LoadLibrary`, or an
-interpreter's `import`, and that no link takes.  The file is `<name>.so` on Linux and macOS and
+A `plugin` target is a file that a program loads while it runs, with `dlopen`, `LoadLibrary`, or an
+interpreter's `import`.  Nothing links it.  The file is `<name>.so` on Linux and macOS and
 `<name>.dll` on Windows, without a `lib` prefix.
 
 ```toml
@@ -467,9 +468,9 @@ target the entry does two things:
   target that would share a variable stop the command.
 
 Only the `deps` of the target that runs count, not those of the libraries it links.  A program
-started another way is told nothing.  The shared libraries a named plugin loads count among those
-the program loads: their directories are in its run path, and on its `PATH` on Windows under
-`cabin run` and `cabin test`.
+started another way does not get these variables.  The shared libraries a named plugin loads count
+among those the program loads: their directories are in its run path, and on its `PATH` on Windows
+under `cabin run` and `cabin test`.
 
 Not supported yet:
 
@@ -516,14 +517,17 @@ the sections below.
   so that warnings in its headers do not fail a strict build (see [System include
   directories](toolchains.md#system-include-directories)).
 
-Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
-are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
-reference the owning package's `[dev-dependencies]`, which `cabin test`, `cabin tidy`, and a
-`cabin build`, `cabin check`, or `cabin run` that selects a test or an example, activate for the
-selected packages (see [`testing.md`](testing.md)).  `cabin tidy` fails when a test or example uses
-one [from a registry](tidy.md#versioned-dependencies).  An ordinary target referencing a dev
-dependency, itself or through a `test` or `example` in its `deps` - or a dev-only target referencing
-one outside that activation - fails with a diagnostic naming the dependency.
+A target can name a target of another package in `deps` only if its own package declares that
+package as a dependency:
+
+- Every target can use the packages in `[dependencies]`.
+- A `test` or `example` target can also use those in `[dev-dependencies]`.  Only [some
+  commands](dependency-kinds.md#command-behavior) use dev dependencies, and only those of the
+  [selected packages](workspaces.md#package-selection-flags).  `cabin tidy` fails when a test or
+  example uses one [from a registry](tidy.md#versioned-dependencies).
+- A build fails with an error that names the dependency when any other target uses a dev dependency,
+  itself or through a `test` or `example` in its `deps`, and when it reaches a test or example that
+  uses one although its package's dev dependencies are not in use.
 
 ### Platform-conditional sources
 
@@ -1004,7 +1008,7 @@ command includes.
 `cabin package` archives the sources that every target lists, tests and examples included, so that
 whoever gets the package can build them.  It does not run build scripts: if you set
 [`include`](manifest.md#package), list the files that they read too.  The archive of a
-[recipe](artifacts.md#recipes) has none: Cabin gets them from the upstream archive.
+[recipe](artifacts.md#recipes) holds no upstream sources: Cabin gets them from the upstream archive.
 
 The package metadata and the index do not list the targets; the archived `cabin.toml` does.  They
 hold only the [`standards` table](package-index.md#standard-metadata) and the [`links`

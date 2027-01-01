@@ -147,9 +147,9 @@ Those seven are the **platform** keys.  Five additional keys are recognized for 
 the platform, so it can be combined with platform keys - `cfg(all(feature = "simd", arch =
 "x86_64"))` - to gate, say, an AVX translation unit's defines.  The package has to declare the
 feature: a name that is neither in its `[features]` table nor `default` is rejected at manifest parse
-time.  There is no `cfg(feature = ...)` to C/C++ `#if` bridge: a feature condition gates Cabin's own
-build-flag layers (`defines`, `cflags`, `link-libs`, ...), and you map a feature to the library's own
-macro explicitly, e.g.
+time.  C and C++ sources do not see which features are enabled: a feature condition gates Cabin's
+own build-flag layers (`defines`, `cflags`, `link-libs`, ...), so define the library's own macro for
+the feature, e.g.
 `[target.'cfg(feature = "single-threaded")'.profile] defines = ["SQLITE_THREADSAFE=0"]`.
 
 **`feature` is accepted on flag tables only** - i.e. inside `[target.'cfg(...)'.profile]`.  A
@@ -163,8 +163,11 @@ macro explicitly, e.g.
 metadata` reports under `toolchain.detected.<slot>.identity.kind`: `clang`, `apple-clang`,
 `clang-cl`, `gcc`, `msvc`, and `unknown`.  Any other value (an executable name like `"clang++"`, a
 different casing) is rejected at manifest parse time, because a typo here would otherwise silently
-never match.  `unknown` is matchable and covers an unrecognized `--version` banner, the fail-soft
-commands where detection could not run at all, and an unresolved compiler slot.
+never match.  A condition can test for `unknown` too.  It stands for a compiler that Cabin did
+not find, as `cc` where only a C++ compiler is installed, or whose `--version` banner it does not
+recognize.  `cabin metadata`, `cabin tidy` and
+`cabin explain build-config` go on when Cabin finds the compilers but cannot detect them; `unknown`
+then stands for each of them.
 
 `cc_version` / `cxx_version` take a SemVer **requirement** - the same grammar as dependency
 versions, including comma/space comparator lists - matched against the detected version zero-padded
@@ -179,31 +182,31 @@ Partial-version semantics are SemVer's: `">=18"` accepts 18.0.0 and newer; `">18
 and newer (it excludes every 18.x); bare `"18"` and `"=18"` accept any 18.x.  A compiler whose
 version could not be parsed never satisfies a version requirement.
 
-Version numbers live in **per-family spaces** (Apple clang 15 is not LLVM clang 15, and MSVC
-versions are `19.x`), so a standalone `cxx_version` condition is legal but almost always wants an
+Each family has **version numbers of its own** (Apple clang 15 is not LLVM clang 15, and MSVC
+versions are `19.x`), so a `cxx_version` condition alone is allowed but almost always needs an
 `all(...)` with the matching family check.
 
 **Compiler conditions are accepted on flag tables only** - the same placement rule as `feature`.
 They are **rejected** when they gate `dependencies`, `dev-dependencies`, `toolchain`, `sources`, or
 `interface-defines`: dependency resolution and toolchain selection run before any compiler has been
 detected, the toolchain case would be circular, and a target's sources and interface defines must
-not depend on the detected compiler. Compiler-wrapper selection is unconditional manifest build configuration under
-`[build]`; there is no target-conditional wrapper form.
+not depend on the detected compiler.  A [compiler wrapper](compiler-cache.md) cannot have a
+condition at all.
 
-`profile` is not a `cfg(...)` key.  Profile selection remains a separate build-configuration axis;
-use `[target.'cfg(...)'.profile.<name>]` to combine a target predicate with a selected-profile
-constraint.  Dependencies and toolchain selection remain profile-independent.
+`profile` is not a `cfg(...)` key: dependencies and the choice of tools do not depend on the
+profile.  For flags, `[target.'cfg(...)'.profile.<name>]` combines a condition with a selected
+profile.
 
 ## Evaluation context
 
 Cabin evaluates predicates against the platform a command builds for: the build machine, or the
 platform `--target <triple>` names (see [Building for another
 platform](toolchains.md#building-for-another-platform)).  The platform is the same for a given
-machine and flags, and `cabin metadata` shows it under `target_platform`.  The flag-table-only keys
-read two further inputs: `feature` reads the owning package's resolved feature set, and the compiler
-keys read the resolved toolchain's detection report (the same one `cabin metadata` shows under
-`toolchain.detected`); a build dependency's under `--target` read the build machine's toolchain,
-whose detection report `cabin metadata` does not show.
+machine and flags, and `cabin metadata` shows it under `target_platform`.  The keys for flag tables
+read two more things.  `feature` reads the features enabled in the owning package.  The compiler
+keys read what Cabin detected about the compilers, which `cabin metadata` shows under
+`toolchain.detected`.  In a build dependency under `--target`, they read what Cabin
+detected about the build machine's compilers, which `cabin metadata` does not show.
 
 A package built as a [build dependency](dependency-kinds.md#build-dependencies) runs on the build
 machine, so its own predicates - dependencies, sources, interface defines, and flag tables -
@@ -228,29 +231,21 @@ packages Cabin loads, which leave out registry packages.  A path through a regis
 as one to a local [patch](patch-overrides.md), does not count: a package reached only that way
 reports as one outside the selection, for the platform the command builds for.
 
-The evaluation rules are:
+A `key = "value"` test matches when the platform's value for `key` is exactly `value`, letter case
+included.  A `cc_version` or `cxx_version` test matches when the detected version satisfies the
+requirement, and never when Cabin detected no version.
 
-- `key = "value"` matches when the platform's value for `key` equals `value` exactly (string
-  equality, case-sensitive).
-- `cc_version` / `cxx_version` match when the detected version satisfies the SemVer requirement (no
-  detected version - => no match).
-- `all` / `any` short-circuit and recurse.
-- `not` inverts.
-- Unknown keys never reach evaluation - the parser rejects them.
+Dependency resolution does not evaluate predicates, because the [lockfile](#lockfile) serves every
+platform.  So Cabin loads a conditional path dependency everywhere, and resolves, fetches and
+vendors conditional registry dependencies, those of registry packages too, whatever the platform.
+A dependency entry whose predicate fails for the platform is left out of the build:
 
-Dependency resolution does not evaluate predicates: the [lockfile](#lockfile) serves every
-platform, so every declaration reaches the workspace loader (a conditional path dependency loads
-everywhere), the resolver input, the resolver's walk over registry metadata, and therefore the
-artifact fetch path and `cabin vendor`.  A dependency whose predicate fails for the platform is left
-out of the build:
-
-- the build's feature resolution (it contributes no `dep:` entries or per-edge feature requests);
-- the build planner (a target dependency resolves only through a matching edge);
-- `cabin tree`, which follows only the edges active on the build machine, and `cabin explain`, which
-  follows those active on the build machine or the `--target` platform;
-- the `cabin metadata` JSON view's "active" flag.
-
-The predicate is kept, so the JSON view still reports it as `target` plus an `active: false` marker.
+- its `dep:` entries and feature requests enable nothing;
+- a target that names the package in `deps` does not build without another active entry that it can
+  use;
+- `cabin tree` follows only the edges active on the build machine, and `cabin explain` those active
+  on the build machine or the `--target` platform;
+- `cabin metadata` still lists it, with its condition as `target` and with `"active": false`.
 
 ## Round-trip through publishing
 
@@ -272,8 +267,8 @@ every platform.  Even when gated to different platforms, two packages that claim
 identity in the same context collide, and two path dependencies that point at each other form a
 cycle.
 
-An older lockfile can lack the dependencies gated to other platforms; see
-[`lockfile.md`](lockfile.md#format).
+A lockfile that Cabin 0.17.0 or earlier wrote can lack the dependencies gated to other platforms;
+see [`lockfile.md`](lockfile.md#format).
 
 ## CLI behavior
 
@@ -284,10 +279,6 @@ An older lockfile can lack the dependencies gated to other platforms; see
 - per-dependency `target` (when present) and `active` flags so that a tool need not evaluate the
   condition itself.  `active` is evaluated for the platform the declaring package builds for (see
   [Evaluation context](#evaluation-context)).
-
-`cabin resolve`, `cabin fetch`, `cabin vendor`, and `cabin update` resolve every platform's
-declarations; `cabin build`, `cabin run`, and `cabin test` build for the build machine, or for the
-platform `--target <triple>` names.
 
 ## Errors
 

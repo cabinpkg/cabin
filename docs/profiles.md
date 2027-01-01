@@ -416,12 +416,6 @@ inside registry packages, patches, dev dependencies or older builds.  To remove 
 replace the package selection with `--profile <name>` and keep your manifest, build directory and
 target options.
 
-Cabin releases before `.targets` wrote `--target` builds to `<build-dir>/<triple>/<profile>/`.  Such
-a build directory also predates the [owner record](#build-directory-ownership), so every command
-refuses it until you remove it.  Should a release that old write one into a recorded build directory,
-Cabin refuses to remove it as part of a profile or package selection when the profile name matches
-the triple.  Plain `cabin clean` removes it.
-
 A profile name is not empty, uses only ASCII letters, digits, `_`, `-`, and `.`, and does not start
 with `.`.  It is a directory name on every platform, so it also must not:
 
