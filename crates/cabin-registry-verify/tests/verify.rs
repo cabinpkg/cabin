@@ -1314,7 +1314,11 @@ cxx-standard = "c++20"
 type = "library"
 sources = ["src/lib.cc"]
 "#;
-    let (archive, pending) = hostile_one(&dir, Entry::deflated("cabin.toml", manifest.as_bytes()));
+    let (archive, mut pending) =
+        hostile_one(&dir, Entry::deflated("cabin.toml", manifest.as_bytes()));
+    assert_rejected(&archive, &pending, Reason::MissingSource);
+    // What the archive lacks comes before what the listing says.
+    pending.name = "other".to_owned();
     assert_rejected(&archive, &pending, Reason::MissingSource);
 }
 
@@ -1477,6 +1481,8 @@ fn listing_version_or_checksum_mismatch_alone_is_rejected() {
     other.revision = revision_of(&wrong);
     other.checksum = cabin_core::Checksum::parse(&format!("sha256:{wrong}")).unwrap();
     assert_rejected(&archive, &other, Reason::ChecksumMismatch);
+    other.metadata["name"] = serde_json::json!("other");
+    assert_rejected(&archive, &other, Reason::ChecksumMismatch);
     // The first difference decides: name, version, checksum.
     other.version = "9.9.9".to_owned();
     assert_rejected(&archive, &other, Reason::VersionMismatch);
@@ -1635,6 +1641,20 @@ fn standards_table_mismatch_is_rejected() {
 fn a_document_wrong_in_several_fields_reports_the_most_specific_reason() {
     let dir = TempDir::new().unwrap();
     let (archive, mut pending) = benign(&dir);
+    for field in [
+        "schema",
+        "features",
+        "profiles",
+        "toolchain",
+        "build",
+        "yanked",
+        "source",
+        "links",
+    ] {
+        let mut pending = pending.clone();
+        pending.metadata[field] = serde_json::json!("other");
+        assert_rejected(&archive, &pending, Reason::MetadataMismatch);
+    }
     // Each field is compared before those above it.
     for (field, reason) in [
         ("features", Reason::MetadataMismatch),

@@ -6,13 +6,13 @@
 //! Client-side publish derived the stored document via
 //! `cabin_package::metadata::canonical_metadata` from this same
 //! manifest; the verifier re-derives the document through that exact
-//! seam and requires field-by-field JSON value equality (see
-//! `check`), so a publisher cannot ship metadata (dependencies,
-//! standards, build settings, ...) that the archive's manifest does
-//! not back.  The manifest must also pass `cabin-package`'s
-//! publishability rules - the real client cannot produce an archive
-//! that violates them, and several of them (escaping source paths,
-//! `[patch]` tables) never surface in the metadata document at all.
+//! seam and requires the same JSON value (see `CHECKS`), so a publisher
+//! cannot ship metadata (dependencies, standards, build settings, ...)
+//! that the archive's manifest does not back.  The manifest must also
+//! pass `cabin-package`'s publishability rules - the real client cannot
+//! produce an archive that violates them, and several of them (escaping
+//! source paths, `[patch]` tables) never surface in the metadata
+//! document at all.
 //!
 //! The registry dependency-key grammar (canonical `<scope>/<name>`
 //! keys in each dependency table) needs no
@@ -21,6 +21,8 @@
 //! and the equality below forces the manifest-derived maps to match
 //! it, so an archive whose manifest carries a bare dependency key can
 //! only ever reject as `dependency_mismatch`.
+
+use std::cell::LazyCell;
 
 use cabin_package::metadata::canonical_metadata;
 
@@ -64,144 +66,98 @@ pub(crate) fn check(
     let Some(package) = parsed.package else {
         return Ok(Err(Reason::ManifestInvalid));
     };
-    if cabin_package::validate::validate_publishable(&package).is_err()
-        || package
-            .display
-            .check_files(|path| files.contains(path))
-            .is_err()
-    {
-        return Ok(Err(Reason::ManifestInvalid));
-    }
 
-    // Every source a target explicitly declares must be present in
-    // the archive as a regular file.  `cabin package` archives the
-    // real source tree, so a declared source that is absent means the
-    // package would extract but fail to build (the planner emits a
-    // compile action for a file that is not there) - a verified
-    // version consumers cannot build.  Header-only targets declare no
-    // sources (the parser enforces it), so they check nothing.  A
-    // recipe's sources are in the upstream archive: the upstream pass
-    // holds the rebuilt tree to the same rule.
-    if package.upstream.is_none() {
-        for target in &package.targets {
-            for source in target.declared_inputs() {
-                match cabin_package::archive::source_entry(source) {
-                    Some(path) if files.contains(&path) => {}
-                    // A source path that does not reduce to a plain
-                    // relative path cannot name an archive entry;
-                    // `validate_publishable` already rejected escaping or
-                    // absolute ones, so this is the archive missing it.
-                    _ => return Ok(Err(Reason::MissingSource)),
-                }
-            }
+    // The whole canonical document, derived through the exact seam that
+    // publish used.  Both sides serialize the same types with the same
+    // omit-when-empty rules, so absence must match absence.  Its
+    // `source.path` embeds the packaging revision, which
+    // `canonical_metadata` derives from the checksum it is handed.
+    let expected = LazyCell::new(|| {
+        // An archive holding both build scripts derives none: declaring
+        // either is then a mismatch, and neither runs undeclared.
+        let build_script = cabin_package::archive::build_script(files.iter().map(String::as_str))
+            .ok()
+            .flatten();
+        serde_json::to_value(canonical_metadata(&package, archive, build_script))
+            .expect("manifest-derived metadata always serializes")
+    });
+    let agrees = |(check, _)| match check {
+        Check::Publishable => {
+            cabin_package::validate::validate_publishable(&package).is_ok()
+                && package
+                    .display
+                    .check_files(|path| files.contains(path))
+                    .is_ok()
         }
-    }
-
-    // Name, version, and archive bytes must agree with the listing
-    // row the verdict will bind to.
-    let row = [
-        Reason::NameMismatch,
-        Reason::VersionMismatch,
-        Reason::ChecksumMismatch,
-    ];
-    let same = |reason| match reason {
-        Reason::NameMismatch => package.name.as_str() == pending.name,
-        Reason::VersionMismatch => package.version.to_string() == pending.version,
-        _ => pending.checksum == *archive,
+        Check::DeclaredInputs => {
+            package.upstream.is_some()
+                || package
+                    .targets
+                    .iter()
+                    .flat_map(cabin_core::Target::declared_inputs)
+                    .all(|source| {
+                        cabin_package::archive::source_entry(source)
+                            .is_some_and(|path| files.contains(&path))
+                    })
+        }
+        Check::Name => package.name.as_str() == pending.name,
+        Check::Version => package.version.to_string() == pending.version,
+        Check::Checksum => pending.checksum == *archive,
+        Check::Field(key) => expected.get(key) == stored.get(key),
+        Check::Document => expected.as_object() == Some(stored),
     };
-    if let Some(reason) = first_difference(&row, same) {
-        return Ok(Err(reason));
-    }
-
-    // Re-derive the entire canonical document through the exact seam
-    // publish used and require field-level agreement (JSON value
-    // equality).  Both sides serialize the same types with the same
-    // omit-when-empty rules, so absence must match absence; a
-    // different value, a missing field, or an extra field is a
-    // rejection.  Textual canonicalization (key order, whitespace)
-    // is not required - JSON object equality is key-based.  The
-    // document's `source.path` embeds the packaging revision, which
-    // `canonical_metadata` derives from the checksum it is handed; the
-    // equality gate above pins that checksum to the archive bytes, so
-    // an honest document compares equal without the listing's
-    // `revision` being threaded in separately.
-    // An archive holding both build scripts derives none: declaring
-    // either is then a mismatch, and neither runs undeclared.
-    let build_script = cabin_package::archive::build_script(files.iter().map(String::as_str))
-        .ok()
-        .flatten();
-    let expected = serde_json::to_value(canonical_metadata(&package, archive, build_script))
-        .expect("manifest-derived metadata always serializes");
-    let expected = expected
-        .as_object()
-        .expect("canonical metadata serializes as an object");
-    let mut keys: Vec<&str> = CHECK_ORDER.to_vec();
-    for key in expected.keys().chain(stored.keys()).map(String::as_str) {
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    if let Some(key) = first_difference(&keys, |key| expected.get(key) == stored.get(key)) {
-        return Ok(Err(field_reason(key)));
-    }
-
-    Ok(Ok(package))
+    Ok(match first_difference(CHECKS, agrees) {
+        Some((_, reason)) => Err(reason),
+        None => Ok(package),
+    })
 }
 
-/// Fields with specific reason codes are compared first, in this
-/// order, so a document that is wrong in several ways reports the
-/// most specific code deterministically.
-const CHECK_ORDER: &[&str] = &[
-    "name",
-    "version",
-    "dependencies",
-    "build-dependencies",
-    "dev-dependencies",
-    "language",
-    "standards",
-    "upstream",
-    "checksum",
+/// What an archive has to agree on with its manifest and its listing.
+#[derive(Clone, Copy)]
+enum Check {
+    /// The package keeps the rules of `validate_publishable`, as it has to
+    /// for `cabin package`, and the files that it names for display are there.
+    Publishable,
+    /// Every source, and every header of the package itself, that a target
+    /// declares for its build is a file of the archive: a version without
+    /// one would extract and then fail to build where it is used.  A
+    /// recipe's are in the tree that the upstream pass rebuilds, and that
+    /// pass holds the tree to the same rule.
+    DeclaredInputs,
+    /// The listing row that the verdict will bind to.
+    Name,
+    Version,
+    Checksum,
+    /// One member of the stored document, or its absence.
+    Field(&'static str),
+    /// The stored document as a whole, with the members that only one
+    /// side has.  The order of its keys does not matter.
+    Document,
+}
+
+/// Every check of a parsed manifest, with the reason for which it refuses a
+/// version.  The first one that fails decides, so the fields with a reason of
+/// their own come before the document as a whole.  No check runs unless all
+/// before it agreed: to derive the document from a package that is not
+/// publishable can panic, and a publishable one declares no source outside
+/// of the package.
+const CHECKS: &[(Check, Reason)] = &[
+    (Check::Publishable, Reason::ManifestInvalid),
+    (Check::DeclaredInputs, Reason::MissingSource),
+    (Check::Name, Reason::NameMismatch),
+    (Check::Version, Reason::VersionMismatch),
+    (Check::Checksum, Reason::ChecksumMismatch),
+    (Check::Field("name"), Reason::NameMismatch),
+    (Check::Field("version"), Reason::VersionMismatch),
+    (Check::Field("dependencies"), Reason::DependencyMismatch),
+    (
+        Check::Field("build-dependencies"),
+        Reason::DependencyMismatch,
+    ),
+    (Check::Field("dev-dependencies"), Reason::DependencyMismatch),
+    (Check::Field("language"), Reason::LanguageStandardMismatch),
+    (Check::Field("standards"), Reason::LanguageStandardMismatch),
+    (Check::Field("upstream"), Reason::UpstreamMismatch),
+    (Check::Field("checksum"), Reason::ChecksumMismatch),
+    (Check::Document, Reason::MetadataMismatch),
 ];
-
-fn field_reason(key: &str) -> Reason {
-    match key {
-        "name" => Reason::NameMismatch,
-        "version" => Reason::VersionMismatch,
-        "dependencies" | "build-dependencies" | "dev-dependencies" => Reason::DependencyMismatch,
-        "language" | "standards" => Reason::LanguageStandardMismatch,
-        "upstream" => Reason::UpstreamMismatch,
-        "checksum" => Reason::ChecksumMismatch,
-        _ => Reason::MetadataMismatch,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn specific_fields_map_to_their_reason_codes() {
-        assert_eq!(field_reason("name"), Reason::NameMismatch);
-        assert_eq!(field_reason("version"), Reason::VersionMismatch);
-        for key in ["dependencies", "build-dependencies", "dev-dependencies"] {
-            assert_eq!(field_reason(key), Reason::DependencyMismatch);
-        }
-        for key in ["language", "standards"] {
-            assert_eq!(field_reason(key), Reason::LanguageStandardMismatch);
-        }
-        assert_eq!(field_reason("upstream"), Reason::UpstreamMismatch);
-        assert_eq!(field_reason("checksum"), Reason::ChecksumMismatch);
-        for key in [
-            "schema",
-            "features",
-            "profiles",
-            "toolchain",
-            "build",
-            "yanked",
-            "source",
-            "links",
-        ] {
-            assert_eq!(field_reason(key), Reason::MetadataMismatch, "key: {key}");
-        }
-    }
-}
