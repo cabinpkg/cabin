@@ -189,10 +189,9 @@ fn metadata_default_members_mode_errors_when_undeclared() {
         .args(["--default-members"])
         .assert()
         .failure()
-        .stderr(
-            predicate::str::contains("default member")
-                .or(predicate::str::contains("default-members")),
-        );
+        .stderr(predicate::str::contains(
+            "--default-members requires a non-empty `default-members` array",
+        ));
 }
 
 #[test]
@@ -205,7 +204,9 @@ fn metadata_exclude_with_explicit_package_errors() {
         .args(["-p", "alpha", "--exclude", "beta"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("--exclude"));
+        .stderr(predicate::str::contains(
+            "--exclude requires --workspace or --default-members",
+        ));
 }
 
 #[test]
@@ -232,7 +233,9 @@ version = "0.1.0"
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("default member"));
+        .stderr(predicate::str::contains(
+            "workspace default member `packages/missing` is not a workspace member",
+        ));
 }
 
 #[test]
@@ -347,7 +350,10 @@ fmt = { workspace = true }
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("workspace = true"));
+        .stderr(predicate::str::contains(
+            "dependency `fmt` uses workspace = true under [dependencies] in package `app`, but \
+             [workspace.dependencies] of",
+        ));
 }
 
 #[test]
@@ -458,28 +464,6 @@ fn build_unknown_package_fails_clearly() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("not a member"));
-}
-
-#[test]
-fn package_in_workspace_requires_explicit_selection() {
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("--package <name>"));
-
-    let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "beta", "--output-dir"])
-        .arg(&dist)
-        .assert()
-        .success();
-    assert!(dist.join("beta-0.1.0.zip").is_file());
 }
 
 #[test]

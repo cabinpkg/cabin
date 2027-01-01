@@ -310,32 +310,13 @@ inherits = "release"
 
 #[test]
 fn release_flag_and_profile_flag_conflict() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.demo]
-type = "executable"
-sources = ["src/main.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.cc").write_str(HELLO_MAIN_CC).unwrap();
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--release", "--profile", "release"])
+    cabin()
+        .args(["build", "--release", "--profile", "release"])
         .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("cannot be used with") || stderr.contains("conflicts"),
-        "expected clap conflict error, got: {stderr}"
-    );
+        .code(2)
+        .stderr(predicate::str::contains(
+            "'--release' cannot be used with '--profile",
+        ));
 }
 
 #[test]
@@ -398,6 +379,15 @@ sources = ["src/main.cc"]
     assert!(
         release_cc.contains(host_release_opt_flag())
             && release_cc.contains(host_define_ndebug_flag())
+            && !release_cc.contains(host_no_opt_flag()),
+        "{release_cc}"
+    );
+    let release_ninja =
+        std::fs::read_to_string(build_dir.join("release").join("build.ninja")).unwrap();
+    assert!(
+        release_ninja.contains(host_release_opt_flag())
+            && release_ninja.contains(host_define_ndebug_flag()),
+        "{release_ninja}"
     );
 }
 
@@ -443,10 +433,21 @@ debug = true
 }
 
 #[test]
-fn metadata_build_config_appends_inherited_profile_flags() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
+fn metadata_build_config_orders_all_four_layers() {
+    // Layer order documented in `docs/toolchains.md`:
+    // [profile] → matching [target.'cfg()'.profile]
+    // → inherited profile parent → selected profile
+    let conditional = format!(
+        r#"[target.'cfg(os = "{}")'.profile]
+cxxflags = ["-DCFG"]"#,
+        std::env::consts::OS
+    );
+    for (conditional, expected) in [
+        ("", &["-Wall", "-O3", "-pg"][..]),
+        (&conditional, &["-Wall", "-DCFG", "-O3", "-pg"]),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let manifest = format!(
             r#"[package]
 name = "demo"
 version = "0.1.0"
@@ -454,60 +455,7 @@ version = "0.1.0"
 [profile]
 cxxflags = ["-Wall"]
 
-[profile.release]
-cxxflags = ["-O3"]
-
-[profile.bench]
-inherits = "release"
-cxxflags = ["-pg"]
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "bench"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let per_package = value["toolchain"]["build_flags_per_package"]
-        .as_object()
-        .expect("toolchain.build_flags_per_package object");
-    let pkg = per_package
-        .values()
-        .next()
-        .expect("at least one package with build flags");
-    let cxx: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        cxx,
-        vec!["-Wall".to_owned(), "-O3".to_owned(), "-pg".to_owned(),],
-        "[profile] → inherited parent → selected must append in that order",
-    );
-}
-
-#[test]
-fn metadata_build_config_orders_all_four_layers() {
-    // Layer order documented in `docs/toolchains.md`:
-    // [profile] → matching [target.'cfg()'.profile]
-    // → inherited profile parent → selected profile
-    let host_os = std::env::consts::OS;
-    let dir = TempDir::new().unwrap();
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[profile]
-cxxflags = ["-Wall"]
-
-[target.'cfg(os = "{host_os}")'.profile]
-cxxflags = ["-DCFG"]
+{conditional}
 
 [profile.release]
 cxxflags = ["-O3"]
@@ -516,38 +464,28 @@ cxxflags = ["-O3"]
 inherits = "release"
 cxxflags = ["-pg"]
 "#
-    );
-    dir.child("cabin.toml").write_str(&manifest).unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "bench"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let pkg = value["toolchain"]["build_flags_per_package"]
-        .as_object()
-        .expect("toolchain.build_flags_per_package object")
-        .values()
-        .next()
-        .expect("at least one package with build flags");
-    let cxx: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        cxx,
-        vec![
-            "-Wall".to_owned(),
-            "-DCFG".to_owned(),
-            "-O3".to_owned(),
-            "-pg".to_owned(),
-        ],
-        "documented order: [profile] → cfg → inherited → selected",
-    );
+        );
+        dir.child("cabin.toml").write_str(&manifest).unwrap();
+        let assertion = cabin()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .args(["--profile", "bench"])
+            .assert()
+            .success();
+        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
+        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let pkg = value["toolchain"]["build_flags_per_package"]
+            .as_object()
+            .expect("toolchain.build_flags_per_package object")
+            .values()
+            .next()
+            .expect("at least one package with build flags");
+        assert_eq!(
+            pkg["cxxflags"],
+            serde_json::json!(expected),
+            "documented order: [profile] → cfg → inherited → selected",
+        );
+    }
 }
 
 #[test]

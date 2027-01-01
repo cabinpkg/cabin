@@ -2459,7 +2459,7 @@ impl Package {
     ///
     /// Verus has no model of the text.  The loader's
     /// `standalone_package_standard_marker_errors` covers a field, the
-    /// CLI's `workspace_inheritance_inside_target_cfg_is_rejected` a
+    /// CLI's `a_package_alone_cannot_inherit_a_conditional_dependency` a
     /// dependency.
     #[must_use]
     pub fn workspace_marker(&self) -> Option<String> {

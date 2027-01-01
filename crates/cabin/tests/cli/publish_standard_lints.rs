@@ -275,7 +275,8 @@ fn pl2_quiet_when_all_interfaces_declared() {
 // --- PL3 -----------------------------------------------------------
 
 /// PL3 warns when a patch release raises a declared C++ interface
-/// minimum versus the previous version, and cites the policy.
+/// minimum versus the previous version, and cites the policy.  The
+/// first publish has no baseline, so there it does not fire.
 #[test]
 fn pl3_warns_on_patch_raise_cxx() {
     let dir = TempDir::new().unwrap();
@@ -283,7 +284,12 @@ fn pl3_warns_on_patch_raise_cxx() {
     let registry = dir.path().join("registry");
 
     write_pkg(&pkg_root, &compiled_cxx("1.0.0", "c++17"), CXX_SOURCES);
-    publish(&pkg_root, &registry).success();
+    let first = publish(&pkg_root, &registry).success();
+    let stderr = String::from_utf8_lossy(&first.get_output().stderr).to_string();
+    assert!(
+        !stderr.contains("narrowed from"),
+        "a first publish must not fire PL3: {stderr}"
+    );
 
     write_pkg(&pkg_root, &compiled_cxx("1.0.1", "c++20"), CXX_SOURCES);
     let assertion = publish(&pkg_root, &registry).success();
@@ -318,22 +324,6 @@ fn pl3_warns_on_patch_raise_c() {
             && stderr.contains("c11")
             && stderr.contains("c17"),
         "expected the PL3 C warning in: {stderr}"
-    );
-}
-
-/// A first publish has no baseline, so PL3 does not fire.
-#[test]
-fn pl3_quiet_on_first_publish() {
-    let dir = TempDir::new().unwrap();
-    let pkg_root = dir.path().join("pkg");
-    let registry = dir.path().join("registry");
-
-    write_pkg(&pkg_root, &compiled_cxx("1.0.0", "c++20"), CXX_SOURCES);
-    let assertion = publish(&pkg_root, &registry).success();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        !stderr.contains("narrowed from"),
-        "a first publish must not fire PL3: {stderr}"
     );
 }
 

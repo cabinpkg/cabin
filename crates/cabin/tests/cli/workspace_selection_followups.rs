@@ -103,28 +103,6 @@ spdlog = "^1"
     hex
 }
 
-/// `cabin resolve -p app` must succeed when only `app`'s
-/// versioned deps are covered by the index, even if an
-/// unrelated workspace member declares a versioned dep that
-/// the index does not know about.
-#[test]
-fn resolve_p_app_succeeds_when_unrelated_dep_missing_from_index() {
-    let dir = TempDir::new().unwrap();
-    write_workspace_with_real_fmt_archive(dir.path());
-    let assertion = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--package", "app", "--index-path"])
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    assert!(
-        stdout.contains("fmt"),
-        "resolve -p app should report `fmt` in its output: {stdout}"
-    );
-}
-
 /// `cabin fetch -p app` against the same fixture must fully
 /// succeed: the `fmt` archive is in the index, has a real
 /// checksum, and selection-aware loading must skip the
@@ -201,64 +179,46 @@ fn build_p_app_links_against_real_fmt_archive() {
     );
 }
 
-/// An unsafe package name in a manifest must fail at manifest
-/// parsing time, *before* any sparse-HTTP URL is constructed:
-/// `PackageName::new` is the structural gate.
+/// `PackageName::new` refuses a name with a `?` or a `#` when the
+/// manifest is read, for the package itself and for a dependency, so no
+/// later command can put it into an index URL.
 #[test]
-fn unsafe_package_name_in_manifest_rejected_before_http_url() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "foo?bar"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("\"foo?bar\""),
-        "error must echo the offending name: {stderr}"
-    );
-    assert!(
-        stderr.contains("ASCII letters") && stderr.contains("ASCII digits"),
-        "error must describe the allowed alphabet: {stderr}"
-    );
-}
-
-/// The manifest dependency *name* is also validated up-front.
-/// A direct dep named `foo#bar` (a URL-reserved character) is
-/// rejected at parse time so a later `--index-url` flow
-/// cannot expand it into a hostile URL.
-#[test]
-fn unsafe_dep_name_in_manifest_rejected_before_http_url() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
+fn unsafe_names_in_a_manifest_are_rejected() {
+    for (package, dependencies, refused) in [
+        ("foo?bar", "", "foo?bar"),
+        (
+            "demo",
+            r#"[dependencies]
 "foo#bar" = "1.0.0"
 "#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("foo#bar"),
-        "expected error mentioning unsafe dep name foo#bar; stderr was: {stderr}"
-    );
+            "foo#bar",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+
+{dependencies}"#
+            ))
+            .unwrap();
+        let assertion = cabin()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        assert!(
+            stderr.contains(&format!(r#"package name "{refused}" is not valid"#)),
+            "error must echo the offending name: {stderr}"
+        );
+        assert!(
+            stderr.contains("ASCII letters") && stderr.contains("ASCII digits"),
+            "error must describe the allowed alphabet: {stderr}"
+        );
+    }
 }
 
 /// Two members with distinct indexed versioned deps: `app` -> `fmt`

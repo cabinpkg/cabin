@@ -256,7 +256,9 @@ fmt = { workspace = true }
         .arg(&dist)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("workspace = true"));
+        .stderr(predicate::str::contains(
+            "dependency `fmt` uses workspace = true, but package metadata was generated without",
+        ));
 }
 
 /// The commands that act on one package take `--package` with the name of
@@ -395,77 +397,8 @@ version = "0.1.0"
         .args(["--exclude", "b"])
         .assert()
         .failure()
-        .stderr(
-            predicate::str::contains("--workspace")
-                .or(predicate::str::contains("--default-members")),
-        );
-}
-
-/// A nested workspace invoked from inside is rejected by the
-/// strict nested-workspace discovery rule: discovery itself
-/// errors when it finds two `[workspace]` manifests above the
-/// starting path, naming both roots.
-#[test]
-fn nested_workspace_from_inside_rejected() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
-members = ["nested"]
-"#,
-        )
-        .unwrap();
-    dir.child("nested/cabin.toml")
-        .write_str(
-            r#"[workspace]
-members = []
-"#,
-        )
-        .unwrap();
-    cabin()
-        .current_dir(dir.path().join("nested"))
-        .args(["metadata"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("nested workspace"));
-}
-
-/// `cabin update --package <name>` names a direct versioned
-/// dependency, not a workspace member.
-#[test]
-fn update_package_back_compat() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-        )
-        .unwrap();
-    dir.child("index/fmt.json")
-
-            .write_str(r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "0000000000000000", "revisions": { "0000000000000000": { "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
-                }
-            }"#)
-
-            .unwrap();
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--package", "missing", "--index-path"])
-        .arg(dir.path().join("index"))
-        .assert()
-        .failure()
         .stderr(predicate::str::contains(
-            "not a direct versioned dependency",
+            "--exclude requires --workspace or --default-members",
         ));
 }
 

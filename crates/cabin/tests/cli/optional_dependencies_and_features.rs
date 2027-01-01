@@ -161,25 +161,31 @@ openssl = { version = "^3", optional = true }
         .unwrap();
     let value = run_metadata(&dir.path().join("cabin.toml"));
     let demo = package_in(&value, "demo");
-    let deps = demo["dependencies"].as_array().unwrap();
     // `DependencyView` omits `optional`, `features`, and
     // `default_features` at their defaults (false, empty, true), so
     // the fixture sets each to a non-default value.
-    let openssl = deps
-        .iter()
-        .find(|d| d["name"] == "openssl")
-        .expect("openssl listed");
-    assert_eq!(openssl["optional"].as_bool(), Some(true));
-    let fmt = deps.iter().find(|d| d["name"] == "fmt").unwrap();
-    assert_eq!(fmt["default_features"].as_bool(), Some(false));
-    assert!(fmt.get("optional").is_none(), "{fmt}");
-    let features: Vec<&str> = fmt["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(features, vec!["compile"]);
+    assert_eq!(
+        demo["dependencies"],
+        serde_json::json!([
+            {
+                "name": "fmt",
+                "dependency_kind": "normal",
+                "kind": "version",
+                "requirement": ">=10",
+                "features": ["compile"],
+                "default_features": false,
+                "active": true,
+            },
+            {
+                "name": "openssl",
+                "dependency_kind": "normal",
+                "kind": "version",
+                "requirement": "^3",
+                "optional": true,
+                "active": true,
+            },
+        ])
+    );
 }
 
 #[test]
@@ -208,12 +214,15 @@ openssl = { version = "^3", optional = true }
     let metadata: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(out.join("demo-0.1.0.json")).unwrap()).unwrap();
     // Bare entry: `fmt` has no overrides, so it stays a string.
-    assert!(metadata["dependencies"]["fmt"].is_string());
     // Rich entry: `openssl` is optional, so it's a table with
     // `version` + `optional`.
-    let openssl = &metadata["dependencies"]["openssl"];
-    assert_eq!(openssl["version"].as_str().unwrap(), "^3");
-    assert!(openssl["optional"].as_bool().unwrap());
+    assert_eq!(
+        metadata["dependencies"],
+        serde_json::json!({
+            "fmt": ">=10",
+            "openssl": { "version": "^3", "optional": true },
+        })
+    );
 }
 
 #[test]
@@ -260,7 +269,7 @@ fmt = ">=10"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("not optional") || stderr.contains("DepIsNotOptional"),
+        stderr.contains(r#"but "fmt" is not optional"#),
         "expected non-optional dep error, got: {stderr}"
     );
 }

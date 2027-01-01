@@ -966,16 +966,16 @@ mod remove_cmd;
 // ---------------------------------------------------------------------------
 
 /// Set up a hello-world C++ package in `dir` and build it into
-/// `dir/build` with `extra_args`.
-fn build_simple_executable(dir: &Path, extra_args: &[&str]) {
+/// `dir/build`.
+fn build_simple_executable(dir: &Path) {
     write_hello_project(dir);
 
-    let build_dir = dir.join("build");
-    let mut cmd = cabin();
-    cmd.current_dir(dir).arg("build");
-    cmd.args(extra_args);
-    cmd.arg("--build-dir").arg(&build_dir);
-    cmd.assert().success();
+    cabin()
+        .current_dir(dir)
+        .args(["build", "--build-dir"])
+        .arg(dir.join("build"))
+        .assert()
+        .success();
 }
 
 #[test]
@@ -983,7 +983,7 @@ fn build_writes_ninja_and_compile_commands_for_simple_executable() {
     require_cxx_build_tools();
 
     let dir = TempDir::new().unwrap();
-    build_simple_executable(dir.path(), &[]);
+    build_simple_executable(dir.path());
 
     let build_dir = dir.path().join("build");
     let pkg_dir = build_dir.join("dev").join("packages").join("hello");
@@ -1011,7 +1011,7 @@ fn compile_commands_json_contains_expected_fields() {
     require_cxx_build_tools();
 
     let dir = TempDir::new().unwrap();
-    build_simple_executable(dir.path(), &[]);
+    build_simple_executable(dir.path());
 
     let cc_path = dir
         .path()
@@ -1083,31 +1083,6 @@ deps = ["greet"]
         .output()
         .expect("running hello should succeed");
     assert!(String::from_utf8_lossy(&output.stdout).contains("hello from greet"));
-}
-
-#[test]
-fn release_flag_changes_compile_commands() {
-    require_cxx_build_tools();
-
-    let dir = TempDir::new().unwrap();
-    build_simple_executable(dir.path(), &["--release"]);
-
-    let release_dir = dir.path().join("build").join("release");
-    let body = fs::read_to_string(release_dir.join("compile_commands.json"))
-        .expect("compile_commands.json should be readable");
-    let release_opt = host_release_opt_flag();
-    let ndebug = host_define_ndebug_flag();
-    let no_opt = host_no_opt_flag();
-    assert!(
-        body.contains(release_opt),
-        "expected {release_opt} in: {body}"
-    );
-    assert!(body.contains(ndebug), "expected {ndebug} in: {body}");
-    assert!(!body.contains(no_opt), "did not expect {no_opt} in: {body}");
-
-    let ninja_body = fs::read_to_string(release_dir.join("build.ninja")).unwrap();
-    assert!(ninja_body.contains(release_opt));
-    assert!(ninja_body.contains(ndebug));
 }
 
 #[test]
@@ -2163,7 +2138,9 @@ fn cabin_update_with_unknown_package_errors() {
     cabin_on_app(&dir, &["update", "--package", "nope"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("nope"));
+        .stderr(predicate::str::contains(
+            r#"package "nope" is not a direct versioned dependency"#,
+        ));
 }
 
 // ---------------------------------------------------------------------------

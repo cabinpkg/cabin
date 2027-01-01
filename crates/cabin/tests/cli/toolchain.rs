@@ -247,7 +247,7 @@ include-dirs = ["../sneaky"]
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("..") || stderr.contains("sneaky"),
+        stderr.contains(r#"include directory "../sneaky" must not contain `..`"#),
         "expected include-dir traversal rejection, got: {stderr}",
     );
 }
@@ -330,13 +330,22 @@ include-dirs = ["include"]
         .assert()
         .success();
     let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
+    let database: serde_json::Value = serde_json::from_str(&cc).unwrap();
+    let arguments: Vec<&str> = (database[0]["arguments"].as_array().unwrap().iter())
+        .map(|argument| argument.as_str().unwrap())
+        .collect();
     assert!(
-        cc.contains("-DCABIN_BUILD_DEFINE"),
+        arguments.contains(&"-DCABIN_BUILD_DEFINE"),
         "expected build define in compile_commands: {cc}"
     );
+    // The package directory is the current one, which the system reports
+    // without symlinks.
+    let include = fs::canonicalize(dir.path()).unwrap().join("include");
     assert!(
-        cc.contains("/include"),
-        "expected include dir in compile_commands: {cc}"
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["-I", include.to_str().unwrap()]),
+        "expected the package's include dir in compile_commands: {cc}"
     );
 }
 
@@ -366,9 +375,10 @@ cxx = "clang++"
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("toolchain"),
+        stderr.contains("package`app`at")
+            && stderr.contains("toolchainselectionmayonlyappearintheworkspacerootmanifest"),
         "expected member-toolchain rejection, got: {stderr}",
     );
 }

@@ -53,42 +53,50 @@ sources = ["src/lib.cc"]
 fn tree_human_format_default_emits_box_drawing() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let output = cabin()
+    // Each member is a root with its workspace label, and lib is
+    // also a normal-kind child of app.
+    cabin()
         .args(["tree", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    // Both packages must appear, app as a workspace root with
-    // its workspace label, lib as a normal-kind child of app.
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert!(lines.contains(&"app v0.1.0 (workspace)"), "got: {stdout}");
-    assert!(
-        lines.contains(&"└── lib v0.1.0 [normal] (workspace)"),
-        "got: {stdout}"
-    );
+        .stdout(
+            "\
+app v0.1.0 (workspace)
+└── lib v0.1.0 [normal] (workspace)
+
+lib v0.1.0 (workspace)
+",
+        );
 }
 
 #[test]
 fn tree_json_format_is_valid_structured_document() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["tree", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--format", "json"]),
-    );
-    let arr = value.as_array().expect("forest must be a JSON array");
-    let local =
-        run_json(
+    let stdout = |cmd: &mut Command| {
+        String::from_utf8(cmd.assert().success().get_output().stdout.clone()).unwrap()
+    };
+    let tree = || {
+        stdout(
+            cabin()
+                .args(["tree", "--manifest-path"])
+                .arg(dir.path().join("cabin.toml"))
+                .args(["--format", "json"]),
+        )
+    };
+    let document = tree();
+    assert_eq!(tree(), document, "tree output must be byte-stable");
+    // Resolving the graph changes nothing here.
+    let resolved =
+        stdout(
             cabin()
                 .current_dir(dir.path())
                 .args(["tree", "--resolved", "--format", "json"]),
         );
-    assert_eq!(local, value);
+    assert_eq!(resolved, document);
+    let value: serde_json::Value = serde_json::from_str(&document).unwrap();
+    let arr = value.as_array().expect("forest must be a JSON array");
     assert!(!dir.path().join("cabin.lock").exists());
     let app = arr
         .iter()
@@ -384,10 +392,16 @@ cxx-standard = "c++17"
     assert_eq!(parent["children"][0]["children"][0]["name"], "app");
     run(&["tree", "--resolved", "--workspace"])
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains(
+            r#"package "acme/missing" was not found in index"#,
+        ));
     run(&["tree", "--resolved", "--no-patches"])
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains(
+            "active patch / source-replacement policy differs",
+        ));
 
     // Losing a declaration in a cached manifest would silently drop
     // aaa -> bbb even though bbb still appears under gen.
@@ -675,11 +689,7 @@ fn explain_target_reports_languages_and_kind() {
     assert_eq!(value["target"], "lib");
     assert_eq!(value["target_kind"], "library");
     assert!(value["is_buildable"].as_bool().unwrap());
-    let langs = value["languages"].as_array().unwrap();
-    assert!(
-        langs.iter().any(|v| v == "cxx"),
-        "expected cxx in languages, got: {langs:?}"
-    );
+    assert_eq!(value["languages"], serde_json::json!(["cxx"]));
 }
 
 #[test]
@@ -732,31 +742,4 @@ fn explain_build_config_emits_fingerprint_field() {
         "fingerprint must be present, got: {cfg}"
     );
     assert!(cfg["profile"].is_object());
-}
-
-#[test]
-fn tree_renders_deterministically_across_runs() {
-    let dir = TempDir::new().unwrap();
-    write_app_with_path_dep(dir.path());
-    let manifest = dir.path().join("cabin.toml");
-    let first = cabin()
-        .args(["tree", "--manifest-path"])
-        .arg(&manifest)
-        .args(["--format", "json"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let second = cabin()
-        .args(["tree", "--manifest-path"])
-        .arg(&manifest)
-        .args(["--format", "json"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    assert_eq!(
-        first.stdout, second.stdout,
-        "tree output must be byte-stable"
-    );
 }

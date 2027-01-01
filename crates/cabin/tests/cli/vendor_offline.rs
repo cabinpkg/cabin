@@ -150,19 +150,25 @@ fn vendor_writes_deterministic_file_registry() {
     );
 
     // Re-running with the same inputs must be byte-identical.
-    let summary = fs::read(vendor.join("cabin-vendor.json")).unwrap();
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(&vendor)
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
-    let summary_again = fs::read(vendor.join("cabin-vendor.json")).unwrap();
-    assert_eq!(summary, summary_again);
+    let files = || {
+        ["vendor/cabin-vendor.json", "cabin.lock"]
+            .map(|file| fs::read_to_string(dir.path().join("proj").join(file)).unwrap())
+    };
+    let first = files();
+    for flags in [&[][..], &["--locked"]] {
+        cabin()
+            .args(["vendor", "--manifest-path"])
+            .arg(dir.path().join("proj/cabin.toml"))
+            .arg(&vendor)
+            .arg("--index-path")
+            .arg(&index)
+            .arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .args(flags)
+            .assert()
+            .success();
+        assert_eq!(files(), first, "{flags:?}");
+    }
 }
 
 /// A local mirror of a *hosted* registry carries `auth-required` /
@@ -621,8 +627,9 @@ sources = ["src/lib.cc"]
     // can be a no-op rather than an error.
     assert!(vendor.join("config.json").is_file());
     assert!(vendor.join("cabin-vendor.json").is_file());
-    assert!(vendor.join("packages").is_dir());
-    assert!(vendor.join("archives").is_dir());
+    for empty in ["packages", "archives"] {
+        assert_eq!(fs::read_dir(vendor.join(empty)).unwrap().count(), 0);
+    }
 }
 
 /// A checkout can ship `vendor` as a symlink, so only a directory the
@@ -677,36 +684,6 @@ fn vendor_registry_error_shows_its_cause_once() {
         .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
-}
-
-#[test]
-fn vendor_locked_succeeds_when_lockfile_is_current() {
-    let dir = TempDir::new().unwrap();
-    let index = stage_fmt_index(dir.path());
-    stage_consumer_project(&dir.path().join("proj"));
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(dir.path().join("proj/vendor"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
-    let lock_before = fs::read_to_string(dir.path().join("proj/cabin.lock")).unwrap();
-    cabin()
-        .args(["vendor", "--locked", "--manifest-path"])
-        .arg(dir.path().join("proj/cabin.toml"))
-        .arg(dir.path().join("proj/vendor"))
-        .arg("--index-path")
-        .arg(&index)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .assert()
-        .success();
-    let lock_after = fs::read_to_string(dir.path().join("proj/cabin.lock")).unwrap();
-    assert_eq!(lock_before, lock_after);
 }
 
 #[test]

@@ -147,7 +147,10 @@ sources = ["src/main.cc"]
         .failure()
         .stderr(predicate::str::contains("no C/C++ targets"));
     assert!(
-        !build_dir.join("dev/packages/peer/peer").exists(),
+        !build_dir
+            .join("dev/packages/peer")
+            .join(host_exe("peer"))
+            .exists(),
         "selecting `empty` must not have built `peer`"
     );
 }
@@ -353,16 +356,21 @@ unknown = ">=1"
             }"#)
 
             .unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "app", "--index-path"])
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
-    let lockfile = fs::read_to_string(dir.path().join("cabin.lock")).unwrap();
-    assert!(lockfile.contains(r#"name = "fmt""#));
-    assert!(!lockfile.contains("unknown"));
+    for flag in ["-p", "--package"] {
+        cabin()
+            .args(["resolve", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .args([flag, "app", "--index-path"])
+            .arg(dir.path().join("index"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("fmt 10.2.1"));
+        let lock = dir.path().join("cabin.lock");
+        let lockfile = fs::read_to_string(&lock).unwrap();
+        assert!(lockfile.contains(r#"name = "fmt""#), "{flag}: {lockfile}");
+        assert!(!lockfile.contains("unknown"), "{flag}: {lockfile}");
+        fs::remove_file(lock).unwrap();
+    }
 }
 
 #[test]
@@ -639,23 +647,6 @@ sources = ["src/main.cc"]
 
     dir.child("hello/src/build")
         .assert(predicate::path::missing());
-}
-
-/// With no `--manifest-path`, root discovery still finds the
-/// workspace root from a member directory.
-#[test]
-fn default_manifest_path_walks_up_to_workspace_root() {
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
-    let json = run_json(
-        cabin()
-            .current_dir(dir.path().join("packages/beta"))
-            .args(["metadata"]),
-    );
-    assert!(
-        !json["workspace"].is_null(),
-        "expected workspace section, got: {json}"
-    );
 }
 
 /// Workspaces with a member that is a symlink within the workspace, and
