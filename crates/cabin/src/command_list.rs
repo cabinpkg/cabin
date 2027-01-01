@@ -71,7 +71,6 @@ fn write_command_list<W: WriteColor>(out: &mut W, cmd: &clap::Command) -> std::i
 
     for entry in &entries {
         out.write_all(ROW_INDENT.as_bytes())?;
-        let plain_width: usize = entry.tokens.join(", ").len();
         for (i, token) in entry.tokens.iter().enumerate() {
             if i > 0 {
                 // The `, ` between name and alias stays plain
@@ -85,7 +84,7 @@ fn write_command_list<W: WriteColor>(out: &mut W, cmd: &clap::Command) -> std::i
         if entry.about.is_empty() {
             writeln!(out)?;
         } else {
-            let padding = width.saturating_sub(plain_width);
+            let padding = width.saturating_sub(entry.width());
             for _ in 0..padding {
                 out.write_all(b" ")?;
             }

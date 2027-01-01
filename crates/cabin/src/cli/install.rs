@@ -470,8 +470,7 @@ const DEPENDENT: &str = "cabin-install";
 /// `@` as `cabin add` reads one, with the features `args` asks for.
 /// Return that package's name.
 fn write_dependent(dir: &Path, spec: &str, args: &InstallArgs) -> Result<String> {
-    let (_, requirement) = crate::cli::add::split_dep_spec(spec);
-    let name = crate::cli::add::dep_spec_name(spec)?;
+    let (name, requirement) = crate::cli::add::parse_dep_spec(spec)?;
     if !name.is_scoped() {
         let name = name.as_str();
         bail!(
@@ -481,7 +480,7 @@ fn write_dependent(dir: &Path, spec: &str, args: &InstallArgs) -> Result<String>
     }
     let name = name.as_str();
     if let Some(requirement) = requirement {
-        crate::cli::add::parse_req(name, requirement)?;
+        crate::cli::add::check_req(name, requirement)?;
     }
     let mut doc = edit::parse_document(&format!(
         r#"[package]

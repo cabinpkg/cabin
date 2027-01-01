@@ -104,6 +104,15 @@ pub(crate) struct SubcommandRow {
     pub(crate) about: String,
 }
 
+impl SubcommandRow {
+    /// Display width of the `<name>[, <alias>…]` cell.  Computed from
+    /// the plain-text `, ` join so embedded ANSI escapes (which do not
+    /// advance the cursor) never inflate the width.
+    pub(crate) fn width(&self) -> usize {
+        self.tokens.join(", ").len()
+    }
+}
+
 /// Extract the [`SubcommandRow`] for a single clap subcommand: its
 /// name plus any visible aliases, and the first line of its about
 /// block (the short summary clap uses in `--help`).
@@ -118,15 +127,10 @@ pub(crate) fn row_from_subcommand(sub: &clap::Command) -> SubcommandRow {
     SubcommandRow { tokens, about }
 }
 
-/// Display width of the widest row's `<name>[, <alias>…]` cell,
-/// used to align the about column.  Computed from the plain-text
-/// `, ` join so embedded ANSI escapes (which do not advance the
-/// cursor) never inflate the width.
+/// The widest row's [`SubcommandRow::width`], used to align the about
+/// column.
 pub(crate) fn rows_display_width(rows: &[SubcommandRow]) -> usize {
-    rows.iter()
-        .map(|row| row.tokens.join(", ").len())
-        .max()
-        .unwrap_or(0)
+    rows.iter().map(SubcommandRow::width).max().unwrap_or(0)
 }
 
 verus! {
