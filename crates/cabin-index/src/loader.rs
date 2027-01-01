@@ -274,9 +274,8 @@ fn load_package_file(
 /// against the JSON's `name` field for the same name-mismatch error
 /// the file loader emits.
 ///
-/// `error_path` is purely informational: when the caller is reading a
-/// file on disk it carries that path so [`IndexError`] variants
-/// surface useful context.  HTTP callers may pass `None`.
+/// `error_path` is purely informational: where the document came from, a
+/// file or a URL, as an [`IndexError`] about the whole document names it.
 ///
 /// Every rule holds for a version entry as a whole: an entry that breaks
 /// one, by a field or a value of a later release for example, is not
