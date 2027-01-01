@@ -1575,8 +1575,9 @@ fn include_dirs(format: cabin_build::ModuleFormat, command: &[String]) -> Vec<ca
     if format == cabin_build::ModuleFormat::Msvc {
         return cabin_toolchain::msvc_include_dirs(command);
     }
-    // GCC needs a temporary directory too, so its compiles report this.
-    let Ok(dir) = tempfile::tempdir() else {
+    // GCC can compile when `TMPDIR` names no usable directory, so its header
+    // search needs another one then too.
+    let Ok(dir) = tempfile::tempdir().or_else(|_| tempfile::tempdir_in("/tmp")) else {
         return Vec::new();
     };
     cabin_toolchain::gcc_include_dirs(command, dir.path(), &cabin_toolchain::ProcessRunner)
