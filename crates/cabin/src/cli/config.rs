@@ -286,9 +286,9 @@ pub(crate) fn effective_offline(cli: bool) -> Result<bool> {
 /// after source-replacement, and report whether the final origin is
 /// [user-chosen](index_origin_user_chosen).
 ///
-/// The default registry never is: it passes the `CABIN_REGISTRY_TOKEN`
-/// gate on origin equality, and a replacement that rewrites it onto
-/// loopback must not pass.
+/// As the fallback, the default registry never is: it passes the
+/// `CABIN_REGISTRY_TOKEN` gate on origin equality, and a replacement
+/// that rewrites it onto loopback must not pass.
 pub(crate) fn resolve_index_locator(
     source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
@@ -308,11 +308,10 @@ pub(crate) fn resolve_index_locator(
 }
 
 /// The inputs the artifact pipeline consumes once a command has a
-/// concrete index source: the lock policy, the resolved artifact
-/// cache directory, and the locator the index is reachable through
-/// after source-replacement.
+/// concrete index source: the resolved artifact cache directory, and
+/// the locator the index is reachable through after
+/// source-replacement.
 pub(crate) struct PipelineInputs {
-    pub policy: crate::cli::LockPolicy,
     pub cache: cabin_artifact::ArtifactCache,
     pub index_source: SourceLocator,
     /// See [`index_origin_user_chosen`].  Gates the
@@ -322,19 +321,17 @@ pub(crate) struct PipelineInputs {
 
 /// Turn a resolved index source into [`PipelineInputs`] - the inner
 /// band that `build` / `run` / `test` / `fetch` / `vendor` all run
-/// once versioned dependencies force an index: derive the lock
-/// policy, open the cache ([`artifact_cache`] for the workspace at
-/// `workspace_root`), and locate the source
-/// ([`resolve_index_locator`]).
+/// once versioned dependencies force an index: open the cache
+/// ([`artifact_cache`] for the workspace at `workspace_root`), and
+/// locate the source ([`resolve_index_locator`]).
 ///
-/// Callers keep their own `resolve_index_source` / `resolve_cache_dir`
-/// preamble (which runs unconditionally, before the has-versioned gate).
+/// Callers run [`resolve_index_source`] whether or not anything needs an
+/// index, so that flags it refuses are always an error.
 pub(crate) fn resolve_pipeline_inputs(
     index_source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
     resolved_cache_dir: Option<&(PathBuf, ConfigValueSource)>,
     workspace_root: &Path,
-    policy: crate::cli::LockPolicy,
     no_patches: bool,
     reporter: Reporter,
 ) -> Result<PipelineInputs> {
@@ -342,7 +339,6 @@ pub(crate) fn resolve_pipeline_inputs(
     let (index_source, index_user_chosen) =
         resolve_index_locator(index_source, effective_config, no_patches, reporter)?;
     Ok(PipelineInputs {
-        policy,
         cache,
         index_source,
         index_user_chosen,

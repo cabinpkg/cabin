@@ -766,13 +766,13 @@ pub(super) fn resolve_workspace(
         )?)
     };
 
+    let policy = super::LockPolicy::from_flags(args.locked, args.frozen);
     let (reloaded, lockfile_pinned, checksums, registry_scripts) = if has_versioned {
         let inputs = super::config::resolve_pipeline_inputs(
             resolved_index_source,
             &effective_config,
             resolved_cache_dir.as_ref(),
             &probe_graph.root_dir,
-            super::LockPolicy::from_flags(args.locked, args.frozen),
             args.no_patches,
             reporter,
         )?;
@@ -784,7 +784,7 @@ pub(super) fn resolve_workspace(
             policy: if args.install && !args.locked {
                 super::LockPolicy::ReadOnly
             } else {
-                inputs.policy
+                policy
             },
             offline,
             purpose: super::resolve::ArtifactUse::Build,
@@ -816,7 +816,7 @@ pub(super) fn resolve_workspace(
             loaded = reload(&pipeline.registry_sources(), &pipeline.activated_patches);
         }
         selected_edges = pipeline.selected_edges;
-        resolution = pipeline.resolution;
+        resolution = Some(pipeline.resolution);
         (
             Some(loaded?),
             pipeline.lockfile_pinned,
@@ -833,7 +833,7 @@ pub(super) fn resolve_workspace(
     } else {
         super::enforce_locked_patch_state(
             &manifest_path,
-            &super::LockPolicy::from_flags(args.locked, args.frozen),
+            &policy,
             &active_patches,
             &effective_config.source_replacements,
             args.no_patches,
