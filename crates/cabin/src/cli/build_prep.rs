@@ -1006,15 +1006,18 @@ pub(crate) fn prepare_workspace_with(
     // broken command line.
     let (detection_report, apple_sdk) =
         detect_toolchain(&toolchain, args.toolchain, &effective_config, &platform)?;
-    let compiler_targets = cabin_toolchain::check_compiler_targets(
-        &detection_report,
-        &platform,
-        args.toolchain.target.is_some(),
-        &cabin_toolchain::ProcessRunner,
-    )?;
-    for warning in &compiler_targets.warnings {
-        reporter.warning(format_args!("{warning}"));
-    }
+    let clang_target = if args.toolchain.target.is_some() {
+        cabin_toolchain::check_compiler_targets(
+            &detection_report,
+            &platform,
+            &cabin_toolchain::ProcessRunner,
+        )?
+    } else {
+        for warning in cabin_toolchain::foreign_compiler_warnings(&detection_report, &platform) {
+            reporter.warning(format_args!("{warning}"));
+        }
+        None
+    };
     let sysroot_choice = select_sysroot(
         args.toolchain,
         &effective_config,
@@ -1149,7 +1152,7 @@ pub(crate) fn prepare_workspace_with(
         checksums,
         dev_for,
         platform,
-        clang_target: compiler_targets.clang_target,
+        clang_target,
         sysroot,
         configured_sysroot,
         runner,

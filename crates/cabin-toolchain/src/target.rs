@@ -13,18 +13,6 @@ use vstd::prelude::*;
 
 use crate::detect::{RunError, ToolRunner, first_non_empty_line};
 
-/// How the compilers reach the requested platform.
-#[derive(Debug, Default)]
-pub struct CompilerTargets {
-    /// The triple every Clang-family compile, assemble, and link
-    /// command passes as `--target=`; `None` for a native build and
-    /// for compilers whose target is fixed.
-    pub clang_target: Option<String>,
-    /// Native builds only: a compiler that builds for another machine
-    /// than the build machine whose `cfg(...)` conditions apply.
-    pub warnings: Vec<String>,
-}
-
 /// A compiler that cannot build for the requested `--target`.
 #[derive(Debug, Error)]
 pub enum CompilerTargetError {
@@ -50,52 +38,55 @@ pub enum CompilerTargetError {
     },
 }
 
-/// Check the detected compilers against `platform`.
+/// A warning for each compiler of a native build whose banner names
+/// another machine than `build_machine`: `cfg(...)` conditions still
+/// evaluate for the build machine.
+pub fn foreign_compiler_warnings(
+    report: &ToolchainDetectionReport,
+    build_machine: &TargetPlatform,
+) -> Vec<String> {
+    report
+        .cxx
+        .iter()
+        .chain(&report.cc)
+        .filter_map(|compiler| {
+            let actual = banner_target(&compiler.identity)?;
+            (!host_target_matches(
+                &actual,
+                build_machine,
+                compiler.identity.kind,
+                cfg!(target_endian = "big"),
+            ))
+            .then(|| {
+                format!(
+                    "{} builds for {}, not the build machine {}; `cfg(...)` conditions evaluate for the build machine unless `--target` names the compiler's platform",
+                    compiler.path, actual.target, build_machine.target
+                )
+            })
+        })
+        .collect()
+}
+
+/// Check the detected compilers of a `--target` build against
+/// `platform`.  Returns the triple that every Clang-family compile,
+/// assemble, and link command passes as `--target=`, or `None` for
+/// compilers whose target is fixed.
 ///
-/// With `cross` (a `--target` build), Clang and Apple Clang build the
-/// triple by construction, because every command they run passes
-/// `--target=`; GCC, MSVC, and clang-cl build a fixed target - GCC's
-/// `-dumpmachine`, the others' banner - that must name the same
-/// machine.  Without `cross`, a banner naming another machine is a
-/// warning: `cfg(...)` conditions still evaluate for the build machine.
+/// Clang and Apple Clang build the triple by construction, because
+/// every command they run passes it; GCC, MSVC, and clang-cl build a
+/// fixed target - GCC's `-dumpmachine`, the others' banner - that must
+/// name the same machine.
 ///
 /// # Errors
-/// Returns [`CompilerTargetError`] in a `--target` build whose
-/// compilers mix families, report another machine, report nothing
-/// classifiable, or fail the `-dumpmachine` probe.
+/// Returns [`CompilerTargetError`] when the compilers mix families,
+/// report another machine, report nothing classifiable, or fail the
+/// `-dumpmachine` probe.
 pub fn check_compiler_targets(
     report: &ToolchainDetectionReport,
     platform: &TargetPlatform,
-    cross: bool,
     runner: &dyn ToolRunner,
-) -> Result<CompilerTargets, CompilerTargetError> {
+) -> Result<Option<String>, CompilerTargetError> {
     let is_clang = |kind| matches!(kind, CompilerKind::Clang | CompilerKind::AppleClang);
-    if !cross {
-        let warnings = report
-            .cxx
-            .iter()
-            .chain(&report.cc)
-            .filter_map(|compiler| {
-                let actual = banner_target(&compiler.identity)?;
-                (!host_target_matches(
-                    &actual,
-                    platform,
-                    compiler.identity.kind,
-                    cfg!(target_endian = "big"),
-                ))
-                .then(|| {
-                    format!(
-                        "{} builds for {}, not the build machine {}; `cfg(...)` conditions evaluate for the build machine unless `--target` names the compiler's platform",
-                        compiler.path, actual.target, platform.target
-                    )
-                })
-            })
-            .collect();
-        return Ok(CompilerTargets {
-            clang_target: None,
-            warnings,
-        });
-    }
     if let (Some(cc), Some(cxx)) = (&report.cc, &report.cxx)
         && is_clang(cc.identity.kind) != is_clang(cxx.identity.kind)
     {
@@ -105,10 +96,7 @@ pub fn check_compiler_targets(
         });
     }
     if is_clang(report.lead().identity.kind) {
-        return Ok(CompilerTargets {
-            clang_target: Some(platform.target.clone()),
-            warnings: Vec::new(),
-        });
+        return Ok(Some(platform.target.clone()));
     }
     check_fixed_compilers(
         report,
@@ -129,7 +117,7 @@ pub fn check_compiler_targets(
             requested: platform.target.clone(),
         },
     )?;
-    Ok(CompilerTargets::default())
+    Ok(None)
 }
 
 type Compiler = ToolDetection<CompilerIdentity, CompilerCapabilities>;
@@ -443,12 +431,8 @@ mod tests {
                 Some("x86_64-pc-linux-gnu"),
             )),
         );
-        let targets =
-            check_compiler_targets(&report, &linux_arm64(), true, &FakeRunner::new()).unwrap();
-        assert_eq!(
-            targets.clang_target.as_deref(),
-            Some("aarch64-unknown-linux-gnu")
-        );
+        let target = check_compiler_targets(&report, &linux_arm64(), &FakeRunner::new()).unwrap();
+        assert_eq!(target.as_deref(), Some("aarch64-unknown-linux-gnu"));
     }
 
     #[test]
@@ -456,12 +440,12 @@ mod tests {
         let report = report(compiler(CompilerKind::Gcc, "/bin/g++", None), None);
         let runner =
             FakeRunner::new().with("/bin/g++", &["-dumpmachine"], "aarch64-linux-gnu\n", "", 0);
-        let targets = check_compiler_targets(&report, &linux_arm64(), true, &runner).unwrap();
-        assert_eq!(targets.clang_target, None);
+        let target = check_compiler_targets(&report, &linux_arm64(), &runner).unwrap();
+        assert_eq!(target, None);
 
         let runner =
             FakeRunner::new().with("/bin/g++", &["-dumpmachine"], "x86_64-linux-gnu\n", "", 0);
-        let err = check_compiler_targets(&report, &linux_arm64(), true, &runner).unwrap_err();
+        let err = check_compiler_targets(&report, &linux_arm64(), &runner).unwrap_err();
         assert_matches!(
             &err,
             CompilerTargetError::Mismatch { actual, .. } if actual == "x86_64-linux-gnu",
@@ -479,7 +463,7 @@ mod tests {
             .with("/bin/g++", &["-dumpmachine"], "aarch64-linux-gnu\n", "", 0)
             .with("/bin/gcc", &["-dumpmachine"], "x86_64-linux-gnu\n", "", 0);
         assert_matches!(
-            check_compiler_targets(&report, &linux_arm64(), true, &runner),
+            check_compiler_targets(&report, &linux_arm64(), &runner),
             Err(CompilerTargetError::Mismatch { compiler, actual, requested })
                 if compiler == "/bin/gcc" && actual == "x86_64-linux-gnu"
                     && requested == "aarch64-unknown-linux-gnu"
@@ -498,11 +482,11 @@ mod tests {
         );
         let arm64 = TargetPlatform::from_triple("aarch64-pc-windows-msvc").unwrap();
         assert_matches!(
-            check_compiler_targets(&msvc, &arm64, true, &FakeRunner::new()),
+            check_compiler_targets(&msvc, &arm64, &FakeRunner::new()),
             Err(CompilerTargetError::Mismatch { .. })
         );
         let x64 = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
-        check_compiler_targets(&msvc, &x64, true, &FakeRunner::new()).unwrap();
+        check_compiler_targets(&msvc, &x64, &FakeRunner::new()).unwrap();
     }
 
     #[test]
@@ -562,7 +546,7 @@ mod tests {
                 0,
             );
             let platform = TargetPlatform::from_triple(requested).unwrap();
-            let checked = check_compiler_targets(&gcc, &platform, true, &runner);
+            let checked = check_compiler_targets(&gcc, &platform, &runner);
             if builds {
                 checked.unwrap();
             } else {
@@ -587,9 +571,9 @@ mod tests {
             "",
             0,
         );
-        check_compiler_targets(&gcc, &mingw, true, &runner).unwrap();
+        check_compiler_targets(&gcc, &mingw, &runner).unwrap();
         assert_matches!(
-            check_compiler_targets(&gcc, &msvc, true, &runner),
+            check_compiler_targets(&gcc, &msvc, &runner),
             Err(CompilerTargetError::Mismatch { .. })
         );
         let cl = report(
@@ -601,7 +585,7 @@ mod tests {
             None,
         );
         assert_matches!(
-            check_compiler_targets(&cl, &mingw, true, &FakeRunner::new()),
+            check_compiler_targets(&cl, &mingw, &FakeRunner::new()),
             Err(CompilerTargetError::Mismatch { .. })
         );
     }
@@ -613,12 +597,12 @@ mod tests {
             Some(compiler(CompilerKind::Gcc, "/bin/gcc", None)),
         );
         assert_matches!(
-            check_compiler_targets(&mixed, &linux_arm64(), true, &FakeRunner::new()),
+            check_compiler_targets(&mixed, &linux_arm64(), &FakeRunner::new()),
             Err(CompilerTargetError::MixedFamilies { .. })
         );
         let unknown = report(compiler(CompilerKind::Unknown, "/bin/c++", None), None);
         assert_matches!(
-            check_compiler_targets(&unknown, &linux_arm64(), true, &FakeRunner::new()),
+            check_compiler_targets(&unknown, &linux_arm64(), &FakeRunner::new()),
             Err(CompilerTargetError::Unknown { .. })
         );
     }
@@ -694,9 +678,9 @@ mod tests {
             Err(BuildMachineToolchainError::Mismatch { compiler, actual, .. })
                 if compiler == "clang" && actual == other
         );
-        let result = check_compiler_targets(&host, &machine, false, &runner).unwrap();
-        assert_eq!(result.warnings.len(), 1);
-        assert!(result.warnings[0].contains(other));
+        let warnings = foreign_compiler_warnings(&host, &machine);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(other));
 
         let matching = report(compiler(CompilerKind::Clang, "clang++", Some(native)), None);
         check_build_machine_compilers(&matching, &target, &machine, &runner).unwrap();
@@ -738,10 +722,8 @@ mod tests {
                 Some("aarch64-alpine-linux-musl"),
             )),
         );
-        let targets =
-            check_compiler_targets(&report, &linux_arm64(), false, &FakeRunner::new()).unwrap();
-        assert_eq!(targets.clang_target, None);
-        assert_eq!(targets.warnings.len(), 1, "{:?}", targets.warnings);
-        assert!(targets.warnings[0].contains("x86_64-pc-linux-gnu"));
+        let warnings = foreign_compiler_warnings(&report, &linux_arm64());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("x86_64-pc-linux-gnu"));
     }
 }
