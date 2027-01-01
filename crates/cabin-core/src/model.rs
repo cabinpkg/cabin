@@ -2173,10 +2173,12 @@ pub struct Package {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<ProfileName, ProfileDefinition>,
     /// `[toolchain]` plus any `[target.'cfg(...)'.toolchain]`
-    /// overrides declared on this manifest.  Only the workspace
-    /// root manifest's settings are honored; member manifests
-    /// that declare a `[toolchain]` table are rejected by the
-    /// workspace loader.
+    /// overrides declared on this manifest.  Only the workspace root's
+    /// take effect, so read them from its root settings.  The
+    /// workspace loader refuses such settings in the manifest of a
+    /// member or path dependency; an empty table is accepted.  It keeps
+    /// those of a registry dependency without effect, but `cabin
+    /// install` refuses to install such a package.
     #[serde(default, skip_serializing_if = "ToolchainSettings::is_empty")]
     pub toolchain: ToolchainSettings,
     /// `[profile]` plus any general or named
@@ -2201,14 +2203,15 @@ pub struct Package {
     /// correctness requirement, so registry packages keep theirs.
     #[serde(default, skip_serializing_if = "LanguageStandardSettings::is_empty")]
     pub language: LanguageStandardSettings,
-    /// Workspace-root `[build] compiler-wrapper` declaration.
-    /// Member manifests cannot declare build execution settings.
+    /// Workspace-root `[build] compiler-wrapper` declaration.  In any
+    /// other manifest it is refused or without effect, as with
+    /// [`Package::toolchain`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiler_wrapper: Option<CompilerWrapperRequest>,
-    /// `[patch]` declarations on the workspace-root manifest.
-    /// Member manifests cannot declare patches - the workspace
-    /// loader rejects them - and `cabin package` refuses to
-    /// archive a manifest with a non-empty `[patch]` table.
+    /// `[patch]` declarations on the workspace-root manifest.  The
+    /// workspace loader refuses them in every other manifest, and
+    /// `cabin package` refuses to archive a manifest with a non-empty
+    /// `[patch]` table.
     /// Patches are *local development policy*, not package
     /// metadata.
     #[serde(default, skip_serializing_if = "PatchManifestSettings::is_empty")]
@@ -2472,23 +2475,6 @@ impl Package {
         let table = kind.manifest_table(condition.as_ref());
         Some(format!("`{}` under {table}", name.as_str()))
     }
-
-    /// Record which fields the manifest leaves to the workspace.
-    #[must_use]
-    pub fn with_inherited(mut self, inherited: InheritedPackageFields) -> Self {
-        self.inherited = inherited;
-        self
-    }
-
-    /// Attach manifest-declared `[profile.*]` definitions to this
-    /// package.  Returns the same package so callers can chain it
-    /// after [`Package::with_config`] without exploding the
-    /// constructor signature for every new optional table.
-    #[must_use]
-    pub fn with_profiles(mut self, profiles: BTreeMap<ProfileName, ProfileDefinition>) -> Self {
-        self.profiles = profiles;
-        self
-    }
 }
 
 /// Bundled inputs for [`Package::with_config`].
@@ -2539,78 +2525,10 @@ impl Package {
             )
     }
 
-    /// Attach the manifest-declared `[toolchain]` /
-    /// `[target.'cfg(...)'.toolchain]` block.  Workspace loaders
-    /// reject these declarations on member / path-dep manifests.  A
-    /// registry package keeps them without effect, so read the
-    /// workspace's from its root settings.
-    #[must_use]
-    pub fn with_toolchain(mut self, toolchain: ToolchainSettings) -> Self {
-        self.toolchain = toolchain;
-        self
-    }
-
-    /// Attach the manifest-declared `[profile]` and general or named
-    /// `[target.'cfg(...)'.profile...]` blocks.  Per-package by design.
-    #[must_use]
-    pub fn with_build(mut self, build: ProfileSettings) -> Self {
-        self.build = build;
-        self
-    }
-
-    /// Attach the manifest-declared `[package]`-level language
-    /// standard fields.  Per-package by design: registry packages'
-    /// standard declarations are honored, unlike their raw flag
-    /// escape hatches.
+    /// The package with [`Package::language`] set to `language`.
     #[must_use]
     pub fn with_language(mut self, language: LanguageStandardSettings) -> Self {
         self.language = language;
-        self
-    }
-
-    /// Attach the manifest-declared `[build] compiler-wrapper`.
-    /// Workspace loaders treat it as they do the toolchain of
-    /// [`Package::with_toolchain`].
-    #[must_use]
-    pub fn with_compiler_wrapper(mut self, request: Option<CompilerWrapperRequest>) -> Self {
-        self.compiler_wrapper = request;
-        self
-    }
-
-    /// Attach the manifest-declared `[patch]` block.  Workspace
-    /// loaders reject these declarations on member / path-dep
-    /// manifests so only the entry-point manifest's value
-    /// reaches downstream crates.
-    #[must_use]
-    pub fn with_patches(mut self, patches: PatchManifestSettings) -> Self {
-        self.patches = patches;
-        self
-    }
-
-    /// Attach the manifest-declared `[package.upstream]` provenance.
-    #[must_use]
-    pub fn with_upstream(mut self, upstream: Option<crate::UpstreamProvenance>) -> Self {
-        self.upstream = upstream;
-        self
-    }
-
-    /// Attach the manifest-declared `[package] license` expression.
-    #[must_use]
-    pub fn with_license(mut self, license: Option<crate::LicenseExpression>) -> Self {
-        self.license = license;
-        self
-    }
-
-    #[must_use]
-    pub fn with_display(mut self, display: crate::PackageDisplay) -> Self {
-        self.display = display;
-        self
-    }
-
-    /// Attach the `[package] include` archive allowlist.
-    #[must_use]
-    pub fn with_include(mut self, include: Vec<Utf8PathBuf>) -> Self {
-        self.include = include;
         self
     }
 

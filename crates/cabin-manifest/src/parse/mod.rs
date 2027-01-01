@@ -771,24 +771,27 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         keywords: own_value(keywords, &mut inherited.keywords).unwrap_or_default(),
     }
     .checked()?;
-    Ok(Package::with_config(cabin_core::PackageConfigInput {
+    let package = Package::with_config(cabin_core::PackageConfigInput {
         name: package_name,
         version: parsed_version,
         targets: target_models,
         dependencies: dep_models,
         features,
-    })?
-    .with_profiles(profiles)
-    .with_toolchain(toolchain)
-    .with_build(build_settings)
-    .with_language(language)
-    .with_compiler_wrapper(compiler_wrapper)
-    .with_patches(patches)
-    .with_upstream(upstream_model)
-    .with_license(license)
-    .with_display(display)
-    .with_inherited(inherited)
-    .with_include(include.into_iter().map(camino::Utf8PathBuf::from).collect()))
+    })?;
+    Ok(Package {
+        profiles,
+        toolchain,
+        build: build_settings,
+        language,
+        compiler_wrapper,
+        patches,
+        upstream: upstream_model,
+        license,
+        display,
+        inherited,
+        include: include.into_iter().map(camino::Utf8PathBuf::from).collect(),
+        ..package
+    })
 }
 
 /// The value `[package]` gives a field itself.  `inherited` records
