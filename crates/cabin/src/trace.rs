@@ -683,6 +683,17 @@ struct Phase {
     fields: BTreeMap<&'static str, u64>,
 }
 
+impl Phase {
+    fn add(&mut self, elapsed: Duration, fields: &[(&'static str, u64)]) {
+        self.count += 1;
+        self.total += elapsed;
+        self.max = self.max.max(elapsed);
+        for &(name, value) in fields {
+            *self.fields.entry(name).or_default() += value;
+        }
+    }
+}
+
 /// `getrusage` at exit.  `self_*` is the Cabin process alone.
 /// `children_*` covers every child process Cabin waited for (and their
 /// waited descendants): CPU times are summed, while the peak is the
@@ -699,26 +710,32 @@ struct ProcessUsage {
 }
 
 #[cfg(unix)]
+fn rusage(who: libc::c_int) -> Option<libc::rusage> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` only writes the struct it is handed.
+    let rc = unsafe { libc::getrusage(who, usage.as_mut_ptr()) };
+    // SAFETY: a zero return means the kernel filled the struct.
+    (rc == 0).then(|| unsafe { usage.assume_init() })
+}
+
+#[cfg(unix)]
+fn micros(time: libc::timeval) -> u64 {
+    u64::try_from(time.tv_sec).unwrap_or(0) * 1_000_000 + u64::try_from(time.tv_usec).unwrap_or(0)
+}
+
+#[cfg(unix)]
 fn process_usage() -> Option<ProcessUsage> {
-    fn rusage(who: libc::c_int) -> Option<libc::rusage> {
-        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        // SAFETY: `getrusage` only writes the struct it is handed.
-        let rc = unsafe { libc::getrusage(who, usage.as_mut_ptr()) };
-        // SAFETY: a zero return means the kernel filled the struct.
-        (rc == 0).then(|| unsafe { usage.assume_init() })
-    }
-    fn micros(time: libc::timeval) -> u64 {
-        u64::try_from(time.tv_sec).unwrap_or(0) * 1_000_000
-            + u64::try_from(time.tv_usec).unwrap_or(0)
-    }
+    usage(&rusage(libc::RUSAGE_SELF)?, &rusage(libc::RUSAGE_CHILDREN)?)
+}
+
+#[cfg(unix)]
+fn usage(own: &libc::rusage, children: &libc::rusage) -> Option<ProcessUsage> {
     // `ru_maxrss` is bytes on Apple platforms and KiB elsewhere.
     let rss_unit: u64 = if cfg!(target_vendor = "apple") {
         1
     } else {
         1024
     };
-    let own = rusage(libc::RUSAGE_SELF)?;
-    let children = rusage(libc::RUSAGE_CHILDREN)?;
     // Linux carries the spawning process's high-water mark into
     // `ru_maxrss` across `exec`, so there Cabin's own peak is its
     // address space's.
@@ -740,7 +757,11 @@ fn process_usage() -> Option<ProcessUsage> {
 /// `VmHWM` from `/proc/self/status`, in bytes.
 #[cfg(unix)]
 fn vm_hwm() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    vm_hwm_in(&std::fs::read_to_string("/proc/self/status").ok()?)
+}
+
+#[cfg(unix)]
+fn vm_hwm_in(status: &str) -> Option<u64> {
     let kib = status
         .lines()
         .find_map(|line| line.strip_prefix("VmHWM:"))?
@@ -833,15 +854,10 @@ where
         let elapsed = record.opened.elapsed();
         let metadata = span.metadata();
         let mut phases = self.phases.lock().unwrap_or_else(PoisonError::into_inner);
-        let phase = phases
+        phases
             .entry((metadata.target(), metadata.name()))
-            .or_default();
-        phase.count += 1;
-        phase.total += elapsed;
-        phase.max = phase.max.max(elapsed);
-        for &(name, value) in &record.fields {
-            *phase.fields.entry(name).or_default() += value;
-        }
+            .or_default()
+            .add(elapsed, &record.fields);
     }
 }
 
@@ -972,6 +988,7 @@ mod tests {
             // A log that is a directory cannot be read.
             let unreadable = dir.path().join("unreadable");
             std::fs::create_dir_all(unreadable.join(NINJA_LOG)).unwrap();
+            assert!(NinjaLog::snapshot(&root).is_none(), "nothing is captured");
             let session = TraceSession::start(dir.path(), None, "build", Instant::now()).unwrap();
             let _ = session.run(quiet(), || {
                 for (number, run) in runs.iter().enumerate() {
@@ -995,17 +1012,225 @@ mod tests {
         }
     }
 
+    /// The start of a command counts as startup, and the whole command
+    /// contains it.
     #[test]
-    fn a_write_failure_leaves_a_partial_trace_and_says_so() {
+    fn times_are_microseconds_from_the_start_of_the_command() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let started = Instant::now()
+            .checked_sub(Duration::from_millis(1500))
+            .unwrap();
+        let session = TraceSession::start(dir.path(), None, "build", started).unwrap();
+        let _ = session.run(quiet(), || {
+            std::thread::sleep(Duration::from_millis(20));
+            ExitCode::SUCCESS
+        });
+        let longest = duration_us(started.elapsed());
+        let summary = timings(&files(dir.path(), ".timings.json")[0]);
+        let startup = summary["startup_us"].as_u64().unwrap();
+        let wall = summary["wall_time_us"].as_u64().unwrap();
+        assert!(startup >= 1_500_000, "{summary}");
+        assert!(wall >= startup + 20_000, "{summary}");
+        assert!(wall <= longest, "{summary}");
+    }
+
+    #[test]
+    fn durations_are_whole_microseconds() {
+        for (duration, expected) in [
+            (Duration::from_nanos(999), 0),
+            (Duration::from_nanos(1000), 1),
+            (Duration::from_nanos(1999), 1),
+            (Duration::new(2, 3_000), 2_000_003),
+        ] {
+            assert_eq!(duration_us(duration), expected, "{duration:?}");
+        }
+    }
+
+    #[test]
+    fn a_phase_keeps_the_sum_and_the_longest_of_its_spans() {
+        let mut phase = Phase::default();
+        for (millis, items) in [(20, 1), (50, 4), (30, 2)] {
+            phase.add(Duration::from_millis(millis), &[("items", items)]);
+        }
+        assert_eq!(phase.count, 3);
+        assert_eq!(phase.total, Duration::from_millis(100));
+        assert_eq!(phase.max, Duration::from_millis(50));
+        assert_eq!(phase.fields, BTreeMap::from([("items", 7)]));
+    }
+
+    /// Spans add up per target and name.  Of the values that a span records
+    /// for a field, the last non-negative integer of up to 64 bits counts.
+    /// Only `info` spans and higher levels are captured by default.
+    #[test]
+    fn a_phase_sums_its_spans_and_their_integer_fields() {
         let dir = assert_fs::TempDir::new().unwrap();
         let session = TraceSession::start(dir.path(), None, "build", Instant::now()).unwrap();
-        *session.write_error.lock().unwrap() = Some(io::Error::other("disk full"));
-        let code = session.run(quiet(), || ExitCode::SUCCESS);
+        let _ = session.run(quiet(), || {
+            for (items, bytes, pause) in [(1_u64, 10_i64, 30), (2, -5, 10)] {
+                let phase = tracing::info_span!(
+                    target: "one",
+                    "phase",
+                    items,
+                    bytes,
+                    debt = -1_i64,
+                    text = ?7_u64,
+                    none = 0_u64,
+                    late = tracing::field::Empty,
+                )
+                .entered();
+                phase.record("late", 100_u64);
+                phase.record("late", 40_u64);
+                phase.record("late", -1_i64);
+                let _debug = tracing::debug_span!(target: "one", "phase", items).entered();
+                std::thread::sleep(Duration::from_millis(pause));
+            }
+            let _name = tracing::info_span!(target: "one", "other", items = 500_u64).entered();
+            let _target = tracing::info_span!(target: "two", "phase", items = 1000_u64).entered();
+            ExitCode::SUCCESS
+        });
+        let summary = timings(&files(dir.path(), ".timings.json")[0]);
+        let phase = |target: &str, name: &str| {
+            let phases = summary["phases"].as_array().unwrap();
+            let mut found = phases
+                .iter()
+                .filter(|phase| phase["target"] == target && phase["name"] == name);
+            let phase = found.next().unwrap();
+            assert!(found.next().is_none(), "{summary}");
+            phase
+        };
+        let one = phase("one", "phase");
+        assert_eq!(one["count"], 2);
+        assert_eq!(
+            one["fields"],
+            serde_json::json!({"items": 3, "bytes": 10, "none": 0, "late": 80})
+        );
+        let (total, max) = (&one["total_us"], &one["max_us"]);
+        let (total, max) = (total.as_u64().unwrap(), max.as_u64().unwrap());
+        assert!(max >= 30_000 && total > max, "{one}");
+        let since_start = |key: &str| summary[key].as_u64().unwrap();
+        let run = since_start("wall_time_us") - since_start("startup_us");
+        assert!(total <= run, "{one}");
+        for (target, name, items) in [("one", "other", 500), ("two", "phase", 1000)] {
+            let alone = phase(target, name);
+            assert_eq!(alone["count"], 1);
+            assert_eq!(alone["fields"], serde_json::json!({"items": items}));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_keeps_user_and_system_time_of_cabin_and_its_children_apart() {
+        let time = |tv_sec, tv_usec| libc::timeval { tv_sec, tv_usec };
+        assert_eq!(micros(time(3, 25)), 3_000_025);
+        assert!(
+            rusage(libc::c_int::MAX).is_none(),
+            "an invalid selector fails"
+        );
+
+        let sample = |user, system, peak| {
+            let mut usage = rusage(libc::RUSAGE_SELF).unwrap();
+            (usage.ru_utime, usage.ru_stime) = (time(user, 1), time(system, 2));
+            usage.ru_maxrss = peak;
+            usage
+        };
+        let usage = usage(&sample(1, 2, 9), &sample(4, 5, 3)).unwrap();
+        assert_eq!(usage.self_user_us, 1_000_001);
+        assert_eq!(usage.self_system_us, 2_000_002);
+        assert_eq!(usage.children_user_us, 4_000_001);
+        assert_eq!(usage.children_system_us, 5_000_002);
+        let largest = usage.children_largest_peak_rss_bytes;
+        // Bytes on Apple platforms, KiB elsewhere.
+        let unit = if cfg!(target_vendor = "apple") {
+            1
+        } else {
+            1024
+        };
+        assert_eq!(largest, 3 * unit);
+        // Linux has a better source for the peak of Cabin itself.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(usage.self_peak_rss_bytes, 9 * unit);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_peak_in_a_process_status_is_in_kib() {
+        let status =
+            "Name:\tcabin\nVmPeak:\t    9000 kB\nVmHWM:\t    2048 kB\nVmRSS:\t     100 kB\n";
+        assert_eq!(vm_hwm_in(status), Some(2 << 20));
+        assert_eq!(vm_hwm_in("Name:\tkthreadd\n"), None);
+    }
+
+    /// On Linux the times of a process never go back, as they can on macOS
+    /// while a thread ends, so each lies between two readings.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usage_is_that_of_the_running_process() {
+        let times = || {
+            [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN].map(|who| {
+                let usage = rusage(who).unwrap();
+                (micros(usage.ru_utime), micros(usage.ru_stime))
+            })
+        };
+        let before = times();
+        let usage = process_usage().unwrap();
+        let after = times();
+        let reported = [
+            (usage.self_user_us, usage.self_system_us),
+            (usage.children_user_us, usage.children_system_us),
+        ];
+        for ((before, reported), after) in before.into_iter().zip(reported).zip(after) {
+            assert!((before.0..=after.0).contains(&reported.0));
+            assert!((before.1..=after.1).contains(&reported.1));
+        }
+    }
+
+    fn name(path: &Path) -> String {
+        path.file_name().unwrap().to_str().unwrap().to_owned()
+    }
+
+    /// Runs `session` and returns the warning that it printed, which names
+    /// `file` once.
+    fn printed(session: TraceSession, file: &str) -> String {
+        let (code, captured) =
+            crate::cli::term_verbosity::capture(|| session.run(quiet(), || ExitCode::SUCCESS));
         assert_eq!(
             code,
             ExitCode::SUCCESS,
             "a capture failure never fails the command"
         );
+        let mut text = Vec::new();
+        captured.replay_to(&mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(text.matches(file).count(), 1, "{text}");
+        text
+    }
+
+    #[test]
+    fn a_failure_to_write_the_timings_leaves_the_trace_complete() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let session = TraceSession::start(dir.path(), None, "build", Instant::now()).unwrap();
+        // No file can replace a directory.
+        std::fs::create_dir(&session.timings_path).unwrap();
+        let file = name(&session.timings_path);
+        let printed = printed(session, &file);
+        let warning = "cabin: warning: cannot write trace timings ";
+        assert!(printed.starts_with(warning), "{printed}");
+        assert!(printed.contains(&format!("{file}: ")), "{printed}");
+        assert_eq!(files(dir.path(), ".trace.json").len(), 1);
+    }
+
+    #[test]
+    fn a_write_failure_leaves_a_partial_trace_and_says_so() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let session = TraceSession::start(dir.path(), None, "build", Instant::now()).unwrap();
+        *session.write_error.lock().unwrap() = Some(io::Error::other("disk full"));
+        let partial = name(&session.partial_path);
+        let printed = printed(session, &partial);
+        let warning = "cabin: warning: trace capture failed, ";
+        assert!(printed.starts_with(warning), "{printed}");
+        let cause = format!("{partial} is incomplete: disk full\n");
+        assert!(printed.ends_with(&cause), "{printed}");
         assert!(files(dir.path(), ".trace.json").is_empty());
         assert_eq!(files(dir.path(), ".trace.json.partial").len(), 1);
         let summary = timings(&files(dir.path(), ".timings.json")[0]);
@@ -1014,17 +1239,26 @@ mod tests {
 
     #[test]
     fn checked_writer_keeps_the_first_error_and_swallows_the_rest() {
-        let dir = assert_fs::TempDir::new().unwrap();
-        let path = dir.path().join("read-only");
-        std::fs::write(&path, b"").unwrap();
+        let (_dir, path) = trace_file("");
         let error = WriteError::default();
         let mut writer = CheckedWriter {
-            file: File::open(&path).unwrap(),
+            file: open(&path),
             error: Arc::clone(&error),
         };
-        assert_eq!(writer.write(b"abc").unwrap(), 3);
-        assert_eq!(writer.write(b"def").unwrap(), 3);
-        assert!(error.lock().unwrap().is_some());
+        writer.write_all(b"abc").unwrap();
+        writer.write_all(b"def").unwrap();
+        writer.flush().unwrap();
+        assert!(error.lock().unwrap().is_none());
+
+        writer.file = File::open(&path).unwrap();
+        assert_eq!(writer.write(b"ghi").unwrap(), 3);
+        writer.flush().unwrap();
+        let first = error.lock().unwrap().as_ref().unwrap().to_string();
+        writer.file = open(&path);
+        writer.attempt(|_| panic!("nothing is written after an error"));
+        assert_eq!(writer.write(b"jkl").unwrap(), 3);
+        assert_eq!(error.lock().unwrap().as_ref().unwrap().to_string(), first);
+        assert_eq!(std::fs::read(path).unwrap(), b"abcdef");
     }
 
     #[test]
@@ -1052,6 +1286,18 @@ mod tests {
         assert_eq!(
             appended_actions(LOG.as_bytes(), LOG.as_bytes()),
             Some(vec![])
+        );
+        let after =
+            format!("{LOG}5\t9\t2\ta\tbb\n5\t9\t2\tb\tcc\n6\t9\t2\tc\tcc\n6\t8\t2\td\tcc\n");
+        assert_eq!(
+            appended_actions(LOG.as_bytes(), after.as_bytes()),
+            Some(vec![
+                (5, 9, "a", "bb"),
+                (5, 9, "b", "cc"),
+                (6, 9, "c", "cc"),
+                (6, 8, "d", "cc")
+            ]),
+            "commands that share only their times, or only their text, are distinct"
         );
         assert_eq!(
             appended_actions(b"", LOG.as_bytes()),
@@ -1146,5 +1392,100 @@ mod tests {
         let (_dir, path) = trace_file(partial);
         assert!(append_events(open(&path), &[serde_json::json!({})]).is_err());
         assert_eq!(std::fs::read(path).unwrap(), partial.as_bytes());
+    }
+
+    /// Notes each call, and fails the one named in `fails`.
+    struct Recorder {
+        calls: Vec<(&'static str, String, Vec<u8>)>,
+        fails: &'static str,
+    }
+
+    impl Recorder {
+        fn call(&mut self, name: &'static str, target: &str, bytes: &[u8]) -> io::Result<()> {
+            self.calls.push((name, target.to_owned(), bytes.to_owned()));
+            if self.fails == name {
+                return Err(io::Error::other(name));
+            }
+            Ok(())
+        }
+    }
+
+    impl cabin_test::TestOutputSink for Recorder {
+        fn write_stdout(
+            &mut self,
+            executable: &cabin_test::TestExecutable,
+            bytes: &[u8],
+        ) -> io::Result<()> {
+            self.call("stdout", &executable.target, bytes)
+        }
+
+        fn write_stderr(
+            &mut self,
+            executable: &cabin_test::TestExecutable,
+            bytes: &[u8],
+        ) -> io::Result<()> {
+            self.call("stderr", &executable.target, bytes)
+        }
+
+        fn test_finished(&mut self, result: &cabin_test::TestRunResult) -> io::Result<()> {
+            self.call("finished", &result.executable.target, &[])
+        }
+    }
+
+    #[test]
+    fn a_test_lane_passes_on_everything_and_every_failure() {
+        use cabin_test::TestOutputSink as _;
+        let executable = |target: &str| cabin_test::TestExecutable {
+            package: "demo".to_owned(),
+            target: target.to_owned(),
+            executable: PathBuf::new(),
+            working_dir: PathBuf::new(),
+            env: BTreeMap::new(),
+        };
+        let result = cabin_test::TestRunResult {
+            executable: executable("c"),
+            status: cabin_test::TestRunStatus::Passed,
+            duration: Duration::from_nanos(1_234_999),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            output_cut_off: false,
+        };
+        let passes_on = |fails| {
+            let mut lane = TestLane(Recorder {
+                calls: Vec::new(),
+                fails,
+            });
+            let results = [
+                ("stdout", lane.write_stdout(&executable("a"), b"out\0\xff")),
+                ("stderr", lane.write_stderr(&executable("b"), b"err\r\n")),
+                ("finished", lane.test_finished(&result)),
+            ];
+            for (name, result) in results {
+                let failure = result.err().map(|error| error.to_string());
+                assert_eq!(failure.as_deref(), (fails == name).then_some(name));
+            }
+            assert_eq!(
+                lane.0.calls,
+                [
+                    ("stdout", "a".to_owned(), b"out\0\xff".to_vec()),
+                    ("stderr", "b".to_owned(), b"err\r\n".to_vec()),
+                    ("finished", "c".to_owned(), Vec::new()),
+                ]
+            );
+        };
+        let dir = assert_fs::TempDir::new().unwrap();
+        let session = TraceSession::start(dir.path(), None, "test", Instant::now()).unwrap();
+        let all = || ["", "stdout", "stderr", "finished"].map(passes_on);
+        all();
+        let _ = session.run(quiet(), || {
+            all();
+            ExitCode::SUCCESS
+        });
+        let trace = timings(&files(dir.path(), ".trace.json")[0]);
+        let bars: Vec<_> = (trace.as_array().unwrap().iter())
+            .filter(|event| event["ph"] == "X")
+            .map(|event| (&event["name"], &event["dur"]))
+            .collect();
+        assert_eq!(bars, [(&"demo:c".into(), &1234.into()); 4]);
     }
 }
