@@ -33,11 +33,10 @@ use crate::standard_compatibility::{dependency_attributes, offered};
 use crate::{ResolvedProfileFlags, SourceLanguage, Target};
 
 /// C language standards Cabin can request, oldest to newest.  `Ord`
-/// follows declaration order, implementing the level
-/// chain `Level_C` of D2: chronological enumeration order, not
-/// numeric (`c89 < c11`), with no equivalence special case anywhere
-/// in the chain.  The `c90` alias is normalized away by
-/// [`Self::parse`] and is not an element of the chain.
+/// follows declaration order: chronological, not numeric (`c89 < c11`),
+/// with no equivalence special case anywhere in the chain.  The `c90`
+/// alias is normalized away by [`Self::parse`] and is not an element of
+/// the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(remote = "CStandard")]
 #[verus_verify]
@@ -102,12 +101,11 @@ impl std::str::FromStr for CStandard {
     }
 }
 
-/// C++ language standards Cabin can request, oldest to newest, in
-/// the plain chronological chain.  Implements the level chain
-/// `Level_C++` of D2: chronological enumeration order, not numeric
-/// (`c++98 < c++11`), with no equivalence special case anywhere in
-/// the chain.  The `c++03` alias is normalized away by
-/// [`Self::parse`] and is not an element of the chain.
+/// C++ language standards Cabin can request, oldest to newest.  `Ord`
+/// follows declaration order: chronological, not numeric
+/// (`c++98 < c++11`), with no equivalence special case anywhere in the
+/// chain.  The `c++03` alias is normalized away by [`Self::parse`] and
+/// is not an element of the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(remote = "CxxStandard")]
 #[verus_verify]
@@ -589,7 +587,7 @@ pub trait StandardLevel:
 {
     const LANGUAGE: SourceLanguage;
     fn level_str(self) -> &'static str;
-    /// The full level chain `Level_L` of D2, oldest to newest.
+    /// Every level, oldest to newest.
     fn levels() -> &'static [Self];
 }
 
@@ -613,15 +611,14 @@ impl StandardLevel for CxxStandard {
     }
 }
 
-/// One interface standard requirement: the inclusive range of
-/// consumer standards the target's public headers accept.  `min` is
-/// always present; `max = None` leaves the range unbounded above
-/// (the minimum-only form).  This is the `{ min, max }` interval of
-/// D4: D9 row 2 maps a declaration to the compatibility requirement
+/// One interface standard requirement: the inclusive range of consumer
+/// standards the target's public headers accept.  `min` is always
+/// present; `max = None` leaves the range unbounded above (the
+/// minimum-only form).  The compatibility checks turn it into
 /// [`crate::standard_compatibility::Requirement::Min`] /
-/// [`crate::standard_compatibility::Requirement::Bounded`].
-/// Keep both fields private. A declaration must come from
-/// [`Self::at_least`] or [`Self::bounded`], including on the wire.
+/// [`crate::standard_compatibility::Requirement::Bounded`].  Keep both
+/// fields private. A declaration must come from [`Self::at_least`] or
+/// [`Self::bounded`], including on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(remote = "StandardRequirement")]
 #[verus_verify]
@@ -755,18 +752,15 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for StandardRequ
     }
 }
 
-/// One declared interface-standard value: either a requirement or
-/// the explicit `none`, meaning the target's headers are not
-/// consumable from that language.  Implements the explicit
-/// interface declaration `decl_L(t)` of D6; D6's `⊥` (no
-/// declaration) is an absent `Option<InterfaceRequirement>` at the
-/// use sites.
+/// One declared interface-standard value: either a requirement or the
+/// explicit `none`, meaning the target's headers are not consumable
+/// from that language.  Where nothing is declared, the
+/// `Option<InterfaceRequirement>` at the use sites is `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum InterfaceRequirement<S> {
-    /// The target's headers are not consumable from this language:
-    /// the declared `"none"` of D6, which D9 row 1 maps to the
-    /// unsatisfiable requirement
+    /// The target's headers are not consumable from this language: the
+    /// declared `"none"`, which becomes the unsatisfiable requirement
     /// ([`crate::standard_compatibility::Requirement::Forbidden`]).
     None,
     Requirement(StandardRequirement<S>),
@@ -1460,15 +1454,16 @@ pub fn interface_cxx(
 }
 
 /// Whether a dependency target imposes an interface requirement for
-/// `language` on its consumers.  A language is relevant when the
-/// target has sources of that language, declares a target-level
-/// field for it (implementation or interface), or is library-like
-/// while the package declares a package-level *interface* standard
-/// for it - mirroring the D6 declaration mapping
-/// (`dependency_attributes`), so the always-on build-time layer
-/// covers every range the post-resolution pass would compose.
-/// Package-level implementation defaults never create relevance by
-/// themselves.
+/// `language` on its consumers.  A language is relevant when the target
+/// has sources of that language, declares a target-level field for it
+/// (implementation or interface), or is library-like while the package
+/// declares a package-level *interface* standard for it.  So the
+/// always-on build-time layer covers every range that the
+/// post-resolution pass composes from `dependency_attributes`.  It
+/// covers more where a compiled target declares no interface standard,
+/// because [`interface_c`] and [`interface_cxx`] then take its
+/// implementation standard.  Package-level implementation defaults never
+/// create relevance by themselves.
 #[must_use]
 pub fn imposes_requirement(
     target: &Target,

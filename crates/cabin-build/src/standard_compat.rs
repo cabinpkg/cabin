@@ -1,20 +1,19 @@
 //! Post-resolution language-standard compatibility checking.
 //!
-//! Evaluates the edge-compatibility model (identifiers:
-//! `cabin_core::standard_compatibility`) over the planner's resolved
-//! target graph: per-target `ReqOf` attributes are mapped
-//! per the D6 population contract, `cabin_workspace::standards`
-//! composes the effective requirement `R_L` along public edges (D10),
-//! and every resolved dependency edge is checked per D13 for every
-//! language the consumer compiles, except one the dependency is not
-//! offered to while the consumer's other language is: the compiles of
-//! that one do not see the dependency (`left_out`).  Violated edges become
-//! [`StandardCompatViolation`] records on the [`crate::BuildGraph`];
-//! the CLI renders them as errors that fail the command.  An edge
-//! whose consuming package declares `ignore-interface-standard =
-//! true` on the matching `[dependencies]` entry is still evaluated,
-//! but its violations are marked [`StandardCompatViolation::ignored`]
-//! so the CLI downgrades them to unchecked-edge notes.
+//! Applies `cabin_core::standard_compatibility` to the planner's resolved
+//! target graph: `dependency_attributes` gives each target's attributes,
+//! `cabin_workspace::standards` composes the effective requirement `R_L`
+//! along public edges, and each dependency edge of a target that is no
+//! build script is checked for every language the consumer compiles,
+//! except one the dependency is not offered to while the consumer's other
+//! language is: the compiles of that one do not see the dependency
+//! (`left_out`).  Violated edges become [`StandardCompatViolation`]
+//! records on the [`crate::BuildGraph`]; the CLI renders them as errors
+//! that fail the command.  Where the consuming package declares
+//! `ignore-interface-standard = true` on the matching `[dependencies]`
+//! entry, the edge is checked for all its languages, but its violations
+//! are marked [`StandardCompatViolation::ignored`] so the CLI downgrades
+//! them to unchecked-edge notes.
 //!
 //! The rules for one edge are proven in
 //! `cabin_core::standard_compatibility`.  Which edges and standards the
@@ -24,14 +23,13 @@
 //! `a_reexport_to_a_language_the_library_is_not_offered_to_is_reported`
 //! cover which languages it leaves unchecked.
 //!
-//! The pass runs strictly after resolution (fresh or
-//! lockfile-seeded - both produce the same loaded graph) and never
-//! feeds back into version selection.  Its defaults deliberately
-//! differ from the build-time interface enforcement in
-//! `planner::enforce_interface_standards`: a compiled dependency
-//! with no interface declaration imposes nothing here (D9 row
-//! 4 - no implementation-standard fallback), while an explicit
-//! `"none"` is unsatisfiable (row 1).
+//! The pass runs strictly after resolution, with or without a lockfile,
+//! and never feeds back into version selection.  Its defaults differ from the
+//! build-time interface enforcement in
+//! `planner::enforce_interface_standards`: a compiled dependency that
+//! declares no interface standard for a language it implements imposes
+//! nothing on that language here (its implementation standard is no
+//! fallback), while an explicit `"none"` is unsatisfiable.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -82,12 +80,12 @@ pub struct DeclSite {
     pub field: &'static str,
 }
 
-/// Why a dependency's effective requirement is what it is - the D9
-/// row that originates the join, with the declaration to cite.
+/// Why a dependency's effective requirement is what it is: the row of
+/// [`ReqOfSource`] that originates the join, with the declaration to cite.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub enum RequirementOrigin {
-    /// Row 2: an explicit `interface-*-standard` minimum.
+    /// Row 2: an explicit `interface-*-standard` minimum or range.
     Declared { site: DeclSite },
     /// Row 1: `interface-*-standard = "none"` - consumption from
     /// this language was disabled by the origin target's author.
@@ -101,14 +99,13 @@ pub enum RequirementOrigin {
     CrossLanguageDefault,
 }
 
-/// The violated effective requirement `R_L(d)` of D13,
-/// together with which side of it the consumer's level fails.
-/// `Unconstrained` cannot be violated, so it has no variant here.
-/// The violation's `origin` / `chain` fields cite the failing
-/// bound's provenance (the lower bound for `Min` / `BelowRange`,
-/// the upper for `AboveRange`, the single forbidden origin for
-/// `Forbidden`, and the lower-bound side for `EmptyIntersection`,
-/// whose upper side travels in the variant).
+/// The violated effective requirement `R_L(d)`, together with which
+/// side of it the consumer's level fails.  `Unconstrained` cannot be
+/// violated, so it has no variant here.  The violation's `origin` /
+/// `chain` fields cite the failing bound's provenance (the lower bound
+/// for `Min` / `BelowRange`, the upper for `AboveRange`, the single
+/// forbidden origin for `Forbidden`, and the lower-bound side for
+/// `EmptyIntersection`, whose upper side travels in the variant).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
 #[verus_verify]
@@ -157,16 +154,16 @@ pub struct ClashingBound {
     pub chain: Vec<String>,
 }
 
-/// One resolved dependency edge that violates D13 for one
-/// consumer language.  A mixed-language consumer failing both
-/// languages on the same edge yields two records.
+/// One resolved dependency edge that is not compatible for one consumer
+/// language.  A mixed-language consumer failing both languages on the
+/// same edge yields two records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verifier::allow(autoderive_clone_without_spec))]
 #[verus_verify]
 pub struct StandardCompatViolation {
     /// `package:target` of the consuming side of the edge.
     pub consumer: String,
-    /// The consumer language whose conjunct of D13 failed.
+    /// The consumer language whose level fails the requirement.
     pub language: SourceLanguage,
     /// The consumer's effective compile level for `language`.
     pub consumer_standard: &'static str,
@@ -183,11 +180,10 @@ pub struct StandardCompatViolation {
     pub dependency_is_registry: bool,
     /// The violated effective requirement `R_L(dependency)`.
     pub requirement: EdgeRequirement,
-    /// `package:target` whose own `ReqOf` originates the
-    /// requirement (T1's closed form); equals `dependency`
-    /// when the dependency itself declares it.
+    /// `package:target` whose own `ReqOf` originates the requirement;
+    /// equals `dependency` when the dependency itself declares it.
     pub origin_target: String,
-    /// The D9 row and declaration behind `origin_target`'s `ReqOf`.
+    /// The row and declaration behind `origin_target`'s `ReqOf`.
     pub origin: RequirementOrigin,
     /// Public-edge provenance chain from `dependency` down to
     /// `origin_target`, `package:target` names inclusive on both
@@ -221,8 +217,8 @@ pub struct StandardCompatViolation {
 }
 
 /// Per-node declaration-site bookkeeping, parallel to the
-/// [`TargetNode`] slice: the [`DeclSite`] behind each populated D6
-/// attribute, for [`RequirementOrigin`] construction.
+/// [`TargetNode`] slice: the [`DeclSite`] behind each attribute that a
+/// requirement can come from, for [`RequirementOrigin`] construction.
 struct NodeSites {
     decl_c: Option<DeclSite>,
     decl_cxx: Option<DeclSite>,
@@ -230,9 +226,10 @@ struct NodeSites {
     impl_cxx: Option<DeclSite>,
 }
 
-/// Evaluate D13 over every resolved dependency edge and return
-/// the violated (edge, language) pairs, sorted by consumer,
-/// dependency, then language for deterministic output.
+/// Check the dependency edges of the targets in `topo` for the languages
+/// that see the dependency, and return the violated (edge, language)
+/// pairs, sorted by consumer, dependency, then language for
+/// deterministic output.
 ///
 /// # Errors
 /// Returns [`BuildError::UnknownTargetInPackage`] when an edge
@@ -289,9 +286,9 @@ pub(crate) fn edge_violations(
     let mut violations = Vec::new();
     for tid in topo {
         let consumer_target = lookup_target(tid, req.graph)?;
-        // A header-only consumer compiles no language: every edge
-        // out of it is compatible vacuously (D13); its public
-        // edges still fold their requirements into `effective` (D10).
+        // A header-only consumer compiles no language: every edge out
+        // of it is compatible; its public edges still fold their
+        // requirements into `effective`.
         if consumer_target.kind.is_header_only() {
             continue;
         }
@@ -323,10 +320,10 @@ pub(crate) fn edge_violations(
                 sites: &sites,
                 req,
             };
-            // D13's conjunction ranges over the languages the
-            // consumer compiles, but for one the edge leaves out; an
-            // absent effective standard for a compiled language is a
-            // manifest error surfaced at the compile site, not here.
+            // The check covers the languages the consumer compiles, but
+            // for one the edge leaves out; an absent effective standard
+            // for a compiled language is a manifest error surfaced at
+            // the compile site, not here.
             if compiles_c
                 && sees(Some(SourceLanguage::C), edge.left_out)
                 && let Some(consumer) = effective_c(&pkg_standards, consumer_target)
@@ -440,9 +437,9 @@ fn section_of(pkg_edge: &cabin_workspace::DependencyEdge) -> String {
     pkg_edge.kind.manifest_table(pkg_edge.condition.as_ref())
 }
 
-/// D6 attribute mapping for one target, with the declaration
-/// sites behind each populated attribute.  The mapping and its
-/// population contract are
+/// The attributes of one target, with the declaration sites behind those
+/// that a requirement can come from.  The mapping and its population
+/// contract are
 /// [`cabin_core::standard_compatibility::dependency_attributes`]; only
 /// the declaration-site bookkeeping is local.
 fn dependency_attributes(
@@ -488,10 +485,10 @@ fn dependency_attributes(
                 pkg,
             )
         }),
-        // Header-only inference (D9 row 3) cites the target-level
-        // implementation declaration the inference read; a compiled
-        // target's implementation standard is never cited (row 4
-        // imposes nothing).
+        // Header-only inference cites the target-level implementation
+        // declaration the inference read; a compiled target's
+        // implementation standard imposes nothing, so it is never
+        // cited.
         impl_c: (header_only && attributes.impl_c.is_some()).then(|| DeclSite {
             manifest_path: pkg.manifest_path.clone(),
             scope: DeclScope::Target(target_name.to_owned()),
@@ -702,9 +699,9 @@ fn classified_violation<S: StandardLevel>(
     }
 }
 
-/// The interface-declaration site of the origin target for
-/// `language`.  Present whenever the origin's `ReqOf` came from D9
-/// rows 1-2, which is exactly when this is called.
+/// The interface-declaration site of the origin target for `language`.
+/// Present whenever the origin's `ReqOf` came from a declaration, which
+/// is exactly when this is called.
 fn decl_site_for(sites: &NodeSites, language: SourceLanguage) -> DeclSite {
     match language {
         SourceLanguage::C => sites.decl_c.clone(),
@@ -713,8 +710,7 @@ fn decl_site_for(sites: &NodeSites, language: SourceLanguage) -> DeclSite {
     .expect("a declared requirement records its declaration site")
 }
 
-/// The implementation-declaration site anchoring header-only
-/// inference (D9 row 3).
+/// The implementation-declaration site anchoring header-only inference.
 fn impl_site_for(sites: &NodeSites, language: SourceLanguage) -> DeclSite {
     match language {
         SourceLanguage::C => sites.impl_c.clone(),
@@ -750,11 +746,12 @@ fn requirement_origin(
             site: impl_site_for(origin_sites, language),
         },
         ReqOfSource::CrossLanguageDefault => RequirementOrigin::CrossLanguageDefault,
-        // Row 4 yields `unconstrained`, which satisfies every
-        // consumer (D11): it can never originate a violated
-        // join.
+        // `unconstrained` accepts every consumer: it can never
+        // originate a violated join.
         ReqOfSource::CompiledNoDeclaration => {
-            unreachable!("a compiled target without a declaration imposes no constraint (D9 row 4)")
+            unreachable!(
+                "a compiled target imposes nothing on a language it implements but does not declare"
+            )
         }
     }
 }

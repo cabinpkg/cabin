@@ -193,7 +193,7 @@ fn violation_diagnostic(
         // The pass pairs `Forbidden` with `none` or the
         // cross-language default, and every bound with an origin that
         // `origin_cite` takes.
-        _ => unreachable!("requirement/origin combination violates D9: {violation:?}"),
+        _ => unreachable!("this origin never gives this requirement: {violation:?}"),
     };
 
     let pin = if violation.dependency_is_registry {
@@ -219,14 +219,13 @@ fn violation_diagnostic(
     // The per-edge override lives on the dependency entry that
     // resolved this edge, so the remedy names that entry's table
     // and is withheld for intra-package edges, which have no
-    // entry to carry it.  It is also withheld for minimum
-    // violations: those the always-on build-time interface
-    // enforcement (`validate_planned_standards`) independently
-    // rejects, so the override would silence this error only to
-    // fail the command anyway.  The forbidden classes (an
-    // interface `"none"`, the strict cross-language default) are
-    // exactly the ones that layer deliberately accepts - there
-    // the override genuinely unblocks the command.
+    // entry to carry it.  It is also withheld for a requirement
+    // with bounds: the build checks those on its own
+    // (`validate_planned_standards`) for each language that it
+    // compiles the consumer in, so there the override would only
+    // move the error.  The build checks neither a declared `"none"`
+    // nor the strict cross-language default, so the override can
+    // unblock a forbidden interface.
     let last_resort = match (&violation.requirement, &violation.override_section) {
         (EdgeRequirement::Forbidden, Some(section)) => format!(
             "; as a last resort, `{} = {{ ..., ignore-interface-standard = true }}` in the \

@@ -74,7 +74,7 @@ pub struct StagedPackage {
     /// metadata from (precedence, inheritance, and workspace-marker
     /// resolution already applied).  Carried so publish-time consumers,
     /// namely the standard-compatibility lints of `cabin-publish`, can
-    /// read the resolved D6 manifest attributes without re-loading the
+    /// read the resolved manifest attributes without re-loading the
     /// manifest.
     pub package: cabin_core::Package,
 }

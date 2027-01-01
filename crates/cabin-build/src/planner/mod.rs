@@ -817,8 +817,8 @@ fn resolve_dependencies(
     let topo = topo_sort_targets(&reachable, &resolved_deps, req.graph)?;
     check_dev_dependencies_stay_out(&topo, &resolved_deps, req)?;
 
-    // Post-resolution standard-compatibility check (D13 over
-    // every resolved edge).
+    // Post-resolution standard-compatibility check of every resolved
+    // edge but those of build scripts.
     let standard_compat_violations = if req.standard_compat {
         let mut targets = std::borrow::Cow::Borrowed(topo.as_slice());
         if !req.build_scripts.is_empty() {
@@ -1632,13 +1632,12 @@ fn emit_actions(
 /// its package in `graph.packages` and its target name.
 pub(crate) type TargetId = (usize, String);
 
-/// One resolved edge of the target dependency graph.  Alias
-/// resolution has already happened - `to` is a concrete
-/// (package, target), never a pre-alias bare name - and the edge
-/// carries the visibility declared on the manifest entry.  The
-/// `public` classification feeds the standard-compatibility
-/// pass, which propagates interface requirements along public edges
-/// (D5).
+/// One resolved edge of the target dependency graph.  Alias resolution
+/// has already happened - `to` is a concrete (package, target), never a
+/// pre-alias bare name - and the edge carries the visibility declared
+/// on the manifest entry.  The `public` classification feeds the
+/// standard-compatibility pass, which propagates interface requirements
+/// along public edges.
 #[derive(Debug, PartialEq, Eq)]
 #[verus_verify]
 pub(crate) struct TargetDepEdge {
@@ -1869,11 +1868,10 @@ fn enforce_interface_standards(
 /// or `None` when the consumer's level satisfies it.
 ///
 /// A declared `"none"` is deliberately not enforced here: the
-/// post-resolution compatibility pass owns it (D9 row 1)
-/// together with the per-edge `ignore-interface-standard`
-/// override, which must be able to unblock exactly that class -
-/// this always-on layer enforces the range bounds, which the
-/// override never silences.
+/// post-resolution compatibility pass owns it together with the
+/// per-edge `ignore-interface-standard` override, which must be able to
+/// unblock exactly that class - this always-on layer enforces the range
+/// bounds, which the override never silences.
 fn interface_violation<S: cabin_core::StandardLevel>(
     consumer: String,
     dependency: String,
