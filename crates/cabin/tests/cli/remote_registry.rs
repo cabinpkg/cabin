@@ -1083,6 +1083,27 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
         !stderr.contains("cabin_wrongToken12345"),
         "token bytes must never surface: {stderr}"
     );
+
+    // A malformed one is an error, although the stored session would
+    // do.
+    let assertion = cabin()
+        .args(["resolve", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--index-url")
+        .arg(&server.url)
+        .env("CABIN_CONFIG_HOME", &home)
+        .env("CABIN_REGISTRY_TOKEN", "malformedToken12345")
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(&stderr, "invalid registry token"),
+        "expected the malformed-token error in: {stderr}"
+    );
+    assert!(
+        !stderr.contains("malformedToken12345"),
+        "token bytes must never surface: {stderr}"
+    );
 }
 
 /// A stored login-session token (`cabin_ses_<base64url>`, which can hold
