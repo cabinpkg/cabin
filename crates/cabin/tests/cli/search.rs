@@ -319,13 +319,16 @@ fn search_lists_a_name_of_any_length() {
 fn search_asks_no_registry_for_a_bad_request_offline_or_with_a_local_index() {
     let registry = Registry::answering(200, FOUND);
     let long = "x".repeat(65);
-    for args in [
-        &[" "][..],
-        &[&long],
-        &["x", "--limit", "0"],
-        &["x", "--limit", "101"],
+    for (args, reason) in [
+        (&[" "][..], "must have 1 to 64 characters"),
+        (&[&long], "must have 1 to 64 characters"),
+        (&["x", "--limit", "0"], "0 is not in 1..=100"),
+        (&["x", "--limit", "101"], "101 is not in 1..=100"),
     ] {
-        registry.search(args).failure();
+        registry
+            .search(args)
+            .failure()
+            .stderr(predicate::str::contains(reason));
     }
 
     let cwd = TempDir::new().unwrap();
