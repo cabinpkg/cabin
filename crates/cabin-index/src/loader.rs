@@ -137,16 +137,12 @@ impl FileIndex {
     /// Returns [`IndexError::Io`] when the file exists but cannot be
     /// read, and every error of [`parse_package_entry`].
     pub fn read_package(&self, name: &PackageName) -> Result<Option<IndexEntry>, IndexError> {
-        let (scope, base) = match name.as_str().split_once('/') {
-            Some((scope, base)) => (Some(scope), base),
-            None => (None, name.as_str()),
-        };
         // `packages = "."` puts the registry's own `config.json` beside
         // the package documents; it never names a package.
-        if scope.is_none() && base == "config" && self.packages_dir == self.root {
+        if name.as_str() == "config" && self.packages_dir == self.root {
             return Ok(None);
         }
-        match load_package_file(&self.package_path(name), scope, self.keep_documents) {
+        match load_package_file(&self.package_path(name), name, self.keep_documents) {
             Err(IndexError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
             }
@@ -231,24 +227,13 @@ fn load_registry_config(root: &Path) -> Result<PathBuf, IndexError> {
 
 fn load_package_file(
     path: &Path,
-    scope: Option<&str>,
+    name: &PackageName,
     keep_document: bool,
 ) -> Result<IndexEntry, IndexError> {
     let body = std::fs::read_to_string(path).map_err(|source| IndexError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    // The expected full name reconstructs the on-disk location:
-    // `<scope>/<stem>` for a nested file, the bare stem otherwise.
-    // The declared JSON `name` must match it exactly.
-    let hint = match scope {
-        Some(scope) => format!("{scope}/{stem}"),
-        None => stem.to_owned(),
-    };
     // Relative `source.path` values resolve against the file's own
     // parent (the scope directory for a scoped package) - which is
     // exactly what the published `../../<archives>/...` form
@@ -258,7 +243,7 @@ fn load_package_file(
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let mut entry = parse_package_entry(
         &body,
-        Some(&hint),
+        Some(name.as_str()),
         &SourceContext::LocalDir(&parent_dir),
         Some(path),
     )?;
@@ -402,17 +387,15 @@ struct EntryContext<'a> {
 impl EntryContext<'_> {
     fn parse(&self, raw: &RawValue) -> Result<VersionMetadata, IndexError> {
         let raw: RawVersion<'_> = from_raw(raw)?;
-        let dependencies = parse_kinded_dependencies(self.package, self.version, raw.dependencies)?;
-        let build_dependencies =
-            parse_kinded_dependencies(self.package, self.version, raw.build_dependencies)?;
-        let dev_dependencies =
-            parse_kinded_dependencies(self.package, self.version, raw.dev_dependencies)?;
+        let dependencies = self.dependencies(raw.dependencies)?;
+        let build_dependencies = self.dependencies(raw.build_dependencies)?;
+        let dev_dependencies = self.dependencies(raw.dev_dependencies)?;
         let (revisions, unreadable_revisions) =
             self.revisions(raw.revision.as_deref(), &raw.revisions)?;
         let current = raw.revision.as_ref().and_then(|id| revisions.get(id));
         let checksum = current.map(|rev| rev.checksum.clone());
         let source = current.map(|rev| rev.source.clone());
-        validate_links(self.package, self.version, &raw.links, &raw.standards)?;
+        self.validate_links(&raw.links, &raw.standards)?;
         self.validate_features(&raw.features)?;
         Ok(VersionMetadata {
             dependencies,
@@ -580,8 +563,7 @@ impl EntryContext<'_> {
                 self.invalid_revision(format!("revision {id:?} has an empty `published-at`"))
             );
         }
-        let (kind, source) =
-            parse_source_location(raw.source, self.package, self.version, self.source)?;
+        let (kind, source) = self.source_location(raw.source)?;
         // The current revision's metadata is the version's, and only a
         // schema-2 document may carry another revision's.
         let resolution = match raw.resolution {
@@ -610,10 +592,9 @@ impl EntryContext<'_> {
     /// Parse a revision's own resolution metadata under the rules its
     /// version-level counterparts follow.
     fn resolution(&self, raw: RawResolution) -> Result<ResolutionMetadata, IndexError> {
-        let dependencies = parse_kinded_dependencies(self.package, self.version, raw.dependencies)?;
-        let build_dependencies =
-            parse_kinded_dependencies(self.package, self.version, raw.build_dependencies)?;
-        validate_links(self.package, self.version, &raw.links, &raw.standards)?;
+        let dependencies = self.dependencies(raw.dependencies)?;
+        let build_dependencies = self.dependencies(raw.build_dependencies)?;
+        self.validate_links(&raw.links, &raw.standards)?;
         self.validate_features(&raw.features)?;
         Ok(ResolutionMetadata {
             dependencies,
@@ -624,6 +605,183 @@ impl EntryContext<'_> {
             links: raw.links,
         })
     }
+
+    /// Re-validate a published `links` table like the typed `standards`
+    /// and `upstream` fields: index documents are an external trust
+    /// boundary, so target keys must satisfy the target-name grammar,
+    /// identity values the links grammar, each identity may be claimed
+    /// at most once, and every claim must name a non-header-only
+    /// `standards` row - publish writes a row for every library-like
+    /// target, so a missing row (or its `header-only` flag) marks a
+    /// claim the manifest's library-only rule would have rejected.
+    /// These are the same rules the manifest parser and the hosted
+    /// registry's publish validation enforce.
+    fn validate_links(
+        &self,
+        links: &BTreeMap<String, String>,
+        standards: &cabin_core::StandardsMetadata,
+    ) -> Result<(), IndexError> {
+        let invalid = |message| IndexError::InvalidLinks {
+            package: self.package.to_owned(),
+            version: self.version.to_owned(),
+            message,
+        };
+        let mut seen = BTreeSet::new();
+        for (target, identity) in links {
+            cabin_core::TargetName::new(target.clone()).map_err(|err| invalid(err.to_string()))?;
+            cabin_core::validate_links_identity(identity)
+                .map_err(|err| invalid(err.to_string()))?;
+            if !seen.insert(identity) {
+                return Err(invalid(format!(
+                    "identity {identity:?} is claimed by more than one target"
+                )));
+            }
+        }
+        // Cross-table pass, after the table's self-contained rules so a
+        // table that violates both reports the grammar/uniqueness error.
+        for target in links.keys() {
+            match standards.targets.get(target) {
+                Some(row) if !row.header_only => {}
+                Some(_) => {
+                    return Err(invalid(format!(
+                        "target {target:?} is header-only; only `library` and `shared-library` \
+                         targets produce a linkable artifact that can embody a native-library \
+                         identity"
+                    )));
+                }
+                None => {
+                    return Err(invalid(format!(
+                        "target {target:?} has no `standards` row; a `links` claim must name a \
+                         published `library` target"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse a normal, build, or development dependency table.
+    fn dependencies(
+        &self,
+        raw_table: BTreeMap<String, RawIndexPackageDep>,
+    ) -> Result<BTreeMap<PackageName, IndexPackageDependency>, IndexError> {
+        let mut deps: BTreeMap<PackageName, IndexPackageDependency> = BTreeMap::new();
+        for (dep_name, raw_dep) in raw_table {
+            let dep_name_validated = validated_package_name(&dep_name)?;
+            let (req_input, optional, features, default_features, condition) = match raw_dep {
+                RawIndexPackageDep::Bare(s) => (s, false, Vec::new(), true, None),
+                RawIndexPackageDep::Rich(t) => (
+                    t.version,
+                    t.optional,
+                    t.features,
+                    t.default_features,
+                    t.target,
+                ),
+            };
+            let req = cabin_core::version_req::parse_lenient(&req_input).map_err(|source| {
+                IndexError::InvalidRequirement {
+                    package: self.package.to_owned(),
+                    version: self.version.to_owned(),
+                    dep: dep_name.clone(),
+                    requirement: req_input.clone(),
+                    source,
+                }
+            })?;
+            self.validate_dependency_condition(&dep_name, condition.as_ref())?;
+            deps.insert(
+                dep_name_validated,
+                IndexPackageDependency {
+                    req,
+                    optional,
+                    features,
+                    default_features,
+                    condition,
+                },
+            );
+        }
+        Ok(deps)
+    }
+
+    /// Resolution ignores these gates, but the index must describe a
+    /// dependency condition the manifest can express.
+    fn validate_dependency_condition(
+        &self,
+        dep: &str,
+        condition: Option<&Condition>,
+    ) -> Result<(), IndexError> {
+        let Some(condition) = condition else {
+            return Ok(());
+        };
+        if condition.references_compiler() {
+            return Err(IndexError::CompilerConditionedDependency {
+                package: self.package.to_owned(),
+                version: self.version.to_owned(),
+                dep: dep.to_owned(),
+                condition: condition.to_string(),
+            });
+        }
+        if condition.references_feature() {
+            return Err(IndexError::FeatureConditionedDependency {
+                package: self.package.to_owned(),
+                version: self.version.to_owned(),
+                dep: dep.to_owned(),
+                condition: condition.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Parse and resolve a `source` block on an index version entry.
+    ///
+    /// Validates `type` (`archive` or `recipe`) and `format` (`zip` only).
+    /// The [`SourceContext`] decides whether the raw `path` value becomes a
+    /// [`SourceLocation::LocalPath`] or a [`SourceLocation::HttpUrl`].
+    fn source_location(
+        &self,
+        raw: RawSourceArtifact,
+    ) -> Result<(SourceKind, SourceLocation), IndexError> {
+        let RawSourceArtifact { kind, path, format } = raw;
+        let kind = match kind.as_str() {
+            "archive" => SourceKind::Archive,
+            "recipe" => SourceKind::Recipe,
+            _ => {
+                return Err(IndexError::UnsupportedSourceType {
+                    package: self.package.to_owned(),
+                    version: self.version.to_owned(),
+                    value: kind,
+                });
+            }
+        };
+        if format != "zip" {
+            return Err(IndexError::UnsupportedSourceFormat {
+                package: self.package.to_owned(),
+                version: self.version.to_owned(),
+                value: format,
+            });
+        }
+        if path.is_empty() {
+            return Err(IndexError::MissingSourcePath {
+                package: self.package.to_owned(),
+                version: self.version.to_owned(),
+            });
+        }
+
+        let location = match self.source {
+            SourceContext::LocalDir(parent_dir) => {
+                if cabin_fs::path::refused_project_path(&path) {
+                    return Err(IndexError::NetworkSourcePath {
+                        package: self.package.to_owned(),
+                        version: self.version.to_owned(),
+                        path,
+                    });
+                }
+                // An absolute path replaces the directory.
+                SourceLocation::LocalPath(parent_dir.join(path))
+            }
+            SourceContext::HttpUrl(resolver) => SourceLocation::HttpUrl(resolver(&path)?),
+        };
+        Ok((kind, location))
+    }
 }
 
 fn from_raw<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, IndexError> {
@@ -633,73 +791,6 @@ fn from_raw<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, IndexError> 
     })
 }
 
-/// Re-validate a published `links` table like the typed `standards`
-/// and `upstream` fields: index documents are an external trust
-/// boundary, so target keys must satisfy the target-name grammar,
-/// identity values the links grammar, each identity may be claimed
-/// at most once, and every claim must name a non-header-only
-/// `standards` row - publish writes a row for every library-like
-/// target, so a missing row (or its `header-only` flag) marks a
-/// claim the manifest's library-only rule would have rejected.
-/// These are the same rules the manifest parser and the hosted
-/// registry's publish validation enforce.
-fn validate_links(
-    package: &str,
-    version: &str,
-    links: &BTreeMap<String, String>,
-    standards: &cabin_core::StandardsMetadata,
-) -> Result<(), IndexError> {
-    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for (target, identity) in links {
-        cabin_core::TargetName::new(target.clone()).map_err(|err| IndexError::InvalidLinks {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            message: err.to_string(),
-        })?;
-        cabin_core::validate_links_identity(identity).map_err(|err| IndexError::InvalidLinks {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            message: err.to_string(),
-        })?;
-        if !seen.insert(identity) {
-            return Err(IndexError::InvalidLinks {
-                package: package.to_owned(),
-                version: version.to_owned(),
-                message: format!("identity {identity:?} is claimed by more than one target"),
-            });
-        }
-    }
-    // Cross-table pass, after the table's self-contained rules so a
-    // table that violates both reports the grammar/uniqueness error.
-    for target in links.keys() {
-        match standards.targets.get(target) {
-            Some(row) if !row.header_only => {}
-            Some(_) => {
-                return Err(IndexError::InvalidLinks {
-                    package: package.to_owned(),
-                    version: version.to_owned(),
-                    message: format!(
-                        "target {target:?} is header-only; only `library` and `shared-library` \
-                         targets produce a linkable artifact that can embody a native-library \
-                         identity"
-                    ),
-                });
-            }
-            None => {
-                return Err(IndexError::InvalidLinks {
-                    package: package.to_owned(),
-                    version: version.to_owned(),
-                    message: format!(
-                        "target {target:?} has no `standards` row; a `links` claim must name a \
-                         published `library` target"
-                    ),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Validate `name` as a [`PackageName`], mapping failure to
 /// [`IndexError::InvalidPackageName`].
 fn validated_package_name(name: &str) -> Result<PackageName, IndexError> {
@@ -707,140 +798,6 @@ fn validated_package_name(name: &str) -> Result<PackageName, IndexError> {
         package: name.to_owned(),
         message: err.to_string(),
     })
-}
-
-/// Parse a normal, build, or development dependency table.
-/// `package` and `version` only feed the error context.
-fn parse_kinded_dependencies(
-    package: &str,
-    version: &str,
-    raw_table: BTreeMap<String, RawIndexPackageDep>,
-) -> Result<BTreeMap<PackageName, IndexPackageDependency>, IndexError> {
-    let mut deps: BTreeMap<PackageName, IndexPackageDependency> = BTreeMap::new();
-    for (dep_name, raw_dep) in raw_table {
-        let dep_name_validated = validated_package_name(&dep_name)?;
-        let (req_input, optional, features, default_features, condition) = match raw_dep {
-            RawIndexPackageDep::Bare(s) => (s, false, Vec::new(), true, None),
-            RawIndexPackageDep::Rich(t) => (
-                t.version,
-                t.optional,
-                t.features,
-                t.default_features,
-                t.target,
-            ),
-        };
-        let req = cabin_core::version_req::parse_lenient(&req_input).map_err(|source| {
-            IndexError::InvalidRequirement {
-                package: package.to_owned(),
-                version: version.to_owned(),
-                dep: dep_name.clone(),
-                requirement: req_input.clone(),
-                source,
-            }
-        })?;
-        validate_dependency_condition(package, version, &dep_name, condition.as_ref())?;
-        deps.insert(
-            dep_name_validated,
-            IndexPackageDependency {
-                req,
-                optional,
-                features,
-                default_features,
-                condition,
-            },
-        );
-    }
-    Ok(deps)
-}
-
-/// Resolution ignores these gates, but the index must describe a
-/// dependency condition the manifest can express.
-fn validate_dependency_condition(
-    package: &str,
-    version: &str,
-    dep: &str,
-    condition: Option<&Condition>,
-) -> Result<(), IndexError> {
-    let Some(condition) = condition else {
-        return Ok(());
-    };
-    if condition.references_compiler() {
-        return Err(IndexError::CompilerConditionedDependency {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            dep: dep.to_owned(),
-            condition: condition.to_string(),
-        });
-    }
-    if condition.references_feature() {
-        return Err(IndexError::FeatureConditionedDependency {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            dep: dep.to_owned(),
-            condition: condition.to_string(),
-        });
-    }
-    Ok(())
-}
-
-/// Parse and resolve a `source` block on an index version entry.
-///
-/// Validates `type` (`archive` or `recipe`) and `format` (`zip` only),
-/// then hands the raw `path` value to `context` to decide whether it
-/// becomes a [`SourceLocation::LocalPath`] or a
-/// [`SourceLocation::HttpUrl`].
-fn parse_source_location(
-    raw: RawSourceArtifact,
-    package: &str,
-    version: &str,
-    context: &SourceContext<'_>,
-) -> Result<(SourceKind, SourceLocation), IndexError> {
-    let RawSourceArtifact { kind, path, format } = raw;
-    let kind = match kind.as_str() {
-        "archive" => SourceKind::Archive,
-        "recipe" => SourceKind::Recipe,
-        _ => {
-            return Err(IndexError::UnsupportedSourceType {
-                package: package.to_owned(),
-                version: version.to_owned(),
-                value: kind,
-            });
-        }
-    };
-    if format != "zip" {
-        return Err(IndexError::UnsupportedSourceFormat {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            value: format,
-        });
-    }
-    if path.is_empty() {
-        return Err(IndexError::MissingSourcePath {
-            package: package.to_owned(),
-            version: version.to_owned(),
-        });
-    }
-
-    let location = match context {
-        SourceContext::LocalDir(parent_dir) => {
-            if cabin_fs::path::refused_project_path(&path) {
-                return Err(IndexError::NetworkSourcePath {
-                    package: package.to_owned(),
-                    version: version.to_owned(),
-                    path,
-                });
-            }
-            let raw_path = PathBuf::from(&path);
-            let resolved = if raw_path.is_absolute() {
-                raw_path
-            } else {
-                parent_dir.join(raw_path)
-            };
-            SourceLocation::LocalPath(resolved)
-        }
-        SourceContext::HttpUrl(resolver) => SourceLocation::HttpUrl(resolver(&path)?),
-    };
-    Ok((kind, location))
 }
 
 // ---------------------------------------------------------------------------
@@ -1303,9 +1260,14 @@ mod tests {
             path: "//server/share/a.zip".to_owned(),
             format: "zip".to_owned(),
         };
-        let context = SourceContext::LocalDir(Path::new("/registry/packages"));
+        let entry = EntryContext {
+            package: "acme/a",
+            version: "1.0.0",
+            schema: 1,
+            source: &SourceContext::LocalDir(Path::new("/registry/packages")),
+        };
         let refused = matches!(
-            parse_source_location(raw, "acme/a", "1.0.0", &context),
+            entry.source_location(raw),
             Err(IndexError::NetworkSourcePath { .. })
         );
         assert_eq!(refused, cfg!(windows));
