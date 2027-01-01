@@ -49,25 +49,37 @@ sources = ["src/lib.cc"]
         .unwrap();
 }
 
+/// `cabin <command>` on the workspace of [`write_app_with_path_dep`].
+fn on_workspace(dir: &TempDir, command: &str) -> Command {
+    let mut cmd = cabin();
+    cmd.args([command, "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"));
+    cmd
+}
+
+/// What `cabin explain --format json <query>` prints there.
+fn explain(dir: &TempDir, query: &[&str]) -> serde_json::Value {
+    run_json(
+        on_workspace(dir, "explain")
+            .args(["--format", "json"])
+            .args(query),
+    )
+}
+
 #[test]
 fn tree_human_format_default_emits_box_drawing() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
     // Each member is a root with its workspace label, and lib is
     // also a normal-kind child of app.
-    cabin()
-        .args(["tree", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success()
-        .stdout(
-            "\
+    on_workspace(&dir, "tree").assert().success().stdout(
+        "\
 app v0.1.0 (workspace)
 └── lib v0.1.0 [normal] (workspace)
 
 lib v0.1.0 (workspace)
 ",
-        );
+    );
 }
 
 #[test]
@@ -77,14 +89,7 @@ fn tree_json_format_is_valid_structured_document() {
     let stdout = |cmd: &mut Command| {
         String::from_utf8(cmd.assert().success().get_output().stdout.clone()).unwrap()
     };
-    let tree = || {
-        stdout(
-            cabin()
-                .args(["tree", "--manifest-path"])
-                .arg(dir.path().join("cabin.toml"))
-                .args(["--format", "json"]),
-        )
-    };
+    let tree = || stdout(on_workspace(&dir, "tree").args(["--format", "json"]));
     let document = tree();
     assert_eq!(tree(), document, "tree output must be byte-stable");
     // Resolving the graph changes nothing here.
@@ -125,16 +130,7 @@ default-members = ["app"]
         )
         .unwrap();
 
-    let output = cabin()
-        .args(["tree", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--format", "json"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(on_workspace(&dir, "tree").args(["--format", "json"]));
     let roots = value.as_array().expect("forest must be a JSON array");
     let root_names: Vec<&str> = roots
         .iter()
@@ -144,7 +140,7 @@ default-members = ["app"]
     assert_eq!(
         root_names,
         vec!["app"],
-        "implicit tree selection should use default-members, got: {stdout}"
+        "implicit tree selection should use default-members, got: {value}"
     );
     assert_eq!(roots[0]["children"][0]["name"], "lib");
 }
@@ -601,12 +597,7 @@ fn resolved_tree_rejects_a_missing_index_edge_even_when_another_kind_loads_the_p
 fn explain_package_marks_selected_root() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--format", "json", "package", "app"]),
-    );
+    let value = explain(&dir, &["package", "app"]);
     assert_eq!(value["kind"], "package");
     assert_eq!(value["name"], "app");
     assert_eq!(value["is_selected_root"], true);
@@ -620,9 +611,7 @@ fn explain_package_queries_refuse_mixed_case_names() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
     for query in ["package", "source", "build-config"] {
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
+        on_workspace(&dir, "explain")
             .args([query, "App"])
             .assert()
             .failure()
@@ -638,13 +627,7 @@ fn explain_package_traces_dep_path_from_root() {
     // path to lib is via `app -> lib`.  Without this the
     // workspace's other primary package (lib itself) would
     // contribute a length-1 self-path that sorts first.
-    let value = run_json(
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--package", "app"])
-            .args(["--format", "json", "package", "lib"]),
-    );
+    let value = explain(&dir, &["--package", "app", "package", "lib"]);
     let paths = value["paths"].as_array().unwrap();
     assert!(!paths.is_empty(), "lib must be reachable from a root");
     let first = paths[0].as_array().unwrap();
@@ -657,9 +640,7 @@ fn explain_package_traces_dep_path_from_root() {
 fn explain_unknown_package_returns_diagnostic() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let assertion = cabin()
-        .args(["explain", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    let assertion = on_workspace(&dir, "explain")
         .args(["package", "missing"])
         .assert()
         .failure();
@@ -678,12 +659,7 @@ fn explain_unknown_package_returns_diagnostic() {
 fn explain_target_reports_languages_and_kind() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--format", "json", "target", "lib"]),
-    );
+    let value = explain(&dir, &["target", "lib"]);
     assert_eq!(value["kind"], "target");
     assert_eq!(value["package"], "lib");
     assert_eq!(value["target"], "lib");
@@ -696,12 +672,7 @@ fn explain_target_reports_languages_and_kind() {
 fn explain_source_reports_workspace_member_provenance() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--format", "json", "source", "app"]),
-    );
+    let value = explain(&dir, &["source", "app"]);
     assert_eq!(value["kind"], "source");
     assert_eq!(value["name"], "app");
     assert_eq!(value["source"]["kind"], "workspace-member");
@@ -711,9 +682,7 @@ fn explain_source_reports_workspace_member_provenance() {
 fn explain_feature_query_without_separator_errors() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let assertion = cabin()
-        .args(["explain", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    let assertion = on_workspace(&dir, "explain")
         .args(["feature", "no-separator"])
         .assert()
         .failure();
@@ -728,12 +697,7 @@ fn explain_feature_query_without_separator_errors() {
 fn explain_build_config_emits_fingerprint_field() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
-    let value = run_json(
-        cabin()
-            .args(["explain", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--format", "json", "build-config", "app"]),
-    );
+    let value = explain(&dir, &["build-config", "app"]);
     assert_eq!(value["kind"], "build-config");
     assert_eq!(value["package"], "app");
     let cfg = &value["configuration"];
