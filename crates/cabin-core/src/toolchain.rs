@@ -163,15 +163,6 @@ impl ToolSpec {
             ToolSpec::Name(n) => n.clone(),
         }
     }
-
-    /// View as a borrowed `Utf8Path` regardless of variant.  Used by
-    /// the resolver when probing for executables.
-    pub fn as_path(&self) -> &Utf8Path {
-        match self {
-            ToolSpec::Path(p) => p.as_path(),
-            ToolSpec::Name(n) => Utf8Path::new(n),
-        }
-    }
 }
 
 fn looks_like_path(raw: &str) -> bool {
@@ -373,12 +364,7 @@ impl ResolvedToolchain {
 
     /// Iterator over every populated tool, sorted by [`ToolKind`].
     pub fn iter(&self) -> impl Iterator<Item = &ResolvedTool> {
-        let mut entries: Vec<&ResolvedTool> = Vec::with_capacity(3);
-        entries.extend(&self.cc);
-        entries.extend(&self.cxx);
-        entries.push(&self.ar);
-        entries.sort_by_key(|t| t.kind);
-        entries.into_iter()
+        self.cc.iter().chain(&self.cxx).chain([&self.ar])
     }
 
     /// Compact JSON view used by `cabin metadata`.

@@ -47,25 +47,17 @@ impl ToolchainDetectionReport {
     /// an absent C or C++ compiler omits its block.
     pub fn as_json(&self) -> serde_json::Value {
         let mut obj = serde_json::Map::new();
-        if let Some(cxx) = &self.cxx {
-            obj.insert(
-                "cxx".to_owned(),
-                serde_json::json!({
-                    "path": cxx.path.as_str().to_owned(),
-                    "identity": cxx.identity.as_json(),
-                    "capabilities": cxx_capabilities_as_json(&cxx.capabilities),
-                }),
-            );
-        }
-        if let Some(cc) = &self.cc {
-            obj.insert(
-                "cc".to_owned(),
-                serde_json::json!({
-                    "path": cc.path.as_str().to_owned(),
-                    "identity": cc.identity.as_json(),
-                    "capabilities": cxx_capabilities_as_json(&cc.capabilities),
-                }),
-            );
+        for (key, compiler) in [("cxx", &self.cxx), ("cc", &self.cc)] {
+            if let Some(compiler) = compiler {
+                obj.insert(
+                    key.to_owned(),
+                    serde_json::json!({
+                        "path": compiler.path.as_str().to_owned(),
+                        "identity": compiler.identity.as_json(),
+                        "capabilities": cxx_capabilities_as_json(&compiler.capabilities),
+                    }),
+                );
+            }
         }
         obj.insert(
             "ar".to_owned(),
