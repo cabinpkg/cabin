@@ -165,17 +165,18 @@ fn target_outputs_follow_a_custom_build_dir() {
 }
 
 #[test]
-fn clean_never_removes_a_target_tree_from_before_targets_as_a_profile() {
+fn clean_refuses_a_profile_directory_with_a_build_tree_directly_below() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let triple = "aarch64-unknown-linux-gnu";
     write_project(dir, triple);
     claim_build_dir(&dir.join("build"), dir);
-    // What `cabin build --target <triple>` wrote before `.targets`.
-    let previous = dir.join("build").join(triple);
-    let output = assert_fs::fixture::ChildPath::new(previous.join("dev/packages/app/app"));
-    output.write_str("cross").unwrap();
-    assert_fs::fixture::ChildPath::new(previous.join("dev/build.ninja"))
+    // What a build of another workspace with `--build-dir` at this path
+    // writes.
+    let separate = dir.join("build").join(triple);
+    let output = assert_fs::fixture::ChildPath::new(separate.join("dev/packages/app/app"));
+    output.write_str("other").unwrap();
+    assert_fs::fixture::ChildPath::new(separate.join("dev/build.ninja"))
         .write_str("ninja")
         .unwrap();
 
@@ -189,27 +190,27 @@ fn clean_never_removes_a_target_tree_from_before_targets_as_a_profile() {
                 "{} as profile `{triple}`",
                 host_path(&format!("build/{triple}"))
             )))
-            .stderr(predicate::str::contains("yourself"));
-        output.assert("cross");
+            .stderr(predicate::str::contains("separate build directory"));
+        output.assert("other");
     }
-    // Cleaning the triple reaches only its current tree.
+    // Cleaning the triple reaches only the tree below `.targets`.
     cabin_at(dir, &["clean", "--target", triple]).success();
-    output.assert("cross");
+    output.assert("other");
     // Emptying the whole build directory removes it.
     cabin_at(dir, &["clean"]).success();
-    assert!(!previous.exists());
+    assert!(!separate.exists());
 
     // Without an owner record nothing says the tree is Cabin's, so the
     // refusal is the ownership one, not advice to remove the tree.
     fs::remove_file(dir.join("build").join(cabin_build::owner::OWNER_FILENAME)).unwrap();
-    output.write_str("cross").unwrap();
-    assert_fs::fixture::ChildPath::new(previous.join("dev/build.ninja"))
+    output.write_str("other").unwrap();
+    assert_fs::fixture::ChildPath::new(separate.join("dev/build.ninja"))
         .write_str("ninja")
         .unwrap();
     let assert = cabin_at(dir, &["clean", "--profile", triple]).failure();
     let stderr = stderr_with_wrapping_joined(&assert);
     assert!(stderr.contains("norecordoftheworkspace"), "{stderr}");
-    output.assert("cross");
+    output.assert("other");
 }
 
 #[test]
