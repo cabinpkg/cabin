@@ -164,12 +164,7 @@ pub fn resolve_formatter_executable<F>(env: F) -> OsString
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    if let Some(value) = env(CABIN_FMT_ENV)
-        && !value.is_empty()
-    {
-        return value;
-    }
-    OsString::from(DEFAULT_FORMATTER_EXECUTABLE)
+    cabin_env::resolve_tool_executable(env, CABIN_FMT_ENV, DEFAULT_FORMATTER_EXECUTABLE)
 }
 
 /// Run `clang-format` over the requested files.
@@ -198,8 +193,7 @@ pub fn run_formatter(request: &FormatRequest) -> Result<FormatReport, FormatErro
     let mut cmd = Command::new(&request.executable);
     // The registry credentials are Cabin's input, not the formatter's:
     // scrub them so the spawned tool can never read them.
-    cmd.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-    cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    cabin_env::without_registry_credentials(&mut cmd);
     // `--style=file` (clang-format's default) reads the nearest
     // `.clang-format` in each file's directory or its parents.
     // Passing it explicitly keeps that rule when `CABIN_FMT`

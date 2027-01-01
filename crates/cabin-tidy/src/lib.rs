@@ -178,12 +178,7 @@ pub fn resolve_tidy_executable<F>(env: F) -> OsString
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    if let Some(value) = env(CABIN_TIDY_ENV)
-        && !value.is_empty()
-    {
-        return value;
-    }
-    OsString::from(DEFAULT_TIDY_EXECUTABLE)
+    cabin_env::resolve_tool_executable(env, CABIN_TIDY_ENV, DEFAULT_TIDY_EXECUTABLE)
 }
 
 /// Run `run-clang-tidy` over the requested files.
@@ -219,8 +214,7 @@ pub fn run_tidy(request: &TidyRequest) -> Result<TidyReport, TidyError> {
     let mut cmd = Command::new(&request.executable);
     // The registry credentials are Cabin's input, not the linter's:
     // scrub them so the spawned tool can never read them.
-    cmd.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-    cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    cabin_env::without_registry_credentials(&mut cmd);
     cmd.arg("-p").arg(&request.compile_database_dir);
     if matches!(request.mode, TidyMode::Fix) {
         cmd.arg("-fix");

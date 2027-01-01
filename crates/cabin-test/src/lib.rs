@@ -497,8 +497,7 @@ impl<'a> RunningTest<'a> {
         // The registry credentials are Cabin's input, not the test's:
         // scrub them so arbitrary test code can never read them from
         // its environment.
-        command.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-        command.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+        cabin_env::without_registry_credentials(&mut command);
         // Retry on `ETXTBSY`: Linux refuses to exec a file that any
         // process still holds open for writing, such as the linker of a
         // concurrent build that has not yet closed this executable.

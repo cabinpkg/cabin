@@ -343,9 +343,7 @@ fn open_browser(url: &str, github_url: &str) {
     };
     // Drop the credential env vars every other Cabin subprocess
     // drops: a browser helper has no business inheriting them.
-    let _ = command
-        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
-        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+    let _ = cabin_env::without_registry_credentials(&mut command)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

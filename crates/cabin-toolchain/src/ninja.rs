@@ -52,10 +52,7 @@ pub fn ninja_reads_as_written(ninja: &Path, build_file: &[u8]) -> bool {
     build_file
         .split(|byte| *byte == b'\n')
         .all(ascii_but_for_header)
-        || Command::new(ninja)
-            .args(["-t", "wincodepage"])
-            .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
-            .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        || cabin_env::without_registry_credentials(Command::new(ninja).args(["-t", "wincodepage"]))
             .output()
             .is_ok_and(|output| {
                 output.status.success()

@@ -92,6 +92,44 @@ echo "${CABIN_REGISTRY_TOKEN-none} ${ACTIONS_ID_TOKEN_REQUEST_TOKEN-none}" >"$0.
     assert_eq!(saw, "none none\n");
 }
 
+/// Cabin runs the compiler to identify it, and that run starts without
+/// the registry credentials too.  The fake Ninja runs nothing, so every
+/// run the compiler records is one of Cabin's own.
+#[cfg(unix)]
+#[test]
+fn compiler_probes_start_without_the_registry_credentials() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_project(dir.path());
+    let ninja = dir.path().join("ninja");
+    write_executable(&ninja, "#!/bin/sh\n");
+    let real = ["c++", "clang++", "g++"]
+        .into_iter()
+        .find_map(|name| which::which(name).ok())
+        .expect("a C++ compiler");
+    let compiler = dir.path().join("c++");
+    write_executable(
+        &compiler,
+        r#"#!/bin/sh
+echo "${CABIN_REGISTRY_TOKEN-none} ${ACTIONS_ID_TOKEN_REQUEST_TOKEN-none}" >>"$0.saw"
+exec "$REAL_CXX" "$@"
+"#,
+    );
+    cabin()
+        .arg("build")
+        .current_dir(dir.path())
+        .env("NINJA", &ninja)
+        .env("CXX", &compiler)
+        .env("REAL_CXX", &real)
+        .env("CABIN_REGISTRY_TOKEN", "cabin_secretToken1234")
+        .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-oidc-secret")
+        .assert()
+        .success();
+    let saw = fs::read_to_string(dir.path().join("c++.saw")).unwrap();
+    assert!(!saw.is_empty());
+    assert!(saw.lines().all(|line| line == "none none"), "{saw}");
+}
+
 #[test]
 fn a_cache_hit_without_a_depfile_discards_stale_prerequisites() {
     let dir = TempDir::new().unwrap();
