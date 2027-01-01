@@ -2106,7 +2106,8 @@ mod tests {
         CompileMode, LinkAction,
     };
     use cabin_core::OptLevel;
-    use cabin_driver::{AssembleAction, Dialect};
+    use cabin_driver::{AssembleAction, Dialect, HeaderMap, ModuleCompile, ModuleFormat};
+    use camino::Utf8Path;
     use std::assert_matches;
     use std::collections::BTreeSet;
 
@@ -2671,7 +2672,7 @@ build lib: cxx_archive
     /// the build file it always had.
     #[test]
     fn module_edges_scan_collate_and_bind_compiles_to_the_dyndep_file() {
-        use cabin_driver::{CollateUnit, ModuleCompile, ModuleFormat};
+        use cabin_driver::CollateUnit;
         let path = Utf8PathBuf::from;
         let modules = Box::new(ModuleCompile {
             format: ModuleFormat::Clang,
@@ -3230,6 +3231,203 @@ build lib: cxx_archive
         }
     }
 
+    /// The build file and the compile database need the header alike.  An
+    /// empty one keeps its time, so that no compile runs again.
+    #[test]
+    fn a_gnu_build_directory_has_an_empty_header_and_an_msvc_one_is_left_alone() {
+        type Write = fn(&Path, &Path, &BuildGraph) -> Result<bool, NinjaError>;
+        let writers: [(&str, Write); 2] = [
+            ("build.ninja", |profile_dir, path, graph| {
+                let runner = Path::new("/opt/cabin/bin/cabin");
+                write_build_ninja(profile_dir, path, graph, runner, "{}")
+            }),
+            ("compile_commands.json", |profile_dir, path, graph| {
+                write_empty_header(profile_dir, graph.dialect)?;
+                crate::write_compile_commands(path, graph)
+            }),
+        ];
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for (file, write) in writers {
+            let dir = assert_fs::TempDir::new().unwrap();
+            let path = dir.path().join("plan").join(file);
+            std::fs::create_dir(dir.path().join("plan")).unwrap();
+            let header = dir.path().join(EMPTY_HEADER);
+            let gnu = graph_with(vec![compile_action()], vec![]);
+            assert!(
+                write(dir.path(), &path, &gnu).unwrap(),
+                "a new {file} is a change"
+            );
+            assert_eq!(std::fs::read(&header).unwrap(), b"");
+
+            let writable = std::fs::File::options().write(true).open(&header);
+            writable.unwrap().set_modified(old).unwrap();
+            write(dir.path(), &path, &gnu).unwrap();
+            let kept = std::fs::metadata(&header).unwrap().modified().unwrap();
+            assert_eq!(kept, old);
+
+            std::fs::write(&header, "#define X\n").unwrap();
+            assert!(
+                !write(dir.path(), &path, &gnu).unwrap(),
+                "{file} is the same"
+            );
+            assert_eq!(std::fs::read(&header).unwrap(), b"");
+
+            let msvc = msvc_graph_with(vec![compile_action()]);
+            std::fs::write(&header, "#define X\n").unwrap();
+            write(dir.path(), &path, &msvc).unwrap();
+            assert_eq!(std::fs::read(&header).unwrap(), b"#define X\n");
+            std::fs::remove_file(&header).unwrap();
+            write(dir.path(), &path, &msvc).unwrap();
+            assert!(!header.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_empty_header_replaces_a_link_even_to_an_empty_file() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (header, target) = (dir.path().join(EMPTY_HEADER), dir.path().join("target"));
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &header).unwrap();
+        write_empty_header(dir.path(), Dialect::GnuLike).unwrap();
+        assert!(std::fs::symlink_metadata(&header).unwrap().is_file());
+        assert!(target.is_file());
+    }
+
+    /// A compile of a source with modules, with a header map in `root` that
+    /// says where to find the compiled `header` and another one.
+    fn mapped_compile(root: &Utf8Path, format: ModuleFormat, header: &str) -> CompileAction {
+        // In a map for GCC, a header's name ends at the first blank.
+        let other = match format {
+            ModuleFormat::Msvc => "b c.h",
+            _ => "b.h",
+        };
+        let BuildAction::Compile(compile) = compile_with(|compile| {
+            compile.standard = cabin_core::LanguageStandard::Cxx(cabin_core::CxxStandard::Cxx20);
+            compile.header_map = Some(Box::new(HeaderMap {
+                file: root.join("maps/main.map"),
+                rows: vec![
+                    (header.into(), "first.unit".into()),
+                    (other.into(), "second.unit".into()),
+                ],
+            }));
+            compile.modules = Some(Box::new(ModuleCompile {
+                format,
+                interface: None,
+                map: root.join("main.o.modmap"),
+                dyndep: root.join("app+modules.dd"),
+            }));
+        }) else {
+            unreachable!("compile_with builds a compile");
+        };
+        compile
+    }
+
+    #[test]
+    fn a_header_map_is_written_for_its_compile_and_not_for_the_scan() {
+        for (dialect, format, expected) in [
+            (
+                Dialect::GnuLike,
+                ModuleFormat::Gcc,
+                "a.h first.unit\nb.h second.unit\n",
+            ),
+            (
+                Dialect::Msvc,
+                ModuleFormat::Msvc,
+                "\u{feff}/headerUnit a.h=first.unit\n/headerUnit \"b c.h=second.unit\"\n",
+            ),
+        ] {
+            let dir = assert_fs::TempDir::new().unwrap();
+            let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+            let scan = CompileAction {
+                mode: CompileMode::Scan {
+                    report: root.join("main.o.ddi"),
+                    scanner: None,
+                },
+                ..mapped_compile(&root, format, "scan.h")
+            };
+            let compile = mapped_compile(&root, format, "a.h");
+            let mut graph = graph_with(vec![BuildAction::Compile(compile)], vec![]);
+            graph.dialect = dialect;
+            let path = dir.path().join("build.ninja");
+            // The second time, only the scan could write the map.
+            for action in [None, Some(BuildAction::Compile(scan))] {
+                graph.actions.extend(action);
+                write_build_ninja(
+                    dir.path(),
+                    &path,
+                    &graph,
+                    Path::new("/opt/cabin/bin/cabin"),
+                    "{}",
+                )
+                .unwrap();
+                let map = std::fs::read_to_string(root.join("maps/main.map")).unwrap();
+                assert_eq!(map, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_made_is_named_and_keeps_the_build_file() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let path = dir.path().join("build.ninja");
+        std::fs::write(&path, "before").unwrap();
+        std::fs::write(root.join("maps"), "a file").unwrap();
+        let compile = mapped_compile(&root, ModuleFormat::Gcc, "a.h");
+        let graph = graph_with(vec![BuildAction::Compile(compile)], vec![]);
+        assert_matches!(
+            write_build_ninja(dir.path(), &path, &graph, Path::new("/opt/cabin/bin/cabin"), "{}"),
+            Err(NinjaError::Io { path, .. }) if path == root.join("maps")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    }
+
+    #[test]
+    fn a_graph_that_cannot_be_rendered_changes_no_file() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let stamp = root.join("flags");
+        let graph = |header, last: BuildAction| {
+            let mut compile = mapped_compile(&root, ModuleFormat::Gcc, header);
+            compile.flag_files = vec![stamp.clone()];
+            let mut graph = graph_with(vec![BuildAction::Compile(compile), last], vec![]);
+            graph.flag_stamps.insert(stamp.clone(), header.into());
+            graph
+        };
+        let files = [
+            "build.ninja",
+            TOOLCHAIN_STAMP,
+            "flags",
+            "maps/main.map",
+            EMPTY_HEADER,
+        ];
+        let read = || files.map(|file| std::fs::read_to_string(root.join(file)).unwrap());
+        let write = |graph: &BuildGraph, identity| {
+            let path = dir.path().join("build.ninja");
+            write_build_ninja(
+                dir.path(),
+                &path,
+                graph,
+                Path::new("/opt/cabin/bin/cabin"),
+                identity,
+            )
+        };
+        write(&graph("a.h", archive_action()), "gcc 13").unwrap();
+        std::fs::write(root.join(EMPTY_HEADER), "damaged").unwrap();
+        let before = read();
+
+        let no_name = compile_with(|compile| compile.object = Utf8PathBuf::new());
+        let refused = write(&graph("c.h", no_name), "gcc 14");
+        assert_matches!(refused, Err(NinjaError::EmptyPath));
+        assert_eq!(read(), before);
+
+        write(&graph("c.h", archive_action()), "gcc 14").unwrap();
+        for (file, (now, before)) in files.iter().zip(read().iter().zip(&before)) {
+            assert!(*file == "build.ninja" || now != before, "{file}");
+        }
+    }
+
     #[test]
     fn unchanged_build_ninja_keeps_its_modification_time() {
         let dir = assert_fs::TempDir::new().unwrap();
@@ -3701,6 +3899,41 @@ build lib: cxx_archive
         }
     }
 
+    /// `docs/toolchains.md` names the length up to which a command stays as it
+    /// is.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_command_longer_than_the_documented_length_goes_into_a_response_file() {
+        let longest = if cfg!(windows) { 24 } else { 120 } * 1024;
+        for (action, file) in [
+            (archive_action(), "@/abs/build/libfoo.a+.rsp"),
+            (link_action(), "@/abs/build/hello+.rsp"),
+        ] {
+            let command = |padding: usize| {
+                let long = format!("/abs/{}.o", "x".repeat(padding));
+                let mut action = action.clone();
+                match &mut action {
+                    BuildAction::Archive(archive) => archive.inputs.push(long.into()),
+                    BuildAction::Link(link) => link.inputs.push(long.into()),
+                    _ => unreachable!("neither an archive nor a link"),
+                }
+                let graph = graph_with(vec![action], vec![]);
+                let body = render(&graph).unwrap();
+                let (_, command) = body
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.split_once("command = ").or(line.split_once("cmd = ")))
+                    .unwrap();
+                command.to_owned()
+            };
+            let padding = longest - command(0).len();
+            let inline = command(padding);
+            assert_eq!(inline.len(), longest);
+            assert!(!inline.contains(file));
+            assert!(command(padding + 1).contains(file));
+        }
+    }
+
     #[test]
     fn a_link_that_clang_cl_would_garble_is_refused_on_windows() {
         let BuildAction::Link(mut link) = link_action() else {
@@ -3710,7 +3943,14 @@ build lib: cxx_archive
         link.inputs = vec!["C:/b/\u{4e0a}.obj".into()];
         let graph = msvc_graph_with(vec![BuildAction::Link(link)]);
         let render = |limit| render_with_inline_limit(&graph, Path::new("cabin"), limit);
-        assert_eq!(render(0).is_err(), cfg!(windows));
+        if cfg!(windows) {
+            assert_matches!(
+                render(0),
+                Err(NinjaError::UnlinkableByClangCl(argument)) if argument == "C:/b/\u{4e0a}.obj"
+            );
+        } else {
+            render(0).unwrap();
+        }
         render(1000).unwrap();
     }
 
@@ -3777,5 +4017,94 @@ build lib: cxx_archive
         assert!(changed.add(&two, "same"));
         changed.write().unwrap();
         assert_eq!(std::fs::read_to_string(&two).unwrap(), "same");
+    }
+
+    #[test]
+    fn only_a_file_read_to_its_end_can_hold_the_same() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let path = dir.path().join("big");
+        let body = vec![b'a'; 200 * 1024];
+        std::fs::write(&path, &body).unwrap();
+        assert!(holds(&path, &body));
+        for index in [0, 100 * 1024] {
+            let mut other = body.clone();
+            other[index] = b'b';
+            assert!(!holds(&path, &other), "byte {index}");
+        }
+        assert!(!holds(&path, &[&body[..], b"a"].concat()));
+
+        // The kernel gives these files no length.  The first has a text, and
+        // nothing is mapped where a read of the second starts.
+        #[cfg(target_os = "linux")]
+        for (file, read) in [("/proc/self/stat", Some(1)), ("/proc/self/mem", None)] {
+            if let Ok(mut open) = std::fs::File::open(file) {
+                assert_eq!(open.metadata().unwrap().len(), 0);
+                assert_eq!(open.read(&mut [0]).ok(), read);
+                assert!(!holds(Path::new(file), b""), "{file}");
+            }
+        }
+    }
+
+    /// The proofs assume this of the derived `clone`.
+    #[test]
+    fn a_compile_that_shows_its_includes_differs_in_nothing_else() {
+        let compile = |clang_depfile| CompileAction {
+            standard: cabin_core::LanguageStandard::C(cabin_core::CStandard::C17),
+            gnu_extensions: true,
+            source: "source".into(),
+            object: "object".into(),
+            mode: CompileMode::SyntaxOnly {
+                stamp: "stamp".into(),
+            },
+            depfile: Some("depfile".into()),
+            clang_depfile,
+            module_response: Some("response".into()),
+            clang_cl: true,
+            compiler: "compiler".into(),
+            target: Some("target".into()),
+            sysroot: Some(cabin_core::Sysroot {
+                path: "sysroot".into(),
+                apple: true,
+            }),
+            compiler_wrapper: Some("wrapper".into()),
+            arguments: CompileArguments {
+                opt_level: OptLevel::O3,
+                debug_info: true,
+                define_ndebug: true,
+                include_dirs: vec!["include".into()],
+                system_include_dirs: vec!["system".into()],
+                defines: vec!["DEFINE".into()],
+                instruction_sets: vec![cabin_core::InstructionSet::Avx2],
+                fp_contract: Some(cabin_core::FpContract::Off),
+                float_store: true,
+                strict_aliasing: false,
+                wrapv: true,
+                objc_arc: true,
+                pic: true,
+                dynamic_runtime: true,
+                zc_cplusplus: true,
+                enable_cxx_modules: true,
+                provider_flags: vec!["provider".into()],
+                extra_flags: vec!["extra".into()],
+            },
+            modules: Some(Box::new(ModuleCompile {
+                format: ModuleFormat::ClangCl,
+                interface: Some("interface".into()),
+                map: "map".into(),
+                dyndep: "dyndep".into(),
+            })),
+            header_units: vec!["unit".into()],
+            header_map: Some(Box::new(HeaderMap {
+                file: "header map".into(),
+                rows: vec![("header".into(), "unit".into())],
+            })),
+            pch: Some(PchUse::Text("pch".into())),
+            flag_files: vec!["flags".into()],
+            description: "description".into(),
+        };
+        assert_eq!(
+            crate::trusted::show_includes(&compile(true)),
+            compile(false)
+        );
     }
 }

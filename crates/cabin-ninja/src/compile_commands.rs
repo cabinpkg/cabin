@@ -212,7 +212,7 @@ mod tests {
         let dir = assert_fs::TempDir::new().unwrap();
         let path = dir.path().join("compile_commands.json");
         let graph = graph_with_single_compile();
-        write_compile_commands(&path, &graph).unwrap();
+        assert!(write_compile_commands(&path, &graph).unwrap());
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, render_compile_commands(&graph).unwrap());
     }
@@ -223,9 +223,10 @@ mod tests {
         let path = dir.path().join("compile_commands.json");
         std::fs::write(&path, "stale\n").unwrap();
         let graph = graph_with_single_compile();
-        write_compile_commands(&path, &graph).unwrap();
+        assert!(write_compile_commands(&path, &graph).unwrap());
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, render_compile_commands(&graph).unwrap());
+        assert!(!write_compile_commands(&path, &graph).unwrap());
     }
 
     #[test]

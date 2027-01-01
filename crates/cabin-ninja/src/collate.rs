@@ -2034,6 +2034,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(api.is_interface(report).unwrap(), None);
+        std::fs::write(report, "{").unwrap();
+        assert!(matches!(
+            api.is_interface(report),
+            Err(CollateError::Parse { path, .. }) if path == *report
+        ));
+        std::fs::remove_file(report).unwrap();
+        assert!(matches!(
+            api.is_interface(report),
+            Err(CollateError::Read { path, .. }) if path == *report
+        ));
+    }
+
+    #[test]
+    fn an_exported_module_names_every_interface_that_an_import_reads() {
+        let dir = TempDir::new().unwrap();
+        // A Ninja file cannot hold every name of a temporary directory.
+        let target = |name, sources: &[_], dependencies: &[_]| {
+            let mut action = target(&dir, name, sources, dependencies);
+            for unit in &mut action.units {
+                unit.output = format!("{}.o", unit.source).into();
+                unit.interface = Some(format!("{}.pcm", unit.source).into());
+            }
+            action
+        };
+        let base = target("base", &[("base.cppm", Some("base"), &[])], &[]);
+        let sources = [
+            ("api.cppm", Some("api"), &["zeta", "api:part"][..]),
+            ("part.cppm", Some("api:part"), &["base"]),
+            ("zeta.cppm", Some("zeta"), &[]),
+        ];
+        let lib = target("lib", &sources, &[("base", true)]);
+        collate(&dir, &base).unwrap();
+        collate(&dir, &lib).unwrap();
+        let interface = |unit: &CollateUnit| unit.interface.as_ref().unwrap().to_string();
+        let [api, part, zeta] = [0, 1, 2].map(|index| interface(&lib.units[index]));
+        let base = interface(&base.units[0]);
+        let mut modules = read_modules(&lib.table, &lib.target).unwrap().unwrap();
+        let exported = modules.find(|module| module.name == "api").unwrap();
+        assert_eq!(exported.interface, api);
+        assert_eq!(
+            exported.imports,
+            [("api:part", part), ("base", base), ("zeta", zeta)]
+                .map(|(name, file)| (name.to_owned(), file))
+        );
     }
 
     #[test]
@@ -2400,7 +2444,10 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         let second = dir.child("app/b.cc.o.modmap");
         std::fs::remove_file(second.path()).unwrap();
         second.create_dir_all().unwrap();
-        collate(&dir, &target(&dir, "app", &sources, &[two])).unwrap_err();
+        assert!(matches!(
+            collate(&dir, &target(&dir, "app", &sources, &[two])),
+            Err(CollateError::Write(NinjaError::Io { path, .. })) if path == second.path()
+        ));
         assert!(text(&dir, "app/a.cc.o.modmap").contains("two/base"));
         assert!(!dyndep.exists());
 

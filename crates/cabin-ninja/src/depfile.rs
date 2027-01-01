@@ -657,6 +657,13 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_missing_depfile_is_no_empty_list() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let missing = read_prerequisites(&dir.path().join("scan.d")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_traversable_parent_preserves_the_depfile() {
