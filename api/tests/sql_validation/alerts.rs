@@ -12,7 +12,7 @@ use cabin_api_worker::breaker::Usage;
 use cabin_api_worker::sql;
 use rusqlite::Connection;
 
-use crate::common::{at, migrated_connection, rows};
+use crate::common::{at, migrated_connection, query, rows};
 
 /// One cron pass as `glue::cron::report_alerts` runs it, whose mail
 /// fails: record each kind at its level (0 is healthy), then claim.
@@ -33,22 +33,15 @@ fn failed(conn: &Connection, minutes: u32, observed: &[(Kind, u8)]) -> Vec<Strin
             .expect("FIRE_ALERT");
         }
     }
-    let mut claim = conn.prepare(sql::CLAIM_ALERTS).expect("prepare");
-    let mut claimed: Vec<String> = claim
-        .query_map(
-            (&now, RENOTIFY, f64::from(ATTEMPTS), f64::from(CRITICAL)),
-            |row| {
-                Ok(format!(
-                    "{} {} {}",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?
-                ))
-            },
-        )
-        .expect("CLAIM_ALERTS")
-        .collect::<Result<_, _>>()
-        .expect("claimed row");
+    let binds = (&now, RENOTIFY, f64::from(ATTEMPTS), f64::from(CRITICAL));
+    let mut claimed = query(conn, sql::CLAIM_ALERTS, binds, |row| {
+        Ok(format!(
+            "{} {} {}",
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?
+        ))
+    });
     claimed.sort();
     claimed
 }

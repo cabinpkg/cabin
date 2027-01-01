@@ -6,7 +6,7 @@ use rusqlite::OptionalExtension as _;
 
 use crate::common::{
     Limits, Op, accept, admit_new, authorize, connection, count, decline, fresh_upload_id, invite,
-    migrated_connection, migration_files, remove, revoke, rows, seed_scope_collision,
+    migrated_connection, migration_files, query, remove, revoke, rows, seed_scope_collision,
     sign_in_session,
 };
 
@@ -302,20 +302,16 @@ fn backing_owner(conn: &rusqlite::Connection) -> Option<i64> {
 
 /// The history, oldest first: event, role, account, actor.
 fn history(conn: &rusqlite::Connection) -> Vec<String> {
-    let mut statement = conn.prepare(sql::LIST_SCOPE_HISTORY).expect("prepare");
-    let mut events: Vec<String> = statement
-        .query_map(rusqlite::params!["fmtlib", "github", 100], |row| {
-            Ok(format!(
-                "{} {} {} by {}",
-                row.get::<_, String>("event")?,
-                row.get::<_, String>("role")?,
-                row.get::<_, String>("login_snapshot")?,
-                row.get::<_, String>("actor_login")?,
-            ))
-        })
-        .expect("history")
-        .collect::<Result<_, _>>()
-        .expect("events");
+    let binds = rusqlite::params!["fmtlib", "github", 100];
+    let mut events = query(conn, sql::LIST_SCOPE_HISTORY, binds, |row| {
+        Ok(format!(
+            "{} {} {} by {}",
+            row.get::<_, String>("event")?,
+            row.get::<_, String>("role")?,
+            row.get::<_, String>("login_snapshot")?,
+            row.get::<_, String>("actor_login")?,
+        ))
+    });
     events.reverse();
     events
 }
@@ -473,17 +469,13 @@ fn the_listings_hold_the_invitations_that_still_stand() {
     join(&conn, OCTOCAT, "owner", MONA);
     assert_eq!(invite(&conn, "fmtlib", HUBOT, "member", OCTOCAT, NOW)[0], 1);
     let listed = |statement: &str, subject: &dyn rusqlite::ToSql, now: &str, columns: &[&str]| {
-        conn.prepare(statement)
-            .expect("prepare")
-            .query_map(rusqlite::params![subject, "github", now], |row| {
-                columns
-                    .iter()
-                    .map(|&name| row.get::<_, String>(name))
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .expect("list")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("invitation fields")
+        let binds = rusqlite::params![subject, "github", now];
+        query(&conn, statement, binds, |row| {
+            columns
+                .iter()
+                .map(|&name| row.get::<_, String>(name))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
     };
     let sent = |scope: &str, now| {
         listed(
@@ -685,14 +677,11 @@ fn membership_management_enforces_the_last_owner_rule() {
 
     // The listing resolves members back to their GitHub identity,
     // deterministically ordered.
-    let mut statement = conn.prepare(sql::LIST_SCOPE_MEMBERS).expect("prepare");
-    let members: Vec<(String, String, String)> = statement
-        .query_map(rusqlite::params!["fmtlib", "github"], |row| {
+    let binds = ["fmtlib", "github"];
+    let members: Vec<(String, String, String)> =
+        query(&conn, sql::LIST_SCOPE_MEMBERS, binds, |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .expect("list members")
-        .collect::<Result<_, _>>()
-        .expect("member rows");
+        });
     assert_eq!(
         members,
         vec![
@@ -772,12 +761,7 @@ fn the_invitation_migration_backfills_the_claims() {
 fn scope_names_list_in_order() {
     let conn = migrated_connection();
     seed_scope_collision(&conn);
-    let mut statement = conn.prepare(sql::LIST_SCOPE_NAMES).expect("prepare scopes");
-    let names: Vec<String> = statement
-        .query_map([], |row| row.get(0))
-        .expect("run scopes")
-        .collect::<Result<_, _>>()
-        .expect("scope names");
+    let names: Vec<String> = query(&conn, sql::LIST_SCOPE_NAMES, [], |row| row.get(0));
     assert_eq!(names, ["alpha", "beta"]);
 }
 

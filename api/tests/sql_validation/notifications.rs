@@ -12,7 +12,7 @@ use rusqlite::types::Value;
 
 use crate::common::{
     Limits, Op, accept, admit_new, at, authorize, changed, confirm, count, document_changed,
-    fresh_upload_id, id, invite, migrated_connection, remove, resolve, revoke, rows,
+    fresh_upload_id, id, invite, migrated_connection, query, remove, resolve, revoke, rows,
     seed_scope_collision, sign_in, sign_in_session, text, verify, verify_beta, yank_binds,
 };
 
@@ -56,33 +56,20 @@ fn claim(conn: &Connection, minutes: u32) -> Vec<String> {
 /// [`claim`] in a pass that has already served the accounts in the
 /// JSON array `served`.
 fn claim_passing_over(conn: &Connection, minutes: u32, served: &str) -> Vec<String> {
-    let mut claim = conn.prepare(sql::CLAIM_NOTIFICATION).expect("prepare");
-    let claimed: Vec<(i64, String)> = claim
-        .query_map(
-            (
-                at(minutes),
-                f64::from(ATTEMPTS),
-                f64::from(BACKOFF_MINUTES),
-                served,
-            ),
-            |row| Ok((row.get(0)?, row.get(3)?)),
-        )
-        .expect("CLAIM_NOTIFICATION")
-        .collect::<Result<_, _>>()
-        .expect("claimed row");
-    claimed
-        .into_iter()
-        .map(|(id, address)| {
-            let recipient: i64 = conn
-                .query_row(
-                    "SELECT recipient FROM notifications WHERE id = ?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .expect("the claimed row");
-            format!("{recipient} {address}")
-        })
-        .collect()
+    let binds = (
+        at(minutes),
+        f64::from(ATTEMPTS),
+        f64::from(BACKOFF_MINUTES),
+        served,
+    );
+    // The claimed row is the one that the returned id names.
+    let recipient = "SELECT recipient FROM notifications WHERE id = ?1";
+    query(conn, sql::CLAIM_NOTIFICATION, binds, |row| {
+        let id: i64 = row.get(0)?;
+        let address: String = row.get(3)?;
+        let recipient: i64 = conn.query_row(recipient, [id], |row| row.get(0))?;
+        Ok(format!("{recipient} {address}"))
+    })
 }
 
 /// Records the failed send of `user`'s row, as the pass at `minutes`
@@ -255,15 +242,8 @@ fn an_account_creation_owes_its_account_one_mail() {
             ),
         ]
     );
-    let (kind, detail): (String, String) = conn
-        .query_row(
-            "SELECT kind, detail FROM notifications WHERE recipient = ?1",
-            [mona],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("mona's row");
-    let mail = mail(&kind, &detail, "https://cabinpkg.com").expect("a mail");
-    assert!(mail.text.contains("GitHub account mona."), "{}", mail.text);
+    let text = mail_of(&conn, &format!("recipient = {mona}"));
+    assert!(text.contains("GitHub account mona."), "{text}");
 }
 
 /// A row whose recipient has no notification address is not claimed,
@@ -489,20 +469,13 @@ fn a_placed_revision_owes_its_publisher_one_mail() {
         at(15)
     )];
     assert_eq!(rows(&conn, published), owed);
-    let detail: String = conn
-        .query_row(
-            "SELECT detail FROM notifications WHERE kind = 'revision_published'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("the row");
-    let mail = mail("revision_published", &detail, "https://cabinpkg.com").expect("a mail");
+    let mail = mail_of(&conn, "kind = 'revision_published'");
     for line in [
         "beta/pkg 1.0.0 was published",
         "Revision: bb\n",
         &format!("Published: {}\n", at(15)),
     ] {
-        assert!(mail.text.contains(line), "{line:?} in {}", mail.text);
+        assert!(mail.contains(line), "{line:?} in {mail}");
     }
 
     assert_eq!(place_beta(&conn, 30), [0; 5], "recorded already");
