@@ -24,18 +24,25 @@ sources = ["src/main.cc"]
 
 fn manifest_with(body: &str) -> (TempDir, PathBuf) {
     let dir = TempDir::new().expect("tempdir");
-    dir.child("cabin.toml").write_str(body).unwrap();
+    write(dir.path(), "cabin.toml", body);
     let path = dir.path().join("cabin.toml");
     (dir, path)
+}
+
+/// `cabin remove` with `args` on `manifest`.
+fn remove(manifest: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    cabin()
+        .arg("remove")
+        .args(args)
+        .arg("--manifest-path")
+        .arg(manifest)
+        .assert()
 }
 
 #[test]
 fn remove_deletes_entry_and_reports_status() {
     let (_dir, manifest) = manifest_with(MANIFEST_WITH_DEPS);
-    cabin()
-        .args(["remove", "cabin-ports/zlib", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    remove(&manifest, &["cabin-ports/zlib"])
         .success()
         .stderr(predicate::str::contains(
             "Removing cabin-ports/zlib from dependencies",
@@ -68,11 +75,7 @@ type = "executable"
 sources = ["main.c"]
 "#;
     let (_dir, manifest) = manifest_with(body);
-    cabin()
-        .args(["remove", "cabin-ports/zlib", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
-        .success();
+    remove(&manifest, &["cabin-ports/zlib"]).success();
 
     let after = std::fs::read_to_string(&manifest).unwrap();
     assert_eq!(
@@ -101,10 +104,7 @@ version = "0.1.0"
 "cabin-ports/tinyxml2" = "=11.0.0"
 "#;
     let (_dir, manifest) = manifest_with(body);
-    cabin()
-        .args(["remove", "cabin-ports/tinyxml2", "--dev", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    remove(&manifest, &["cabin-ports/tinyxml2", "--dev"])
         .success()
         .stderr(predicate::str::contains(
             "Removing cabin-ports/tinyxml2 from dev-dependencies",
@@ -132,10 +132,7 @@ version = "0.1.0"
 "example/embed" = {{ version = "^1", targets = ["embed"] }}
 "#
     ));
-    cabin()
-        .args(["remove", "example/embed", "--build", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    remove(&manifest, &["example/embed", "--build"])
         .success()
         .stderr(predicate::str::contains(
             "Removing example/embed from build-dependencies",
@@ -146,10 +143,7 @@ version = "0.1.0"
 #[test]
 fn remove_missing_dependency_fails_with_cargo_wording() {
     let (_dir, manifest) = manifest_with(MANIFEST_WITH_DEPS);
-    cabin()
-        .args(["remove", "nonexistent", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    remove(&manifest, &["nonexistent"])
         .failure()
         .stderr(predicate::str::contains(
             "the dependency `nonexistent` could not be found in `dependencies`",
@@ -202,10 +196,7 @@ version = "0.1.0"
             "help: a dependency with a similar name exists: `example/check`",
         ),
     ] {
-        cabin()
-            .args(["remove", dep, "--manifest-path"])
-            .arg(&manifest)
-            .assert()
+        remove(&manifest, &[dep])
             .failure()
             .stderr(predicate::str::contains(help));
     }
@@ -259,26 +250,18 @@ sources = ["check.c"]
 deps = ["example/fast"]
 "#,
     );
-    dir.child("log/cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "log/cabin.toml",
+        r#"[package]
 name = "log"
 version = "0.1.0"
 "#,
-        )
-        .unwrap();
-    let remove = |args: &[&str]| {
-        cabin()
-            .arg("remove")
-            .args(args)
-            .arg("--manifest-path")
-            .arg(&manifest)
-            .assert()
-    };
+    );
     let read = || std::fs::read_to_string(&manifest).unwrap();
 
     // What is left is for tests, so only a test can name it.
-    remove(&["example/fast"]).success().stderr(
+    remove(&manifest, &["example/fast"]).success().stderr(
         predicate::str::contains("Removing example/fast from dependencies")
             .and(predicate::str::contains(
                 "Removing example/fast from features.simd",
@@ -292,13 +275,13 @@ version = "0.1.0"
             .and(predicate::str::contains("target.check.deps").not()),
     );
     assert!(read().contains(r#"deps = ["example/fast"]"#));
-    remove(&["example/fast", "--dev"])
+    remove(&manifest, &["example/fast", "--dev"])
         .success()
         .stderr(predicate::str::contains(
             "Removing example/fast from target.check.deps",
         ));
     // `log` is a target of this package too, which is what `deps` means.
-    remove(&["log"]).success();
+    remove(&manifest, &["log"]).success();
     assert_eq!(
         read(),
         r#"[package]
@@ -341,15 +324,7 @@ deps = []
 #[test]
 fn remove_takes_several_dependencies_or_none() {
     let (_dir, manifest) = manifest_with(MANIFEST_WITH_DEPS);
-    let remove = |deps: [&str; 2]| {
-        cabin()
-            .arg("remove")
-            .args(deps)
-            .arg("--manifest-path")
-            .arg(&manifest)
-            .assert()
-    };
-    remove(["cabin-ports/zlib", "cabin-ports/nope"])
+    remove(&manifest, &["cabin-ports/zlib", "cabin-ports/nope"])
         .failure()
         .stderr(predicate::str::contains(
             "the dependency `cabin-ports/nope` could not be found in `dependencies`",
@@ -358,7 +333,7 @@ fn remove_takes_several_dependencies_or_none() {
         std::fs::read_to_string(&manifest).unwrap(),
         MANIFEST_WITH_DEPS
     );
-    remove(["cabin-ports/zlib", "cabin-ports/xxhash"]).success();
+    remove(&manifest, &["cabin-ports/zlib", "cabin-ports/xxhash"]).success();
     let after = std::fs::read_to_string(&manifest).unwrap();
     assert!(!after.contains("[dependencies]"), "got:\n{after}");
 }
@@ -369,10 +344,7 @@ fn remove_normal_dependency_does_not_match_dev_table() {
     // `--dev` must report it missing from [dev-dependencies] rather
     // than deleting it.
     let (_dir, manifest) = manifest_with(MANIFEST_WITH_DEPS);
-    cabin()
-        .args(["remove", "cabin-ports/zlib", "--dev", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    remove(&manifest, &["cabin-ports/zlib", "--dev"])
         .failure()
         .stderr(predicate::str::contains(
             "could not be found in `dev-dependencies`",
@@ -387,36 +359,31 @@ fn remove_normal_dependency_does_not_match_dev_table() {
 #[test]
 fn remove_targets_selected_workspace_member() {
     let dir = TempDir::new().expect("tempdir");
-    let root = dir.path().join("cabin.toml");
-    dir.child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
-        .unwrap();
-    dir.child("packages/app/cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
+    write(
+        dir.path(),
+        "packages/app/cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 
 [dependencies]
 "cabin-ports/zlib" = "=1.3.1"
 "#,
-        )
-        .unwrap();
+    );
 
-    cabin()
-        .args([
-            "remove",
-            "cabin-ports/zlib",
-            "--package",
-            "app",
-            "--manifest-path",
-        ])
-        .arg(&root)
-        .assert()
-        .success()
-        .stderr(predicate::str::contains(
-            "Removing cabin-ports/zlib from dependencies",
-        ));
+    remove(
+        &dir.path().join("cabin.toml"),
+        &["cabin-ports/zlib", "--package", "app"],
+    )
+    .success()
+    .stderr(predicate::str::contains(
+        "Removing cabin-ports/zlib from dependencies",
+    ));
 
     let member = std::fs::read_to_string(dir.path().join("packages/app/cabin.toml")).unwrap();
     assert!(

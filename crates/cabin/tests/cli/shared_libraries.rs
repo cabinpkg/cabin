@@ -11,11 +11,7 @@ use super::*;
 /// a C++ program and a C test that link it.  Returns the app's
 /// directory.
 fn write_packages(root: &Path) -> PathBuf {
-    let file = |path: &str, text: &str| {
-        assert_fs::fixture::ChildPath::new(root.join(path))
-            .write_str(text)
-            .unwrap();
-    };
+    let file = |path: &str, text: &str| write(root, path, text);
     file(
         "greet/cabin.toml",
         r#"[package]
@@ -265,6 +261,6 @@ target_link_libraries(app PRIVATE greet::greet)
         assert!(compiled.status.success(), "{compiled:?}");
         assert_answers(&program, &root);
     } else {
-        eprintln!("skipping the pkg-config consumer: pkg-config is not on PATH");
+        eprintln!("skipping the pkg-config consumer: pkg-config or cc is not on PATH");
     }
 }

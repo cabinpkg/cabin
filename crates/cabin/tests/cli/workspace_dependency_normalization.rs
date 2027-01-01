@@ -7,23 +7,27 @@
 use super::*;
 
 fn write_workspace_root(dir: &Path, workspace_dep_tables: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        dir,
+        "cabin.toml",
+        &format!(
             r#"[workspace]
 members = ["packages/*"]
 
 {workspace_dep_tables}
 "#
-        ))
-        .unwrap();
+        ),
+    );
 }
 
 /// One executable member under `packages/<name>` with the given
 /// dependency tables between `[package]` and `[target.<name>]`.
 fn write_member(dir: &Path, name: &str, dependency_tables: &str) {
     let base = dir.join("packages").join(name);
-    assert_fs::fixture::ChildPath::new(base.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        &base,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -35,11 +39,27 @@ cxx-standard = "c++17"
 type = "executable"
 sources = ["src/main.cc"]
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(base.join("src/main.cc"))
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+        ),
+    );
+    write(&base, "src/main.cc", "int main() { return 0; }\n");
+}
+
+/// `cabin package` with `args` of the manifest in `dir`, into
+/// `dir/dist`.
+pub(crate) fn package(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    cabin()
+        .args(["package", "--manifest-path"])
+        .arg(dir.join("cabin.toml"))
+        .args(args)
+        .arg("--output-dir")
+        .arg(dir.join("dist"))
+        .assert()
+}
+
+/// The bytes of the archive and the metadata that [`package`] wrote.  `stem`
+/// is their file name without the extension.
+pub(crate) fn packaged(dir: &Path, stem: &str) -> [Vec<u8>; 2] {
+    ["zip", "json"].map(|kind| fs::read(dir.join(format!("dist/{stem}.{kind}"))).unwrap())
 }
 
 /// Package `app` twice, with `inherited` inside a workspace that
@@ -51,27 +71,11 @@ fn assert_packages_alike(shared: &str, inherited: &str, literal: &str) {
     write_member(ws.path(), "app", inherited);
     let twin = TempDir::new().unwrap();
     write_member(twin.path(), "app", literal);
-    let package = |manifest: &Path, extra: &[&str], dist: &Path| {
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(manifest)
-            .args(extra)
-            .arg("--output-dir")
-            .arg(dist)
-            .assert()
-            .success();
-        ["app-0.1.0.zip", "app-0.1.0.json"].map(|artifact| fs::read(dist.join(artifact)).unwrap())
-    };
-    let inherited = package(
-        &ws.path().join("cabin.toml"),
-        &["--package", "app"],
-        &ws.path().join("dist"),
-    );
-    let literal = package(
-        &twin.path().join("packages/app/cabin.toml"),
-        &[],
-        &twin.path().join("dist"),
-    );
+    package(ws.path(), &["--package", "app"]).success();
+    let inherited = packaged(ws.path(), "app-0.1.0");
+    let alone = twin.path().join("packages/app");
+    package(&alone, &[]).success();
+    let literal = packaged(&alone, "app-0.1.0");
     assert!(
         inherited == literal,
         "archives or metadata differ:\n{}\n{}",
@@ -191,18 +195,12 @@ util = { path = "packages/util" }"#,
         );
         write_member(ws.path(), "util", "");
         write_member(ws.path(), "app", &format!("[{section}]\n{entry}"));
-        let dist = ws.path().join("dist");
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(ws.path().join("cabin.toml"))
-            .args(["--package", "app", "--output-dir"])
-            .arg(&dist)
-            .assert()
+        package(ws.path(), &["--package", "app"])
             .failure()
             .stderr(predicate::str::contains(
                 "cannot package path dependency `util`",
             ));
-        assert!(!dist.exists(), "{section}");
+        assert!(!ws.path().join("dist").exists(), "{section}");
     }
 }
 
@@ -212,10 +210,11 @@ util = { path = "packages/util" }"#,
 #[test]
 fn a_root_package_with_a_shared_path_outside_it_is_not_packaged() {
     let ws = TempDir::new().unwrap();
-    let dist = ws.path().join("dist");
-    let package = |path: &str| {
-        ws.child("cabin.toml")
-            .write_str(&format!(
+    let package_sharing = |path: &str| {
+        write(
+            ws.path(),
+            "cabin.toml",
+            &format!(
                 r#"[package]
 name = "root"
 version = "0.1.0"
@@ -226,23 +225,20 @@ members = []
 [workspace.dependencies]
 util = {{ path = '{path}' }}
 "#
-            ))
-            .unwrap();
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(ws.path().join("cabin.toml"))
-            .args(["--package", "root", "--output-dir"])
-            .arg(&dist)
-            .assert()
+            ),
+        );
+        package(ws.path(), &["--package", "root"])
     };
     let absolute = ws.path().join("util");
     for path in [absolute.to_str().unwrap(), "../util"] {
-        package(path).failure().stderr(predicate::str::contains(
-            "`util` in [workspace.dependencies]",
-        ));
-        assert!(!dist.exists(), "{path}");
+        package_sharing(path)
+            .failure()
+            .stderr(predicate::str::contains(
+                "`util` in [workspace.dependencies]",
+            ));
+        assert!(!ws.path().join("dist").exists(), "{path}");
     }
-    package("util").success();
+    package_sharing("util").success();
 }
 
 /// A bad shared entry is reported with its table even from a member
@@ -269,9 +265,10 @@ fn published_member_with_workspace_dep_resolves_at_foreign_consumer() {
 
     // A real library package the inherited requirement points at.
     let core_root = dir.path().join("core");
-    assert_fs::fixture::ChildPath::new(core_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        &core_root,
+        "cabin.toml",
+        r#"[package]
 name = "acme/core"
 version = "1.0.0"
 license = "MIT"
@@ -282,14 +279,17 @@ type = "library"
 sources = ["src/core.cc"]
 include-dirs = ["include"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(core_root.join("include/core.h"))
-        .write_str("#pragma once\nint core_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(core_root.join("src/core.cc"))
-        .write_str("#include \"core.h\"\nint core_value() { return 42; }\n")
-        .unwrap();
+    );
+    write(
+        &core_root,
+        "include/core.h",
+        "#pragma once\nint core_value();\n",
+    );
+    write(
+        &core_root,
+        "src/core.cc",
+        "#include \"core.h\"\nint core_value() { return 42; }\n",
+    );
     let registry = dir.path().join("registry");
     cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
@@ -308,9 +308,10 @@ include-dirs = ["include"]
 "acme/core" = "^1""#,
     );
     let app_root = publisher.join("packages/app");
-    assert_fs::fixture::ChildPath::new(app_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        &app_root,
+        "cabin.toml",
+        r#"[package]
 name = "acme/app"
 version = "0.1.0"
 license = "MIT"
@@ -324,11 +325,12 @@ type = "executable"
 sources = ["src/main.cc"]
 deps = ["acme/core"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(app_root.join("src/main.cc"))
-        .write_str("#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n")
-        .unwrap();
+    );
+    write(
+        &app_root,
+        "src/main.cc",
+        "#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n",
+    );
     cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
         .arg(publisher.join("cabin.toml"))
@@ -447,36 +449,31 @@ keywords = {keywords}"#
 /// Package a member that declares `fields`, one on each line, and one
 /// that takes them from the workspace.
 fn matches_literal_twin(fields: &str) {
-    let package = |own: &str| {
+    let package_declaring = |own: &str| {
         let ws = TempDir::new().unwrap();
         write_workspace_root(ws.path(), &format!("[workspace.package]\n{fields}"));
-        ws.child("packages/app/cabin.toml")
-            .write_str(&format!(
+        write(
+            ws.path(),
+            "packages/app/cabin.toml",
+            &format!(
                 r#"[package]
 name = "app"
 # shared by every package
 {own}
 cxx-standard = "c++17"
 "#
-            ))
-            .unwrap();
-        let dist = ws.path().join("dist");
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(ws.path().join("cabin.toml"))
-            .args(["--package", "app", "--output-dir"])
-            .arg(&dist)
-            .assert()
-            .success();
-        ["app-1.2.3.zip", "app-1.2.3.json"].map(|artifact| fs::read(dist.join(artifact)).unwrap())
+            ),
+        );
+        package(ws.path(), &["--package", "app"]).success();
+        packaged(ws.path(), "app-1.2.3")
     };
-    let literal = package(fields);
+    let literal = package_declaring(fields);
     for marker in [".workspace = true", " = { workspace = true }"] {
         let markers = (fields.lines())
             .filter_map(|line| line.split_once(" = "))
             .map(|(key, _)| format!("{key}{marker}\n"));
         assert!(
-            package(markers.collect::<String>().trim_end()) == literal,
+            package_declaring(markers.collect::<String>().trim_end()) == literal,
             "{marker}"
         );
     }

@@ -2,7 +2,6 @@
 //! but a library of the system.
 
 use super::*;
-use std::path::PathBuf;
 
 /// The fake pkg-config binary, built by `cabin-system-deps` under its
 /// `test-fake-pkg-config` feature.
