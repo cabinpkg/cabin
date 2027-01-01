@@ -13,9 +13,11 @@ use crate::standard_compat::flat_contains;
 const COLLISION_PHRASE: &str = "is claimed by multiple packages in the dependency graph";
 
 /// A local C library package claiming `links`.
-fn write_claiming_lib(dir: &Path, rel: &str, name: &str, links: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(rel).join("cabin.toml"))
-        .write_str(&format!(
+fn write_claiming_lib(dir: &TempDir, rel: &str, name: &str, links: &str) {
+    write(
+        dir.path(),
+        &format!("{rel}/cabin.toml"),
+        &format!(
             r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -26,18 +28,100 @@ sources = ["src/{name}.c"]
 c-standard = "c11"
 links = "{links}"
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join(rel).join(format!("src/{name}.c")))
-        .write_str("void f(void) {}\n")
-        .unwrap();
+        ),
+    );
+    write(
+        dir.path(),
+        &format!("{rel}/src/{name}.c"),
+        "void f(void) {}\n",
+    );
 }
 
-fn resolve_assert(manifest: &Path) -> assert_cmd::assert::Assert {
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(manifest)
-        .assert()
+/// The program `app`, with `tables` in its manifest.
+fn write_c_app(dir: &TempDir, tables: &str) {
+    write(
+        dir.path(),
+        "app/cabin.toml",
+        &format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+{tables}
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+c-standard = "c11"
+"#
+        ),
+    );
+    write(
+        dir.path(),
+        "app/src/main.c",
+        "int main(void) { return 0; }\n",
+    );
+}
+
+/// `name` 1.0.0 in the index beside the app, whose target `claim`, if
+/// any, claims `z`.  The loader requires a `standards` row per claiming
+/// target.
+fn index_package(dir: &TempDir, name: &str, dependencies: &str, claim: Option<&str>) {
+    let claim = claim.map_or_else(String::new, |target| {
+        format!(
+            r#",
+      "standards": {{ "targets": {{ "{target}": {{}} }} }},
+      "links": {{ "{target}": "z" }}"#
+        )
+    });
+    write(
+        dir.path(),
+        &format!("index/{name}.json"),
+        &format!(
+            r#"{{
+  "schema": 1,
+  "name": "{name}",
+  "versions": {{
+    "1.0.0": {{
+      "license": "MIT",
+      "dependencies": {dependencies},
+      "yanked": false{claim}
+    }}
+  }}
+}}"#
+        ),
+    );
+}
+
+/// `cabin <args>` on the package or workspace `name`, without an index.
+fn cabin_at(dir: &TempDir, name: &str, args: &[&str]) -> Command {
+    let mut command = cabin();
+    command
+        .args(args)
+        .arg("--manifest-path")
+        .arg(dir.path().join(name).join("cabin.toml"));
+    command
+}
+
+/// `command` refuses a claim collision, and says each of `phrases`,
+/// however wrapped.  Returns its stderr.
+fn collides(command: &mut Command, phrases: &[&str]) -> String {
+    let output = command.assert().failure().get_output().clone();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    for phrase in [COLLISION_PHRASE].iter().chain(phrases) {
+        assert!(
+            flat_contains(&stderr, phrase),
+            "expected {phrase:?} in: {stderr}"
+        );
+    }
+    stderr
+}
+
+/// [`collides`], and says each of `needles` to the letter.
+fn collides_saying(command: &mut Command, needles: &[&str]) {
+    let stderr = collides(command, &[]);
+    for needle in needles {
+        assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
+    }
 }
 
 /// Two direct path dependencies claiming the same identity collide,
@@ -46,45 +130,24 @@ fn resolve_assert(manifest: &Path) -> assert_cmd::assert::Assert {
 #[test]
 fn direct_local_collision_names_both_claimants() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "zlib", "zlib", "z");
-    write_claiming_lib(dir.path(), "miniz", "miniz", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    write_claiming_lib(&dir, "zlib", "zlib", "z");
+    write_claiming_lib(&dir, "miniz", "miniz", "z");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = { path = "../zlib" }
 miniz = { path = "../miniz" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = resolve_assert(&dir.path().join("app/cabin.toml"))
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [
-        COLLISION_PHRASE,
-        r#"native library "z""#,
-        "miniz v0.1.0 (target `miniz`)",
-        "zlib v0.1.0 (target `zlib`)",
-    ] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    collides(
+        &mut cabin_at(&dir, "app", &["resolve"]),
+        &[
+            r#"native library "z""#,
+            "miniz v0.1.0 (target `miniz`)",
+            "zlib v0.1.0 (target `zlib`)",
+        ],
+    );
 }
 
 /// A collision fires through a transitive, private dependency edge:
@@ -94,11 +157,12 @@ c-standard = "c11"
 #[test]
 fn transitive_collision_through_private_dependency_errors() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "leaf", "leaf", "sqlite3");
-    write_claiming_lib(dir.path(), "direct", "direct", "sqlite3");
-    assert_fs::fixture::ChildPath::new(dir.path().join("mid/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write_claiming_lib(&dir, "leaf", "leaf", "sqlite3");
+    write_claiming_lib(&dir, "direct", "direct", "sqlite3");
+    write(
+        dir.path(),
+        "mid/cabin.toml",
+        r#"[package]
 name = "mid"
 version = "0.1.0"
 
@@ -111,43 +175,20 @@ sources = ["src/mid.c"]
 c-standard = "c11"
 deps = ["leaf"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("mid/src/mid.c"))
-        .write_str("void mid(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write(dir.path(), "mid/src/mid.c", "void mid(void) {}\n");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 mid = { path = "../mid" }
 direct = { path = "../direct" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = resolve_assert(&dir.path().join("app/cabin.toml"))
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [COLLISION_PHRASE, "leaf v0.1.0", "direct v0.1.0"] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    collides(
+        &mut cabin_at(&dir, "app", &["resolve"]),
+        &["leaf v0.1.0", "direct v0.1.0"],
+    );
 }
 
 /// Two registry packages whose index entries claim the same identity
@@ -156,67 +197,20 @@ c-standard = "c11"
 #[test]
 fn registry_collision_fires_from_index_metadata_alone() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    for (name, target) in [("zlib", "z"), ("zlib-ng", "zng")] {
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {{}},
-      "yanked": false,
-      "standards": {{ "targets": {{ "{target}": {{}} }} }},
-      "links": {{ "{target}": "z" }}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    index_package(&dir, "zlib", "{}", Some("z"));
+    index_package(&dir, "zlib-ng", "{}", Some("zng"));
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = ">=1"
 zlib-ng = ">=1"
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [
-        COLLISION_PHRASE,
-        "zlib v1.0.0 (target `z`)",
-        "zlib-ng v1.0.0 (target `zng`)",
-    ] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    collides(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &["zlib v1.0.0 (target `z`)", "zlib-ng v1.0.0 (target `zng`)"],
+    );
 }
 
 /// A local claimant collides with a registry claimant: the identity
@@ -224,62 +218,20 @@ c-standard = "c11"
 #[test]
 fn local_claim_collides_with_registry_claim() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index.join("zlib.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "zlib",
-  "versions": {
-    "1.0.0": {
-      "license": "MIT",
-      "dependencies": {},
-      "yanked": false,
-      "standards": { "targets": { "z": {} } },
-      "links": { "z": "z" }
-    }
-  }
-}"#,
-        )
-        .unwrap();
-    write_claiming_lib(dir.path(), "vendored", "vendored", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    index_package(&dir, "zlib", "{}", Some("z"));
+    write_claiming_lib(&dir, "vendored", "vendored", "z");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = ">=1"
 vendored = { path = "../vendored" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [COLLISION_PHRASE, "vendored v0.1.0", "zlib v1.0.0"] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    collides(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &["vendored v0.1.0", "zlib v1.0.0"],
+    );
 }
 
 /// A workspace with no versioned dependencies still rejects two
@@ -288,25 +240,17 @@ c-standard = "c11"
 #[test]
 fn local_only_workspace_collision_fires_without_an_index() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "ws/one", "one", "z");
-    write_claiming_lib(dir.path(), "ws/two", "two", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("ws/cabin.toml"))
-        .write_str(
-            r#"[workspace]
+    write_claiming_lib(&dir, "ws/one", "one", "z");
+    write_claiming_lib(&dir, "ws/two", "two", "z");
+    write(
+        dir.path(),
+        "ws/cabin.toml",
+        r#"[workspace]
 members = ["one", "two"]
 "#,
-        )
-        .unwrap();
-
-    let output = resolve_assert(&dir.path().join("ws/cabin.toml"))
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        flat_contains(&stderr, COLLISION_PHRASE),
-        "expected the collision diagnostic in: {stderr}"
     );
+
+    collides(&mut cabin_at(&dir, "ws", &["resolve"]), &[]);
 }
 
 /// Distinct identities, claim-free packages, and a lone claimant
@@ -315,30 +259,17 @@ members = ["one", "two"]
 #[test]
 fn distinct_identities_resolve_cleanly() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "zlib", "zlib", "z");
-    write_claiming_lib(dir.path(), "libpng", "libpng", "png");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    write_claiming_lib(&dir, "zlib", "zlib", "z");
+    write_claiming_lib(&dir, "libpng", "libpng", "png");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = { path = "../zlib" }
 libpng = { path = "../libpng" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    resolve_assert(&dir.path().join("app/cabin.toml")).success();
+    cabin_at(&dir, "app", &["resolve"]).assert().success();
 }
 
 /// A disabled optional path dependency contributes no claim: the
@@ -347,47 +278,24 @@ c-standard = "c11"
 #[test]
 fn disabled_optional_dependency_does_not_claim() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "vendored", "vendored", "z");
-    write_claiming_lib(dir.path(), "zlib", "zlib", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    write_claiming_lib(&dir, "vendored", "vendored", "z");
+    write_claiming_lib(&dir, "zlib", "zlib", "z");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = { path = "../zlib" }
 vendored = { path = "../vendored", optional = true }
 
 [features]
 bundled = ["dep:vendored"]
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    );
 
-    resolve_assert(&manifest).success();
+    cabin_at(&dir, "app", &["resolve"]).assert().success();
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .args(["--features", "bundled"])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        flat_contains(&stderr, COLLISION_PHRASE),
-        "expected the collision diagnostic in: {stderr}"
+    collides(
+        &mut cabin_at(&dir, "app", &["resolve", "--features", "bundled"]),
+        &[],
     );
 }
 
@@ -400,53 +308,19 @@ c-standard = "c11"
 #[test]
 fn local_only_collision_fires_on_build_vendor_and_fetch() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "ws/one", "one", "z");
-    write_claiming_lib(dir.path(), "ws/two", "two", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("ws/cabin.toml"))
-        .write_str(
-            r#"[workspace]
+    write_claiming_lib(&dir, "ws/one", "one", "z");
+    write_claiming_lib(&dir, "ws/two", "two", "z");
+    write(
+        dir.path(),
+        "ws/cabin.toml",
+        r#"[workspace]
 members = ["one", "two"]
 "#,
-        )
-        .unwrap();
-    let manifest = dir.path().join("ws/cabin.toml");
-
-    let vendor = cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(&manifest)
-        .arg(dir.path().join("vendor"))
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(
-        flat_contains(&String::from_utf8_lossy(&vendor.stderr), COLLISION_PHRASE),
-        "vendor must refuse the local-only collision"
     );
-
-    let fetch = cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(
-        flat_contains(&String::from_utf8_lossy(&fetch.stderr), COLLISION_PHRASE),
-        "fetch must refuse the local-only collision"
-    );
-
-    let build = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(
-        flat_contains(&String::from_utf8_lossy(&build.stderr), COLLISION_PHRASE),
-        "build must refuse the local-only collision"
-    );
+    let vendor = dir.path().join("vendor");
+    collides(cabin_at(&dir, "ws", &["vendor"]).arg(vendor), &[]);
+    collides(&mut cabin_at(&dir, "ws", &["fetch"]), &[]);
+    collides(&mut cabin_at(&dir, "ws", &["build"]), &[]);
 }
 
 /// A `[patch]` entry for a package this invocation never depends on
@@ -457,96 +331,43 @@ members = ["one", "two"]
 #[test]
 fn dormant_patch_registry_deps_do_not_claim() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    for (name, target) in [("zlib", "z"), ("zlib-ng", "zng")] {
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {{}},
-      "yanked": false,
-      "standards": {{ "targets": {{ "{target}": {{}} }} }},
-      "links": {{ "{target}": "z" }}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
+    index_package(&dir, "zlib", "{}", Some("z"));
+    index_package(&dir, "zlib-ng", "{}", Some("zng"));
     // The patched fork of `spare` (a package nothing depends on)
     // declares a registry dep whose index claim collides with zlib's.
-    assert_fs::fixture::ChildPath::new(dir.path().join("spare-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "spare-fork/cabin.toml",
+        r#"[package]
 name = "spare"
 version = "1.0.0"
 
 [dependencies]
 zlib-ng = ">=1"
 "#,
-        )
-        .unwrap();
-    let app_manifest = |deps: &str| {
-        format!(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    let write_app = |deps: &str| {
+        let tables = format!(
+            r#"[dependencies]
 zlib = ">=1"
 {deps}
 
 [patch]
 spare = {{ path = "../spare-fork" }}
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#
-        )
+        );
+        write_c_app(&dir, &tables);
     };
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(&app_manifest(""))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    write_app("");
 
     // Dormant: nothing depends on `spare`, so its fork's zlib-ng dep
     // stays out of resolution and nothing collides.
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     // Referenced: the same patch now backs a real dependency, its
     // fork's deps fold in, and the collision surfaces.
-    assert_fs::fixture::ChildPath::new(manifest.clone())
-        .write_str(&app_manifest("spare = \">=1\""))
-        .unwrap();
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        flat_contains(&stderr, COLLISION_PHRASE),
-        "a referenced patch's registry deps must still claim: {stderr}"
-    );
+    write_app("spare = \">=1\"");
+    collides(&mut cabin_on_app(&dir, &["resolve"]), &[]);
 }
 
 /// A claim reachable only through a patched-away upstream's index
@@ -557,94 +378,38 @@ c-standard = "c11"
 #[test]
 fn upstream_only_deps_of_patched_packages_do_not_claim() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
     // app -> mid -> inner (patched); upstream inner -> zlib, which
     // shares an identity with the live zlib-ng.
-    for (name, deps, links) in [
-        ("mid", r#""inner": ">=1""#, ""),
-        ("inner", r#""zlib": ">=1""#, ""),
-        (
-            "zlib",
-            "",
-            r#", "standards": { "targets": { "z": {} } }, "links": { "z": "z" }"#,
-        ),
-        (
-            "zlib-ng",
-            "",
-            r#", "standards": { "targets": { "zng": {} } }, "links": { "zng": "z" }"#,
-        ),
-    ] {
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{ "license": "MIT", "dependencies": {{ {deps} }}, "yanked": false{links} }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
+    index_package(&dir, "mid", r#"{ "inner": ">=1" }"#, None);
+    index_package(&dir, "inner", r#"{ "zlib": ">=1" }"#, None);
+    index_package(&dir, "zlib", "{}", Some("z"));
+    index_package(&dir, "zlib-ng", "{}", Some("zng"));
     // Claim-free fork of `inner` without the zlib dependency.
-    assert_fs::fixture::ChildPath::new(dir.path().join("inner-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "inner-fork/cabin.toml",
+        r#"[package]
 name = "inner"
 version = "1.0.0"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 mid = ">=1"
 zlib-ng = ">=1"
 
 [patch]
 inner = { path = "../inner-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    );
 
     // Patched: the fork drops the zlib edge, so zlib's claim never
     // links and nothing collides.
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
     // Unpatched, the upstream edge is real and the collision fires.
-    let output = cabin()
-        .args(["resolve", "--no-patches", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        flat_contains(&stderr, COLLISION_PHRASE),
-        "the unpatched upstream claim must still collide: {stderr}"
-    );
+    collides(&mut cabin_on_app(&dir, &["resolve", "--no-patches"]), &[]);
 }
 
 /// A disabled optional path dependency contributes nothing to
@@ -654,29 +419,12 @@ c-standard = "c11"
 #[test]
 fn disabled_optional_path_deps_registry_deps_do_not_claim() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    for (name, target) in [("zlib", "z"), ("zlib-ng", "zng")] {
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {{}},
-      "yanked": false,
-      "standards": {{ "targets": {{ "{target}": {{}} }} }},
-      "links": {{ "{target}": "z" }}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
-    assert_fs::fixture::ChildPath::new(dir.path().join("extras/cabin.toml"))
-        .write_str(
-            r#"[package]
+    index_package(&dir, "zlib", "{}", Some("z"));
+    index_package(&dir, "zlib-ng", "{}", Some("zng"));
+    write(
+        dir.path(),
+        "extras/cabin.toml",
+        r#"[package]
 name = "extras"
 version = "0.1.0"
 
@@ -688,58 +436,24 @@ type = "library"
 sources = ["src/extras.c"]
 c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("extras/src/extras.c"))
-        .write_str("void e(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write(dir.path(), "extras/src/extras.c", "void e(void) {}\n");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 zlib = ">=1"
 extras = { path = "../extras", optional = true }
 
 [features]
 bundled = ["dep:extras"]
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    );
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .args(["--features", "bundled"])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        flat_contains(&stderr, COLLISION_PHRASE),
-        "enabling the feature must surface the collision: {stderr}"
+    collides(
+        cabin_on_app(&dir, &["resolve"]).args(["--features", "bundled"]),
+        &[],
     );
 }
 
@@ -751,102 +465,34 @@ c-standard = "c11"
 #[test]
 fn patched_away_upstream_index_claims_do_not_collide() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index.join("foo.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "foo",
-  "versions": {
-    "1.0.0": {
-      "license": "MIT",
-      "dependencies": {},
-      "yanked": false,
-      "standards": { "targets": { "foo": {} } },
-      "links": { "foo": "z" }
-    }
-  }
-}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(index.join("bar.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "bar",
-  "versions": {
-    "1.0.0": {
-      "license": "MIT",
-      "dependencies": { "foo": ">=1" },
-      "yanked": false,
-      "standards": { "targets": { "bar": {} } },
-      "links": { "bar": "z" }
-    }
-  }
-}"#,
-        )
-        .unwrap();
+    index_package(&dir, "foo", "{}", Some("foo"));
+    index_package(&dir, "bar", r#"{ "foo": ">=1" }"#, Some("bar"));
     // The patched fork of `foo` claims nothing.
-    assert_fs::fixture::ChildPath::new(dir.path().join("foo-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "foo-fork/cabin.toml",
+        r#"[package]
 name = "foo"
 version = "1.0.0"
 "#,
-        )
-        .unwrap();
-    let app_manifest = |patch: &str| {
-        format!(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-bar = ">=1"
-{patch}
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
-"#
-        )
-    };
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(&app_manifest(""))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    );
+    write_c_app(&dir, "[dependencies]\nbar = \">=1\"\n");
 
     // Sensitivity control: without the patch, upstream foo and bar
     // both claim `z` and resolution refuses.
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(
-        flat_contains(&String::from_utf8_lossy(&output.stderr), COLLISION_PHRASE),
-        "the unpatched graph must collide"
-    );
+    collides(&mut cabin_on_app(&dir, &["resolve"]), &[]);
 
     // With foo patched to a claim-free fork, only bar claims `z`.
-    assert_fs::fixture::ChildPath::new(manifest.clone())
-        .write_str(&app_manifest("[patch]\nfoo = { path = \"../foo-fork\" }"))
-        .unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .success();
+    write_c_app(
+        &dir,
+        r#"[dependencies]
+bar = ">=1"
+
+[patch]
+foo = { path = "../foo-fork" }
+"#,
+    );
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 }
 
 /// A patch reached only through a transitive registry edge still
@@ -857,45 +503,15 @@ c-standard = "c11"
 #[test]
 fn transitively_reached_patch_activates_deps_and_claims() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    for (name, deps, links) in [
-        ("foo", r#"{}"#, r#"{ "foo": "z" }"#),
-        ("bar", r#"{ "foo": ">=1" }"#, r#"{}"#),
-        ("extra", r#"{}"#, r#"{}"#),
-    ] {
-        let links_field = if links == "{}" {
-            String::new()
-        } else {
-            // These fixtures claim under a target named after the
-            // package; the loader requires a `standards` row per
-            // claiming target.
-            format!(
-                r#",
-      "standards": {{ "targets": {{ "{name}": {{}} }} }},
-      "links": {links}"#
-            )
-        };
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {deps},
-      "yanked": false{links_field}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
+    index_package(&dir, "foo", "{}", Some("foo"));
+    index_package(&dir, "bar", r#"{ "foo": ">=1" }"#, None);
+    index_package(&dir, "extra", "{}", None);
     // The fork adds a dependency upstream foo never had, and claims
     // an identity of its own.
-    assert_fs::fixture::ChildPath::new(dir.path().join("foo-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "foo-fork/cabin.toml",
+        r#"[package]
 name = "foo"
 version = "1.0.0"
 
@@ -908,45 +524,21 @@ sources = ["src/foo.c"]
 c-standard = "c11"
 links = "foo-fork"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("foo-fork/src/foo.c"))
-        .write_str("void f(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write(dir.path(), "foo-fork/src/foo.c", "void f(void) {}\n");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 bar = ">=1"
 
 [patch]
 foo = { path = "../foo-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    let manifest = dir.path().join("app/cabin.toml");
+    );
 
     // The fork's added dep resolves even though nothing local
     // references `foo` - activation discovered it transitively.
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(&manifest)
-            .arg("--index-path")
-            .arg(&index)
-            .args(["--format", "json"]),
-    );
+    let value = run_json(cabin_on_app(&dir, &["resolve"]).args(["--format", "json"]));
     let names: Vec<&str> = value["packages"]
         .as_array()
         .unwrap()
@@ -960,43 +552,21 @@ c-standard = "c11"
 
     // And the fork's own claim participates: a direct dep claiming
     // the fork's identity collides with it.
-    write_claiming_lib(dir.path(), "clash", "clash", "foo-fork");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    write_claiming_lib(&dir, "clash", "clash", "foo-fork");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 bar = ">=1"
 clash = { path = "../clash" }
 
 [patch]
 foo = { path = "../foo-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [COLLISION_PHRASE, "foo v1.0.0", "clash v0.1.0"] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    );
+    collides(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &["foo v1.0.0", "clash v0.1.0"],
+    );
 }
 
 /// A patch chained through another patch's fork still claims: with
@@ -1006,115 +576,57 @@ c-standard = "c11"
 #[test]
 fn chained_patch_fork_claims_participate() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    assert_fs::fixture::ChildPath::new(index.join("aaa.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "aaa",
-  "versions": {
-    "1.0.0": { "license": "MIT", "dependencies": { "bbb": ">=1" }, "yanked": false }
-  }
-}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(index.join("bbb.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "bbb",
-  "versions": {
-    "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false }
-  }
-}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("bbb-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    index_package(&dir, "aaa", r#"{ "bbb": ">=1" }"#, None);
+    index_package(&dir, "bbb", "{}", None);
+    write(
+        dir.path(),
+        "bbb-fork/cabin.toml",
+        r#"[package]
 name = "bbb"
 version = "1.0.0"
 
 [dependencies]
 ccc = ">=0.1"
 "#,
-        )
-        .unwrap();
+    );
     // The chained fork claims the contested identity.
-    write_claiming_lib(dir.path(), "ccc-fork", "ccc", "z");
-    write_claiming_lib(dir.path(), "clash", "clash", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    write_claiming_lib(&dir, "ccc-fork", "ccc", "z");
+    write_claiming_lib(&dir, "clash", "clash", "z");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 aaa = ">=1"
 clash = { path = "../clash" }
 
 [patch]
 bbb = { path = "../bbb-fork" }
 ccc = { path = "../ccc-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    for phrase in [COLLISION_PHRASE, "ccc v0.1.0", "clash v0.1.0"] {
-        assert!(
-            flat_contains(&stderr, phrase),
-            "expected {phrase:?} in: {stderr}"
-        );
-    }
+    collides(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &["ccc v0.1.0", "clash v0.1.0"],
+    );
 }
 
-/// `cabin metadata --format json` surfaces a target's declared
-/// `links` claim, and targets without one carry no `links` key.
+/// `cabin metadata` prints a target's declared `links` claim, and
+/// targets without one carry no `links` key.
 #[test]
 fn metadata_json_carries_target_links() {
     let dir = TempDir::new().unwrap();
-    write_claiming_lib(dir.path(), "zlib", "zlib", "z");
+    write_claiming_lib(&dir, "zlib", "zlib", "z");
 
-    let value = run_json(
-        cabin()
-            .args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("zlib/cabin.toml"))
-            .args(["--format", "json"]),
-    );
+    let value = run_metadata(&dir.path().join("zlib/cabin.toml"));
     let target = &value["packages"][0]["targets"][0];
     assert_eq!(target["name"], "zlib");
     assert_eq!(target["links"], "z");
 
-    write_claiming_lib(dir.path(), "plain", "plain", "p");
+    write_claiming_lib(&dir, "plain", "plain", "p");
     let manifest = dir.path().join("plain/cabin.toml");
-    let body = std::fs::read_to_string(&manifest).unwrap();
-    assert_fs::fixture::ChildPath::new(manifest.clone())
-        .write_str(&body.replace("links = \"p\"\n", ""))
-        .unwrap();
-    let value = run_json(
-        cabin()
-            .args(["metadata", "--manifest-path"])
-            .arg(&manifest)
-            .args(["--format", "json"]),
-    );
+    let body = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, body.replace("links = \"p\"\n", "")).unwrap();
+    let value = run_metadata(&manifest);
     assert!(
         value["packages"][0]["targets"][0].get("links").is_none(),
         "a claim-free target must not serialize a links key"
@@ -1128,13 +640,13 @@ fn metadata_json_carries_target_links() {
 #[test]
 fn ruled_out_transitive_patch_contributes_nothing() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
     // aaa 2.0.0 reaches patched bbb but pins ccc to 1.x; the bbb
     // fork's own `ccc >= 2` requirement therefore rules aaa 2.0.0
     // out, and aaa 1.0.0 never reaches bbb.
-    assert_fs::fixture::ChildPath::new(index.join("aaa.json"))
-        .write_str(
-            r#"{
+    write(
+        dir.path(),
+        "index/aaa.json",
+        r#"{
   "schema": 1,
   "name": "aaa",
   "versions": {
@@ -1146,20 +658,12 @@ fn ruled_out_transitive_patch_contributes_nothing() {
     }
   }
 }"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(index.join("bbb.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "bbb",
-  "versions": { "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false } }
-}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(index.join("ccc.json"))
-        .write_str(
-            r#"{
+    );
+    index_package(&dir, "bbb", "{}", None);
+    write(
+        dir.path(),
+        "index/ccc.json",
+        r#"{
   "schema": 1,
   "name": "ccc",
   "versions": {
@@ -1167,30 +671,14 @@ fn ruled_out_transitive_patch_contributes_nothing() {
     "2.0.0": { "license": "MIT", "dependencies": {}, "yanked": false }
   }
 }"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(index.join("zzz.json"))
-        .write_str(
-            r#"{
-  "schema": 1,
-  "name": "zzz",
-  "versions": {
-    "1.0.0": {
-      "license": "MIT",
-      "dependencies": {},
-      "yanked": false,
-      "standards": { "targets": { "zzz": {} } },
-      "links": { "zzz": "z" }
-    }
-  }
-}"#,
-        )
-        .unwrap();
+    );
+    index_package(&dir, "zzz", "{}", Some("zzz"));
     // The fork claims the same identity as zzz - a collision only if
     // the fork actually links.
-    assert_fs::fixture::ChildPath::new(dir.path().join("bbb-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "bbb-fork/cabin.toml",
+        r#"[package]
 name = "bbb"
 version = "1.0.0"
 
@@ -1203,43 +691,20 @@ sources = ["src/bbb.c"]
 c-standard = "c11"
 links = "z"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("bbb-fork/src/bbb.c"))
-        .write_str("void b(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write(dir.path(), "bbb-fork/src/bbb.c", "void b(void) {}\n");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 aaa = ">=1"
 zzz = ">=1"
 
 [patch]
 bbb = { path = "../bbb-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(&index)
-            .args(["--format", "json"]),
     );
+
+    let value = run_json(cabin_on_app(&dir, &["resolve"]).args(["--format", "json"]));
     let packages: Vec<(String, String)> = value["packages"]
         .as_array()
         .unwrap()
@@ -1272,45 +737,15 @@ c-standard = "c11"
 #[test]
 fn activated_fork_path_dep_claims_participate() {
     let dir = TempDir::new().unwrap();
-    let index = dir.path().join("index");
-    for (name, deps, links) in [
-        ("aaa", r#"{ "bbb": ">=1" }"#, r#"{}"#),
-        ("bbb", r#"{}"#, r#"{}"#),
-        ("zzz", r#"{}"#, r#"{ "zzz": "z" }"#),
-    ] {
-        let links_field = if links == "{}" {
-            String::new()
-        } else {
-            // These fixtures claim under a target named after the
-            // package; the loader requires a `standards` row per
-            // claiming target.
-            format!(
-                r#",
-      "standards": {{ "targets": {{ "{name}": {{}} }} }},
-      "links": {links}"#
-            )
-        };
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {deps},
-      "yanked": false{links_field}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
+    index_package(&dir, "aaa", r#"{ "bbb": ">=1" }"#, None);
+    index_package(&dir, "bbb", "{}", None);
+    index_package(&dir, "zzz", "{}", Some("zzz"));
     // The fork itself claims nothing; its path dependency does.
-    write_claiming_lib(dir.path(), "zlocal", "zlocal", "z");
-    assert_fs::fixture::ChildPath::new(dir.path().join("bbb-fork/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write_claiming_lib(&dir, "zlocal", "zlocal", "z");
+    write(
+        dir.path(),
+        "bbb-fork/cabin.toml",
+        r#"[package]
 name = "bbb"
 version = "1.0.0"
 
@@ -1322,46 +757,23 @@ type = "library"
 sources = ["src/bbb.c"]
 c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("bbb-fork/src/bbb.c"))
-        .write_str("void b(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+    );
+    write(dir.path(), "bbb-fork/src/bbb.c", "void b(void) {}\n");
+    write_c_app(
+        &dir,
+        r#"[dependencies]
 aaa = ">=1"
 zzz = ">=1"
 
 [patch]
 bbb = { path = "../bbb-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 
-    let output = cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-    for needle in ["\"z\"", "zlocal", "zzz v1.0.0"] {
-        assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
-    }
+    collides_saying(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &["\"z\"", "zlocal", "zzz v1.0.0"],
+    );
 }
 
 /// Shared fixture for the optional-path-dep fork claim tests: `app`
@@ -1369,49 +781,20 @@ c-standard = "c11"
 /// declares its claiming path dependency `zlocal` behind a feature.
 /// `default_enables` decides whether the fork's `default` feature
 /// turns that dependency on.
-fn write_fork_optional_claim_fixture(root: &std::path::Path, default_enables: bool) {
-    let index = root.join("index");
-    for (name, deps, links) in [
-        ("aaa", r#"{ "bbb": ">=1" }"#, r#"{}"#),
-        ("bbb", r#"{}"#, r#"{}"#),
-        ("zzz", r#"{}"#, r#"{ "zzz": "z" }"#),
-    ] {
-        let links_field = if links == "{}" {
-            String::new()
-        } else {
-            // These fixtures claim under a target named after the
-            // package; the loader requires a `standards` row per
-            // claiming target.
-            format!(
-                r#",
-      "standards": {{ "targets": {{ "{name}": {{}} }} }},
-      "links": {links}"#
-            )
-        };
-        assert_fs::fixture::ChildPath::new(index.join(format!("{name}.json")))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "{name}",
-  "versions": {{
-    "1.0.0": {{
-      "license": "MIT",
-      "dependencies": {deps},
-      "yanked": false{links_field}
-    }}
-  }}
-}}"#
-            ))
-            .unwrap();
-    }
-    write_claiming_lib(root, "zlocal", "zlocal", "z");
+fn write_fork_optional_claim_fixture(dir: &TempDir, default_enables: bool) {
+    index_package(dir, "aaa", r#"{ "bbb": ">=1" }"#, None);
+    index_package(dir, "bbb", "{}", None);
+    index_package(dir, "zzz", "{}", Some("zzz"));
+    write_claiming_lib(dir, "zlocal", "zlocal", "z");
     let default = if default_enables {
         r#"["withz"]"#
     } else {
         "[]"
     };
-    assert_fs::fixture::ChildPath::new(root.join("bbb-fork/cabin.toml"))
-        .write_str(&format!(
+    write(
+        dir.path(),
+        "bbb-fork/cabin.toml",
+        &format!(
             r#"[package]
 name = "bbb"
 version = "1.0.0"
@@ -1428,34 +811,19 @@ type = "library"
 sources = ["src/bbb.c"]
 c-standard = "c11"
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("bbb-fork/src/bbb.c"))
-        .write_str("void b(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+        ),
+    );
+    write(dir.path(), "bbb-fork/src/bbb.c", "void b(void) {}\n");
+    write_c_app(
+        dir,
+        r#"[dependencies]
 aaa = ">=1"
 zzz = ">=1"
 
 [patch]
 bbb = { path = "../bbb-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
+    );
 }
 
 /// A transitively-activated fork's *feature-disabled* optional path
@@ -1465,15 +833,9 @@ c-standard = "c11"
 #[test]
 fn fork_disabled_optional_path_dep_claims_do_not_participate() {
     let dir = TempDir::new().unwrap();
-    write_fork_optional_claim_fixture(dir.path(), false);
+    write_fork_optional_claim_fixture(&dir, false);
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .assert()
-        .success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
 }
 
 /// A transitively-activated fork's *feature-enabled* optional path
@@ -1483,40 +845,33 @@ fn fork_disabled_optional_path_dep_claims_do_not_participate() {
 #[test]
 fn fork_default_enabled_optional_path_dep_collides_at_resolve() {
     let dir = TempDir::new().unwrap();
-    write_fork_optional_claim_fixture(dir.path(), true);
+    write_fork_optional_claim_fixture(&dir, true);
 
     for command in ["resolve", "update"] {
-        let output = cabin()
-            .args([command, "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-path")
-            .arg(dir.path().join("index"))
-            .assert()
-            .failure();
-        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-        for needle in [COLLISION_PHRASE, "zlocal", "zzz"] {
-            assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
-        }
+        collides_saying(
+            &mut cabin_on_app(&dir, &[command]),
+            &[COLLISION_PHRASE, "zlocal", "zzz"],
+        );
     }
 }
 
-/// Write a single-C-library package at `root/src-<short>` and
-/// publish it into the fixture's `root/registry` file registry.
+/// Write a single-C-library package at `src-<short>` and publish it
+/// into the index beside the app.
 /// The stub symbol is derived from `short` so several published
 /// libraries can link into one binary.
-fn publish_pkg(root: &Path, short: &str, manifest: &str) {
-    let pkg_root = root.join(format!("src-{short}"));
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(manifest)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/lib.c"))
-        .write_str(&format!("int {short}_stub(void) {{ return 0; }}\n"))
-        .unwrap();
+fn publish_pkg(dir: &TempDir, short: &str, manifest: &str) {
+    let pkg_root = dir.path().join(format!("src-{short}"));
+    write(&pkg_root, "cabin.toml", manifest);
+    write(
+        &pkg_root,
+        "src/lib.c",
+        &format!("int {short}_stub(void) {{ return 0; }}\n"),
+    );
     cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
-        .arg(root.join("registry"))
+        .arg(dir.path().join("index"))
         .assert()
         .success();
 }
@@ -1528,11 +883,10 @@ fn publish_pkg(root: &Path, short: &str, manifest: &str) {
 /// `withz`; `bbb_edge` is aaa's dependency declaration for the
 /// patched name - the real per-edge feature request the final
 /// reload applies - and `default_enables` decides whether the
-/// fork's `default` feature turns `withz` on.  Returns the app
-/// manifest path.
-fn write_fork_build_fixture(root: &Path, bbb_edge: &str, default_enables: bool) -> PathBuf {
+/// fork's `default` feature turns `withz` on.
+fn write_fork_build_fixture(dir: &TempDir, bbb_edge: &str, default_enables: bool) {
     publish_pkg(
-        root,
+        dir,
         "bbb",
         r#"[package]
 name = "acme/bbb"
@@ -1546,7 +900,7 @@ c-standard = "c11"
 "#,
     );
     publish_pkg(
-        root,
+        dir,
         "aaa",
         &format!(
             r#"[package]
@@ -1565,7 +919,7 @@ c-standard = "c11"
         ),
     );
     publish_pkg(
-        root,
+        dir,
         "zzz",
         r#"[package]
 name = "acme/zzz"
@@ -1579,14 +933,16 @@ c-standard = "c11"
 links = "z"
 "#,
     );
-    write_claiming_lib(root, "zlocal", "zlocal", "z");
+    write_claiming_lib(dir, "zlocal", "zlocal", "z");
     let default = if default_enables {
         r#"["withz"]"#
     } else {
         "[]"
     };
-    assert_fs::fixture::ChildPath::new(root.join("bbb-fork/cabin.toml"))
-        .write_str(&format!(
+    write(
+        dir.path(),
+        "bbb-fork/cabin.toml",
+        &format!(
             r#"[package]
 name = "acme/bbb"
 version = "1.0.0"
@@ -1604,57 +960,30 @@ type = "library"
 sources = ["src/bbb.c"]
 c-standard = "c11"
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("bbb-fork/src/bbb.c"))
-        .write_str("void b(void) {}\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
+        ),
+    );
+    write(dir.path(), "bbb-fork/src/bbb.c", "void b(void) {}\n");
+    write_c_app(
+        dir,
+        r#"[dependencies]
 "acme/aaa" = ">=1"
 "acme/zzz" = ">=1"
 
 [patch]
 "acme/bbb" = { path = "../bbb-fork" }
-
-[target.app]
-type = "executable"
-sources = ["src/main.c"]
-c-standard = "c11"
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("app/src/main.c"))
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    root.join("app/cabin.toml")
+    );
 }
 
-fn build_assert(root: &Path, manifest: &Path) -> assert_cmd::assert::Assert {
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(manifest)
-        .arg("--index-path")
-        .arg(root.join("registry"))
+/// `cabin build` of the app, with a cache and a build directory in `dir`.
+fn cabin_build(dir: &TempDir) -> Command {
+    let mut command = cabin_on_app(dir, &["build"]);
+    command
         .arg("--cache-dir")
-        .arg(root.join("cache"))
+        .arg(dir.path().join("cache"))
         .arg("--build-dir")
-        .arg(root.join("build"))
-        .assert()
-}
-
-fn resolve_with_index_assert(root: &Path, manifest: &Path) -> assert_cmd::assert::Assert {
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(manifest)
-        .arg("--index-path")
-        .arg(root.join("registry"))
-        .assert()
+        .arg(dir.path().join("build"));
+    command
 }
 
 /// aaa's real edge request (a plain `>=1` keeps the fork's default
@@ -1665,17 +994,13 @@ fn resolve_with_index_assert(root: &Path, manifest: &Path) -> assert_cmd::assert
 fn fork_default_enabled_optional_dep_collides() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let manifest = write_fork_build_fixture(dir.path(), r#""acme/bbb" = ">=1""#, true);
+    write_fork_build_fixture(&dir, r#""acme/bbb" = ">=1""#, true);
 
-    for assert in [
-        resolve_with_index_assert(dir.path(), &manifest),
-        build_assert(dir.path(), &manifest),
-    ] {
-        let output = assert.failure();
-        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-        for needle in [COLLISION_PHRASE, "\"z\"", "zlocal", "acme/zzz"] {
-            assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
-        }
+    for mut command in [cabin_on_app(&dir, &["resolve"]), cabin_build(&dir)] {
+        collides_saying(
+            &mut command,
+            &[COLLISION_PHRASE, "\"z\"", "zlocal", "acme/zzz"],
+        );
     }
 }
 
@@ -1686,14 +1011,14 @@ fn fork_default_enabled_optional_dep_collides() {
 fn fork_edge_default_features_off_builds_clean() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let manifest = write_fork_build_fixture(
-        dir.path(),
+    write_fork_build_fixture(
+        &dir,
         r#""acme/bbb" = { version = ">=1", default-features = false }"#,
         true,
     );
 
-    resolve_with_index_assert(dir.path(), &manifest).success();
-    build_assert(dir.path(), &manifest).success();
+    cabin_on_app(&dir, &["resolve"]).assert().success();
+    cabin_build(&dir).assert().success();
 }
 
 /// An explicitly-requested edge feature enables the claiming
@@ -1702,15 +1027,14 @@ fn fork_edge_default_features_off_builds_clean() {
 #[test]
 fn fork_edge_explicit_feature_collides_at_resolve() {
     let dir = TempDir::new().unwrap();
-    let manifest = write_fork_build_fixture(
-        dir.path(),
+    write_fork_build_fixture(
+        &dir,
         r#""acme/bbb" = { version = ">=1", default-features = false, features = ["withz"] }"#,
         false,
     );
 
-    let output = resolve_with_index_assert(dir.path(), &manifest).failure();
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-    for needle in [COLLISION_PHRASE, "\"z\"", "zlocal", "acme/zzz"] {
-        assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
-    }
+    collides_saying(
+        &mut cabin_on_app(&dir, &["resolve"]),
+        &[COLLISION_PHRASE, "\"z\"", "zlocal", "acme/zzz"],
+    );
 }

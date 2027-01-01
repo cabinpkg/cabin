@@ -2,12 +2,6 @@
 
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 /// How the compiler of `arguments`, a compile that names its
 /// language standard, is told `fp-contract = "off"`: `cl.exe` takes no
 /// flag.

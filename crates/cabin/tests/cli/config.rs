@@ -8,18 +8,6 @@
 use super::*;
 use std::path::PathBuf;
 
-fn write_workspace_config(workspace_root: &Path, body: &str) -> PathBuf {
-    let dir = workspace_root.join(".cabin");
-    assert_fs::fixture::ChildPath::new(&dir)
-        .create_dir_all()
-        .unwrap();
-    let path = dir.join("config.toml");
-    assert_fs::fixture::ChildPath::new(&path)
-        .write_str(body)
-        .unwrap();
-    path
-}
-
 fn write_user_config(home: &Path, body: &str) -> PathBuf {
     assert_fs::fixture::ChildPath::new(home)
         .create_dir_all()

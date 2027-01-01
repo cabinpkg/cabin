@@ -5,12 +5,6 @@
 
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
-    assert_fs::fixture::ChildPath::new(dir.join(path))
-        .write_str(body)
-        .unwrap();
-}
-
 fn ninja(build_root: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("ninja")
         .arg("-C")

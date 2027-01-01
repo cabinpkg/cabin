@@ -10,16 +10,6 @@
 
 use super::*;
 
-/// Dialect-appropriate standard flag for the host: `-std=<v>` on
-/// GCC/Clang, `/std:<v>` on MSVC (Windows CI is the MSVC leg).
-fn host_std_flag(value: &str) -> String {
-    if cfg!(windows) {
-        format!("/std:{value}")
-    } else {
-        format!("-std={value}")
-    }
-}
-
 fn write_lib_and_app(dir: &Path, package_fields: &str, lib_fields: &str, app_fields: &str) {
     assert_fs::fixture::ChildPath::new(dir.join("cabin.toml"))
         .write_str(&format!(

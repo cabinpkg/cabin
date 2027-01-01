@@ -1,7 +1,7 @@
 //! `import std;` with `cl.exe` and Microsoft's STL.
 use std::fmt::Write as _;
 
-use super::cxx_modules::{module_cabin, msvc_at_least, msvc_modules, write};
+use super::cxx_modules::{module_cabin, msvc_at_least, msvc_modules};
 use super::*;
 
 // The warning flags also turn the compiler's report of a module built with
