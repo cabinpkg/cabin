@@ -80,11 +80,10 @@ export const REGISTRY_PRIVATE_ALPHA =
     "The hosted Cabin registry is in private alpha and restricted to its " +
     "maintainer, so no packages are listed here yet.";
 
-// Why the only sign-in option is GitHub: current policy, not
-// architecture - the registry's identity schema is provider-neutral,
-// but scope ownership today is proved against GitHub, so the copy says
-// "currently" and must not promise GitHub forever or present it as a
-// structural necessity. The claim wording mirrors the usage policy's
+// Why the only sign-in option is GitHub. This is policy: the registry's
+// identity schema allows other providers, but scope ownership is proved
+// against GitHub. So the text says "currently" and must not promise that
+// it stays so. The claim wording follows the usage policy's
 // ("proving control of the GitHub user or organization account with the
 // same name").
 export const SIGNIN_GITHUB_REASON =

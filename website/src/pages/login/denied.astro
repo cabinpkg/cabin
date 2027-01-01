@@ -1,12 +1,10 @@
 ---
-// Where the registry's OAuth callback sends every refused sign-in (wrong OAuth
-// state, a spent rate limit, GitHub refusal, a GitHub account that is not on
-// the allowlist, or an allowlisted account too new for the sign-up age gate). Only the
-// age refusal carries detail - ?reason=account-age&eligible=<date> - and
-// src/scripts/login-denied.ts swaps the copy for it. Fully static
-// otherwise: the generic copy must render even when the registry is
-// unreachable, so the age block ships hidden and script-less visitors
-// keep the generic page.
+// Where the registry's OAuth callback sends every refused sign-in
+// (api/src/web_glue.rs, `callback` and `sign_in`). Only the refusal of an
+// allowlisted GitHub account that is too new carries a detail,
+// ?reason=account-age&eligible=<date>, and src/scripts/login-denied.ts swaps
+// the copy for it. The age block ships hidden, so that the generic copy shows
+// without scripts and for every other refusal.
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import {
     DOCS_URL,

@@ -1,8 +1,8 @@
 // Progressive enhancement for the header's account area: the static
-// markup shows the signed-out "Sign in" affordance, and this swaps in the
-// account menu (a disclosure: Dashboard / Profile / Sign out) when the
-// session-cookie probe answers signed-in. On error or with
-// the registry unreachable the static default stays.
+// markup shows "Sign in", and this swaps in the account menu (a
+// disclosure: Dashboard / Profile / Sign out) when the session-cookie
+// probe answers signed-in. On an error, or with the registry unreachable,
+// "Sign in" stays.
 import { browserFetch, sharedAuth, signOut } from "../lib/account.ts";
 import { loadAvatar } from "../lib/avatar.ts";
 
@@ -31,8 +31,8 @@ function wireSignOut(nav: HTMLElement): void {
         signout.addEventListener("click", async () => {
             signout.disabled = true;
             const result = await signOut(browserFetch);
-            // A 401 means the session is already gone - that IS signed
-            // out. Anything else failed; let the user retry.
+            // A 401 means that the session has ended already, so the user is
+            // signed out. After any other failure the user can retry.
             if (result.ok || result.status === 401) {
                 window.location.assign("/");
                 return;

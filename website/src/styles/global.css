@@ -325,13 +325,11 @@ body {
     color: var(--color-ink-muted);
 }
 
-/* Docs: a small "#" affordance appended to each heading (rehype-autolink-
-   headings, behavior:"append"). Only this anchor is the copy target;
-   src/scripts/docs.ts copies the deep link on click. */
-/* The padding makes the target large enough beside the smallest heading. */
+/* Docs: the "#" that rehype-autolink-headings appends to each heading, a
+   link to the section.  src/scripts/docs.ts makes a click copy it. */
 .heading-anchor {
     display: inline-block;
-    /* Large enough to hit with every font. */
+    /* Large enough to hit beside the smallest heading, with every font. */
     min-width: 1.5rem;
     min-height: 1.5rem;
     padding-inline: 0.5rem;

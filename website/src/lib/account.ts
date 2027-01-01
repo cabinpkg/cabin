@@ -1,7 +1,6 @@
 // Client for the registry's session-cookie JSON user API, mounted on this
 // site's origin under /api/v1/user (see api/src/user_api.rs in the
-// repository). Deliberately dependency-free: the node:test suite in
-// account.test.ts exercises it against a mocked fetch.
+// repository).
 //
 // Every call rides the session cookie (`credentials: "same-origin"`);
 // mutations carry the stateless CSRF pair the Worker requires. Responses
@@ -36,10 +35,9 @@ export interface Quotas {
 export interface Usage {
     quota_class: string;
     package_count: number;
-    // Lifetime successful scope claims - the count the claim limit
-    // enforces; releasing a scope never lowers it, so the dashboard is
-    // where a user learns their remaining claim capacity (the claim
-    // flow's refusal is deliberately uniform).
+    // Successful scope claims over the account's lifetime, which the claim
+    // limit counts; releasing a scope does not lower it. Only the dashboard
+    // tells a user how many are left: a refused claim does not name its reason.
     scope_claims: number;
     stored_bytes: number;
     // What the daily upload allowance has been charged this UTC day:

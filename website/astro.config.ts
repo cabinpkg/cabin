@@ -29,10 +29,10 @@ export default defineConfig({
             },
         },
     ],
-    // Prefetch in-site links (on hover/tap) so docs page-to-page navigation
-    // feels instant. Uses <link rel="prefetch"> with a same-origin fetch
-    // fallback, and the prefetch runtime is bundled as an external script —
-    // both satisfy the strict CSP (script-src 'self', connect-src 'self').
+    // Fetch the page behind an in-site link on hover or tap, before the click.
+    // The strict CSP allows it: the runtime is an external script of this origin
+    // (script-src 'self') and fetches from this origin only, by <link
+    // rel="prefetch"> or, in a browser without it, by fetch (connect-src 'self').
     prefetch: { prefetchAll: true },
     markdown: {
         // The token colors are in global.css, for both themes.
@@ -42,10 +42,9 @@ export default defineConfig({
         // relative `*.md` cross-links to `/docs/<slug>/`, and rehype steps
         // that give each heading an id and append a self-link to it
         // (`src/scripts/docs.ts` turns clicking that link into "copy deep
-        // link"). `processor` replaces the deprecated top-level
-        // `markdown.remarkPlugins` / `markdown.rehypePlugins` options; user
-        // rehype plugins run before Astro's own heading-id step, so
-        // `rehype-slug` supplies the ids that `rehype-autolink-headings` needs.
+        // link"). These rehype plugins run before Astro's own heading-id step,
+        // so `rehype-slug` supplies the ids that `rehype-autolink-headings`
+        // needs.
         processor: unified({
             remarkPlugins: [remarkDocsLinks],
             rehypePlugins: [
@@ -54,15 +53,13 @@ export default defineConfig({
                 [
                     rehypeAutolinkHeadings,
                     {
-                        // Append a small "#" affordance to each heading (styled
-                        // in global.css). Only this anchor is the copy target —
-                        // the heading text itself stays non-clickable.
+                        // Append a "#" link to each heading (styled in
+                        // global.css). The heading text itself is no link.
                         behavior: "append",
                         content: [],
-                        // The label describes the anchor's built-in behavior
-                        // (fragment navigation); pages that load the docs
-                        // enhancer upgrade it to the copy-link label at
-                        // runtime, alongside the click handler.
+                        // The label says what the link does on its own. Where
+                        // src/scripts/docs.ts makes it copy its address, the
+                        // script also changes the label.
                         properties: {
                             className: ["heading-anchor"],
                             ariaLabel: "Link to this section",

@@ -9,9 +9,9 @@ export function avatarUrl(user: User, size: number): string {
 }
 
 // Swaps the avatar into a surface marked up with [data-avatar-image] and
-// [data-avatar-fallback]. The image replaces the fallback only once it
-// has actually loaded, so an unreachable avatar CDN leaves the static
-// icon in place instead of a broken-image glyph.
+// [data-avatar-fallback]. The image replaces the fallback only when it has
+// loaded, so an unreachable avatar CDN leaves the static icon in place, not
+// a broken-image glyph.
 export function loadAvatar(root: HTMLElement, user: User, size: number): void {
     const image = root.querySelector("[data-avatar-image]");
     if (!(image instanceof HTMLImageElement)) {

@@ -1,6 +1,5 @@
-// node:test suite for the account API client (`npm test`). Runs on
-// plain Node (>= 22.18 strips the type annotations natively), so the
-// module under test stays dependency-free and fetch is mocked by hand.
+// node:test suite for the account API client (`npm test`). Node strips the
+// type annotations itself, so nothing is built first; fetch is mocked by hand.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {

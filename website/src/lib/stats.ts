@@ -2,11 +2,10 @@
 // site's origin under /api/v1/stats (api/src/web_glue.rs,
 // `respond_stats`). Totals cover verified versions only, and the
 // registry-wide download count may lag by that endpoint's cache TTL.
-// Dependency-free like lib/account.ts; `null` covers every failure
-// (unreachable, non-2xx, unexpected shape), so callers render nothing
-// rather than partial numbers. During the registry's private alpha the
-// endpoints answer only admitted bearer callers, so these fetches fail
-// for every visitor and the figures stay hidden.
+// `null` covers every failure (unreachable, non-2xx, unexpected shape),
+// so callers render nothing, not partial numbers. During the registry's
+// private alpha the endpoints answer only admitted bearer callers, so these
+// fetches fail for every visitor and the figures stay hidden.
 
 import type { FetchLike } from "./account.ts";
 

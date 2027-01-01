@@ -28,4 +28,4 @@ if (inlineScripts.length > 0) {
     process.exit(1);
 }
 
-console.log("No inline <script> tags found in dist/**/*.html.");
+console.log("No inline <script> tags found in the built HTML.");

@@ -2,9 +2,8 @@ import { DOCS_PAGES, docPath, getDocMeta, slugForId } from "./docsNav";
 import type { DocsSearchItem } from "./docsSearch";
 import { markdownToPlainText } from "./markdownToPlainText";
 
-// Build-time only: turns docs content-collection entries into the search index.
-// Lives outside the endpoint/page so both the static `/docs-search.json` route
-// and the server-rendered /docs/search browse list share one source of truth.
+// Build-time only: turns docs content-collection entries into the items of the
+// search index (`/docs-search.json`) and of the list that /docs/search renders.
 
 // Minimal entry shape we depend on, so this module stays decoupled from the
 // `astro:content` types. `body` is the raw Markdown of the page.

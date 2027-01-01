@@ -1,11 +1,10 @@
 ---
-// The package's declared dependency edges, statically rendered from
-// the catalog: the unconditional group first, then
-// one group per cfg(...) condition. A registry dependency links to its
-// page only when this site actually publishes one - dep names outside
-// the site's routable set stay plain text rather than linking to a
-// 404. Explicit {" "} separators keep the inline runs readable where
-// the build's HTML compression would otherwise fuse them.
+// The package's declared dependencies, statically rendered from the
+// catalog: the unconditional group first, then one group per cfg(...)
+// condition. A dependency links to its page only when this site has one;
+// any other name stays plain text, because its link would lead to a 404.
+// The {" "} separators keep apart words that the build's HTML compression
+// would join.
 import {
     type DependencyInfo,
     groupDependencies,

@@ -20,7 +20,8 @@ live in the code, so read them there:
 3. **Say it once.** Drop a label, caption or icon that repeats its neighbor.
 4. **C and C++ stand side by side** in copy, examples and test data.
 5. **It works without the extras.** Static HTML carries the content. Scripts
-   improve it and never hold a way in hostage.
+   improve it, and a visitor without them can follow every link that the page
+   shows.
 
 The identity is _Steel & Blueprint_: cool surfaces, dark or light, steel blue for
 everything interactive, pine for success, the Cabin mark, and hairlines instead
