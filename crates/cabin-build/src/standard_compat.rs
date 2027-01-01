@@ -46,8 +46,8 @@ use cabin_core::{
 };
 use cabin_workspace::PackageKind;
 use cabin_workspace::standards::{
-    DeclarationSite, DeclarationSites, Provenance, RequirementProvenance, TargetEdge, TargetNode,
-    effective_requirements, provenance_c, provenance_cxx,
+    Provenance, RequirementProvenance, TargetEdge, TargetNode, effective_requirements,
+    provenance_c, provenance_cxx,
 };
 
 use crate::error::BuildError;
@@ -273,9 +273,7 @@ pub(crate) fn edge_violations(
         });
         nodes.push(TargetNode {
             name: format_target_id(tid, req.graph),
-            manifest_path: pkg.manifest_path.clone(),
             attributes,
-            sites: declaration_sites(&node_sites),
             // The manifest rejects `interface-*` fields on
             // executable-like kinds and the include-dir walk takes no
             // headers from them, so their strict C++-to-C default
@@ -289,7 +287,7 @@ pub(crate) fn edge_violations(
     let effective = effective_requirements(&nodes);
 
     let mut violations = Vec::new();
-    for (consumer_index, tid) in topo.iter().enumerate() {
+    for tid in topo {
         let consumer_target = lookup_target(tid, req.graph)?;
         // A header-only consumer compiles no language: every edge
         // out of it is compatible vacuously (D13); its public
@@ -317,7 +315,6 @@ pub(crate) fn edge_violations(
             let context = |language, consumer_field| ViolationContext {
                 language,
                 consumer_field,
-                consumer_index,
                 consumer_tid: tid,
                 edge,
                 ignored: selected.is_some_and(|pkg_edge| pkg_edge.ignore_interface_standard),
@@ -538,39 +535,21 @@ fn interface_decl_site(
     }
 }
 
-/// Project [`NodeSites`] into the spanless [`DeclarationSites`] the
-/// effective-requirement composition records provenance with.
-fn declaration_sites(sites: &NodeSites) -> DeclarationSites {
-    let site = |decl: &Option<DeclSite>| {
-        decl.as_ref().map(|s| DeclarationSite {
-            manifest_path: s.manifest_path.clone(),
-            span: None,
-        })
-    };
-    DeclarationSites {
-        decl_c: site(&sites.decl_c),
-        decl_cxx: site(&sites.decl_cxx),
-        impl_c: site(&sites.impl_c),
-        impl_cxx: site(&sites.impl_cxx),
-    }
-}
-
 /// The consumer-side [`DeclSite`] for the violated language's
 /// effective compile standard.
 fn consumer_site(context: &ViolationContext<'_, '_>, source: LanguageStandardSource) -> DeclSite {
     let field = context.consumer_field;
+    let (package, target) = context.consumer_tid;
+    let package = &context.req.graph.packages[*package];
     let own = |scope| DeclSite {
-        manifest_path: context.nodes[context.consumer_index].manifest_path.clone(),
+        manifest_path: package.manifest_path.clone(),
         scope,
         field,
     };
-    let (package, target) = context.consumer_tid;
     match source {
         LanguageStandardSource::Target => own(DeclScope::Target(target.clone())),
         LanguageStandardSource::Package => own(DeclScope::Package),
-        LanguageStandardSource::Workspace => {
-            workspace_site(field, &context.req.graph.packages[*package])
-        }
+        LanguageStandardSource::Workspace => workspace_site(field, package),
     }
 }
 
@@ -592,7 +571,6 @@ struct ViolationContext<'a, 'b> {
     /// The consumer-side implementation field (`c-standard` /
     /// `cxx-standard`).
     consumer_field: &'static str,
-    consumer_index: usize,
     consumer_tid: &'a TargetId,
     edge: &'a TargetDepEdge,
     ignored: bool,
@@ -610,7 +588,7 @@ fn classified_violation<S: StandardLevel>(
     consumer_level: S,
     consumer_source: LanguageStandardSource,
     requirement: Requirement<S>,
-    provenance: &RequirementProvenance<'_>,
+    provenance: &RequirementProvenance,
     req_of: impl Fn(&DependencyAttributes) -> Requirement<S>,
 ) -> StandardCompatViolation {
     let (edge_requirement, primary) = match (requirement, provenance) {
@@ -746,7 +724,7 @@ fn impl_site_for(sites: &NodeSites, language: SourceLanguage) -> DeclSite {
 }
 
 /// The `package:target` names along one bound's chain.
-fn chain_names(provenance: &Provenance<'_>, nodes: &[TargetNode]) -> Vec<String> {
+fn chain_names(provenance: &Provenance, nodes: &[TargetNode]) -> Vec<String> {
     provenance
         .path
         .iter()
@@ -757,11 +735,11 @@ fn chain_names(provenance: &Provenance<'_>, nodes: &[TargetNode]) -> Vec<String>
 /// Map one chain's origin row onto the [`RequirementOrigin`] a
 /// violation cites, with the declaration site behind it.
 fn requirement_origin(
-    provenance: &Provenance<'_>,
+    provenance: &Provenance,
     language: SourceLanguage,
     origin_sites: &NodeSites,
 ) -> RequirementOrigin {
-    match provenance.origin.source {
+    match provenance.source {
         ReqOfSource::Declared => RequirementOrigin::Declared {
             site: decl_site_for(origin_sites, language),
         },

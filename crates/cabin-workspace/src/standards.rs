@@ -16,28 +16,24 @@
 //! (`cargo verify`).
 //!
 //! Alongside each value the pass records *provenance* per bound:
-//! which declaration (or header-only inference, or cross-language
-//! default) attains the composed lower bound, and which the upper
-//! bound - the two may come from different targets, because the
-//! join intersects ranges (D4) and no single source has to
+//! which target attains the composed lower bound, which the upper
+//! bound, and whether its declaration, header-only inference, or the
+//! cross-language default does so.  The two may be different targets,
+//! because the join intersects ranges (D4) and no single source has to
 //! determine a composed requirement.  Each bound stores only a
 //! parent pointer, keeping the pass linear;
 //! [`provenance_c`] / [`provenance_cxx`] materialize full chains on
-//! demand, carrying manifest paths and optional `miette` spans so a
-//! later diagnostic can render, e.g., "requires c++20 or newer via
-//! public dependency baz:baz (path/to/manifest, line N)" - or, for
-//! an empty intersection, both clashing chains.
+//! demand.  The caller knows where the last target of a chain made
+//! its declaration.
 //!
 //! The node slice is the caller's index space: `cabin-build` resolves
 //! raw manifest `deps` references to concrete targets and hands this
 //! module an already-resolved target graph; enumerating resolver
 //! candidates stays in `cabin-resolver`.
 
-use std::path::PathBuf;
-
 use cabin_core::standard_compatibility::{
-    BoundedRange, DependencyAttributes, EffectiveRequirements, ReqOfSource, Requirement,
-    req_of_c_with_source, req_of_cxx_with_source,
+    BoundedRange, DependencyAttributes, ReqOfSource, Requirement, req_of_c_with_source,
+    req_of_cxx_with_source,
 };
 #[cfg(verus_only)]
 use cabin_core::standard_compatibility::{at_most, lemma_chain};
@@ -57,13 +53,8 @@ use crate::topo::{in_bounds, is_cycle, is_edge, lemma_ordered_is_acyclic, topolo
 pub struct TargetNode {
     /// Display name for diagnostics, conventionally `package:target`.
     pub name: String,
-    /// Manifest that declares this target - the provenance site for
-    /// requirements with no declaration to point at (D9 rows 4-6).
-    pub manifest_path: PathBuf,
     /// D6 resolved attributes, the inputs to `ReqOf`.
     pub attributes: DependencyAttributes,
-    /// Where the populated fields of `attributes` were declared.
-    pub sites: DeclarationSites,
     /// Whether the target has an interface of its own.  Without one
     /// (an executable-like target) its own `ReqOf`, at most the strict
     /// C++-to-C default, stays out of `R_L`; its public dependencies'
@@ -85,35 +76,6 @@ pub struct TargetEdge {
     pub public: bool,
 }
 
-/// A manifest location a provenance origin points at.  The manifest
-/// path may differ from the target's own when the value was
-/// inherited from a workspace root.  The span is optional because
-/// the typed manifest model does not retain per-field spans today;
-/// carrying `miette::SourceSpan` here means a span-aware loader
-/// plugs in without changing any type downstream of this module.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclarationSite {
-    pub manifest_path: PathBuf,
-    pub span: Option<miette::SourceSpan>,
-}
-
-/// Declaration sites for provenance, one per [`DependencyAttributes`]
-/// field that can anchor a requirement.  Absent sites degrade
-/// gracefully: provenance then falls back to the target's manifest
-/// path with no span.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeclarationSites {
-    /// Site of the `interface-c-standard` declaration (D9 rows 1-2).
-    pub decl_c: Option<DeclarationSite>,
-    /// Site of the `interface-cxx-standard` declaration (D9 rows 1-2).
-    pub decl_cxx: Option<DeclarationSite>,
-    /// Site of the effective C implementation standard, anchoring
-    /// header-only inference (D9 row 3).
-    pub impl_c: Option<DeclarationSite>,
-    /// Site of the effective C++ implementation standard (D9 row 3).
-    pub impl_cxx: Option<DeclarationSite>,
-}
-
 /// `R_L` for one target across both languages, with provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
@@ -122,23 +84,6 @@ pub struct EffectiveTarget {
     pub c: Effective<CStandard>,
     /// D10: `R_C++(t)`.
     pub cxx: Effective<CxxStandard>,
-}
-
-impl EffectiveTarget {
-    /// The bare requirement pair for D13 edge-compatibility
-    /// checks (`cabin_core::standard_compatibility::edge_compatible`).
-    #[must_use]
-    #[verus_spec(pair =>
-        ensures
-            pair.c == self.c.requirement,
-            pair.cxx == self.cxx.requirement,
-    )]
-    pub fn requirements(&self) -> EffectiveRequirements {
-        EffectiveRequirements {
-            c: self.c.requirement,
-            cxx: self.cxx.requirement,
-        }
-    }
 }
 
 /// `R_L(t)` for one language, with per-bound parent pointers
@@ -173,62 +118,17 @@ pub struct Effective<S> {
 /// deterministic diagnostics the pass keeps the target's own
 /// `ReqOf` when it attains the bound, and otherwise the first
 /// attaining public dependency in declaration order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum Attained {
-    /// The target's own `ReqOf` (D9) attains the bound; the
-    /// chain ends here.
-    Own(Origin),
+    /// The target's own `ReqOf` attains the bound, by this D9 row;
+    /// the chain ends here.
+    Own(ReqOfSource),
     /// The bound of the public dependency at this node index
     /// attains it; follow that target's matching bound pointer to
     /// reach the origin.
     Via(usize),
 }
-
-/// The declaration-shaped end of a provenance chain.
-// Language pairing carries each origin unchanged. Its declaration
-// site and source are opaque to the proof.
-#[cfg_attr(verus_only, verifier::external_body)]
-#[verus_verify]
-pub struct Origin {
-    /// Which D9 row produced the requirement.
-    pub source: ReqOfSource,
-    /// The manifest location a diagnostic points at: the interface
-    /// declaration for D9 rows 1-2, the implementation standard for
-    /// row 3 (header-only inference), and the target's own manifest
-    /// (spanless) for rows 4-6, which impose without a declaration
-    /// to cite.
-    pub site: DeclarationSite,
-}
-
-// Verus verifies derived implementations, but it cannot look into this type.
-impl std::fmt::Debug for Origin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { source, site } = self;
-        f.debug_struct("Origin")
-            .field("source", source)
-            .field("site", site)
-            .finish()
-    }
-}
-
-impl Clone for Origin {
-    fn clone(&self) -> Self {
-        Self {
-            source: self.source,
-            site: self.site.clone(),
-        }
-    }
-}
-
-impl PartialEq for Origin {
-    fn eq(&self, other: &Self) -> bool {
-        let Self { source, site } = self;
-        *source == other.source && *site == other.site
-    }
-}
-
-impl Eq for Origin {}
 
 /// Compute `R_L` for every target and both languages (D10) in
 /// one topological pass over the public-edge subgraph - `O(|V| +
@@ -246,12 +146,8 @@ pub fn effective_requirements(targets: &[TargetNode]) -> Vec<EffectiveTarget> {
         .iter()
         .map(|target| public_edges(&target.deps))
         .collect();
-    let c = effective(targets, &graph, req_of_c_with_source, |sites| {
-        (sites.decl_c.as_ref(), sites.impl_c.as_ref())
-    });
-    let cxx = effective(targets, &graph, req_of_cxx_with_source, |sites| {
-        (sites.decl_cxx.as_ref(), sites.impl_cxx.as_ref())
-    });
+    let c = effective(targets, &graph, req_of_c_with_source);
+    let cxx = effective(targets, &graph, req_of_cxx_with_source);
     // Each call to `effective` must preserve one entry per target:
     // `pair_languages` pairs only the common prefix.
     pair_languages(c, cxx)
@@ -291,19 +187,20 @@ fn public_edges(edges: &[TargetEdge]) -> (ids: Vec<usize>)
 }
 
 #[verifier::prophetic]
-spec fn records<F: Fn(usize) -> Origin>(
+spec fn records<F: Fn(usize) -> ReqOfSource>(
     pointer: Option<Attained>, from: Option<Contributor>, index: usize, own: F,
 ) -> bool {
     match from {
         None => pointer is None,
-        Some(Contributor::Own) => pointer matches Some(Attained::Own(site)) && own.ensures((index,), site),
+        Some(Contributor::Own) => pointer matches Some(Attained::Own(source)) && own.ensures((index,), source),
         Some(Contributor::Dependency(dep)) => pointer == Some(Attained::Via(dep)),
     }
 }
 
 /// Keep the winning contributor on each side of the range, including
-/// a clash. The caller supplies the local declaration at each index.
-fn attach_origins<S, F: Fn(usize) -> Origin + Copy>(
+/// a clash. The caller supplies the source of the own requirement at
+/// each index.
+fn attach_origins<S, F: Fn(usize) -> ReqOfSource + Copy>(
     composed: Vec<Composed<S>>, own: F,
 ) -> (out: Vec<Effective<S>>)
     requires
@@ -371,7 +268,6 @@ fn effective<S: Copy + Ord>(
     targets: &[TargetNode],
     graph: &[Vec<usize>],
     req_of: impl Fn(&DependencyAttributes) -> (Requirement<S>, ReqOfSource),
-    sites: impl Fn(&DeclarationSites) -> (Option<&DeclarationSite>, Option<&DeclarationSite>),
 ) -> Vec<Effective<S>> {
     let declared: Vec<_> = targets
         .iter()
@@ -396,115 +292,84 @@ fn effective<S: Copy + Ord>(
             targets[cycle[0]].name
         )
     });
-    // declared and own have one entry per target. A successful composition
-    // preserves that length, so both lookups exist for every origin.
-    attach_origins(composed, |index| {
-        let node = &targets[index];
-        let (decl_site, impl_site) = sites(&node.sites);
-        origin(node, declared[index].1, decl_site, impl_site)
-    })
+    // `declared` and `own` have one entry per target, and a successful
+    // composition preserves that length, so the lookup succeeds.
+    attach_origins(composed, |index| declared[index].1)
 }
 
 /// Materialize the C-side provenance for `target` from the results
 /// of [`effective_requirements`].  Walks the stored parent
 /// pointers, so the cost is the chain length, not the graph size.
 #[must_use]
-pub fn provenance_c(results: &[EffectiveTarget], target: usize) -> RequirementProvenance<'_> {
+pub fn provenance_c(results: &[EffectiveTarget], target: usize) -> RequirementProvenance {
     provenance(results, target, |dep| &dep.c)
 }
 
 /// Materialize the C++-side provenance for `target`.
 #[must_use]
-pub fn provenance_cxx(results: &[EffectiveTarget], target: usize) -> RequirementProvenance<'_> {
+pub fn provenance_cxx(results: &[EffectiveTarget], target: usize) -> RequirementProvenance {
     provenance(results, target, |dep| &dep.cxx)
 }
 
 /// A materialized provenance chain for one bound of one target and
 /// language.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Provenance<'a> {
+pub struct Provenance {
     /// Node indices from the queried target down to the origin
     /// target, inclusive on both ends; each consecutive pair is a
     /// public edge.  A single entry means the target's own `ReqOf`
     /// attains the bound.
     pub path: Vec<usize>,
-    /// The declaration (or inference, or default) the chain ends at.
-    pub origin: &'a Origin,
+    /// Why the last target of `path` imposes the bound.
+    pub source: ReqOfSource,
 }
 
 /// The materialized provenance of one composed requirement.  A
 /// composed value has up to two independently attributed bounds, so
 /// no single chain can always explain it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequirementProvenance<'a> {
+pub enum RequirementProvenance {
     /// `Unconstrained`: nothing to attribute.
     Unconstrained,
     /// A single chain explains the value: a minimum-only
     /// requirement, or a forbidden that originates at one
     /// declaration (`"none"`), inference, or cross-language
     /// default.
-    Single(Provenance<'a>),
+    Single(Provenance),
     /// A bounded requirement: the lower and upper bound chains,
     /// possibly ending at different targets.
-    Bounds {
-        min: Provenance<'a>,
-        max: Provenance<'a>,
-    },
+    Bounds { min: Provenance, max: Provenance },
     /// Forbidden because two contributions intersect to the empty
     /// range: the clashing lower- and upper-bound chains.  The
     /// chains share their prefix down to the target where the
     /// intersection collapsed.
-    EmptyIntersection {
-        min: Provenance<'a>,
-        max: Provenance<'a>,
-    },
+    EmptyIntersection { min: Provenance, max: Provenance },
 }
 
-impl<'a> RequirementProvenance<'a> {
-    /// The chain explaining the lower bound (or single forbidden
-    /// origin), when one exists.
-    #[must_use]
-    pub fn min(&self) -> Option<&Provenance<'a>> {
-        match self {
-            Self::Unconstrained => None,
-            Self::Single(min) | Self::Bounds { min, .. } | Self::EmptyIntersection { min, .. } => {
-                Some(min)
-            }
-        }
-    }
-}
-
-fn provenance<'a, S: Copy + 'a>(
-    results: &'a [EffectiveTarget],
+/// Outside Verus: `provenance` and its two walks have no specification,
+/// because nothing in `results` says that the graph behind it has no
+/// cycle.  Assumed is that `results` comes from [`effective_requirements`],
+/// which refuses a cycle, and that `effective` carries over
+/// `Composed::has_origins`: every requirement has the pointers that its
+/// arm follows.  `linear_chain_propagates_declarations_with_provenance`,
+/// `bounds_attributed_to_different_dependencies`,
+/// `empty_intersection_forbids_with_both_chains`,
+/// `declared_none_absorbs_over_bounds` and
+/// `private_edges_do_not_propagate` cover the arms.
+fn provenance<S: Copy>(
+    results: &[EffectiveTarget],
     target: usize,
-    of: impl Fn(&'a EffectiveTarget) -> &'a Effective<S> + Copy,
-) -> RequirementProvenance<'a> {
-    // `effective` must carry over `Composed::has_origins`, which
-    // excludes an upper pointer alone.
-    let start = of(&results[target]);
-    match (&start.min_attained, &start.max_attained) {
-        (None, None) => RequirementProvenance::Unconstrained,
-        (Some(_), Some(_)) => {
-            let min = walk_bound(results, vec![target], of, |e| &e.min_attained);
-            let max = walk_bound(results, vec![target], of, |e| &e.max_attained);
-            if matches!(start.requirement, Requirement::Forbidden) {
-                RequirementProvenance::EmptyIntersection { min, max }
-            } else {
-                RequirementProvenance::Bounds { min, max }
-            }
-        }
-        (Some(_), None) => {
-            if matches!(start.requirement, Requirement::Forbidden) {
-                walk_forbidden(results, target, of)
-            } else {
-                RequirementProvenance::Single(walk_bound(results, vec![target], of, |e| {
-                    &e.min_attained
-                }))
-            }
-        }
-        (None, Some(_)) => unreachable!(
-            "an upper-bound pointer only exists alongside a lower-bound pointer (Bounded or empty intersection)"
-        ),
+    of: impl Fn(&EffectiveTarget) -> &Effective<S> + Copy,
+) -> RequirementProvenance {
+    let min = || walk_bound(results, vec![target], of, |e| e.min_attained);
+    match of(&results[target]).requirement {
+        Requirement::Unconstrained => RequirementProvenance::Unconstrained,
+        Requirement::Min(_) => RequirementProvenance::Single(min()),
+        Requirement::Bounded(_) => RequirementProvenance::Bounds {
+            min: min(),
+            max: walk_bound(results, vec![target], of, |e| e.max_attained),
+        },
+        Requirement::Forbidden => walk_forbidden(results, target, of),
     }
 }
 
@@ -513,61 +378,59 @@ fn provenance<'a, S: Copy + 'a>(
 /// picks an attaining contribution and `has_origins` supplies its
 /// pointer. This walk relies on `effective` preserving both and the
 /// caller starting with the target or the prefix to a clash.
-fn walk_bound<'a, S: 'a>(
-    results: &'a [EffectiveTarget],
+fn walk_bound<S>(
+    results: &[EffectiveTarget],
     mut path: Vec<usize>,
-    of: impl Fn(&'a EffectiveTarget) -> &'a Effective<S>,
-    pick: impl Fn(&'a Effective<S>) -> &'a Option<Attained>,
-) -> Provenance<'a> {
+    of: impl Fn(&EffectiveTarget) -> &Effective<S>,
+    pick: impl Fn(&Effective<S>) -> Option<Attained>,
+) -> Provenance {
     let mut current = *path.last().expect("bound walks start non-empty");
     loop {
         match pick(of(&results[current]))
-            .as_ref()
             .expect("every node on a bound chain stores that bound's pointer")
         {
-            Attained::Own(origin) => return Provenance { path, origin },
+            Attained::Own(source) => return Provenance { path, source },
             Attained::Via(next) => {
-                current = *next;
+                current = next;
                 path.push(current);
             }
         }
     }
 }
 
-/// Follow a single-pointer forbidden chain.  It either ends at an
-/// `Own` origin (a declared `"none"` or the strict cross-language
-/// default) or reaches a node whose forbidden arose from an empty
-/// intersection - the walk then forks into that node's two bound
+/// Follow a forbidden chain.  It either ends at an `Own` origin (a
+/// declared `"none"` or the strict cross-language default) or reaches
+/// a node, possibly `target` itself, whose forbidden arose from an
+/// empty intersection - the walk then forks into that node's two bound
 /// chains, keeping the shared prefix. For `Composed` under `obeys_cmp`,
 /// `credited` picks the first forbidden contribution before the fork.
 /// The walk relies on `effective` preserving its lower pointer so
 /// each step follows a public DAG edge.
-fn walk_forbidden<'a, S: Copy + 'a>(
-    results: &'a [EffectiveTarget],
+fn walk_forbidden<S: Copy>(
+    results: &[EffectiveTarget],
     target: usize,
-    of: impl Fn(&'a EffectiveTarget) -> &'a Effective<S> + Copy,
-) -> RequirementProvenance<'a> {
+    of: impl Fn(&EffectiveTarget) -> &Effective<S> + Copy,
+) -> RequirementProvenance {
     let mut path = vec![target];
     let mut current = target;
     loop {
         let node = of(&results[current]);
-        if path.len() > 1 && node.max_attained.is_some() {
-            // A forbidden node with both pointers is an
-            // empty-intersection site (reached via propagation).
-            let min = walk_bound(results, path.clone(), of, |e| &e.min_attained);
-            let max = walk_bound(results, path, of, |e| &e.max_attained);
+        if node.max_attained.is_some() {
+            // Only an empty intersection stores both pointers of a
+            // forbidden requirement.
+            let min = walk_bound(results, path.clone(), of, |e| e.min_attained);
+            let max = walk_bound(results, path, of, |e| e.max_attained);
             return RequirementProvenance::EmptyIntersection { min, max };
         }
         match node
             .min_attained
-            .as_ref()
             .expect("a forbidden requirement stores its origin pointer")
         {
-            Attained::Own(origin) => {
-                return RequirementProvenance::Single(Provenance { path, origin });
+            Attained::Own(source) => {
+                return RequirementProvenance::Single(Provenance { path, source });
             }
             Attained::Via(next) => {
-                current = *next;
+                current = next;
                 path.push(current);
             }
         }
@@ -1574,30 +1437,6 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
 
 } // verus!
 
-/// The provenance origin for a target whose own `ReqOf` attains the
-/// join: route the D9 row to the manifest site that declared it.
-fn origin(
-    node: &TargetNode,
-    source: ReqOfSource,
-    decl_site: Option<&DeclarationSite>,
-    impl_site: Option<&DeclarationSite>,
-) -> Origin {
-    let site = match source {
-        ReqOfSource::DeclaredNone | ReqOfSource::Declared => decl_site,
-        ReqOfSource::HeaderOnlyInference => impl_site,
-        // Rows 4-6 impose without a declaration; point at the
-        // target's own manifest.
-        ReqOfSource::CompiledNoDeclaration | ReqOfSource::CrossLanguageDefault => None,
-    };
-    Origin {
-        source,
-        site: site.cloned().unwrap_or_else(|| DeclarationSite {
-            manifest_path: node.manifest_path.clone(),
-            span: None,
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1613,7 +1452,7 @@ mod tests {
     }
 
     /// Unwrap a provenance expected to be a single chain.
-    fn single(provenance: RequirementProvenance<'_>) -> Provenance<'_> {
+    fn single(provenance: RequirementProvenance) -> Provenance {
         match provenance {
             RequirementProvenance::Single(chain) => chain,
             other => panic!("expected a single provenance chain, got {other:?}"),
@@ -1632,21 +1471,10 @@ mod tests {
         }
     }
 
-    fn site(path: &str, offset: usize) -> DeclarationSite {
-        DeclarationSite {
-            manifest_path: PathBuf::from(path),
-            span: Some(miette::SourceSpan::new(offset.into(), 8)),
-        }
-    }
-
-    /// Fake relative manifest paths are fine here: these are pure
-    /// model tests that never touch the filesystem.
     fn node(name: &str, attributes: DependencyAttributes, deps: &[(usize, bool)]) -> TargetNode {
         TargetNode {
             name: name.to_owned(),
-            manifest_path: PathBuf::from(format!("{name}/cabin.toml")),
             attributes,
-            sites: DeclarationSites::default(),
             has_interface: true,
             deps: deps
                 .iter()
@@ -1657,10 +1485,8 @@ mod tests {
 
     /// Linear chain root → a → b over public edges: b's explicit
     /// interface declarations (D9 row 2) propagate to the root by
-    /// D10's join, in both languages, and the provenance chain
-    /// carries b's manifest path and span - everything a diagnostic
-    /// needs to render "requires c++20 via public dependency b:b
-    /// (b/cabin.toml, line N)".
+    /// D10's join, in both languages, and the provenance chain leads
+    /// to b.
     #[test]
     fn linear_chain_propagates_declarations_with_provenance() {
         let mut b = node(
@@ -1670,8 +1496,6 @@ mod tests {
         );
         b.attributes.decl_c = Some(interface_min(CStandard::C17));
         b.attributes.decl_cxx = Some(interface_min(CxxStandard::Cxx20));
-        b.sites.decl_c = Some(site("b/cabin.toml", 100));
-        b.sites.decl_cxx = Some(site("b/cabin.toml", 200));
         let targets = vec![
             node(
                 "root:root",
@@ -1699,16 +1523,11 @@ mod tests {
 
         let cxx = single(provenance_cxx(&results, 0));
         assert_eq!(cxx.path, [0, 1, 2]);
-        assert_eq!(cxx.origin.source, ReqOfSource::Declared);
-        assert_eq!(cxx.origin.site, site("b/cabin.toml", 200));
+        assert_eq!(cxx.source, ReqOfSource::Declared);
 
         let c = single(provenance_c(&results, 0));
         assert_eq!(c.path, [0, 1, 2]);
-        assert_eq!(c.origin.source, ReqOfSource::Declared);
-        assert_eq!(c.origin.site, site("b/cabin.toml", 100));
-
-        // The chain's names and site suffice for the rendered form.
-        assert_eq!(targets[*cxx.path.last().unwrap()].name, "b:b");
+        assert_eq!(c.source, ReqOfSource::Declared);
     }
 
     /// A target without an interface imposes nothing of its own, in
@@ -1814,7 +1633,6 @@ mod tests {
             &[(1, true)],
         );
         root.attributes.decl_cxx = Some(interface_min(CxxStandard::Cxx20));
-        root.sites.decl_cxx = Some(site("root/cabin.toml", 40));
         let mut dep = node("dep:dep", compiled(None, Some(CxxStandard::Cxx23)), &[]);
         dep.attributes.decl_cxx = Some(interface_min(CxxStandard::Cxx20));
         let targets = vec![root, dep];
@@ -1826,7 +1644,7 @@ mod tests {
             Requirement::Min(CxxStandard::Cxx20)
         );
         assert_eq!(cxx.path, [0]);
-        assert_eq!(cxx.origin.site, site("root/cabin.toml", 40));
+        assert_eq!(cxx.source, ReqOfSource::Declared);
     }
 
     /// Private edges do not propagate (D10 folds public dependencies
@@ -1880,13 +1698,11 @@ mod tests {
 
     /// Example 3: a declared `"none"` on a transitive public
     /// dependency poisons every ancestor for that language, and the
-    /// provenance chain points at the origin of the `none` - its
-    /// manifest path and span included.
+    /// provenance chain points at the origin of the `none`.
     #[test]
     fn declared_none_poisons_public_ancestors_with_provenance() {
         let mut b = node("b:b", compiled(None, Some(CxxStandard::Cxx17)), &[]);
         b.attributes.decl_cxx = Some(InterfaceRequirement::None);
-        b.sites.decl_cxx = Some(site("b/cabin.toml", 64));
         let targets = vec![
             node(
                 "root:root",
@@ -1909,15 +1725,12 @@ mod tests {
 
         let cxx = single(provenance_cxx(&results, 0));
         assert_eq!(cxx.path, [0, 1, 2]);
-        assert_eq!(cxx.origin.source, ReqOfSource::DeclaredNone);
-        assert_eq!(cxx.origin.site, site("b/cabin.toml", 64));
+        assert_eq!(cxx.source, ReqOfSource::DeclaredNone);
     }
 
     /// The strict C++-to-C default (D9 row 6) poisons C consumers
     /// through public chains the same way an explicit `"none"` does,
-    /// with provenance pointing at the C++-only dependency - there
-    /// is no declaration to cite, so the site is its manifest,
-    /// spanless.
+    /// with provenance pointing at the C++-only dependency.
     #[test]
     fn strict_cxx_to_c_default_poisons_c_ancestors() {
         let targets = vec![
@@ -1942,14 +1755,7 @@ mod tests {
         assert_eq!(results[0].c.requirement, Requirement::Forbidden);
         let c = single(provenance_c(&results, 0));
         assert_eq!(c.path, [0, 1, 2]);
-        assert_eq!(c.origin.source, ReqOfSource::CrossLanguageDefault);
-        assert_eq!(
-            c.origin.site,
-            DeclarationSite {
-                manifest_path: PathBuf::from("cxxlib:cxxlib/cabin.toml"),
-                span: None,
-            }
-        );
+        assert_eq!(c.source, ReqOfSource::CrossLanguageDefault);
 
         // The permissive C-to-C++ default (row 5) leaves the C++
         // side of the same chain unconstrained below cxxlib.
@@ -1957,14 +1763,11 @@ mod tests {
     }
 
     /// Header-only inference (D9 row 3) feeds composition: the
-    /// inferred minimum joins into every public ancestor, with the
-    /// origin pointing at the implementation-standard site that the
-    /// inference read.
+    /// inferred minimum joins into every public ancestor.
     #[test]
     fn header_only_inference_feeds_composition() {
-        let mut h = TargetNode {
+        let h = TargetNode {
             name: "h:h".to_owned(),
-            manifest_path: PathBuf::from("h/cabin.toml"),
             attributes: DependencyAttributes {
                 kind: DependencyKind::HeaderOnly,
                 impl_c: Some(CStandard::C17),
@@ -1972,12 +1775,9 @@ mod tests {
                 decl_c: None,
                 decl_cxx: None,
             },
-            sites: DeclarationSites::default(),
             has_interface: true,
             deps: Vec::new(),
         };
-        h.sites.impl_c = Some(site("h/cabin.toml", 10));
-        h.sites.impl_cxx = Some(site("h/cabin.toml", 20));
         let targets = vec![
             node(
                 "root:root",
@@ -2001,12 +1801,10 @@ mod tests {
 
         let cxx = single(provenance_cxx(&results, 0));
         assert_eq!(cxx.path, [0, 1, 2]);
-        assert_eq!(cxx.origin.source, ReqOfSource::HeaderOnlyInference);
-        assert_eq!(cxx.origin.site, site("h/cabin.toml", 20));
-        assert_eq!(
-            single(provenance_c(&results, 0)).origin.site,
-            site("h/cabin.toml", 10)
-        );
+        assert_eq!(cxx.source, ReqOfSource::HeaderOnlyInference);
+        let c = single(provenance_c(&results, 0));
+        assert_eq!(c.path, [0, 1, 2]);
+        assert_eq!(c.source, ReqOfSource::HeaderOnlyInference);
     }
 
     /// The two bounds of a composed range may come from different
@@ -2016,10 +1814,8 @@ mod tests {
     fn bounds_attributed_to_different_dependencies() {
         let mut floor = node("floor:floor", compiled(None, Some(CxxStandard::Cxx23)), &[]);
         floor.attributes.decl_cxx = Some(interface_min(CxxStandard::Cxx17));
-        floor.sites.decl_cxx = Some(site("floor/cabin.toml", 10));
         let mut cap = node("cap:cap", compiled(None, Some(CxxStandard::Cxx17)), &[]);
         cap.attributes.decl_cxx = Some(interface_range(CxxStandard::Cxx11, CxxStandard::Cxx20));
-        cap.sites.decl_cxx = Some(site("cap/cabin.toml", 20));
         let targets = vec![
             node(
                 "root:root",
@@ -2039,9 +1835,9 @@ mod tests {
             panic!("expected per-bound provenance");
         };
         assert_eq!(min.path, [0, 1]);
-        assert_eq!(min.origin.site, site("floor/cabin.toml", 10));
+        assert_eq!(min.source, ReqOfSource::Declared);
         assert_eq!(max.path, [0, 2]);
-        assert_eq!(max.origin.site, site("cap/cabin.toml", 20));
+        assert_eq!(max.source, ReqOfSource::Declared);
     }
 
     /// Two public dependencies whose accepted ranges do not overlap
@@ -2055,14 +1851,12 @@ mod tests {
             &[],
         );
         modern.attributes.decl_cxx = Some(interface_min(CxxStandard::Cxx23));
-        modern.sites.decl_cxx = Some(site("modern/cabin.toml", 30));
         let mut legacy = node(
             "legacy:legacy",
             compiled(None, Some(CxxStandard::Cxx14)),
             &[],
         );
         legacy.attributes.decl_cxx = Some(interface_range(CxxStandard::Cxx11, CxxStandard::Cxx17));
-        legacy.sites.decl_cxx = Some(site("legacy/cabin.toml", 40));
         let targets = vec![
             node(
                 "root:root",
@@ -2080,9 +1874,9 @@ mod tests {
             panic!("expected empty-intersection provenance");
         };
         assert_eq!(min.path, [0, 1]);
-        assert_eq!(min.origin.site, site("modern/cabin.toml", 30));
+        assert_eq!(min.source, ReqOfSource::Declared);
         assert_eq!(max.path, [0, 2]);
-        assert_eq!(max.origin.site, site("legacy/cabin.toml", 40));
+        assert_eq!(max.source, ReqOfSource::Declared);
     }
 
     /// A forbidden born from an empty intersection propagates like
@@ -2134,7 +1928,6 @@ mod tests {
     fn declared_none_absorbs_over_bounds() {
         let mut none = node("none:none", compiled(None, Some(CxxStandard::Cxx17)), &[]);
         none.attributes.decl_cxx = Some(InterfaceRequirement::None);
-        none.sites.decl_cxx = Some(site("none/cabin.toml", 50));
         let mut cap = node("cap:cap", compiled(None, Some(CxxStandard::Cxx17)), &[]);
         cap.attributes.decl_cxx = Some(interface_range(CxxStandard::Cxx11, CxxStandard::Cxx20));
         let targets = vec![
@@ -2151,8 +1944,7 @@ mod tests {
         assert_eq!(results[0].cxx.requirement, Requirement::Forbidden);
         let chain = single(provenance_cxx(&results, 0));
         assert_eq!(chain.path, [0, 1]);
-        assert_eq!(chain.origin.source, ReqOfSource::DeclaredNone);
-        assert_eq!(chain.origin.site, site("none/cabin.toml", 50));
+        assert_eq!(chain.source, ReqOfSource::DeclaredNone);
     }
 
     /// T1 (confluence): computing `R_L` along two different
@@ -2221,8 +2013,8 @@ mod tests {
             let fwd = &forward_results[forward[logical]];
             let bwd = &backward_results[backward[logical]];
             assert_eq!(
-                fwd.requirements(),
-                bwd.requirements(),
+                (fwd.c.requirement, fwd.cxx.requirement),
+                (bwd.c.requirement, bwd.cxx.requirement),
                 "T1 confluence at logical node {logical}"
             );
         }
