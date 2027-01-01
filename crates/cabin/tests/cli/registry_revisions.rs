@@ -8,22 +8,56 @@
 
 use super::*;
 
-/// One consumer package depending on `fmtlib/fmt = "=10.2.1"`.
-fn write_consumer(root: &Path) -> std::path::PathBuf {
-    let manifest = root.join("cabin.toml");
-    assert_fs::fixture::ChildPath::new(&manifest)
-        .write_str(
+/// Write a package in `root` that depends on `fmtlib/fmt` by
+/// `requirement`, and return its manifest.
+fn write_consumer(root: &Path, requirement: &str) -> PathBuf {
+    write(
+        root,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "consumer"
 version = "0.1.0"
 cxx-standard = "c++17"
 
 [dependencies]
-"fmtlib/fmt" = "=10.2.1"
-"#,
-        )
-        .unwrap();
-    manifest
+"fmtlib/fmt" = "{requirement}"
+"#
+        ),
+    );
+    root.join("cabin.toml")
+}
+
+/// `cabin <args>` for `manifest`, with the file registry or vendor
+/// directory `index`.
+fn on_registry(args: &[&str], manifest: &Path, index: &Path) -> Command {
+    let mut command = cabin();
+    command
+        .args(args)
+        .arg("--manifest-path")
+        .arg(manifest)
+        .arg("--index-path")
+        .arg(index);
+    command
+}
+
+/// [`on_registry`] with the artifact cache `cache`.
+fn with_cache(args: &[&str], manifest: &Path, index: &Path, cache: &Path) -> Command {
+    let mut command = on_registry(args, manifest, index);
+    command.arg("--cache-dir").arg(cache);
+    command
+}
+
+/// Publish the package at `pkg_root` into `registry`.
+fn publish(pkg_root: &Path, registry: &Path, flags: &[&str]) {
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(pkg_root.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(registry)
+        .args(flags)
+        .assert()
+        .success();
 }
 
 /// Publish `fmtlib/fmt 10.2.1` into `registry`, with `marker` baked
@@ -42,8 +76,10 @@ fn publish_fmt_with(
     new_revision: bool,
     dependencies: &str,
 ) {
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        pkg_root,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
@@ -58,32 +94,37 @@ type = "library"
 sources = ["src/fmt.cc"]
 include-dirs = ["include"]
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/fmt.h"))
-        .write_str("#pragma once\nint fmt_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/fmt.cc"))
-        .write_str(&format!(
-            "#include \"fmt.h\"\nint fmt_value() {{ return {marker}; }}\n"
-        ))
-        .unwrap();
-    let mut cmd = cabin();
-    cmd.args(["publish", "--no-verify", "--manifest-path"]);
-    cmd.arg(pkg_root.join("cabin.toml"));
-    cmd.arg("--registry-dir").arg(registry);
-    if new_revision {
-        cmd.arg("--new-revision");
-    }
-    cmd.assert().success();
+        ),
+    );
+    write(
+        pkg_root,
+        "include/fmt.h",
+        "#pragma once\nint fmt_value();\n",
+    );
+    write(
+        pkg_root,
+        "src/fmt.cc",
+        &format!("#include \"fmt.h\"\nint fmt_value() {{ return {marker}; }}\n"),
+    );
+    let flags: &[&str] = if new_revision {
+        &["--new-revision"]
+    } else {
+        &[]
+    };
+    publish(pkg_root, registry, flags);
+}
+
+/// The document of `fmtlib/fmt` in `registry`, or in a vendor directory.
+fn fmt_document(registry: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(registry.join("packages/fmtlib/fmt.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
 }
 
 /// The registry's recorded revisions for `fmtlib/fmt 10.2.1`:
 /// `(current, all-ids)`.
 fn fmt_revisions(registry: &Path) -> (String, Vec<String>) {
-    let body = fs::read_to_string(registry.join("packages/fmtlib/fmt.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let entry = &value["versions"]["10.2.1"];
+    let document = fmt_document(registry);
+    let entry = &document["versions"]["10.2.1"];
     let current = entry["revision"].as_str().unwrap().to_owned();
     let all = entry["revisions"]
         .as_object()
@@ -92,6 +133,13 @@ fn fmt_revisions(registry: &Path) -> (String, Vec<String>) {
         .cloned()
         .collect();
     (current, all)
+}
+
+/// Edit the document of `fmtlib/fmt` in `registry`.
+fn edit_fmt(registry: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut document = fmt_document(registry);
+    edit(&mut document);
+    write(registry, "packages/fmtlib/fmt.json", &document.to_string());
 }
 
 /// The lockfile's recorded checksum for `fmtlib/fmt`.
@@ -106,6 +154,23 @@ fn locked_checksum(lockfile_path: &Path) -> String {
         .to_owned()
 }
 
+/// The digits of that checksum.
+fn locked_digest(lockfile_path: &Path) -> String {
+    let checksum = locked_checksum(lockfile_path);
+    checksum.strip_prefix("sha256:").unwrap().to_owned()
+}
+
+/// The id of the revision of `fmtlib/fmt` that the lockfile pins.
+fn locked_revision(lockfile_path: &Path) -> String {
+    locked_digest(lockfile_path)[..16].to_owned()
+}
+
+/// Where a cache holds the archive of `fmtlib/fmt` that the lockfile
+/// pins.
+fn locked_archive(lockfile_path: &Path) -> String {
+    format!("archives/sha256/{}.zip", locked_digest(lockfile_path))
+}
+
 /// A respin never churns an existing lockfile (the pinned revision is
 /// kept while it stays published), a fresh consumer locks the new
 /// current revision, and `cabin update` moves the old consumer
@@ -118,17 +183,12 @@ fn respins_keep_existing_pins_and_new_consumers_get_the_latest_revision() {
     let (first_rev, _) = fmt_revisions(&registry);
 
     // Consumer A resolves against the first revision.
-    let manifest_a = write_consumer(&dir.path().join("consumer-a"));
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest_a)
-        .arg("--index-path")
-        .arg(&registry)
+    let manifest_a = write_consumer(&dir.path().join("consumer-a"), "=10.2.1");
+    on_registry(&["resolve"], &manifest_a, &registry)
         .assert()
         .success();
-    let lockfile_a = manifest_a.parent().unwrap().join("cabin.lock");
-    let pinned = locked_checksum(&lockfile_a);
-    assert_eq!(&pinned["sha256:".len()..][..16], first_rev);
+    let lockfile_a = manifest_a.with_file_name("cabin.lock");
+    assert_eq!(locked_revision(&lockfile_a), first_rev);
 
     // A packaging correction lands as a new revision.
     publish_fmt(&dir.path().join("pkg"), &registry, "2", true);
@@ -139,42 +199,24 @@ fn respins_keep_existing_pins_and_new_consumers_get_the_latest_revision() {
     // Re-resolving consumer A keeps the pin - someone else's respin
     // must never churn this lockfile.
     let before = fs::read_to_string(&lockfile_a).unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest_a)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["resolve"], &manifest_a, &registry)
         .assert()
         .success();
     assert_eq!(fs::read_to_string(&lockfile_a).unwrap(), before);
 
     // A fresh consumer locks the latest verified revision.
-    let manifest_b = write_consumer(&dir.path().join("consumer-b"));
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest_b)
-        .arg("--index-path")
-        .arg(&registry)
+    let manifest_b = write_consumer(&dir.path().join("consumer-b"), "=10.2.1");
+    on_registry(&["resolve"], &manifest_b, &registry)
         .assert()
         .success();
-    let lockfile_b = manifest_b.parent().unwrap().join("cabin.lock");
-    assert_eq!(
-        &locked_checksum(&lockfile_b)["sha256:".len()..][..16],
-        second_rev
-    );
+    let lockfile_b = manifest_b.with_file_name("cabin.lock");
+    assert_eq!(locked_revision(&lockfile_b), second_rev);
 
     // `cabin update` is the deliberate move to the current revision.
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest_a)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["update"], &manifest_a, &registry)
         .assert()
         .success();
-    assert_eq!(
-        &locked_checksum(&lockfile_a)["sha256:".len()..][..16],
-        second_rev
-    );
+    assert_eq!(locked_revision(&lockfile_a), second_rev);
 }
 
 /// A lockfile that pins a superseded revision keeps fetching exactly
@@ -187,19 +229,14 @@ fn pinned_superseded_revisions_stay_fetchable() {
     publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
     let (first_rev, _) = fmt_revisions(&registry);
 
-    let manifest = write_consumer(&dir.path().join("consumer"));
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&cache)
+    with_cache(&["fetch"], &manifest, &registry, &cache)
         .assert()
         .success();
-    let pinned = locked_checksum(&manifest.parent().unwrap().join("cabin.lock"));
-    let pinned_hex = pinned.strip_prefix("sha256:").unwrap().to_owned();
+    let lockfile = manifest.with_file_name("cabin.lock");
+    let archive = locked_archive(&lockfile);
+    assert_eq!(locked_revision(&lockfile), first_rev);
 
     // The respin supersedes the pinned revision.
     publish_fmt(&dir.path().join("pkg"), &registry, "2", true);
@@ -207,22 +244,13 @@ fn pinned_superseded_revisions_stay_fetchable() {
     // A locked fetch into a fresh cache must materialize the pinned
     // (now superseded) revision's bytes, not the current one's.
     let fresh_cache = dir.path().join("cache-fresh");
-    cabin()
-        .args(["fetch", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&fresh_cache)
+    with_cache(&["fetch", "--locked"], &manifest, &registry, &fresh_cache)
         .assert()
         .success();
     assert!(
-        fresh_cache
-            .join(format!("archives/sha256/{pinned_hex}.zip"))
-            .is_file(),
+        fresh_cache.join(&archive).is_file(),
         "the pinned revision's archive must land in the cache"
     );
-    assert_eq!(&pinned_hex[..16], first_rev);
 
     // The same pin reproduces over sparse HTTP.
     let server = crate::sparse_http::TestServer::serve(registry.clone());
@@ -237,21 +265,13 @@ fn pinned_superseded_revisions_stay_fetchable() {
         .assert()
         .success();
     assert!(
-        http_cache
-            .join(format!("archives/sha256/{pinned_hex}.zip"))
-            .is_file(),
+        http_cache.join(&archive).is_file(),
         "the pinned revision must download over HTTP too"
     );
 
     // `--frozen` reuses the warm cache without a network or index
     // artifact source.
-    cabin()
-        .args(["fetch", "--frozen", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&fresh_cache)
+    with_cache(&["fetch", "--frozen"], &manifest, &registry, &fresh_cache)
         .assert()
         .success();
 }
@@ -267,28 +287,16 @@ fn vendor_reproduces_the_pinned_revision_after_a_respin() {
     publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
     let (first_rev, _) = fmt_revisions(&registry);
 
-    let manifest = write_consumer(&dir.path().join("consumer"));
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&cache)
+    with_cache(&["fetch"], &manifest, &registry, &cache)
         .assert()
         .success();
 
     publish_fmt(&dir.path().join("pkg"), &registry, "2", true);
 
     let vendor_dir = dir.path().join("vendor");
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&cache)
+    with_cache(&["vendor"], &manifest, &registry, &cache)
         .arg(&vendor_dir)
         .assert()
         .success();
@@ -307,29 +315,21 @@ fn vendor_reproduces_the_pinned_revision_after_a_respin() {
 
     // Offline reconstruction from the vendor directory alone lands
     // the pinned bytes in a fresh cache.
-    let pinned_hex = locked_checksum(&manifest.parent().unwrap().join("cabin.lock"))
-        .strip_prefix("sha256:")
-        .unwrap()
-        .to_owned();
+    let archive = locked_archive(&manifest.with_file_name("cabin.lock"));
     let offline_cache = dir.path().join("cache-offline");
-    cabin()
-        .args(["fetch", "--offline", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&vendor_dir)
-        .arg("--cache-dir")
-        .arg(&offline_cache)
-        .assert()
-        .success();
-    assert!(
-        offline_cache
-            .join(format!("archives/sha256/{pinned_hex}.zip"))
-            .is_file()
-    );
+    with_cache(
+        &["fetch", "--offline", "--locked"],
+        &manifest,
+        &vendor_dir,
+        &offline_cache,
+    )
+    .assert()
+    .success();
+    assert!(offline_cache.join(&archive).is_file());
 
     // A project that locks the respin cannot share the directory: it
     // holds one revision per version.
-    let newer = write_consumer(&dir.path().join("newer"));
+    let newer = write_consumer(&dir.path().join("newer"), "=10.2.1");
     let summary = fs::read(vendor_dir.join("cabin-vendor.json")).unwrap();
     cabin()
         .args(["vendor", "--manifest-path"])
@@ -356,8 +356,10 @@ fn publish_b(pkg_root: &Path, registry: &Path) {
 }
 
 fn publish_b_with(pkg_root: &Path, registry: &Path, extra: &str) {
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(&format!(
+    write(
+        pkg_root,
+        "cabin.toml",
+        &format!(
             r#"[package]
 name = "acme/b"
 version = "1.0.0"
@@ -368,18 +370,14 @@ interface-c-standard = "c11"
 type = "header-only"
 include-dirs = ["include"]
 "#
-        ))
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/b.h"))
-        .write_str("#pragma once\nstatic inline int b_value(void) { return 7; }\n")
-        .unwrap();
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(registry)
-        .assert()
-        .success();
+        ),
+    );
+    write(
+        pkg_root,
+        "include/b.h",
+        "#pragma once\nstatic inline int b_value(void) { return 7; }\n",
+    );
+    publish(pkg_root, registry, &[]);
 }
 
 /// Whether the lockfile records `name`.
@@ -408,9 +406,10 @@ forward = ["fmtlib/fmt/fast"]
 
 "#,
     );
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        root,
+        "cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 
@@ -423,8 +422,7 @@ format = ["dep:fmtlib/fmt"]
 forward = ["acme/b/forward"]
 fast = ["fmtlib/fmt/fast"]
 "#,
-        )
-        .unwrap();
+    );
     let run = |args: &[&str]| {
         cabin()
             .current_dir(root)
@@ -475,7 +473,7 @@ fast = ["fmtlib/fmt/fast"]
     fs::rename(&lock, root.join("saved.lock")).unwrap();
     run(&["resolve", "--features", "forward"]).success();
     let (current, _) = fmt_revisions(&registry);
-    assert_eq!(&locked_checksum(&lock)["sha256:".len()..][..16], current);
+    assert_eq!(locked_revision(&lock), current);
     for feature in ["fast", "forward"] {
         run(&["resolve", "--features", feature, "--locked"]).success();
     }
@@ -492,20 +490,14 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
     publish_b(&dir.path().join("b"), &registry);
     publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
 
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&cache)
+    with_cache(&["fetch"], &manifest, &registry, &cache)
         .assert()
         .success();
     let pinned = locked_checksum(&lockfile);
-    let pinned_hex = pinned.strip_prefix("sha256:").unwrap().to_owned();
+    let archive = locked_archive(&lockfile);
     assert!(!locks(&lockfile, "acme/b"));
 
     publish_fmt_with(
@@ -515,51 +507,30 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
         true,
         r#""acme/b" = "1""#,
     );
-    let index: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(registry.join("packages/fmtlib/fmt.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(index["schema"], 2);
+    assert_eq!(fmt_document(&registry)["schema"], 2);
 
     // Re-resolving and a locked fetch keep revision 1's graph and
     // bytes: no `acme/b`, the same pin.
     let before = fs::read_to_string(&lockfile).unwrap();
-    let graph = run_json(
-        cabin()
-            .args(["tree", "--resolved", "--format", "json", "--manifest-path"])
-            .arg(&manifest)
-            .arg("--index-path")
-            .arg(&registry)
-            .arg("--cache-dir")
-            .arg(&cache),
-    );
+    let graph = run_json(&mut with_cache(
+        &["tree", "--resolved", "--format", "json"],
+        &manifest,
+        &registry,
+        &cache,
+    ));
     let fmt = &graph[0]["children"][0];
     assert_eq!(fmt["source"]["checksum"], pinned);
     assert!(fmt["children"].as_array().unwrap().is_empty());
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["resolve"], &manifest, &registry)
         .assert()
         .success();
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
     let file_cache = dir.path().join("cache-file");
-    cabin()
-        .args(["fetch", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&file_cache)
+    with_cache(&["fetch", "--locked"], &manifest, &registry, &file_cache)
         .assert()
         .success();
-    assert!(
-        file_cache
-            .join(format!("archives/sha256/{pinned_hex}.zip"))
-            .is_file()
-    );
+    assert!(file_cache.join(&archive).is_file());
 
     let server = crate::sparse_http::TestServer::serve(registry.clone());
     let http_cache = dir.path().join("cache-http");
@@ -572,66 +543,35 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
         .arg(&http_cache)
         .assert()
         .success();
-    assert!(
-        http_cache
-            .join(format!("archives/sha256/{pinned_hex}.zip"))
-            .is_file()
-    );
+    assert!(http_cache.join(&archive).is_file());
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
 
     let vendor_dir = dir.path().join("vendor");
-    cabin()
-        .args(["vendor", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(&cache)
+    with_cache(&["vendor"], &manifest, &registry, &cache)
         .arg(&vendor_dir)
         .assert()
         .success();
-    let vendored: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(vendor_dir.join("packages/fmtlib/fmt.json")).unwrap(),
-    )
-    .unwrap();
     assert_eq!(
-        vendored["versions"]["10.2.1"]["dependencies"],
+        fmt_document(&vendor_dir)["versions"]["10.2.1"]["dependencies"],
         serde_json::json!({})
     );
     assert!(!vendor_dir.join("packages/acme/b.json").exists());
-    cabin()
-        .args(["fetch", "--offline", "--locked", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&vendor_dir)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache-offline"))
-        .assert()
-        .success();
+    with_cache(
+        &["fetch", "--offline", "--locked"],
+        &manifest,
+        &vendor_dir,
+        &dir.path().join("cache-offline"),
+    )
+    .assert()
+    .success();
 
     // `cabin update` moves to revision 2, its dependency included.
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["update"], &manifest, &registry)
         .assert()
         .success();
     assert!(locks(&lockfile, "acme/b"));
     let (current, _) = fmt_revisions(&registry);
-    assert_eq!(
-        &locked_checksum(&lockfile)["sha256:".len()..][..16],
-        current
-    );
-}
-
-/// Edit the registry's document of `fmtlib/fmt` as a later Cabin might
-/// have written it.
-fn edit_fmt(registry: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-    let path = registry.join("packages/fmtlib/fmt.json");
-    let mut document = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    edit(&mut document);
-    fs::write(path, document.to_string()).unwrap();
+    assert_eq!(locked_revision(&lockfile), current);
 }
 
 /// A pin outlives what a later Cabin publishes of the same package: a
@@ -645,8 +585,8 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
     let registry = dir.path().join("registry");
     publish_b(&dir.path().join("b"), &registry);
     publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let run = |command: &[&str], index: &str, location: &std::ffi::OsStr, cache: &str| {
         let mut cabin = cabin();
         cabin.args(command).arg("--manifest-path").arg(&manifest);
@@ -660,10 +600,7 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
         .success();
     let locked = fs::read_to_string(&lockfile).unwrap();
     let graph = run_json(&mut run(&tree, "--index-path", registry.as_ref(), "before"));
-    let archive = format!(
-        "archives/sha256/{}.zip",
-        &locked_checksum(&lockfile)["sha256:".len()..]
-    );
+    let archive = locked_archive(&lockfile);
 
     publish_fmt_with(
         &dir.path().join("pkg"),
@@ -700,11 +637,7 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
         assert_eq!(run_json(&mut run(&tree, index, location, cache)), graph);
     }
 
-    let assertion = cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    let assertion = on_registry(&["update"], &manifest, &registry)
         .assert()
         .failure()
         .stdout("");
@@ -727,7 +660,7 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
     info()
         .success()
         .stdout(predicate::str::contains("license").not());
-    let pinned = &locked_checksum(&lockfile)["sha256:".len()..][..16];
+    let pinned = locked_revision(&lockfile);
     edit_fmt(&registry, |document| {
         let version = &mut document["versions"]["10.2.1"];
         version.as_object_mut().unwrap().remove("later");
@@ -736,11 +669,7 @@ fn a_pin_outlives_index_metadata_of_a_later_cabin() {
     info().failure().stderr(predicate::str::contains(
         "this Cabin cannot read the index entry of `fmtlib/fmt` 10.2.1 (unknown field `later`",
     ));
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["resolve"], &manifest, &registry)
         .assert()
         .failure()
         .stderr(predicate::str::contains("unknown field `later`"));
@@ -756,10 +685,8 @@ fn a_version_left_out_as_unreadable_is_reported() {
     let dir = TempDir::new().unwrap();
     let registry = dir.path().join("registry");
     publish_fmt(&dir.path().join("pkg"), &registry, "1", false);
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    let text = fs::read_to_string(&manifest).unwrap();
-    fs::write(&manifest, text.replace("=10.2.1", "10.2")).unwrap();
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let manifest = write_consumer(&dir.path().join("consumer"), "10.2");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let run = |command: &[&str]| {
         let assertion = cabin()
             .current_dir(manifest.parent().unwrap())
@@ -890,23 +817,17 @@ fn vendor_over_http_matches_a_local_vendor_of_the_pinned_revision() {
     publish_b(&dir.path().join("b"), &registry);
     publish_fmt(&pkg, &registry, "1", false);
     let (first_rev, _) = fmt_revisions(&registry);
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
+    let lockfile = manifest.with_file_name("cabin.lock");
+    on_registry(&["resolve"], &manifest, &registry)
         .assert()
         .success();
     let locked = fs::read(&lockfile).unwrap();
 
     publish_fmt_with(&pkg, &registry, "2", true, r#""acme/b" = "1""#);
-    let document = registry.join("packages/fmtlib/fmt.json");
-    let mut respun: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&document).unwrap()).unwrap();
-    respun["versions"]["10.2.1"]["license"] = "Apache-2.0".into();
-    fs::write(&document, respun.to_string()).unwrap();
+    edit_fmt(&registry, |document| {
+        document["versions"]["10.2.1"]["license"] = "Apache-2.0".into();
+    });
 
     let server = crate::sparse_http::TestServer::serve(registry.clone());
     let vendor = |flag: &str, index: &std::ffi::OsStr, name: &str, cache: &str| {
@@ -970,23 +891,15 @@ fn an_index_without_the_pinned_revision_fails_instead_of_re_pinning() {
     let other = dir.path().join("other");
     publish_fmt(&dir.path().join("pkg"), &trusted, "1", false);
     publish_fmt(&dir.path().join("pkg"), &other, "666", false);
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&trusted)
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
+    on_registry(&["resolve"], &manifest, &trusted)
         .assert()
         .success();
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let before = fs::read_to_string(&lockfile).unwrap();
 
     for command in ["resolve", "fetch"] {
-        cabin()
-            .args([command, "--manifest-path"])
-            .arg(&manifest)
-            .arg("--index-path")
-            .arg(&other)
+        on_registry(&[command], &manifest, &other)
             .assert()
             .failure()
             .stderr(predicate::str::contains(
@@ -997,17 +910,10 @@ fn an_index_without_the_pinned_revision_fails_instead_of_re_pinning() {
     }
 
     // Moving to the other index's bytes is the deliberate update.
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&other)
+    on_registry(&["update"], &manifest, &other)
         .assert()
         .success();
-    assert_eq!(
-        &locked_checksum(&lockfile)["sha256:".len()..][..16],
-        fmt_revisions(&other).0
-    );
+    assert_eq!(locked_revision(&lockfile), fmt_revisions(&other).0);
 }
 
 /// A locked version the index no longer lists at all fails the
@@ -1022,38 +928,20 @@ fn an_index_without_the_pinned_version_fails_instead_of_moving_it() {
     publish_fmt(&dir.path().join("pkg"), &trusted, "1", false);
     publish_fmt(&dir.path().join("pkg"), &other, "777", false);
     // `other` lists the package only as 10.2.2.
-    let document = other.join("packages/fmtlib/fmt.json");
-    let body = fs::read_to_string(&document).unwrap();
-    assert_eq!(body.matches("\"10.2.1\": {").count(), 1);
-    fs::write(&document, body.replace("\"10.2.1\": {", "\"10.2.2\": {")).unwrap();
-    let consumer = dir.child("consumer/cabin.toml");
-    consumer
-        .write_str(
-            r#"[package]
-name = "consumer"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-"fmtlib/fmt" = "^10.2"
-"#,
-        )
-        .unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(consumer.path())
-        .arg("--index-path")
-        .arg(&trusted)
+    edit_fmt(&other, |document| {
+        let versions = document["versions"].as_object_mut().unwrap();
+        let only = versions.remove("10.2.1").unwrap();
+        versions.insert("10.2.2".to_owned(), only);
+        assert_eq!(versions.len(), 1);
+    });
+    let manifest = write_consumer(&dir.path().join("consumer"), "^10.2");
+    on_registry(&["resolve"], &manifest, &trusted)
         .assert()
         .success();
-    let lockfile = dir.path().join("consumer/cabin.lock");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let before = fs::read_to_string(&lockfile).unwrap();
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(consumer.path())
-        .arg("--index-path")
-        .arg(&other)
+    on_registry(&["resolve"], &manifest, &other)
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -1073,39 +961,17 @@ fn an_index_without_the_pinned_revision_fails_even_when_resolution_moves_on() {
     publish_fmt(&dir.path().join("pkg"), &trusted, "1", false);
     publish_fmt(&dir.path().join("pkg"), &other, "888", false);
     // `other` offers the bytes of its own 10.2.1 as 10.2.2 too.
-    let document = other.join("packages/fmtlib/fmt.json");
-    let mut body: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&document).unwrap()).unwrap();
-    let versions = body["versions"].as_object_mut().unwrap();
-    let newer = versions["10.2.1"].clone();
-    versions.insert("10.2.2".to_owned(), newer);
-    fs::write(&document, body.to_string()).unwrap();
-    let consumer = dir.child("consumer/cabin.toml");
-    consumer
-        .write_str(
-            r#"[package]
-name = "consumer"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-"fmtlib/fmt" = "^10.2"
-"#,
-        )
-        .unwrap();
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(consumer.path())
-        .arg("--index-path")
-        .arg(&trusted)
+    edit_fmt(&other, |document| {
+        document["versions"]["10.2.2"] = document["versions"]["10.2.1"].clone();
+    });
+    let consumer = dir.path().join("consumer");
+    let manifest = write_consumer(&consumer, "^10.2");
+    on_registry(&["resolve"], &manifest, &trusted)
         .assert()
         .success();
-    let lockfile = dir.path().join("consumer/cabin.lock");
+    let lockfile = manifest.with_file_name("cabin.lock");
     let before = fs::read_to_string(&lockfile).unwrap();
-    let raised = fs::read_to_string(consumer.path())
-        .unwrap()
-        .replace("^10.2", "^10.2.2");
-    consumer.write_str(&raised).unwrap();
+    write_consumer(&consumer, "^10.2.2");
 
     // An index cannot avoid the check by making the entry of the pinned
     // version unreadable for this Cabin.
@@ -1120,15 +986,12 @@ cxx-standard = "c++17"
         ),
     ] {
         if later {
-            body["versions"]["10.2.1"]["later"] = true.into();
-            fs::write(&document, body.to_string()).unwrap();
+            edit_fmt(&other, |document| {
+                document["versions"]["10.2.1"]["later"] = true.into();
+            });
         }
         for command in ["resolve", "fetch"] {
-            cabin()
-                .args([command, "--manifest-path"])
-                .arg(consumer.path())
-                .arg("--index-path")
-                .arg(&other)
+            on_registry(&[command], &manifest, &other)
                 .assert()
                 .failure()
                 .stderr(predicate::str::contains(refusal));
@@ -1152,16 +1015,13 @@ fn a_yanked_version_stays_locked_until_an_update() {
         false,
         r#""acme/b" = "1""#,
     );
-    let manifest = write_consumer(&dir.path().join("consumer"));
-    let lockfile = manifest.parent().unwrap().join("cabin.lock");
-    let run = |command: &str, flags: &[&str], cache: &str| {
-        let mut cmd = cabin();
-        cmd.arg(command).args(flags).arg("--manifest-path");
-        cmd.arg(&manifest).arg("--index-path").arg(&registry);
-        cmd.arg("--cache-dir").arg(dir.path().join(cache));
-        cmd.assert()
+    let manifest = write_consumer(&dir.path().join("consumer"), "=10.2.1");
+    let lockfile = manifest.with_file_name("cabin.lock");
+    let fetch = |flags: &[&str], cache: &str| {
+        let cache = dir.path().join(cache);
+        with_cache(&[&["fetch"], flags].concat(), &manifest, &registry, &cache).assert()
     };
-    run("fetch", &[], "cache").success();
+    fetch(&[], "cache").success();
     let before = fs::read_to_string(&lockfile).unwrap();
 
     for document in ["packages/fmtlib/fmt.json", "packages/acme/b.json"] {
@@ -1174,15 +1034,11 @@ fn a_yanked_version_stays_locked_until_an_update() {
         fs::write(&document, body.to_string()).unwrap();
     }
 
-    run("fetch", &["--locked"], "cache-locked").success();
-    run("fetch", &[], "cache-plain").success();
+    fetch(&["--locked"], "cache-locked").success();
+    fetch(&[], "cache-plain").success();
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
 
-    cabin()
-        .args(["update", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--index-path")
-        .arg(&registry)
+    on_registry(&["update"], &manifest, &registry)
         .assert()
         .failure()
         .stderr(predicate::str::contains(
