@@ -1,7 +1,6 @@
-//! Programs that a real cross toolchain builds and that then run: on
-//! 32-bit x86, on a big-endian machine, and on Android.  Ignored by
-//! default, since they need those toolchains and a way to run what
-//! they build; each test names what it uses.
+//! Programs that a real cross toolchain builds and that then run.
+//! Ignored by default, since they need that toolchain and a way to run
+//! what it builds; each test names what it uses.
 
 #![cfg(target_os = "linux")]
 

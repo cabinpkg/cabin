@@ -1,5 +1,5 @@
 //! End-to-end coverage for `[patch]` overrides and
-//! `[source-replacement]`.  A patched fork is a sibling directory
+//! `[source-replacement]`.  A patched fork is a local directory
 //! holding a real `cabin.toml`.  No test performs network access.
 
 use super::standard_compat::flat_contains;
@@ -796,8 +796,9 @@ fn parse_lock(path: &Path) -> cabin_lockfile::Lockfile {
     cabin_lockfile::read_lockfile(path).unwrap()
 }
 
-/// Without `--locked`, a run with nothing to resolve leaves the
-/// lockfile alone, and the artifact commands never read it.
+/// Without `--locked` or `--frozen`, a run with nothing to resolve
+/// leaves the lockfile alone, unless it is `cabin update`, and the
+/// artifact commands do not read it then.
 #[test]
 fn unlocked_commands_leave_the_lockfile_alone_with_nothing_to_resolve() {
     let parent = TempDir::new().unwrap();
@@ -1403,9 +1404,9 @@ license = "MIT"
     assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
 }
 
-/// A project's own config cannot choose the package index for the
-/// user it does not trust: not with `[registry]` (with `--no-patches`
-/// too, which drops only replacements), and not with a
+/// A project's own config cannot choose an index outside the project
+/// for a user who does not trust it: not with `[registry]` (with
+/// `--no-patches` too, which keeps that table), and not with a
 /// `[source-replacement]` hop rewriting the index the user named.  The
 /// refusal comes before any connection to the loopback port.
 #[test]

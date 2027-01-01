@@ -67,10 +67,11 @@ fn publish(cache: &Path) -> Command {
     cmd
 }
 
-/// Every mode of `cabin publish` builds the archive it staged, and
-/// none builds or runs a test target; a package without a registry
-/// dependency needs no network for it; a JSON report keeps stdout to
-/// itself while the build reports on stderr.
+/// By default, `cabin publish` builds the archive that it staged, in a
+/// dry run too, and builds or runs no test target of the package; a
+/// package with neither a registry dependency nor an upstream archive
+/// needs no network for it; a JSON report keeps stdout to itself while
+/// the build reports on stderr.
 #[test]
 fn publish_builds_the_packaged_archive_and_no_test_target() {
     require_c_and_cxx_build_tools();
@@ -828,9 +829,11 @@ fn publish_runs_the_consumer_tests_of_a_port() {
         .success();
 }
 
-/// A port's consumer tests compile at the least level its interfaces
-/// admit as well as at C11 / C++17; `cl.exe`, which has no flag for
-/// C99 or C++11, takes C11 / C++14 for the least.
+/// A port's consumer tests, those with a manifest of their own apart,
+/// compile at C11 / C++17, moved into the range that its interfaces
+/// admit, and again at the least level of that range when that is lower;
+/// `cl.exe`, which has no flag for C99 or C++11, takes C11 / C++14 for
+/// the least.
 #[test]
 fn publish_tests_a_port_at_its_declared_minimum_standard() {
     require_c_and_cxx_build_tools();

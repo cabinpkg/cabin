@@ -362,10 +362,9 @@ fn member_scoped_resolve_keeps_unselected_members_entries() {
     }
 }
 
-/// Same contract on the artifact pipeline (`fetch` / `build` / `vendor`
-/// share it): `fetch -p app` materializes `fmt` only and keeps
-/// `other`'s `spdlog` entry, so a whole-workspace `--locked` run still
-/// finds it.
+/// Same contract on the artifact pipeline: `fetch -p app` materializes
+/// `fmt` only and keeps `other`'s `spdlog` entry, so a whole-workspace
+/// `--locked` run still finds it.
 #[test]
 fn member_scoped_fetch_keeps_unselected_members_entries() {
     let dir = TempDir::new().unwrap();

@@ -1,10 +1,10 @@
 //! End-to-end coverage for first-class C/C++ language standards.
 //!
-//! These tests exercise the manifest fields (`c-standard` /
-//! `cxx-standard` / `interface-c-standard` /
-//! `interface-cxx-standard`) across the parser, planner, dialect
-//! lowering, Ninja generation, the escape-hatch conflict rule,
-//! interface enforcement, the file registry, and the metadata view.
+//! These tests exercise the manifest's language fields, such as
+//! `c-standard` and `interface-cxx-standard`, across the parser,
+//! planner, dialect lowering, Ninja generation, the escape-hatch
+//! conflict rule, interface enforcement, the file registry, and the
+//! metadata view.
 //! Real compiles stick to standards every CI toolchain accepts;
 //! exotic values are covered by planner / driver unit tests.
 

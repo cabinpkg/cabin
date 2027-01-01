@@ -155,7 +155,7 @@ fn profile_names_windows_would_alias_are_rejected_from_cli_and_config() {
     let dir = TempDir::new().unwrap();
     write_demo(dir.path(), "");
     // The rules themselves are unit-tested in `cabin-core`; this pins
-    // that both CLI entry points apply them.
+    // that `--profile` and the `build.profile` setting apply them.
     cabin()
         .current_dir(dir.path())
         .args(["metadata", "--profile", "dev."])

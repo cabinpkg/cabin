@@ -19,8 +19,7 @@ fn tidy_dummy_compiler() -> PathBuf {
 /// pointing at the bundled fake tidy.  Also sets `CXX` / `CC` /
 /// `AR` to a binary that exists on every host (see
 /// [`tidy_dummy_compiler`]) so the tidy planner's toolchain
-/// resolver does not fail when the developer's PATH lacks
-/// `c++` / `clang++` / `g++`.
+/// resolver does not fail on a `PATH` without a compiler.
 fn cabin_with_fake_tidy() -> Command {
     let mut cmd = cabin();
     cmd.env("CABIN_TIDY", fake_tidy_path());
@@ -452,7 +451,7 @@ fn compile_database_is_generated_at_profile_root() {
         body.contains("main.cc"),
         "compile database should mention the source file: {body}"
     );
-    // The commands of every compiler but MSVC's read it.
+    // A GCC-style command without a precompiled header names it.
     if body.contains(".cabin-empty.h") {
         let header = cdb.with_file_name(".cabin-empty.h");
         assert_eq!(fs::read_to_string(header).unwrap(), "");
@@ -766,8 +765,8 @@ fn tidy_claims_a_new_build_directory() {
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked 1 file"));
-    // An unclaimed compile database would make a later build refuse
-    // the directory as one an older Cabin wrote.
+    // With a compile database and no owner recorded, a later build
+    // would refuse the directory.
     assert_eq!(
         cabin_build::owner::owner(&dir.path().join("build"), dir.path()).unwrap(),
         cabin_build::owner::Owner::This

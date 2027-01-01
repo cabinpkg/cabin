@@ -809,9 +809,9 @@ deps = ["cdemo"]
 #[test]
 fn unrecognized_source_extension_is_rejected() {
     // Cabin rejects an unrecognized source extension during
-    // build planning, before any compile is invoked.
-    // Toolchain validation does run before the planner,
-    // though, so a C++ compiler must be present on PATH.
+    // build planning, before any compile is invoked.  It
+    // checks the toolchain before it plans, though, so the
+    // test needs a compiler, an archiver and Ninja.
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")

@@ -1,8 +1,8 @@
 //! End-to-end coverage for `required-features` on targets: default
-//! enumeration skips gated targets, explicit requests (a `deps`
-//! entry, `cabin test --test`) hard-error, and feature selection
-//! (CLI flags or dependency-edge requests) makes gated targets
-//! buildable.
+//! enumeration skips gated targets, explicit requests, such as a
+//! `deps` entry or `cabin test --test`, hard-error, and feature
+//! selection (CLI flags or dependency-edge requests) makes gated
+//! targets buildable.
 
 use super::*;
 

@@ -152,15 +152,15 @@ fn assert_no_ninja_file(profile: &Path) {
 }
 
 /// Like [`write_hello_project`] but with a trivial `src/main.cc`
-/// body.  Used by the fmt / tidy tests, which assert on the exact
-/// on-disk source bytes rather than the program's behavior.
+/// body, for a test that compares the source's bytes or does not look
+/// at what the program prints.
 fn write_minimal_project(root: &Path) {
     write(root, "cabin.toml", VALID_MANIFEST);
     write(root, "src/main.cc", "int main() { return 0; }\n");
 }
 
-/// A user config `[trust]` table trusting `dir`, for tests whose
-/// project config names a package index outside the project.
+/// A user config `[trust]` table trusting `dir`, for a test whose
+/// project sets what Cabin takes only from a trusted one.
 fn trust_table(dir: &Path) -> String {
     // A JSON string is a TOML basic string, escaped for Windows paths.
     let dir = serde_json::to_string(dir.to_str().unwrap()).unwrap();
@@ -298,8 +298,8 @@ fn path_names(explained: &serde_json::Value) -> serde_json::Value {
 
 /// Build a zip archive at `path` from `entries` (each a
 /// `(relative-path, file-body)` pair) and return its lower-case SHA-256
-/// hex digest.  Shared by the registry / vendor / artifact-fetch tests
-/// that need a real downloadable archive whose checksum they can assert.
+/// hex digest, for a test that needs a real archive whose checksum it
+/// knows.
 fn make_archive(path: &std::path::Path, entries: &[(&str, &str)]) -> String {
     use std::io::Write as _;
     if let Some(parent) = path.parent() {
@@ -323,9 +323,8 @@ fn make_archive(path: &std::path::Path, entries: &[(&str, &str)]) -> String {
 /// `package`@`version`, with the given dependencies JSON, checksum (a
 /// bare hex digest; the `sha256:` prefix is added here), and an archive
 /// `source.path`.  The version carries one packaging revision - the
-/// checksum's 16-hex prefix - as its current one.  Centralizes the
-/// index schema so the registry / resolver / vendor tests share one
-/// definition.
+/// checksum's 16-hex prefix - as its current one.  A test that needs no
+/// other field takes the index schema from here.
 fn write_index_entry(
     index_dir: &std::path::Path,
     package: &str,
@@ -397,9 +396,9 @@ fn write_app_using_fmt(dir: &Path, app_main: Option<&str>) {
 /// Like [`write_app_using_fmt`], but the consumer depends on the
 /// scoped package `fmtlib/fmt` (a quoted dependency key) and its
 /// `deps` shorthand resolves to the dependency's sole library
-/// target `fmt`. Publish requires scoped names, so the file-registry
-/// and sparse-HTTP fixtures publish `fmtlib/fmt`; the bare-`fmt`
-/// helper above is kept for modules that hand-write their index.
+/// target `fmt`.  Publishing requires a scoped name, so a test that
+/// publishes the package needs this one.  The helper above serves a
+/// test that writes its index entry by hand.
 fn write_app_using_scoped_fmt(dir: &Path, app_main: Option<&str>) {
     write_app_using(dir, r#""fmtlib/fmt""#, "fmtlib/fmt", app_main);
 }
@@ -530,8 +529,8 @@ fn stamp_writes_witness_only_on_command_success() {
 
 #[test]
 fn recreate_propagates_a_failed_archiver_without_the_old_archive() {
-    // `cabin recreate` (used by the archive Ninja rule) removes the
-    // previous archive, then runs the archiver; a failing archiver must
+    // `cabin recreate` removes its file, here the previous archive, and
+    // then runs the command, here the archiver; a failing command must
     // fail the edge.  The `cabin` binary stands in for the archiver.
     let dir = TempDir::new().expect("tempdir should be created");
     let output = dir.path().join("libfoo.a");

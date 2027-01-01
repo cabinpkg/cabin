@@ -764,9 +764,10 @@ int main(void) { printf("%s=%d\n", VALUE, LEVEL); }
     assert!(!run(dir.path()));
 }
 
-/// A script runs again when its source, its package's features, a file
-/// it named, or a `CABIN_SDK_*` variable changes, and not otherwise;
-/// when it writes what it wrote before, nothing compiles again.
+/// A script that names its inputs runs again when its source, its
+/// package's features, one of those files, or a `CABIN_SDK_*` variable
+/// changes, and not for a file that it does not name.  When it writes
+/// what it wrote before, nothing compiles again.
 #[test]
 fn a_build_script_runs_again_only_when_what_it_depends_on_changes() {
     require_c_and_cxx_build_tools();
@@ -1133,8 +1134,9 @@ fn a_standard_without_a_flag_is_refused_before_a_build_script_is_built() {
     assert_no_ninja_file(&dir.path().join("build/dev"));
 }
 
-/// A script reads its package but for what an archive of it leaves
-/// out, writes nowhere in it, and sees none of the user's credentials.
+/// A script reads a source of its package but not the `.git` in its
+/// root, writes neither a new file there nor the manifest, and sees none
+/// of the user's credentials.
 #[test]
 fn a_build_script_reaches_neither_its_package_nor_credentials() {
     require_c_and_cxx_build_tools();
@@ -2216,10 +2218,11 @@ int main(void) {
 }
 
 /// A build needs the scripts of what it builds, and no other is built,
-/// run, or asked what it links: `cabin check` leaves a build
-/// dependency's alone when no script links it, and a build leaves alone
-/// the script of a package it plans no target of, also when its own
-/// script generates its every source.
+/// run, or asked what it links.  `cabin check` leaves a build
+/// dependency's alone when neither the checked package nor its other
+/// dependencies have one.  A build leaves alone the script of a package
+/// that it plans no target of, also when that script generates the
+/// package's every source, unless a build dependency reaches it.
 #[test]
 fn a_build_needs_only_the_build_scripts_of_what_it_builds() {
     require_c_and_cxx_build_tools();
@@ -2427,8 +2430,8 @@ fn a_build_directory_that_is_not_utf8_is_refused() {
 }
 
 /// A build script takes a library from pkg-config in place of the one
-/// its package would build.  Cabin asks pkg-config on every command, so
-/// a module that is missing or too old stops the build, the bundled
+/// its package would build.  Cabin asks pkg-config on every such build,
+/// so a module that is missing or too old stops the build, the bundled
 /// library never standing in, and another answer relinks the programs
 /// with no run of the script.  A build dependency's library comes from
 /// there as well.

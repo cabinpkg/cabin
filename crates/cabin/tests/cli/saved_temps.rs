@@ -204,8 +204,8 @@ fn asking_clang_for_its_options_changes_no_file() {
     }
 }
 
-/// A header precompiled with the flag has lost its macros, and no
-/// compiler says so.  A check reads the header itself.
+/// A header precompiled with the flag has lost its macros, and the
+/// compiler may not say so.  A check reads the header itself.
 #[cfg(unix)]
 #[test]
 fn no_header_is_precompiled_without_its_macros() {

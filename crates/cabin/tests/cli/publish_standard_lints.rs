@@ -1,23 +1,23 @@
 //! End-to-end coverage for the standard-compatibility publish-time
 //! lints ("Publish checks" in `docs/language-standards.md`).
 //!
-//! One fixture per lint, fire and non-fire, with a C variant beside
-//! the C++ one:
+//! Each lint fires on a C and on a C++ fixture:
 //! - **PL1** (error) rejects a publish whose declared interface
-//!   minimum is newer than the target's implementation standard,
-//!   before any registry write.  The header-only direct pair is used
-//!   because the load-time contradiction lint (compiled sources only)
-//!   would otherwise reject a compiled fixture first.
+//!   range excludes the target's implementation standard, before
+//!   anything of the package is written.  The fixtures are header-only
+//!   because Cabin refuses such a pair on a compiled target when it
+//!   loads the manifest.
 //! - **PL2** (warning) fires on a header-only target that leaves an
 //!   implemented language's interface to inference, and the publish
 //!   still succeeds.
-//! - **PL3** (warning) fires when a patch release raises a declared
-//!   requirement versus the immediately previous version; a first
-//!   publish and a minor release do not fire.
+//! - **PL3** (warning) fires when a patch release narrows a declared
+//!   requirement of the version that it patches; a first publish and a
+//!   minor release do not fire.
 //! - A staging-only `--dry-run` skips PL3 and says so, while still
 //!   running the manifest lints.
 //!
-//! Publishing never compiles, so these tests need no toolchain.
+//! The tests publish with `--no-verify`, which skips the build of the
+//! package, so they need no toolchain.
 
 use super::*;
 

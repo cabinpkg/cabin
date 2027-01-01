@@ -228,9 +228,8 @@ fn direct_minimum_violation_fails_with_provenance_error() {
 }
 
 /// `interface-cxx-standard = "none"` is a violation the always-on
-/// build-time enforcement deliberately does not share, so the exit
-/// code isolates the promotion: the command fails with exit code 1
-/// purely because of the standard-compat error.
+/// build-time enforcement deliberately does not share, so the command
+/// fails with exit code 1 purely because of the standard-compat error.
 #[test]
 fn declared_none_fails_the_build_with_an_error() {
     require_cxx_build_tools();

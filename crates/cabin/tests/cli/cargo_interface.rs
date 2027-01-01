@@ -430,7 +430,7 @@ fn target_dir_is_not_a_cabin_alias() {
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("--target-dir"),
-        "reserved flag was not diagnosed: {stderr}"
+        "unknown flag was not diagnosed: {stderr}"
     );
 }
 

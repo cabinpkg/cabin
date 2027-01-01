@@ -1171,11 +1171,10 @@ fn an_expired_session_warns_and_reads_proceed_tokenless() {
     );
 }
 
-/// A pre-session `token`-only credentials file (whose long-lived keys
-/// no registry accepts any more) must not break reads: the file reads
-/// as absent with a warning naming it, the resolve proceeds
-/// tokenless, and the auth-required registry's own 401 stands with
-/// the login advice.
+/// A credentials file without the fields of a session, here one with
+/// only a `token`, must not break reads: the file reads as absent with
+/// a warning naming it, the resolve proceeds tokenless, and the
+/// auth-required registry's own 401 stands with the login advice.
 #[test]
 fn an_unreadable_credentials_file_does_not_break_reads() {
     let dir = TempDir::new().unwrap();
@@ -1231,9 +1230,10 @@ fn credentials_io_errors_show_each_cause_once() {
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }
 
-/// `cabin login` over a pre-session `token`-only credentials file
-/// replaces it wholesale, so that the advice in the unreadable-file
-/// errors works.
+/// When `cabin login` stores the session in the credentials file, it
+/// replaces one whose content it cannot use, here one with only a
+/// `token`, wholesale, so that the advice in the unreadable-file errors
+/// works.
 #[test]
 fn login_replaces_an_unreadable_legacy_credentials_file() {
     let dir = TempDir::new().unwrap();
@@ -1440,8 +1440,8 @@ version = "0.1.0"
 /// checkout - whose `.cabin/config.toml` steers the reads at a
 /// listener it started itself - collect the operator's registry
 /// token, the very disclosure the `env_remove` at every child-spawn
-/// site exists to prevent.  Both index-loading paths are covered:
-/// `cabin resolve` and the fetch / build pipeline.
+/// site exists to prevent.  The test runs a command that only resolves,
+/// one that fetches, and one that changes the registry.
 #[test]
 fn a_project_config_loopback_index_never_receives_the_env_token() {
     let dir = TempDir::new().unwrap();
@@ -3328,7 +3328,7 @@ fn publish_auto_exchanges_under_github_actions() {
 
     // The runner's endpoint saw the bearer and the audience.
     let oidc_requests = oidc.take();
-    assert_eq!(oidc_requests.len(), 1, "one exchange per process");
+    assert_eq!(oidc_requests.len(), 1, "one exchange for the one upload");
     assert_eq!(
         oidc_requests[0].path,
         "/token?api-version=2&audience=cabinpkg.com"
@@ -3618,9 +3618,10 @@ fn a_config_selected_loopback_index_never_exchanges() {
 }
 
 /// However many packages one invocation publishes, the
-/// trusted-publishing leg fetches one OIDC token and performs one
-/// exchange: the minted token serves every upload, in the order the
-/// manifests were given, and is revoked once at the end.
+/// trusted-publishing leg fetches one OIDC token for the uploads and
+/// exchanges it once while the registry accepts the minted token: that
+/// one serves every upload, in the order the manifests were given, and
+/// Cabin asks once at the end to revoke it.
 #[test]
 fn a_batch_publish_exchanges_exactly_once() {
     let registry = trustpub_registry(&[201]);

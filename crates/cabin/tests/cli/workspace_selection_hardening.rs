@@ -179,8 +179,7 @@ sources = ["src/main.cc"]
 
 /// `package` / `publish` in workspace context must see
 /// `dep = { workspace = true }` resolved against
-/// `[workspace.dependencies]`.  Otherwise the package metadata
-/// would silently omit the dep.
+/// `[workspace.dependencies]`, and refuse the package otherwise.
 #[test]
 fn package_resolves_workspace_dep_inheritance() {
     let dir = TempDir::new().unwrap();

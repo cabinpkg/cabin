@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use cabin_publish::upstream::{ArchiveFetch, stage_committed_package};
 
 /// Writer for a small executable package consuming `cabin-ports/*`
-/// registry dependencies, shared by the registry-ports test modules.
+/// registry dependencies.
 pub struct RegistryConsumer<'a> {
     pub name: &'a str,
     /// Lines inside `[dependencies]`, e.g.

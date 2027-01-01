@@ -1,9 +1,10 @@
 //! Integration tests for `cabin remove`.
 //!
-//! `cabin remove <name>` deletes a `[dependencies]` (or, with `--dev`,
-//! `[dev-dependencies]`) entry, preserving the rest of the manifest.
-//! Status output mirrors `cargo remove`'s `Removing <name> from
-//! <table>` line.
+//! `cabin remove <name>` deletes a dependency's entry from the table
+//! that its flags select, and the uses of it that no longer work
+//! without the entry.  It preserves the rest of the manifest, and names
+//! on stderr, unless it is to be quiet, each place that it removes the
+//! dependency from.
 
 use super::*;
 

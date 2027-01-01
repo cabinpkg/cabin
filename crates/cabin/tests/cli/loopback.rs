@@ -1,5 +1,5 @@
-//! HTTP servers on loopback that stand in for a registry, for GitHub, or
-//! for the token service of GitHub Actions.
+//! HTTP servers on loopback that stand in for the services a command
+//! talks to, such as a registry.
 
 use std::io::{Cursor, ErrorKind};
 use std::net::TcpListener;

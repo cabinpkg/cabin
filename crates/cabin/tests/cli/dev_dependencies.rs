@@ -1,8 +1,9 @@
 //! `cabin test` dev-dependency activation: `[dev-dependencies]` of
 //! the selected packages become real graph edges (path and
 //! versioned sources), so `test` targets may link dev-only
-//! packages.  Ordinary commands keep dev deps declaration-only,
-//! and the activation never propagates to transitive deps.
+//! packages.  A build without a flag that can select a test or an
+//! example keeps dev deps declaration-only, and the activation never
+//! propagates to transitive deps.
 
 use super::*;
 
@@ -115,8 +116,8 @@ fn build_tolerates_missing_dev_path_dependency_directory() {
     let dir = TempDir::new().unwrap();
     let manifest = write_app_with_dev_path_harness(dir.path());
     fs::remove_dir_all(dir.path().join("harness")).unwrap();
-    // Ordinary commands never materialize the dev edge, so the
-    // missing directory cannot break them.
+    // A build without a flag that can select a test or an example does
+    // not load the dev edge, so the missing directory cannot break it.
     cabin()
         .args(["build", "--manifest-path"])
         .arg(&manifest)

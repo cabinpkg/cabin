@@ -1,4 +1,4 @@
-//! End-to-end coverage for Cabin's two version-reporting surfaces.
+//! End-to-end coverage for the version flags and `cabin version`.
 
 use super::*;
 

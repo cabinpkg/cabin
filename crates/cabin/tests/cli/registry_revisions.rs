@@ -1,5 +1,5 @@
-//! Packaging-revision behavior across the client flows: revisions are
-//! selected at fetch time, lockfile checksums pin them exactly, and
+//! Packaging-revision behavior across the client flows: resolving a
+//! version selects its revision, lockfile checksums pin it exactly, and
 //! superseded revisions stay reproducible - locally, over sparse HTTP,
 //! and through vendoring.  The publish-side rules (no-op on identical
 //! bytes, the `--new-revision` opt-in) are covered beside the other
@@ -879,11 +879,11 @@ fn vendor_over_http_matches_a_local_vendor_of_the_pinned_revision() {
     assert!(!dir.path().join("failed").exists());
 }
 
-/// A pin moves only through `cabin update`.  An index that serves the
-/// locked version with other bytes - another registry the run was
-/// pointed at, or a tampered one - fails the ordinary run and leaves
-/// the lockfile alone, instead of re-pinning to whatever the index now
-/// offers.
+/// Only `cabin update` pins the locked version to other bytes.  An
+/// index that lists that version without the pinned bytes - another
+/// registry the run was pointed at, or a tampered one - fails the
+/// ordinary run and leaves the lockfile alone, instead of re-pinning to
+/// whatever the index now offers.
 #[test]
 fn an_index_without_the_pinned_revision_fails_instead_of_re_pinning() {
     let dir = TempDir::new().unwrap();
