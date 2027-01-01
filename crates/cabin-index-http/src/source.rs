@@ -29,7 +29,8 @@ pub(crate) const PARALLEL_FETCHES: usize = 4;
 /// that crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HttpIndexConfig {
-    packages: String,
+    /// URL of the `packages` directory, with a trailing `/`.
+    packages_base: url::Url,
     archives: String,
     /// `auth-required`: every request to this registry except
     /// `config.json` itself must carry `Authorization: Bearer
@@ -222,13 +223,6 @@ impl HttpIndex {
             }
         }
 
-        let packages_base = base.join(&format!("{}/", config.packages)).map_err(|err| {
-            IndexHttpError::InvalidConfig {
-                base_url: base.to_string(),
-                message: format!("`packages` produces an invalid URL: {err}"),
-            }
-        })?;
-
         let download = config
             .dl
             .map(|dl| Download::new(&base, &config.archives, dl))
@@ -240,7 +234,7 @@ impl HttpIndex {
 
         Ok(Self {
             base,
-            packages_base,
+            packages_base: config.packages_base,
             api: config.api,
             download,
             documents,
@@ -546,7 +540,7 @@ pub(crate) fn parse_base_url(input: &str) -> Result<url::Url, IndexHttpError> {
     })?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(IndexHttpError::InvalidUrl {
-            url: redact_url_userinfo(&parsed),
+            url: redact_userinfo(parsed.as_str()),
             message: "URL must not contain credentials (userinfo)".to_owned(),
         });
     }
@@ -573,16 +567,6 @@ pub(crate) fn parse_base_url(input: &str) -> Result<url::Url, IndexHttpError> {
         parsed.set_path(&new_path);
     }
     Ok(parsed)
-}
-
-/// Stringify a parsed URL with its `userinfo` replaced by `***`.
-/// Used in error messages so an operator can see which URL was
-/// rejected without leaking the `user:password` to logs.
-fn redact_url_userinfo(parsed: &url::Url) -> String {
-    let mut redacted = parsed.clone();
-    let _ = redacted.set_username("***");
-    let _ = redacted.set_password(None);
-    redacted.to_string()
 }
 
 verus! {
@@ -638,9 +622,8 @@ fn resolve_source_url(
         .map_err(|err| IndexHttpError::InvalidMetadata {
             name: "<source>".to_owned(),
             message: format!(
-                "cannot resolve {:?} against {}: {err}",
+                "cannot resolve {:?} against {package_url}: {err}",
                 redact_userinfo(raw),
-                redact_url_userinfo(package_url)
             ),
         })?;
     validate_source_url(package_url, &resolved)?;
@@ -690,7 +673,7 @@ fn validate_source_url(package_url: &url::Url, resolved: &url::Url) -> Result<()
             name: "<source>".to_owned(),
             message: format!(
                 "source URL `{}` must not contain credentials (userinfo)",
-                redact_url_userinfo(resolved)
+                redact_userinfo(resolved.as_str())
             ),
         });
     }
@@ -699,9 +682,8 @@ fn validate_source_url(package_url: &url::Url, resolved: &url::Url) -> Result<()
         return Err(IndexHttpError::InvalidMetadata {
             name: "<source>".to_owned(),
             message: format!(
-                "source URL `{}` must have the same origin as package metadata URL `{}`",
-                redact_url_userinfo(resolved),
-                redact_url_userinfo(package_url)
+                "source URL `{resolved}` must have the same origin as package metadata URL \
+                 `{package_url}`"
             ),
         });
     }
@@ -780,8 +762,7 @@ impl HttpIndexConfig {
         // assumed to remove the trailing slashes and nothing else, and
         // `open_reads_a_packages_directory_written_with_a_trailing_slash`
         // and `slashes_alone_name_no_packages_directory` cover it.
-        let packages = raw.packages.trim_end_matches('/');
-        validate_subdir(base, "packages", packages)?;
+        let packages_base = validate_subdir(base, "packages", raw.packages.trim_end_matches('/'))?;
         validate_subdir(base, "archives", &raw.archives)?;
         if let Some(api) = raw.api.as_deref()
             && let Some(message) = api_url_error(api)
@@ -816,7 +797,7 @@ impl HttpIndexConfig {
                 message: format!("`dl` is not a usable URL: {message}"),
             })?;
         Ok(Self {
-            packages: packages.to_owned(),
+            packages_base,
             archives: raw.archives,
             auth_required: raw.auth_required.unwrap_or(false),
             api: raw.api,
@@ -825,7 +806,8 @@ impl HttpIndexConfig {
     }
 }
 
-/// Validate a registry-declared subdirectory (`packages` / `archives`).
+/// Validate a registry-declared subdirectory (`packages` / `archives`)
+/// and return its URL, with a trailing `/`.
 ///
 /// `relative_subdir_is_safe` is a *filesystem* predicate, and this value
 /// becomes a URL: `Path::new("https://evil.example/pkgs")` is all-`Normal`
@@ -848,7 +830,7 @@ impl HttpIndexConfig {
 ///
 /// What the gates then guarantee is: same origin as the index URL, no
 /// userinfo, and a path at or below the index URL's path.
-fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<(), IndexHttpError> {
+fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<url::Url, IndexHttpError> {
     let invalid = |message: String| IndexHttpError::InvalidConfig {
         base_url: base.to_string(),
         message,
@@ -872,7 +854,7 @@ fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<(), Inde
             redact_userinfo(value)
         )));
     }
-    Ok(())
+    Ok(joined)
 }
 
 #[cfg(test)]
@@ -1021,12 +1003,16 @@ mod tests {
             "http://registry.example.com:443",
             "https://registry.example.com:80",
         ] {
-            let err =
-                resolve_source_url(&pkg, None, &format!("{origin}/archives/fmt.zip")).unwrap_err();
-            let message = err.to_string();
+            let source = format!("{origin}/archives/fmt.zip");
+            let message = resolve_source_url(&pkg, None, &source)
+                .unwrap_err()
+                .to_string();
             assert!(
-                message.contains("same origin"),
-                "expected same-origin rejection, got {message:?}"
+                message.contains(&format!(
+                    "source URL `{source}` must have the same origin as package metadata URL \
+                     `https://registry.example.com/registry/packages/fmt.json`"
+                )),
+                "{message}"
             );
         }
         assert_eq!(
@@ -1096,6 +1082,7 @@ mod tests {
             !message.contains("user:pw"),
             "credentials must be redacted from error, got {message:?}"
         );
+        assert!(message.contains(&format!("against {pkg}: ")), "{message}");
     }
 
     #[test]
