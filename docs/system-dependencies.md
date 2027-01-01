@@ -168,7 +168,7 @@ add a directory with `.pc` files.
 | Code                                            | When                                                                |
 |-------------------------------------------------|---------------------------------------------------------------------|
 | `cabin::system_deps::executable_not_found`      | Cabin tried to spawn pkg-config but the binary was missing.         |
-| `cabin::system_deps::package_not_found`         | `pkg-config --exists` reported the module as absent.                |
+| `cabin::system_deps::package_not_found`         | `pkg-config --exists` finds no such module, or refuses it for a reason other than its version, for example because something the module requires is missing or too old. |
 | `cabin::system_deps::version_mismatch`          | The installed version does not satisfy the requirement.             |
 | `cabin::system_deps::invalid_version_requirement` | The requirement string could not be interpreted.                  |
 | `cabin::system_deps::pkg_config_failed`         | `pkg-config` exited non-zero for `--cflags` / `--libs`.             |
