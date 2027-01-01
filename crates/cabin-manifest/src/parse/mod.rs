@@ -5,7 +5,10 @@ use crate::raw::{
 #[cfg(verus_only)]
 use cabin_core::condition::{mentions, platform_only};
 use cabin_core::table::Table;
-use cabin_core::{Dependency, DependencyKind, Package, PackageName};
+use cabin_core::{
+    CStandard, CxxStandard, Dependency, DependencyKind, InterfaceRequirement,
+    LanguageStandardParseError, Package, PackageName, StandardDeclaration, StandardLevel,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -915,18 +918,18 @@ fn validate_language_standard_coverage(
 
 /// Convert one raw standard field (literal string or
 /// `{ workspace = true }` marker) into a typed declaration.
-fn standard_field_from_raw<S>(
+fn standard_field_from_raw<T>(
     raw: Option<&RawStandardField>,
     field: &'static str,
-    parse: impl Fn(&str) -> Result<S, ManifestError>,
-) -> Result<Option<cabin_core::StandardDeclaration<S>>, ManifestError> {
+    parse: impl Fn(&str) -> Result<T, LanguageStandardParseError>,
+) -> Result<Option<StandardDeclaration<T>>, ManifestError> {
     match raw {
         None => Ok(None),
-        Some(RawStandardField::Value(value)) => Ok(Some(
-            cabin_core::StandardDeclaration::Declared(parse(value)?),
-        )),
+        Some(RawStandardField::Value(value)) => parse(value)
+            .map(|value| Some(StandardDeclaration::Declared(value)))
+            .map_err(ManifestError::InvalidLanguageStandard),
         Some(RawStandardField::Marker { workspace: true }) => {
-            Ok(Some(cabin_core::StandardDeclaration::Workspace))
+            Ok(Some(StandardDeclaration::Workspace))
         }
         Some(RawStandardField::Marker { .. }) => {
             Err(ManifestError::WorkspaceStandardExplicitlyDisabled { field })
@@ -938,80 +941,37 @@ fn standard_field_from_raw<S>(
 }
 
 /// Like [`standard_field_from_raw`], for the interface fields: the
-/// `{ min, max }` range table is additionally accepted and
-/// validated (`min` required, `min <= max`).
-fn interface_field_from_raw<S: cabin_core::StandardLevel>(
+/// `{ min, max }` range table is additionally accepted.
+fn interface_field_from_raw<S: StandardLevel>(
     raw: Option<&RawStandardField>,
     field: &'static str,
-    parse_level: impl Fn(&str) -> Result<S, ManifestError>,
-    parse_value: impl Fn(&str) -> Result<cabin_core::InterfaceRequirement<S>, ManifestError>,
-) -> Result<
-    Option<cabin_core::StandardDeclaration<cabin_core::InterfaceRequirement<S>>>,
-    ManifestError,
-> {
+) -> Result<Option<StandardDeclaration<InterfaceRequirement<S>>>, ManifestError> {
     match raw {
-        None => Ok(None),
-        Some(RawStandardField::Value(value)) => Ok(Some(
-            cabin_core::StandardDeclaration::Declared(parse_value(value)?),
-        )),
-        Some(RawStandardField::Marker { workspace: true }) => {
-            Ok(Some(cabin_core::StandardDeclaration::Workspace))
-        }
-        Some(RawStandardField::Marker { .. }) => {
-            Err(ManifestError::WorkspaceStandardExplicitlyDisabled { field })
-        }
-        Some(RawStandardField::Range(range)) => {
-            Ok(Some(cabin_core::StandardDeclaration::Declared(
-                cabin_core::InterfaceRequirement::Requirement(interface_range_from_raw(
-                    range,
-                    field,
-                    parse_level,
-                )?),
-            )))
-        }
+        Some(RawStandardField::Range(range)) => interface_range_from_raw(range, field)
+            .map(|requirement| Some(StandardDeclaration::Declared(requirement))),
+        _ => standard_field_from_raw(raw, field, InterfaceRequirement::parse),
     }
 }
 
-/// Validate one `{ min, max }` range table into a typed
-/// requirement.
-fn interface_range_from_raw<S: cabin_core::StandardLevel>(
+/// Validate one `{ min, max }` range table (`min` required,
+/// `min <= max`) into a typed requirement.
+fn interface_range_from_raw<S: StandardLevel>(
     range: &crate::raw::RawStandardRange,
     field: &'static str,
-    parse_level: impl Fn(&str) -> Result<S, ManifestError>,
-) -> Result<cabin_core::StandardRequirement<S>, ManifestError> {
+) -> Result<InterfaceRequirement<S>, ManifestError> {
     let Some(min) = range.min.as_deref() else {
         return Err(ManifestError::RangeMissingMin { field });
     };
+    let parse_level = |level: &str| {
+        level
+            .parse()
+            .map_err(ManifestError::InvalidLanguageStandard)
+    };
     let min = parse_level(min)?;
-    let max = range.max.as_deref().map(&parse_level).transpose()?;
+    let max = range.max.as_deref().map(parse_level).transpose()?;
     cabin_core::StandardRequirement::bounded(min, max)
+        .map(InterfaceRequirement::Requirement)
         .map_err(ManifestError::InvalidLanguageStandard)
-}
-
-/// Parse a literal C-standard value into the typed enum.
-fn parse_c_standard(value: &str) -> Result<cabin_core::CStandard, ManifestError> {
-    cabin_core::CStandard::parse(value).map_err(ManifestError::InvalidLanguageStandard)
-}
-
-/// Parse a literal C++-standard value into the typed enum.
-fn parse_cxx_standard(value: &str) -> Result<cabin_core::CxxStandard, ManifestError> {
-    cabin_core::CxxStandard::parse(value).map_err(ManifestError::InvalidLanguageStandard)
-}
-
-/// Parse a literal `interface-c-standard` value (`none` or a single
-/// C standard) into the typed requirement.
-fn parse_interface_c(
-    value: &str,
-) -> Result<cabin_core::InterfaceRequirement<cabin_core::CStandard>, ManifestError> {
-    cabin_core::parse_interface_c(value).map_err(ManifestError::InvalidLanguageStandard)
-}
-
-/// Parse a literal `interface-cxx-standard` value (`none` or a
-/// single C++ standard) into the typed requirement.
-fn parse_interface_cxx(
-    value: &str,
-) -> Result<cabin_core::InterfaceRequirement<cabin_core::CxxStandard>, ManifestError> {
-    cabin_core::parse_interface_cxx(value).map_err(ManifestError::InvalidLanguageStandard)
 }
 
 /// Validate the raw language fields shared by `[package]` and
@@ -1025,19 +985,15 @@ pub(crate) fn language_settings_from_raw(
     gnu_extensions: Option<cabin_core::GnuExtensions>,
 ) -> Result<cabin_core::LanguageStandardSettings, ManifestError> {
     Ok(cabin_core::LanguageStandardSettings {
-        c_standard: standard_field_from_raw(c_standard, "c-standard", parse_c_standard)?,
-        cxx_standard: standard_field_from_raw(cxx_standard, "cxx-standard", parse_cxx_standard)?,
+        c_standard: standard_field_from_raw(c_standard, "c-standard", CStandard::parse)?,
+        cxx_standard: standard_field_from_raw(cxx_standard, "cxx-standard", CxxStandard::parse)?,
         interface_c_standard: interface_field_from_raw(
             interface_c_standard,
             "interface-c-standard",
-            parse_c_standard,
-            parse_interface_c,
         )?,
         interface_cxx_standard: interface_field_from_raw(
             interface_cxx_standard,
             "interface-cxx-standard",
-            parse_cxx_standard,
-            parse_interface_cxx,
         )?,
         gnu_extensions,
         import_std: false,
@@ -1109,22 +1065,20 @@ fn workspace_table_from_raw(
 fn workspace_standards_from_raw(
     raw: &crate::raw::RawWorkspace,
 ) -> Result<cabin_core::WorkspaceStandardDefaults, ManifestError> {
-    fn workspace_interface<S: cabin_core::StandardLevel>(
+    fn workspace_interface<S: StandardLevel>(
         raw: Option<&RawStandardField>,
         field: &'static str,
-        parse_level: impl Fn(&str) -> Result<S, ManifestError>,
-        parse_value: impl Fn(&str) -> Result<cabin_core::InterfaceRequirement<S>, ManifestError>,
-    ) -> Result<Option<cabin_core::InterfaceRequirement<S>>, ManifestError> {
+    ) -> Result<Option<InterfaceRequirement<S>>, ManifestError> {
         match raw {
             None => Ok(None),
-            Some(RawStandardField::Value(value)) => Ok(Some(parse_value(value)?)),
+            Some(RawStandardField::Value(value)) => InterfaceRequirement::parse(value)
+                .map(Some)
+                .map_err(ManifestError::InvalidLanguageStandard),
             Some(RawStandardField::Marker { .. }) => {
                 Err(ManifestError::WorkspaceMarkerOnWorkspaceTable { field })
             }
             Some(RawStandardField::Range(range)) => {
-                Ok(Some(cabin_core::InterfaceRequirement::Requirement(
-                    interface_range_from_raw(range, field, parse_level)?,
-                )))
+                interface_range_from_raw(range, field).map(Some)
             }
         }
     }
@@ -1133,24 +1087,22 @@ fn workspace_standards_from_raw(
         c_standard: raw
             .c_standard
             .as_deref()
-            .map(parse_c_standard)
-            .transpose()?,
+            .map(CStandard::parse)
+            .transpose()
+            .map_err(ManifestError::InvalidLanguageStandard)?,
         cxx_standard: raw
             .cxx_standard
             .as_deref()
-            .map(parse_cxx_standard)
-            .transpose()?,
+            .map(CxxStandard::parse)
+            .transpose()
+            .map_err(ManifestError::InvalidLanguageStandard)?,
         interface_c_standard: workspace_interface(
             raw.interface_c_standard.as_ref(),
             "interface-c-standard",
-            parse_c_standard,
-            parse_interface_c,
         )?,
         interface_cxx_standard: workspace_interface(
             raw.interface_cxx_standard.as_ref(),
             "interface-cxx-standard",
-            parse_cxx_standard,
-            parse_interface_cxx,
         )?,
     })
 }

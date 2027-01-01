@@ -582,9 +582,11 @@ impl std::fmt::Display for LanguageStandard {
     }
 }
 
-/// The two level chains, unified for generic code that needs the
-/// language tag or the canonical spelling of a level.
-pub trait StandardLevel: Copy + Ord + std::fmt::Debug + 'static {
+/// The two level chains, unified for generic code that parses a level
+/// or needs its language tag or canonical spelling.
+pub trait StandardLevel:
+    Copy + Ord + std::fmt::Debug + std::str::FromStr<Err = LanguageStandardParseError> + 'static
+{
     const LANGUAGE: SourceLanguage;
     fn level_str(self) -> &'static str;
     /// The full level chain `Level_L` of D2, oldest to newest.
@@ -781,36 +783,23 @@ impl<S> InterfaceRequirement<S> {
     }
 }
 
-/// Parse one `interface-c-standard` string value: `none` or a
-/// single C standard (the minimum-only form).  Bounded ranges use
-/// the `{ min, max }` table form, which the manifest layer routes
-/// through [`StandardRequirement::bounded`] instead.
-///
-/// # Errors
-/// Propagates [`CStandard::parse`] errors for anything but `none`.
-pub fn parse_interface_c(
-    value: &str,
-) -> Result<InterfaceRequirement<CStandard>, LanguageStandardParseError> {
-    if value == "none" {
-        return Ok(InterfaceRequirement::None);
+impl<S: StandardLevel> InterfaceRequirement<S> {
+    /// Parse the string value of an interface standard field: `none`
+    /// or a single standard (the minimum-only form).  Bounded ranges
+    /// use the `{ min, max }` table form, which the manifest layer
+    /// routes through [`StandardRequirement::bounded`] instead.
+    ///
+    /// # Errors
+    /// Propagates the errors of parsing a level for anything but
+    /// `none`.
+    pub fn parse(value: &str) -> Result<Self, LanguageStandardParseError> {
+        if value == "none" {
+            return Ok(Self::None);
+        }
+        value
+            .parse()
+            .map(|min| Self::Requirement(StandardRequirement::at_least(min)))
     }
-    CStandard::parse(value)
-        .map(|min| InterfaceRequirement::Requirement(StandardRequirement::at_least(min)))
-}
-
-/// Parse one `interface-cxx-standard` string value: `none` or a
-/// single C++ standard (the minimum-only form).
-///
-/// # Errors
-/// Propagates [`CxxStandard::parse`] errors for anything but `none`.
-pub fn parse_interface_cxx(
-    value: &str,
-) -> Result<InterfaceRequirement<CxxStandard>, LanguageStandardParseError> {
-    if value == "none" {
-        return Ok(InterfaceRequirement::None);
-    }
-    CxxStandard::parse(value)
-        .map(|min| InterfaceRequirement::Requirement(StandardRequirement::at_least(min)))
 }
 
 impl<S: std::fmt::Display> std::fmt::Display for InterfaceRequirement<S> {
@@ -2071,11 +2060,11 @@ mod tests {
         // form stays minimum-only, and the diagnostic names the
         // table form that declares a bounded range.
         assert_matches!(
-            parse_interface_c(">=c11").unwrap_err(),
+            InterfaceRequirement::<CStandard>::parse(">=c11").unwrap_err(),
             LanguageStandardParseError::RangeSyntax { .. }
         );
         assert_matches!(
-            parse_interface_cxx("c++17..c++20").unwrap_err(),
+            InterfaceRequirement::<CxxStandard>::parse("c++17..c++20").unwrap_err(),
             LanguageStandardParseError::RangeSyntax { .. }
         );
     }
@@ -2122,11 +2111,11 @@ mod tests {
     #[test]
     fn none_is_interface_only() {
         assert_eq!(
-            parse_interface_c("none").unwrap(),
+            InterfaceRequirement::<CStandard>::parse("none").unwrap(),
             InterfaceRequirement::None
         );
         assert_eq!(
-            parse_interface_cxx("none").unwrap(),
+            InterfaceRequirement::<CxxStandard>::parse("none").unwrap(),
             InterfaceRequirement::None
         );
         let err = CStandard::parse("none").unwrap_err();
@@ -2143,17 +2132,23 @@ mod tests {
     #[test]
     fn interface_parsers_accept_every_identifier_and_alias() {
         for s in CStandard::ALL {
-            assert_eq!(parse_interface_c(s.as_str()).unwrap(), requirement(s));
+            assert_eq!(
+                InterfaceRequirement::<CStandard>::parse(s.as_str()).unwrap(),
+                requirement(s)
+            );
         }
         for s in CxxStandard::ALL {
-            assert_eq!(parse_interface_cxx(s.as_str()).unwrap(), requirement(s));
+            assert_eq!(
+                InterfaceRequirement::<CxxStandard>::parse(s.as_str()).unwrap(),
+                requirement(s)
+            );
         }
         assert_eq!(
-            parse_interface_c("c90").unwrap(),
+            InterfaceRequirement::<CStandard>::parse("c90").unwrap(),
             requirement(CStandard::C89)
         );
         assert_eq!(
-            parse_interface_cxx("c++03").unwrap(),
+            InterfaceRequirement::<CxxStandard>::parse("c++03").unwrap(),
             requirement(CxxStandard::Cxx98)
         );
     }
