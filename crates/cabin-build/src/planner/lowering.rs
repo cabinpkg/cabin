@@ -1210,7 +1210,7 @@ pub(super) fn library_export(
         }
     }
     // As the link of a program names them.
-    let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
+    let apple = super::link::apple(req.platform.os.as_str());
     let system = collect_link_names(&dependent, None, &resolved, req, apple);
     let archived = archived_sources(&dependent, &resolved, req);
     Ok(LibraryExport {

@@ -52,7 +52,7 @@ pub(super) open spec fn is_apple(os: Seq<char>) -> bool {
     os == "macos"@ || os == "ios"@
 }
 
-fn apple(os: &str) -> (apple: bool)
+pub(super) fn apple(os: &str) -> (apple: bool)
     ensures apple == is_apple(os@),
 {
     os == "macos" || os == "ios"
