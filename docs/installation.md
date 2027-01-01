@@ -89,7 +89,7 @@ and examples of the selected packages count too.
 | At least one of the two compilers | the build commands even for a header-only library, `cabin metadata` and `cabin explain build-config` | |
 | Static-library archiver - `ar` on Unix; `lib` on Windows | the build commands even for a header-only library, `cabin metadata` and `cabin explain build-config` | `AR` |
 | Ninja (≥ 1.10; ≥ 1.11 to build [C++ modules](targets.md#c-modules)) | the build commands except `cabin tidy` | `NINJA` |
-| `pkg-config` | builds in which a build script reports a [`pkg-config` line](system-dependencies.md) | `CABIN_PKG_CONFIG` |
+| `pkg-config` | builds that use a [`pkg-config` line](system-dependencies.md) of a build script | `CABIN_PKG_CONFIG` |
 | `clang-format` | [`cabin fmt`](fmt.md) | `CABIN_FMT` |
 | Git | `cabin package` and `cabin publish` with [default file selection](package-format.md#include--exclude-policy) in a Git checkout | — |
 | `run-clang-tidy` | [`cabin tidy`](tidy.md) | `CABIN_TIDY` |

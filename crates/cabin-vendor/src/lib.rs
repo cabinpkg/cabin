@@ -52,8 +52,9 @@ use vstd::prelude::*;
 
 /// Filename of the deterministic vendor-summary file written
 /// alongside the file-registry layout.  It records the
-/// `(name, version, checksum, source)` set the invocation wrote, and
-/// after a failed one also what is left to write or remove.
+/// `(name, version, checksum, source)` of every package version the
+/// invocation vendored, and after a failed one also what is left to
+/// write or remove.
 pub(crate) const VENDOR_SUMMARY_FILENAME: &str = "cabin-vendor.json";
 
 verus! {
@@ -100,10 +101,8 @@ pub struct VendorEntry {
     /// `.zip` whose SHA-256 matches `checksum`.
     pub archive_source: PathBuf,
     /// Per-version JSON value as it appears in the source
-    /// index's `packages/<name>.json`.  The vendor writer keeps only
-    /// the vendored revision, promotes that revision's `resolution`
-    /// fields to the version, and points its `source.path` at the
-    /// vendor-relative archive path; the rest is copied verbatim.
+    /// index's package file.  `rewrite_vendored_revision` says what
+    /// the vendor writer changes in it.
     pub index_entry: serde_json::Value,
     /// The upstream archive a recipe is rebuilt from.
     pub upstream: Option<VendorUpstream>,
@@ -261,8 +260,8 @@ pub struct VendorOptions {
 pub struct VendorReport {
     /// Absolute path of the vendor directory.
     pub vendor_dir: PathBuf,
-    /// Per-package metadata for each entry written this invocation,
-    /// in deterministic order.
+    /// Per-package metadata for each package version vendored, also
+    /// for one whose archive was already there, in deterministic order.
     pub written: Vec<VendorOutcomeEntry>,
 }
 
@@ -274,8 +273,9 @@ pub struct VendorOutcomeEntry {
     /// Absolute path of the artifact archive that was written
     /// (or already present and verified).
     pub artifact_path: PathBuf,
-    /// Vendor-root-relative path of the artifact, used by the
-    /// per-package index file to point readers at the archive.
+    /// Path of the artifact relative to the directory of the
+    /// per-package index file, which points readers at the archive
+    /// with it.
     pub artifact_relative_path: String,
     /// Whether the archive byte stream was newly written this
     /// invocation. `false` when the destination already existed
@@ -530,8 +530,8 @@ pub struct VendorSummaryEntry {
     pub name: String,
     pub version: String,
     pub checksum: cabin_core::Checksum,
-    /// Vendor-root-relative path to the artifact
-    /// (`archives/<name>/<name>-<version>-<revision>.zip`).
+    /// Path of the artifact relative to the directory of the
+    /// package's index file.
     pub source: String,
 }
 
@@ -779,7 +779,7 @@ fn file_sha256(path: &Path) -> Result<String, VendorError> {
 /// revision - the vendor directory holds no other revision's archive -
 /// make that revision's own `resolution`, if it has one, the version's,
 /// record `license` (the revision's own) as the version's, and point
-/// its `source.path` at the vendor-relative artifact.  An
+/// its `source.path` at the vendored artifact.  An
 /// entry that does not list the fetched revision, or a revision
 /// without a `source` object, is an error: copying it through
 /// verbatim would leave the vendored index pointing at bytes the
@@ -926,7 +926,7 @@ mod tests {
 
     /// The vendored entry keeps exactly the fetched revision (other
     /// revisions' artifacts are not in the vendor directory) with its
-    /// `source.path` rewritten to the vendor-relative artifact.
+    /// `source.path` pointing at the vendored artifact.
     #[test]
     fn rewrite_keeps_only_the_vendored_revision() {
         let revision = "aaaaaaaaaaaaaaaa";

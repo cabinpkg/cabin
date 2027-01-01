@@ -55,10 +55,12 @@ with a license in each archived manifest.  Run
 `cabin vendor --locked --index-path ./index ./vendor-new` against the updated
 local index and check the build offline before replacing the old directory.
 
-`cabin-vendor.json` records the `(name, version, checksum, artifact)` set this invocation wrote, in
-stable `(name, version)` order.  Re-running `cabin vendor` against the same inputs produces a
-byte-identical summary.  After a failed run it may also list files the next run still has to write
-or remove.
+`cabin-vendor.json` gives the version of its format as `schema` and lists in `entries` every package
+version this run vendored, including one whose archive was already there, in stable `(name, version)`
+order.  Each entry has the `name`, the `version`, the `checksum` of the source archive, and as
+`source` the path of that archive relative to the directory of the package's version index.
+Re-running `cabin vendor` against the same inputs produces a byte-identical summary.  After a failed
+run it may also list files the next run still has to write or remove.
 
 On main, a later run into the same directory removes the package files and source archives the
 previous `cabin-vendor.json` lists and the new selection no longer needs.  It keeps every other file,
