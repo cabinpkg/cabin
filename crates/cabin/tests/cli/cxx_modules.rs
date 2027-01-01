@@ -458,6 +458,33 @@ fn module_scaffolds_build() {
     }
 }
 
+#[test]
+fn init_and_new_write_the_same_module_package() {
+    let dir = TempDir::new().unwrap();
+    let created = dir.child("new");
+    let existing = dir.child("init/hello");
+    created.create_dir_all().unwrap();
+    existing.create_dir_all().unwrap();
+    for (cwd, args) in [
+        (&created, &["new", "--modules", "hello"][..]),
+        (&existing, &["init", "--modules"]),
+    ] {
+        cabin()
+            .current_dir(cwd.path())
+            .args(args)
+            .assert()
+            .success();
+    }
+    for file in ["cabin.toml", "src/hello.cppm", "src/main.cc"] {
+        let read = |package: &Path| fs::read_to_string(package.join(file)).unwrap();
+        assert_eq!(
+            read(&created.path().join("hello")),
+            read(existing.path()),
+            "{file}"
+        );
+    }
+}
+
 /// A module is imported across the same boundary a header is included
 /// across: one of a target's private dependency is not its
 /// dependents' to import.

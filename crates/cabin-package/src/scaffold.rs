@@ -38,11 +38,10 @@ const GITIGNORE_TEMPLATE: &str = "/build/\n/dist/\n";
 /// What scaffold kind to generate.  Binary produces an `executable`
 /// target; Library produces a `library` target with a public header
 /// under `include/` and an implementation source under `src/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScaffoldKind {
     /// Single-target binary (`executable`).  This is the
     /// default both for `cabin new` and `cabin init`.
-    #[default]
     Binary,
     /// Single-target library (`library`) with a minimal
     /// public header and implementation source.
@@ -61,9 +60,7 @@ impl ScaffoldKind {
     }
 }
 
-/// Typed request for [`scaffold`].  Construct with
-/// [`ScaffoldRequest::new`] for the default (binary) and adjust
-/// before passing to the scaffold function.
+/// Typed request for [`scaffold`].
 #[derive(Debug, Clone, Copy)]
 pub struct ScaffoldRequest<'a> {
     /// Directory the scaffold writes into.  Must already exist
@@ -85,49 +82,6 @@ pub struct ScaffoldRequest<'a> {
     /// Whether the package's code is a C++ named module in
     /// `src/<package>.cppm` instead of a header and a source.
     pub modules: bool,
-}
-
-impl<'a> ScaffoldRequest<'a> {
-    /// Build a default request that targets `dest_dir`.  The
-    /// kind defaults to [`ScaffoldKind::Binary`], and the package
-    /// name is derived from the target directory.
-    pub fn new(dest_dir: &'a Path) -> Self {
-        Self {
-            dest_dir,
-            name_override: None,
-            kind: ScaffoldKind::Binary,
-            c: false,
-            modules: false,
-        }
-    }
-
-    /// Set the package name override.
-    #[must_use]
-    pub fn with_name(mut self, name: Option<&'a str>) -> Self {
-        self.name_override = name;
-        self
-    }
-
-    /// Set the scaffold kind.
-    #[must_use]
-    pub fn with_kind(mut self, kind: ScaffoldKind) -> Self {
-        self.kind = kind;
-        self
-    }
-
-    /// Use C17 instead of the default C++17.
-    #[must_use]
-    pub fn with_c(mut self, c: bool) -> Self {
-        self.c = c;
-        self
-    }
-
-    /// Scaffold a C++ named module instead of a header and a source.
-    #[must_use]
-    pub fn with_modules(mut self, modules: bool) -> Self {
-        self.modules = modules;
-        self
-    }
 }
 
 /// Outcome of a successful [`scaffold`] call.
@@ -656,8 +610,26 @@ mod tests {
     use assert_fs::prelude::*;
     use predicates::prelude::*;
 
+    fn request<'a>(
+        dest_dir: &'a Path,
+        name_override: Option<&'a str>,
+        kind: ScaffoldKind,
+    ) -> ScaffoldRequest<'a> {
+        ScaffoldRequest {
+            dest_dir,
+            name_override,
+            kind,
+            c: false,
+            modules: false,
+        }
+    }
+
     fn binary_request(dest: &Path) -> ScaffoldRequest<'_> {
-        ScaffoldRequest::new(dest).with_name(Some("hello"))
+        request(dest, Some("hello"), ScaffoldKind::Binary)
+    }
+
+    fn library_request(dest: &Path) -> ScaffoldRequest<'_> {
+        request(dest, Some("hello"), ScaffoldKind::Library)
     }
 
     #[test]
@@ -665,8 +637,7 @@ mod tests {
         let root = TempDir::new().unwrap();
         let dir = root.child("Class");
         dir.create_dir_all().unwrap();
-        let request = ScaffoldRequest::new(dir.path()).with_kind(ScaffoldKind::Library);
-        scaffold(request).unwrap();
+        scaffold(request(dir.path(), None, ScaffoldKind::Library)).unwrap();
 
         let header = std::fs::read_to_string(dir.child("include/class/class.hpp").path()).unwrap();
         assert!(header.contains("namespace class_ {"), "{header}");
@@ -677,10 +648,7 @@ mod tests {
     #[test]
     fn scaffold_library_with_leading_digit_emits_valid_cpp_namespace() {
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("9lives"))
-            .with_kind(ScaffoldKind::Library);
-        scaffold(request).unwrap();
+        scaffold(request(dir.path(), Some("9lives"), ScaffoldKind::Library)).unwrap();
 
         let header =
             std::fs::read_to_string(dir.child("include/9lives/9lives.hpp").path()).unwrap();
@@ -718,10 +686,7 @@ mod tests {
     #[test]
     fn scaffold_library_creates_header_and_implementation() {
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("hello"))
-            .with_kind(ScaffoldKind::Library);
-        let report = scaffold(request).unwrap();
+        let report = scaffold(library_request(dir.path())).unwrap();
         assert_eq!(report.name.as_str(), "hello");
         assert_eq!(report.kind, ScaffoldKind::Library);
 
@@ -751,10 +716,10 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let main = dir.child(program);
             main.write_str("int main(void) { return 0; }").unwrap();
-            let request = ScaffoldRequest::new(dir.path())
-                .with_name(Some("hello"))
-                .with_kind(ScaffoldKind::Library)
-                .with_c(c);
+            let request = ScaffoldRequest {
+                c,
+                ..library_request(dir.path())
+            };
             scaffold(request).unwrap();
             let parsed = cabin_manifest::load_manifest(dir.path().join(MANIFEST_FILENAME)).unwrap();
             let package = parsed.package.unwrap();
@@ -773,10 +738,11 @@ mod tests {
     #[test]
     fn scaffold_with_modules_writes_a_module_source() {
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("std"))
-            .with_kind(ScaffoldKind::Library)
-            .with_modules(true);
+        let request = ScaffoldRequest {
+            name_override: Some("std"),
+            modules: true,
+            ..library_request(dir.path())
+        };
         let report = scaffold(request).unwrap();
         assert_eq!(report.files_created.len(), 3, "{report:?}");
         let manifest = std::fs::read_to_string(dir.child("cabin.toml").path()).unwrap();
@@ -806,9 +772,11 @@ mod tests {
         }
 
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("hello-world"))
-            .with_modules(true);
+        let request = ScaffoldRequest {
+            name_override: Some("hello-world"),
+            modules: true,
+            ..binary_request(dir.path())
+        };
         scaffold(request).unwrap();
         let manifest = std::fs::read_to_string(dir.child("cabin.toml").path()).unwrap();
         assert!(
@@ -823,10 +791,12 @@ mod tests {
     #[test]
     fn scaffold_library_sanitizes_hyphenated_namespace() {
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("hello-world"))
-            .with_kind(ScaffoldKind::Library);
-        scaffold(request).unwrap();
+        scaffold(request(
+            dir.path(),
+            Some("hello-world"),
+            ScaffoldKind::Library,
+        ))
+        .unwrap();
 
         let header =
             std::fs::read_to_string(dir.child("include/hello-world/hello-world.hpp").path())
@@ -956,7 +926,11 @@ mod tests {
             for path in existing {
                 dir.child(path).write_str("// user code\n").unwrap();
             }
-            let report = scaffold(binary_request(dir.path()).with_c(c)).unwrap();
+            let request = ScaffoldRequest {
+                c,
+                ..binary_request(dir.path())
+            };
+            let report = scaffold(request).unwrap();
             let parsed = cabin_manifest::load_manifest(dir.path().join(MANIFEST_FILENAME)).unwrap();
             let package = parsed.package.unwrap();
             assert_eq!(package.targets[0].sources, [main]);
@@ -990,9 +964,11 @@ mod tests {
             for existing in ["main.c", "src/main.cpp"] {
                 dir.child(existing).touch().unwrap();
             }
-            let request = binary_request(dir.path())
-                .with_kind(kind)
-                .with_modules(modules);
+            let request = ScaffoldRequest {
+                kind,
+                modules,
+                ..binary_request(dir.path())
+            };
             scaffold(request).unwrap();
             let manifest = std::fs::read_to_string(dir.path().join(MANIFEST_FILENAME)).unwrap();
             assert!(!manifest.contains("main.c\""), "{manifest}");
@@ -1011,10 +987,7 @@ mod tests {
         header.write_str(preexisting_header).unwrap();
         source.write_str(preexisting_source).unwrap();
 
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("hello"))
-            .with_kind(ScaffoldKind::Library);
-        scaffold(request).unwrap();
+        scaffold(library_request(dir.path())).unwrap();
 
         let after_header = std::fs::read_to_string(header.path()).unwrap();
         let after_source = std::fs::read_to_string(source.path()).unwrap();
@@ -1026,7 +999,7 @@ mod tests {
     fn scaffold_rejects_invalid_explicit_names() {
         let dir = TempDir::new().unwrap();
         for raw in ["", "foo bar", "foo.bar", "-foo", "_foo", "con"] {
-            let err = scaffold(binary_request(dir.path()).with_name(Some(raw))).unwrap_err();
+            let err = scaffold(request(dir.path(), Some(raw), ScaffoldKind::Binary)).unwrap_err();
             assert_matches!(err, ScaffoldError::InvalidName(_), "{raw:?}");
         }
         assert!(!dir.child(MANIFEST_FILENAME).exists());
@@ -1037,7 +1010,7 @@ mod tests {
     #[test]
     fn scaffold_rejects_an_uppercase_explicit_name_with_a_suggestion() {
         let dir = TempDir::new().unwrap();
-        let err = scaffold(binary_request(dir.path()).with_name(Some("Boa"))).unwrap_err();
+        let err = scaffold(request(dir.path(), Some("Boa"), ScaffoldKind::Binary)).unwrap_err();
         assert_matches!(err, ScaffoldError::InvalidName(_));
         assert!(err.to_string().contains("did you mean \"boa\"?"), "{err}");
     }
@@ -1045,7 +1018,8 @@ mod tests {
     #[test]
     fn scaffold_rejects_a_scoped_explicit_name() {
         let dir = TempDir::new().unwrap();
-        let err = scaffold(binary_request(dir.path()).with_name(Some("acme/foo"))).unwrap_err();
+        let err =
+            scaffold(request(dir.path(), Some("acme/foo"), ScaffoldKind::Binary)).unwrap_err();
         assert_matches!(&err, ScaffoldError::ScopedName { base, .. } if base == "foo", "{err}");
     }
 
@@ -1054,7 +1028,7 @@ mod tests {
         let parent = TempDir::new().unwrap();
         let child = parent.child("derived-name");
         child.create_dir_all().unwrap();
-        let report = scaffold(ScaffoldRequest::new(child.path())).unwrap();
+        let report = scaffold(request(child.path(), None, ScaffoldKind::Binary)).unwrap();
         assert_eq!(report.name.as_str(), "derived-name");
     }
 
@@ -1070,7 +1044,7 @@ mod tests {
             let parent = TempDir::new().unwrap();
             let child = parent.child(dir_name);
             child.create_dir_all().unwrap();
-            let report = scaffold(ScaffoldRequest::new(child.path())).unwrap();
+            let report = scaffold(request(child.path(), None, ScaffoldKind::Binary)).unwrap();
             assert_eq!(report.name.as_str(), expected);
             child
                 .child(MANIFEST_FILENAME)
@@ -1091,7 +1065,7 @@ mod tests {
             let parent = TempDir::new().unwrap();
             let child = parent.child(dir_name);
             child.create_dir_all().unwrap();
-            let report = scaffold(ScaffoldRequest::new(child.path())).unwrap();
+            let report = scaffold(request(child.path(), None, ScaffoldKind::Binary)).unwrap();
             assert_eq!(report.name.as_str(), FALLBACK_PACKAGE_NAME, "{dir_name:?}");
         }
     }
@@ -1099,10 +1073,7 @@ mod tests {
     #[test]
     fn scaffold_report_lists_files_in_deterministic_order() {
         let dir = TempDir::new().unwrap();
-        let request = ScaffoldRequest::new(dir.path())
-            .with_name(Some("hello"))
-            .with_kind(ScaffoldKind::Library);
-        let report = scaffold(request).unwrap();
+        let report = scaffold(library_request(dir.path())).unwrap();
 
         let suffixes: Vec<String> = report
             .files_created
