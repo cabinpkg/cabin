@@ -39,20 +39,13 @@ required-features = ["ssl"]
         .unwrap();
 }
 
-/// The static-archive spellings of `name` across both dialects
-/// (`lib<name>.a` for GNU/Clang, `<name>.lib` for MSVC).
-fn archive_spellings(name: &str) -> [String; 2] {
+/// Whether the build made the static library `name`, as a GCC-style
+/// (`lib<name>.a`) or an MSVC-style (`<name>.lib`) compiler names it.
+fn archive_exists(root: &Path, package: &str, name: &str) -> bool {
+    let dir = root.join("build/dev/packages").join(package);
     [format!("lib{name}.a"), format!("{name}.lib")]
-}
-
-fn archive_exists(build_dir: &Path, package: &str, name: &str) -> bool {
-    archive_spellings(name).iter().any(|spelling| {
-        build_dir
-            .join("dev/packages")
-            .join(package)
-            .join(spelling)
-            .exists()
-    })
+        .iter()
+        .any(|file| dir.join(file).exists())
 }
 
 #[test]
@@ -60,17 +53,10 @@ fn default_build_skips_gated_target() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_package(dir.path());
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    assert!(archive_exists(&build_dir, "demo", "core"));
+    cabin_in(dir.path(), &["build"]).assert().success();
+    assert!(archive_exists(dir.path(), "demo", "core"));
     assert!(
-        !archive_exists(&build_dir, "demo", "tls"),
+        !archive_exists(dir.path(), "demo", "tls"),
         "feature-gated target must be skipped by the default build"
     );
 }
@@ -80,15 +66,10 @@ fn build_with_feature_builds_gated_target() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_package(dir.path());
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--features", "ssl", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(&build_dir)
+    cabin_in(dir.path(), &["build", "--features", "ssl"])
         .assert()
         .success();
-    assert!(archive_exists(&build_dir, "demo", "tls"));
+    assert!(archive_exists(dir.path(), "demo", "tls"));
 }
 
 #[test]
@@ -116,15 +97,10 @@ required-features = ["compress"]
     assert_fs::fixture::ChildPath::new(dir.path().join("src/cz.c"))
         .write_str("int cz_value(void) { return 3; }\n")
         .unwrap();
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--all-features", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(&build_dir)
+    cabin_in(dir.path(), &["build", "--all-features"])
         .assert()
         .success();
-    assert!(archive_exists(&build_dir, "cdemo", "cz"));
+    assert!(archive_exists(dir.path(), "cdemo", "cz"));
 }
 
 #[test]
@@ -151,11 +127,7 @@ required-features = ["ssl"]
     assert_fs::fixture::ChildPath::new(dir.path().join("src/tls.cc"))
         .write_str("int tls_value() { return 2; }\n")
         .unwrap();
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["build"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("demo:tls"))
@@ -225,11 +197,7 @@ fn dep_on_gated_target_without_feature_fails_with_edge_help() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_dep_workspace(dir.path(), "");
-    cabin()
-        .args(["build", "-p", "app", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["build", "-p", "app"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("netlib:tls"))
@@ -241,11 +209,7 @@ fn dep_on_gated_target_with_edge_feature_builds() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_dep_workspace(dir.path(), ", features = [\"ssl\"]");
-    cabin()
-        .args(["build", "-p", "app", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["build", "-p", "app"])
         .assert()
         .success();
 }
@@ -295,13 +259,7 @@ fn test_enumeration_skips_gated_test_and_counts_it_filtered() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_test_package(dir.path());
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = cabin_in(dir.path(), &["test"]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("running 1 test"),
@@ -318,11 +276,7 @@ fn test_with_feature_runs_gated_test() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_test_package(dir.path());
-    let assertion = cabin()
-        .args(["test", "--features", "slow", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test", "--features", "slow"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
@@ -337,11 +291,7 @@ fn named_gated_test_without_feature_is_a_hard_error() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_test_package(dir.path());
-    cabin()
-        .args(["test", "--test", "slow_test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["test", "--test", "slow_test"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("demo:slow_test"))
@@ -382,11 +332,7 @@ required-features = ["slow"]
         .unwrap();
     // Without `--allow-no-tests`, the failure must name the gated
     // targets rather than claim no test target exists.
-    cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["test"])
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -396,11 +342,7 @@ required-features = ["slow"]
         .stderr(predicate::str::contains("no test targets found").not());
     // With it, the outcome reports the filtered count instead of
     // pretending the package declares no tests.
-    let assertion = cabin()
-        .args(["test", "--allow-no-tests", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test", "--allow-no-tests"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
@@ -454,13 +396,7 @@ fn run_enumeration_skips_gated_executable() {
     write_gated_run_package(dir.path(), false);
     // The gated `extra` executable must not make the default run
     // ambiguous; `main` is the only buildable candidate.
-    let assertion = cabin()
-        .args(["run", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = cabin_in(dir.path(), &["run"]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(stdout.contains("main ran"), "stdout = {stdout}");
 }
@@ -470,11 +406,7 @@ fn run_with_only_gated_executables_reports_missing_features() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_gated_run_package(dir.path(), true);
-    cabin()
-        .args(["run", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    cabin_in(dir.path(), &["run"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("demo:extra"))
@@ -554,30 +486,15 @@ required-features = ["shared", "{feature}"]
 fn metadata_reports_required_features() {
     let dir = TempDir::new().unwrap();
     write_gated_package(dir.path());
-    let assertion = cabin()
-        .args(["metadata", "--format", "json", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("metadata is valid JSON");
-    let packages = json["packages"].as_array().expect("packages array");
-    let demo = packages
-        .iter()
-        .find(|p| p["name"] == "demo")
-        .expect("demo package present");
-    let targets = demo["targets"].as_array().expect("targets array");
-    let tls = targets
-        .iter()
-        .find(|t| t["name"] == "tls")
-        .expect("tls target present");
-    assert_eq!(tls["required_features"][0], "ssl");
-    let core = targets
-        .iter()
-        .find(|t| t["name"] == "core")
-        .expect("core target present");
+    let value = run_metadata(&dir.path().join("cabin.toml"));
+    let targets = package_in(&value, "demo")["targets"].as_array().unwrap();
+    let target = |name: &str| targets.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(
+        target("tls")["required_features"],
+        serde_json::json!(["ssl"])
+    );
     assert!(
-        core.get("required_features").is_none(),
+        target("core").get("required_features").is_none(),
         "ungated targets keep their previous JSON shape"
     );
 }

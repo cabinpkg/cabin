@@ -34,36 +34,20 @@ deps = ["demo"]
     dir
 }
 
+/// [`passing_test_project`] with an example target.
 fn project_with_dev_kinds() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-
-[target.demo_test]
-type = "test"
-sources = ["tests/lib_test.cc"]
-deps = ["demo"]
-
+    let dir = passing_test_project();
+    let manifest = dir.child("cabin.toml");
+    let targets = fs::read_to_string(manifest.path()).unwrap();
+    manifest
+        .write_str(&format!(
+            r#"{targets}
 [target.hello_example]
 type = "example"
 sources = ["examples/hello.cc"]
 deps = ["demo"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 1; }\n")
-        .unwrap();
-    dir.child("tests/lib_test.cc")
-        .write_str("int main() { return 0; }\n")
+"#
+        ))
         .unwrap();
     dir.child("examples/hello.cc")
         .write_str("int main() { return 0; }\n")
@@ -76,22 +60,19 @@ fn metadata_lists_test_and_example_target_kinds() {
     let dir = project_with_dev_kinds();
     let value = run_metadata(&dir.path().join("cabin.toml"));
     let demo = package_in(&value, "demo");
-    let kinds: std::collections::BTreeMap<String, String> = demo["targets"]
+    let kinds: Vec<_> = demo["targets"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| {
-            (
-                t["name"].as_str().unwrap().to_owned(),
-                t["kind"].as_str().unwrap().to_owned(),
-            )
-        })
+        .map(|t| (t["name"].as_str().unwrap(), t["kind"].as_str().unwrap()))
         .collect();
-    assert_eq!(kinds.get("demo").map(String::as_str), Some("library"));
-    assert_eq!(kinds.get("demo_test").map(String::as_str), Some("test"));
     assert_eq!(
-        kinds.get("hello_example").map(String::as_str),
-        Some("example")
+        kinds,
+        [
+            ("demo", "library"),
+            ("demo_test", "test"),
+            ("hello_example", "example"),
+        ]
     );
 }
 
@@ -133,13 +114,7 @@ sources = ["src/x.cc"]
 fn build_default_does_not_build_dev_only_targets() {
     require_cxx_build_tools();
     let dir = project_with_dev_kinds();
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    cabin_in(dir.path(), &["build"]).assert().success();
 
     let archive = dir
         .path()
@@ -163,13 +138,7 @@ fn build_default_does_not_build_dev_only_targets() {
 fn short_alias_builds_and_runs_passing_test() {
     require_cxx_build_tools();
     let dir = passing_test_project();
-    let assertion = cabin()
-        .args(["t", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = cabin_in(dir.path(), &["t"]).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test demo:demo_test ... ok"),
@@ -235,11 +204,7 @@ deps = ["demo"]
 fn cabin_test_runs_only_the_named_test_target() {
     require_cxx_build_tools();
     let dir = three_test_project();
-    let assertion = cabin()
-        .args(["test", "--test", "beta_test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test", "--test", "beta_test"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
@@ -270,20 +235,12 @@ fn cabin_test_runs_only_the_named_test_target() {
 fn cabin_test_repeated_test_flags_run_each_named_target() {
     require_cxx_build_tools();
     let dir = three_test_project();
-    let assertion = cabin()
-        .args([
-            "test",
-            "--test",
-            "alpha_test",
-            "--test",
-            "gamma_test",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = cabin_in(
+        dir.path(),
+        &["test", "--test", "alpha_test", "--test", "gamma_test"],
+    )
+    .assert()
+    .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     for expected in ["test demo:alpha_test ... ok", "test demo:gamma_test ... ok"] {
         assert!(
@@ -307,19 +264,12 @@ fn cabin_test_unknown_named_test_errors_even_with_allow_no_tests() {
     let dir = passing_test_project();
     // `--allow-no-tests` must not soften an explicitly named
     // test that does not exist.
-    let assertion = cabin()
-        .args([
-            "test",
-            "--test",
-            "nope_test",
-            "--allow-no-tests",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
+    let assertion = cabin_in(
+        dir.path(),
+        &["test", "--test", "nope_test", "--allow-no-tests"],
+    )
+    .assert()
+    .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("--test `nope_test` was not found in the selected packages"),
@@ -331,11 +281,7 @@ fn cabin_test_unknown_named_test_errors_even_with_allow_no_tests() {
 fn cabin_test_named_target_of_other_kind_errors() {
     let dir = passing_test_project();
     // `demo` exists, but as the library target.
-    let assertion = cabin()
-        .args(["test", "--test", "demo", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test", "--test", "demo"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -343,6 +289,36 @@ fn cabin_test_named_target_of_other_kind_errors() {
         stderr.contains("--test `demo` matched a target of kind `library`; expected `test`"),
         "expected kind-mismatch error, got: {stderr}"
     );
+}
+
+/// The package `packages/<name>` with a library and the passing test
+/// target `test`.
+fn write_member(dir: &TempDir, name: &str, test: &str) {
+    let root = dir.child(format!("packages/{name}"));
+    root.child("cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.{name}]
+type = "library"
+sources = ["src/lib.cc"]
+
+[target.{test}]
+type = "test"
+sources = ["tests/lib_test.cc"]
+deps = ["{name}"]
+"#
+        ))
+        .unwrap();
+    root.child("src/lib.cc")
+        .write_str("int x() { return 0; }\n")
+        .unwrap();
+    root.child("tests/lib_test.cc")
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
 }
 
 #[test]
@@ -359,44 +335,14 @@ members = ["packages/a", "packages/b"]
         )
         .unwrap();
     for member in ["a", "b"] {
-        dir.child(format!("packages/{member}/cabin.toml"))
-            .write_str(&format!(
-                r#"[package]
-name = "{member}"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.{member}]
-type = "library"
-sources = ["src/lib.cc"]
-
-[target.common_test]
-type = "test"
-sources = ["tests/lib_test.cc"]
-deps = ["{member}"]
-"#
-            ))
-            .unwrap();
-        dir.child(format!("packages/{member}/src/lib.cc"))
-            .write_str("int x() { return 0; }\n")
-            .unwrap();
-        dir.child(format!("packages/{member}/tests/lib_test.cc"))
-            .write_str("int main() { return 0; }\n")
-            .unwrap();
+        write_member(&dir, member, "common_test");
     }
-    let assertion = cabin()
-        .args([
-            "test",
-            "--workspace",
-            "--test",
-            "common_test",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = cabin_in(
+        dir.path(),
+        &["test", "--workspace", "--test", "common_test"],
+    )
+    .assert()
+    .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     for expected in ["test a:common_test ... ok", "test b:common_test ... ok"] {
         assert!(
@@ -497,11 +443,7 @@ int main() {
         )
         .unwrap();
 
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test"])
         // The credentials must be scrubbed from the test child's
         // environment even when the invocation carries them.
         .env("CABIN_REGISTRY_TOKEN", "cabin_secretToken1234")
@@ -582,11 +524,7 @@ int main(int argc, char **argv) {
     if !cfg!(windows) {
         forwarded.push("\u{30c6}\u{30b9}\u{30c8}");
     }
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let assertion = cabin_in(dir.path(), &["test"])
         .arg("--")
         .args(&forwarded)
         .assert()
@@ -661,8 +599,9 @@ int main() {
         )
         .unwrap();
 
-    let assertion = cabin()
-        .args([
+    let assertion = cabin_in(
+        dir.path(),
+        &[
             "test",
             "--test-jobs",
             "2",
@@ -670,14 +609,11 @@ int main() {
             "5",
             "--junit",
             "report.xml",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .current_dir(dir.path())
-        .assert()
-        .failure();
+        ],
+    )
+    .current_dir(dir.path())
+    .assert()
+    .failure();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).replace("\r\n", "\n");
     for expected in [
         "---- stdout: lifecycle:c_test ----\nc says hi\ntest lifecycle:c_test ... ok\n",
@@ -712,13 +648,7 @@ fn cabin_test_exits_non_zero_on_failure() {
     dir.child("tests/lib_test.cc")
         .write_str("int main() { return 17; }\n")
         .unwrap();
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
+    let assertion = cabin_in(dir.path(), &["test"]).assert().failure();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
@@ -741,8 +671,7 @@ fn cabin_test_exits_non_zero_on_failure() {
     );
 }
 
-#[test]
-fn cabin_test_no_targets_errors_by_default() {
+fn lib_only_project() -> TempDir {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -760,13 +689,13 @@ sources = ["src/lib.cc"]
     dir.child("src/lib.cc")
         .write_str("int x() { return 1; }\n")
         .unwrap();
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
+    dir
+}
+
+#[test]
+fn cabin_test_no_targets_errors_by_default() {
+    let dir = lib_only_project();
+    let assertion = cabin_in(dir.path(), &["test"]).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("no test targets found"),
@@ -776,28 +705,8 @@ sources = ["src/lib.cc"]
 
 #[test]
 fn cabin_test_no_targets_succeeds_with_allow_no_tests() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "lib_only"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.lib_only]
-type = "library"
-sources = ["src/lib.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int x() { return 1; }\n")
-        .unwrap();
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    let dir = lib_only_project();
+    let assertion = cabin_in(dir.path(), &["test"])
         .arg("--allow-no-tests")
         .assert()
         .success();
@@ -812,23 +721,7 @@ sources = ["src/lib.cc"]
 fn cabin_test_allow_no_tests_still_validates_offline_env() {
     // The no-tests fast path returns before the build pipeline
     // runs; a malformed CABIN_NET_OFFLINE must still fail the run.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "lib_only"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.lib_only]
-type = "library"
-sources = ["src/lib.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int x() { return 1; }\n")
-        .unwrap();
+    let dir = lib_only_project();
     let assertion = cabin()
         .env("CABIN_NET_OFFLINE", "nope")
         .args(["test", "--manifest-path"])
@@ -856,39 +749,9 @@ members = ["packages/b", "packages/a"]
 "#,
         )
         .unwrap();
-    for (member, test_target_header) in [("a", "[target.a_z_test]"), ("b", "[target.b_a_test]")] {
-        assert_fs::fixture::ChildPath::new(
-            dir.path().join(format!("packages/{member}/cabin.toml")),
-        )
-        .write_str(&format!(
-            r#"[package]
-name = "{member}"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.{member}]
-type = "library"
-sources = ["src/lib.cc"]
-
-{test_target_header}
-type = "test"
-sources = ["tests/lib_test.cc"]
-deps = ["{member}"]
-"#
-        ))
-        .unwrap();
-        dir.child(format!("packages/{member}/src/lib.cc"))
-            .write_str("int x() { return 0; }\n")
-            .unwrap();
-        dir.child(format!("packages/{member}/tests/lib_test.cc"))
-            .write_str("int main() { return 0; }\n")
-            .unwrap();
-    }
-    let assertion = cabin()
-        .args(["test", "--workspace", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    write_member(&dir, "a", "a_z_test");
+    write_member(&dir, "b", "b_a_test");
+    let assertion = cabin_in(dir.path(), &["test", "--workspace"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
@@ -927,27 +790,11 @@ fn package_archive_includes_test_and_example_sources() {
         .success();
     // The archive must carry every declared source - including
     // dev-only target sources - so the package round-trips.
-    let archive = out.join("demo-0.1.0.zip");
-    let bytes = fs::read(&archive).expect("archive readable");
-    let listing = list_zip_paths(&bytes);
+    let listing = package_archive::read_archive_entries(&out.join("demo-0.1.0.zip"));
     for expected in ["src/lib.cc", "tests/lib_test.cc", "examples/hello.cc"] {
         assert!(
             listing.iter().any(|p| p.ends_with(expected)),
             "archive missing {expected}; got: {listing:?}"
         );
     }
-}
-
-fn list_zip_paths(bytes: &[u8]) -> Vec<String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip archive");
-    (0..archive.len())
-        .map(|i| {
-            archive
-                .by_index(i)
-                .expect("entry")
-                .name()
-                .expect("name")
-                .into_owned()
-        })
-        .collect()
 }

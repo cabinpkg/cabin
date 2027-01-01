@@ -46,7 +46,7 @@ include-dirs = ["include"]
         .unwrap();
 }
 
-fn read_archive_entries(archive: &Path) -> BTreeSet<String> {
+pub(crate) fn read_archive_entries(archive: &Path) -> BTreeSet<String> {
     let f = fs::File::open(archive).unwrap();
     let mut zip = zip::ZipArchive::new(f).unwrap();
     let mut out = BTreeSet::new();
