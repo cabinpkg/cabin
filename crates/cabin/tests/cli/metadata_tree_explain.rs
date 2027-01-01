@@ -504,6 +504,37 @@ c-standard = "c11"
     assert!(!marker.exists());
 }
 
+#[test]
+fn tree_omits_a_dev_dependency() {
+    let dir = TempDir::new().unwrap();
+    for (name, rest) in [
+        (
+            "app",
+            r#"[dependencies]
+lib = { path = "../lib" }
+
+[dev-dependencies]
+checks = { path = "../checks" }
+"#,
+        ),
+        ("lib", ""),
+        ("checks", ""),
+    ] {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n{rest}"
+            ))
+            .unwrap();
+    }
+    cabin()
+        .args(["tree", "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("lib v0.1.0"))
+        .stdout(predicate::str::contains("checks").not());
+}
+
 /// The dev-dependency is declared, pinned and in the cache, so nothing is
 /// missing that could keep it out by accident.
 #[test]
@@ -693,6 +724,40 @@ fn explain_target_reports_languages_and_kind() {
 }
 
 #[test]
+fn explain_target_tells_its_package_from_its_name() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.plain]
+type = "executable"
+sources = ["main.c"]
+
+[target.mixed]
+type = "executable"
+sources = ["more.cc", "main.c"]
+"#,
+        )
+        .unwrap();
+    for (target, languages) in [("plain", &["c"][..]), ("mixed", &["c", "cxx"])] {
+        let value = run_json(
+            cabin()
+                .args(["explain", "--manifest-path"])
+                .arg(dir.path().join("cabin.toml"))
+                .args(["--format", "json", "target", target]),
+        );
+        assert_eq!(value["package"], "app");
+        assert_eq!(value["target"], target);
+        assert_eq!(value["languages"], serde_json::json!(languages));
+    }
+}
+
+#[test]
 fn explain_source_reports_workspace_member_provenance() {
     let dir = TempDir::new().unwrap();
     write_app_with_path_dep(dir.path());
@@ -722,6 +787,35 @@ fn explain_feature_query_without_separator_errors() {
         stderr.contains("`package/feature`"),
         "expected feature query diagnostic, got: {stderr}"
     );
+}
+
+#[test]
+fn explain_tells_whether_a_scoped_package_has_a_feature_on() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/app"
+version = "0.1.0"
+
+[features]
+json = []
+xml = []
+"#,
+        )
+        .unwrap();
+    for (feature, enabled) in [("json", true), ("xml", false)] {
+        let value = run_json(
+            cabin()
+                .args(["explain", "--manifest-path"])
+                .arg(dir.path().join("cabin.toml"))
+                .args(["--features", "json", "--format", "json", "feature"])
+                .arg(format!("acme/app/{feature}")),
+        );
+        assert_eq!(value["package"], "acme/app");
+        assert_eq!(value["feature"], feature);
+        assert_eq!(value["enabled"], enabled, "{feature}");
+    }
 }
 
 #[test]

@@ -23,6 +23,18 @@ fn package_dir() -> TempDir {
     dir
 }
 
+/// The one dependency that the manifest at `path` declares, an ordinary
+/// one.
+fn only_dependency(path: &Path) -> cabin_core::Dependency {
+    let text = fs::read_to_string(path).unwrap();
+    let manifest = cabin_manifest::parse_manifest_str(&text).unwrap();
+    let mut dependencies = manifest.package.unwrap().dependencies;
+    assert_eq!(dependencies.len(), 1, "{text}");
+    let dependency = dependencies.remove(0);
+    assert_eq!(dependency.kind, cabin_core::DependencyKind::Normal);
+    dependency
+}
+
 #[test]
 fn add_hints_to_link_the_dep_in_a_target() {
     // `[dependencies]` only declares a dep; cabin requires a target's
@@ -174,9 +186,15 @@ fn add_sets_and_clears_optional() {
     manifest.write_str(&required("^1")).unwrap();
     add(&["madler/zlib@^2"]).success();
     manifest.assert(required("^2"));
-    // The manifest would not load.
-    add(&["madler/zlib@^1", "--dev", "--optional"]).failure();
-    add(&["madler/zlib@^1", "--dev", "--no-optional"]).failure();
+    // Only a dependency of another kind than `--dev` can be optional.
+    for flags in [
+        ["--optional", "--no-optional"],
+        ["--dev", "--optional"],
+        ["--dev", "--no-optional"],
+    ] {
+        add(&[&["madler/zlib@^1"], &flags[..]].concat()).failure();
+        manifest.assert(required("^2"));
+    }
 }
 
 #[test]
@@ -417,27 +435,28 @@ fn add_and_remove_take_the_short_flags() {
 
 #[test]
 fn add_features_splits_commas_and_repeats() {
-    let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args([
-            "add",
-            "fmtlib/fmt@^10",
-            "--features",
-            "a,b",
-            "--features",
-            "c",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .assert()
-        .success();
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        body.contains("features = [\"a\", \"b\", \"c\"]"),
-        "expected comma-split and repeated --features merged in order:\n{body}"
-    );
+    for (given, written) in [
+        (&["a,b", "c"][..], &["a", "b", "c"][..]),
+        // A space separates too, and nothing between two is no name.
+        (&["d, b,", "", "c a"], &["d", "b", "c", "a"]),
+    ] {
+        let dir = package_dir();
+        let manifest = dir.path().join("cabin.toml");
+        cabin()
+            .args(["add", "fmtlib/fmt@^10"])
+            .args(given.iter().flat_map(|value| ["--features", value]))
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .assert()
+            .success();
+        let dependency = only_dependency(&manifest);
+        assert_eq!(dependency.name.as_str(), "fmtlib/fmt");
+        assert_eq!(
+            dependency.source,
+            cabin_core::DependencySource::Version("^10".parse().unwrap())
+        );
+        assert_eq!(dependency.features, written);
+    }
 }
 
 #[test]
@@ -467,6 +486,59 @@ version = "0.2.0"
         body.contains("mylib = { path = \"mylib\" }"),
         "expected the path from the manifest:\n{body}"
     );
+}
+
+/// The directory may have another name than the package in it.
+#[test]
+fn add_path_takes_the_name_from_the_manifest() {
+    let dir = package_dir();
+    let manifest = dir.path().join("cabin.toml");
+    dir.child("third-party/cabin.toml")
+        .write_str("[package]\nname = \"mylib\"\nversion = \"0.2.0\"\n")
+        .unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .args(["add", "--path", "third-party", "--manifest-path"])
+        .arg(&manifest)
+        .assert()
+        .success();
+    let added = only_dependency(&manifest);
+    assert_eq!(added.name.as_str(), "mylib");
+    assert_eq!(
+        added.source,
+        cabin_core::DependencySource::Path("third-party".into())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_cannot_be_written_is_named_and_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = package_dir();
+    let manifest = dir.child("cabin.toml");
+    let before = format!("{PACKAGE_MANIFEST}\n[dependencies]\n\"madler/zlib\" = \"^1\"\n");
+    manifest.write_str(&before).unwrap();
+    let allow = |mode| {
+        let permissions = fs::Permissions::from_mode(mode);
+        fs::set_permissions(dir.path(), permissions).unwrap();
+    };
+    allow(0o500);
+    // A privileged user may write all the same.
+    if fs::write(dir.path().join("probe"), "").is_ok() {
+        return;
+    }
+    let runs = [&["add", "fmtlib/fmt@^10"], &["remove", "madler/zlib"]].map(|args| {
+        let mut run = cabin();
+        run.args(args).arg("--manifest-path").arg(manifest.path());
+        (run.assert(), fs::read_to_string(&manifest).unwrap())
+    });
+    allow(0o700);
+    for (run, after) in runs {
+        let stderr = stderr_with_wrapping_joined(&run.failure());
+        assert!(stderr.contains("cabin.toml"), "{stderr}");
+        assert_eq!(after, before);
+    }
 }
 
 /// `--path` is read from the current directory, and written relative to
@@ -567,12 +639,18 @@ version = "0.2.0"
         eprintln!("skipping: {network} is not readable");
         return;
     }
-    cabin()
+    let refused = cabin()
         .current_dir(dir.path())
-        .args(["add", "--path", &network])
+        .args(["add", "--manifest-path", "cabin.toml", "--path", &network])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("network location"));
+        .failure();
+    let shown = String::from_utf8_lossy(&refused.get_output().stderr).replace('│', " ");
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    assert!(words.join(" ").contains("network location"), "{shown}");
+    let joined = stderr_with_wrapping_joined(&refused).replace('\\', "/");
+    for part in ["//localhost/", "/mylib"] {
+        assert!(joined.contains(part), "{part}: {shown}");
+    }
     let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
     assert_eq!(manifest, PACKAGE_MANIFEST);
 }
