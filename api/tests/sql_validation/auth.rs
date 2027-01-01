@@ -108,7 +108,7 @@ fn identities_are_keyed_by_provider_and_account_never_login() {
 
 #[test]
 fn an_unknown_identity_resolves_to_nothing() {
-    // The post-wipe ghost: a sealed session whose identity row is gone
+    // A registry wipe removes the identity of an account, which then
     // answers as no user at all.
     let conn = migrated_connection();
     sign_in_mona(&conn);
@@ -407,8 +407,8 @@ fn a_last_use_is_recorded_once_an_interval_and_never_moves_back() {
 fn token_kind_domain_is_closed_in_the_schema() {
     let conn = migrated_connection();
     let user_id = seed_token(&conn, "tok-1", "hash-1");
-    // 'user' is out of the domain with the legacy token plane: only the
-    // machine-minted kinds remain.
+    // The domain holds only the machine-minted kinds, 'trustpub' and
+    // 'session'.
     for kind in ["admin", "user"] {
         let err = conn
             .execute(
@@ -423,8 +423,8 @@ fn token_kind_domain_is_closed_in_the_schema() {
             .expect_err(kind);
         assert!(err.to_string().contains("CHECK"), "{kind}: {err}");
     }
-    // No DEFAULT survives either: a mint that forgets the column fails
-    // outright instead of minting a kind outside the domain.
+    // The column has no DEFAULT: a mint that forgets it fails instead of
+    // minting a kind outside the domain.
     let err = conn
         .execute(
             "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at) \
@@ -967,8 +967,8 @@ fn a_session_belongs_to_its_own_account_only() {
 
 #[test]
 fn a_session_without_its_identity_resolves_to_nothing() {
-    // The post-wipe ghost, and an allowlisted account whose identity row
-    // never existed: a session row alone is not a user.
+    // A session row alone is not a user: the account's identity row may
+    // be gone after a registry wipe, or may never have existed.
     let conn = migrated_connection();
     start_browser_session(&conn, "ghost", "424242", 1_000.0);
     assert_eq!(session_user(&conn, "424242", "ghost"), None);

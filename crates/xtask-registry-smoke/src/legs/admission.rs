@@ -5,11 +5,9 @@
 //! the run's LAST leg: every local request shares one admission bucket
 //! (no `CF-Connecting-IP` off the edge), so the exhaustion burst would
 //! answer any later OIDC request or session mint with the 429 for up to
-//! a minute.  The budget arithmetic below counts against a full bucket,
-//! which holds twice over: the concurrency leg's dev restart starts
-//! fresh in-process limiter state, and the legs since the run's last
-//! OIDC request (download waves) outlast the limiter's
-//! minute anyway.
+//! a minute.  The budget arithmetic below counts on a full bucket: the
+//! concurrency leg's dev restart starts fresh in-process limiter state,
+//! and nothing between that restart and this leg draws on the bucket.
 
 use anyhow::{Result, bail};
 
@@ -122,9 +120,9 @@ fn exhaustion(smoke: &mut Smoke) -> Result<()> {
     step("an admission-exhausting burst answers one fixed 429 on the oidc endpoints and the mint");
     let url = smoke.url(Base::Web, TRUSTPUB_TOKENS_PATH);
     let mut refused_at = None;
-    // The bucket is 60/min shared by every local request; earlier legs
-    // spent some of the minute's budget, so the burst needs at most 61
-    // of its own.
+    // The bucket is 60/min shared by every local request, and the
+    // unknown-kid flood spent some of it, so the burst needs at most 61
+    // requests of its own.
     for attempt in 0..ADMISSION_BURST {
         let status = smoke.http("PUT", &url, &[], Some(b"not json"))?;
         match status {

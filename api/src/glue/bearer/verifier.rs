@@ -234,9 +234,9 @@ fn verdict_binding_matches(
 /// before its verdict commits leaves the row pending, and the next run
 /// lists it again and `PATCH`es with a freshly minted token (one that
 /// fails after the commit changed the row as intended). `false` means
-/// refused; the caller answers
-/// the uniform 401 while the real reason is logged here - no
-/// pin/signature/replay oracle.
+/// refused: the caller answers the uniform 401, which does not tell
+/// whether the signature, the pins or the replay check refused, and the
+/// reason is logged here.
 pub(super) async fn verdict_authn(
     req: &Request,
     env: &Env,

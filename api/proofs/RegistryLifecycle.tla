@@ -51,7 +51,7 @@ CONSTANTS
     Publishers,    \* concurrent publish request slots
     Verifiers,     \* concurrent verdict request slots
     Placers,       \* concurrent archive placements, each of one listed row
-    MaxStamps,     \* how many publish events one execution can stamp
+    MaxStamps,     \* how many stamps one execution can sample
     Malicious,     \* the contents the archive inspector rejects (its result, abstracted)
     Stray,         \* the contents whose ARCHIVES key may hold an object no placement wrote
     PendingLimit,  \* quotas.max_pending_uploads

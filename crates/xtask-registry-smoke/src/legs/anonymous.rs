@@ -6,10 +6,6 @@
 //!
 //! Nothing in this module touches [`Smoke::auth`]: a leg that presents
 //! a credential passes it as a request header of its own.
-//!
-//! The early exit with no token (one more `step`, `smoke OK`, exit 0)
-//! is deliberately *not* here: it is the caller's sequencing
-//! decision.
 
 use std::path::Path;
 
@@ -31,12 +27,10 @@ const EXPECTED_401: &str = r#"{"errors":[{"detail":"authentication required"}]}"
 /// not admit (either role).
 pub const PRIVATE_ALPHA: &str = r#"{"errors":[{"detail":"the hosted Cabin registry is in private alpha and restricted to its maintainer","code":"registry_private_alpha"}]}"#;
 
-/// The trusted-publishing token endpoint, exchanged into here and
-/// revoked from [`crate::legs::revisions`].
+/// The trusted-publishing token endpoint.
 pub const TRUSTPUB_TOKENS_PATH: &str = "/api/v1/trusted_publishing/tokens";
 
-/// The login-session token endpoint, minted from and revoked by
-/// [`login_session_surface`].
+/// The login-session token endpoint.
 pub const SESSION_TOKENS_PATH: &str = "/api/v1/sessions/tokens";
 
 /// The whole anonymous surface.
@@ -285,9 +279,8 @@ fn verdict_oidc_surface(smoke: &mut Smoke) -> Result<()> {
 /// the verdict route trusts, presented against the exchange's own
 /// audience, mints a 30-minute verify-scoped token - the verification
 /// pipeline's bootstrap credential - with no `Authorization` header at
-/// all.  Anonymous in spirit (nothing here touches [`Smoke::auth`])
-/// but called from the tokened phase: the arm's backing lookup needs
-/// the seeded operator identity, which a tokenless run never writes.
+/// all.  Called only in a run with a token: the arm's backing lookup
+/// needs the seeded account, which a run without one never writes.
 ///
 /// # Errors
 ///
@@ -371,10 +364,9 @@ pub fn verifier_exchange_surface(smoke: &mut Smoke) -> Result<()> {
 /// body - proven against the mock's check-token route - mints the 12-hour
 /// session token, the token's uses are recorded (`last_use`), the
 /// token exercises its scope set and revokes itself, and a live token
-/// of another kind cannot revoke through the route.  Anonymous in
-/// spirit (nothing here touches [`Smoke::auth`]) but called from the
-/// tokened phase: the mint's identity lookup needs the seeded github
-/// account, which a tokenless run never writes.
+/// of another kind cannot revoke through the route.  Called only in a
+/// run with a token: the mint's identity lookup needs the seeded
+/// account, which a run without one never writes.
 ///
 /// # Errors
 ///
@@ -648,8 +640,9 @@ fn parameterless_callback(smoke: &mut Smoke) -> Result<()> {
     ] {
         uniform_401(smoke, Base::Registry, path)?;
     }
-    // The pre-move paths, and anything else under /api/auth/, are no
-    // oauth route: the Bearer check refuses them like any unknown path.
+    // Without the /api/auth/ prefix the three paths are no oauth routes,
+    // and neither is another path under it: the Bearer check refuses
+    // them like any unknown path.
     for path in ["/login", "/callback", "/claim/smoke", "/api/auth/other"] {
         uniform_401(smoke, Base::Web, path)?;
     }

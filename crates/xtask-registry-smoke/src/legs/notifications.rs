@@ -41,7 +41,7 @@ const PER_PASS: u32 = 10;
 /// (`quota::SCOPE_GRANT_MAILS_PER_DAY`).
 const DAILY_LIMIT: u32 = 30;
 
-/// The kind of the mails the legs before this one can owe.
+/// The kind of the mail that a new account is owed.
 const ACCOUNT: &str = "account_created";
 
 /// The kind of the mail a served revision owes its publisher.
@@ -97,11 +97,12 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
     claims_leg_mails_went_out()?;
 
     step("a mail whose record fails stays owed, and the pass goes on to its limit");
-    // The created account's row is the oldest, but it had its turn in
-    // the round the pass goes on with, so it takes the second of the
-    // pass's places and the seeded account's fixtures the others: there
-    // is one fixture more than those, and after it a row of a kind the
-    // Worker cannot write a mail for.
+    // The created account's row is the oldest, but the stored round says
+    // that this account has had its turn.  So the pass sends one fixture
+    // of the seeded account first, tries the created account's row
+    // second, and fills its other places with fixtures.  That leaves one
+    // fixture over, and after it a row of a kind that the Worker cannot
+    // write a mail for.
     d1(&format!(
         "UPDATE users SET notification_email = 'smoke@example.com' WHERE id = {CREATED};
          UPDATE notifications SET failure = NULL, failed_at = NULL WHERE recipient = {CREATED};

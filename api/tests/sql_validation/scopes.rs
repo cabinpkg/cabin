@@ -152,8 +152,8 @@ fn the_lifetime_claim_limit_counts_history_not_ownership() {
             "scope: {scope}"
         );
     }
-    // ...and the fourth refuses in-band: every statement of the batch
-    // repeats the guard, so nothing is inserted anywhere.
+    // ...and the fourth refuses in-band: its guard keeps every statement
+    // of the batch from inserting.
     assert!(!claim(&conn, "four", "40", 2, now, 3).expect("over-limit claim still executes"));
     for (table, expected) in [("scopes", 3), ("scope_members", 3), ("scope_claims", 3)] {
         assert_eq!(count(&conn, table), expected, "table: {table}");

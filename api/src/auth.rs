@@ -23,8 +23,9 @@ pub fn last_use_is_due(last_used_at: Option<&str>, cutoff: &str) -> bool {
     last_used_at.is_none_or(|recorded| recorded <= cutoff)
 }
 
-/// A scope a token row may carry. Reads require no scope: any valid,
-/// unrevoked token grants read access. Unknown scope strings grant nothing.
+/// A scope a token row may carry. Reads require no scope: a valid,
+/// unrevoked token of an admitted account (`crate::allowlist`) grants
+/// read access. Unknown scope strings grant nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Publish,
@@ -107,18 +108,17 @@ pub const TOKEN_RANDOM_BYTES: usize = 32;
 
 /// Formats a trusted-publishing exchange token: `cabin_tp_` plus the
 /// base64url (unpadded) rendering of the CSPRNG bytes (the wasm glue
-/// draws them from `crypto.getRandomValues`). The distinct prefix
-/// keeps a leaked CI log grep-ably different from a login-session
-/// token; nothing parses the shape back - authentication is the
-/// hash lookup either way.
+/// draws them from `crypto.getRandomValues`). The prefix tells this
+/// kind from a login-session token when one is found in a log; the
+/// registry does not parse it back: authentication looks up the hash.
 pub fn format_trustpub_token(bytes: &[u8; TOKEN_RANDOM_BYTES]) -> String {
     use base64ct::{Base64UrlUnpadded, Encoding as _};
     format!("cabin_tp_{}", Base64UrlUnpadded::encode_string(bytes))
 }
 
 /// Formats a login-session token: `cabin_ses_` plus the base64url
-/// (unpadded) rendering of the CSPRNG bytes - [`format_trustpub_token`]'s
-/// shape with its own grep-able prefix, for the same reason.
+/// (unpadded) rendering of the CSPRNG bytes: [`format_trustpub_token`]'s
+/// shape with a prefix of its own, for the same reason.
 pub fn format_session_token(bytes: &[u8; TOKEN_RANDOM_BYTES]) -> String {
     use base64ct::{Base64UrlUnpadded, Encoding as _};
     format!("cabin_ses_{}", Base64UrlUnpadded::encode_string(bytes))

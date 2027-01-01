@@ -426,11 +426,11 @@ symmetry over `Versions`, `Users`, `Uploads`, `Publishers`,
 `Verifiers`, and `Placers`; "distinct" is the number of states checked
 after symmetry reduction.
 
-| Configuration | Constants | Distinct / generated states | Depth | Result | Local time (6 workers) |
-| --- | --- | --- | --- | --- | --- |
-| `RegistryLifecycle.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {k1}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 3` | 1,868,426 / 12,198,661 | 32 | complete, no violation | 4 min 1 s |
-| `RegistryLifecycleShared.cfg` (CI) | `Versions = {v1, v2}`, `Checksums = {1}`, `Users = {u1, u2}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 2` | 2,714,787 / 18,029,976 | 26 | complete, no violation | 12 min 44 s |
-| `RegistryLifecycleScan.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1, w2}`, `Placers = {k1, k2}`, `MaxStamps = 2`, `Malicious = {2}`, `Stray = {1}`, `PendingLimit = 2`, `DailyLimit = 2`, `StorageLimit = 2` | 955,177 / 6,822,476 | 29 | complete, no violation | 4 min 15 s |
+| Configuration | Constants | Distinct / generated states | Depth | Result |
+| --- | --- | --- | --- | --- |
+| `RegistryLifecycle.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {k1}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 3` | 1,868,426 / 12,198,661 | 32 | complete, no violation |
+| `RegistryLifecycleShared.cfg` (CI) | `Versions = {v1, v2}`, `Checksums = {1}`, `Users = {u1, u2}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 2` | 2,714,787 / 18,029,976 | 26 | complete, no violation |
+| `RegistryLifecycleScan.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1, w2}`, `Placers = {k1, k2}`, `MaxStamps = 2`, `Malicious = {2}`, `Stray = {1}`, `PendingLimit = 2`, `DailyLimit = 2`, `StorageLimit = 2` | 955,177 / 6,822,476 | 29 | complete, no violation |
 
 The first configuration exercises respins (two contents of one version,
 both of which the inspector may verify, so the served revision switches
@@ -463,10 +463,9 @@ exercised.
 In the first two the inspector's rejections are of bytes it may also
 verify, and operator resolutions reject as well. All three are
 exhaustive finite-state checks of the model, not simulations and not
-proofs of the unbounded system. The local times were taken with six
-workers on a machine busy with other work, so an idle run is faster,
-and they do not compare with one another. The table records no CI
-times; each `tlc-*` job runs under a 30-minute timeout.
+proofs of the unbounded system. With six workers a run took 4 to 13
+minutes on a busy machine; each `tlc-*` job runs under a 30-minute
+timeout.
 
 ## Non-vacuity
 
@@ -609,7 +608,8 @@ admission and refund batches) silently invalidates the result, which
 is why a change to any of them must keep the model faithful
 (`api/AGENTS.md`, "Checks"). The SQL validation tests
 (`tests/sql_validation/`) check the individual statements against the
-schema; the Kani harnesses check the quota functions; `upload.rs`'s
+schema; the Kani harnesses check the quota functions, the source
+viewer's ranges and which purge answers count as accepted; `upload.rs`'s
 unit tests check which outcome a publish picks; `publication.rs`'s
 check `digest` and `holds_archive`; the layout of the ARCHIVES key is
 asserted by the local smoke test, which reads the archive back under

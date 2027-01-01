@@ -533,7 +533,8 @@ impl JwksProvider for GithubJwks {
         if bypass_cache {
             // A refused or failed take answers as a provider error,
             // which the callers refuse with the same uniform 401 as an
-            // unknown kid - no budget oracle. A rotation still recovers:
+            // unknown kid, so the answer does not reveal that the budget
+            // is spent. A rotation still recovers:
             // the budget refuses only under sustained bypass pressure,
             // and the first admitted refetch refreshes the cache for
             // everyone else.
