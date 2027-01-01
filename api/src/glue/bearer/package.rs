@@ -572,21 +572,12 @@ async fn attempt(
             if let Some(refused) = govern_store(env, true).await? {
                 return Ok(Some(refused));
             }
-            let stored_at = store(
-                env,
-                upload_id,
-                request.archive,
-                request.checksum,
-                true,
-                preflight.now,
-            )
-            .await?;
+            let stored_at = store(env, upload_id, request, true, preflight.now).await?;
             if confirm(
                 db,
                 preflight,
-                request.revision,
-                upload_id,
-                published_at,
+                request,
+                (upload_id, published_at),
                 &stored_at,
             )
             .await?
@@ -659,25 +650,9 @@ async fn admit_and_store(
         )
         .await;
     }
-    let stored_at = store(
-        env,
-        request.upload_id,
-        request.archive,
-        request.checksum,
-        head_first,
-        preflight.now,
-    )
-    .await?;
-    if !confirm(
-        db,
-        preflight,
-        request.revision,
-        request.upload_id,
-        preflight.now,
-        &stored_at,
-    )
-    .await?
-    {
+    let stored_at = store(env, request.upload_id, request, head_first, preflight.now).await?;
+    let admitted = (request.upload_id, preflight.now);
+    if !confirm(db, preflight, request, admitted, &stored_at).await? {
         return Ok(None);
     }
     json_response_with_status(
@@ -875,13 +850,12 @@ async fn govern_store(env: &Env, head_first: bool) -> worker::Result<Option<Resp
 /// counts. `now` is sampled before the put, so the recorded time is
 /// never later than the object's own and the verification deadline it
 /// starts never outlives the object. The put carries the archive's
-/// SHA-256 (`checksum`), which R2 checks and records with the object:
-/// the archive placement reads it to tell whose bytes an upload holds.
+/// SHA-256, which R2 checks and records with the object: the archive
+/// placement reads it to tell whose bytes an upload holds.
 async fn store(
     env: &Env,
     upload_id: &str,
-    archive: &Uint8Array,
-    checksum: &str,
+    request: &Submission<'_>,
     head_first: bool,
     now: &str,
 ) -> worker::Result<String> {
@@ -890,26 +864,26 @@ async fn store(
     if head_first && let Some(object) = bucket.head(&key).await? {
         return Ok(iso8601_from_ms(object.uploaded().as_millis()));
     }
-    let digest = publication::digest(checksum)
+    let digest = publication::digest(request.checksum)
         .ok_or_else(|| worker::Error::RustError("the checksum is not canonical".to_owned()))?;
     // Bytes would go to R2 by way of the wasm memory. The body of a
     // response is the runtime's own copy of the array, and has the
     // known length R2 asks of a stream.
-    let body = worker::web_sys::Response::new_with_opt_js_u8_array(Some(archive))?
+    let body = worker::web_sys::Response::new_with_opt_js_u8_array(Some(request.archive))?
         .body()
         .ok_or_else(|| worker::Error::RustError("the archive made no body".to_owned()))?;
     bucket.put(&key, body).sha256(digest).execute().await?;
     Ok(now.to_owned())
 }
 
-/// Confirms one reservation generation stored ([`sql::CONFIRM_UPLOAD_STORED`]).
-/// `false` means that generation no longer exists as a pending row.
+/// Confirms one reservation generation, an upload id with its
+/// `published_at`, stored ([`sql::CONFIRM_UPLOAD_STORED`]).  `false` means
+/// that it no longer exists as a pending row.
 async fn confirm(
     db: &D1Database,
     preflight: &Preflight<'_>,
-    revision: &str,
-    upload_id: &str,
-    published_at: &str,
+    request: &Submission<'_>,
+    (upload_id, published_at): (&str, &str),
     stored_at: &str,
 ) -> worker::Result<bool> {
     let result = db
@@ -919,7 +893,7 @@ async fn confirm(
             preflight.scope.into(),
             preflight.name.into(),
             preflight.version.into(),
-            revision.into(),
+            request.revision.into(),
             upload_id.into(),
             published_at.into(),
         ])?
