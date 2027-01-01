@@ -382,7 +382,8 @@ impl HttpIndex {
 
         let resolver = make_source_resolver(package_url.clone(), self.download.as_ref());
         let context = SourceContext::HttpUrl(&resolver);
-        let mut entry = cabin_index::parse_package_entry(body, Some(name.as_str()), &context, None)
+        let url = Some(Path::new(package_url.as_str()));
+        let mut entry = cabin_index::parse_package_entry(body, Some(name.as_str()), &context, url)
             .map_err(|err| match err {
                 IndexError::Json { error, .. } => IndexHttpError::InvalidMetadata {
                     name: name.as_str().to_owned(),
@@ -2082,6 +2083,26 @@ mod tests {
             .load_package_index(&[fmt, ghost.clone()], &BTreeSet::from([ghost.clone()]))
             .unwrap();
         assert!(!loaded.packages.contains_key(&ghost));
+    }
+
+    #[test]
+    fn an_unsupported_schema_names_the_document() {
+        const CONFIG: &str =
+            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#;
+        const PACKAGE: &str = r#"{ "schema": 3, "name": "fmt", "versions": {} }"#;
+        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        let err = index
+            .fetch_package(&PackageName::new("fmt").unwrap())
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "index entry {}packages/fmt.json uses unsupported schema version 3; \
+                 only schemas 1 and 2 are supported",
+                server.url
+            )
+        );
     }
 
     /// A run without the network reads what the last run with it saw: a
