@@ -36,12 +36,12 @@ pub use loader::{
 pub use patch::{
     ActivePatch, ActivePatchSet, ConfigPatchInput, PatchManifestLoadError, PatchResolutionError,
     PatchResolutionInputs, PatchedVersionedDeps, activated_fork_indices,
-    collect_patched_versioned_deps, resolve_active_patches,
+    collect_patched_versioned_deps,
 };
 pub use platform_typo::platform_typos;
 pub use selection::{
     ClosureVersionedDeps, OnePackage, PackageSelection, PinGroup, PinNode, ResolvedSelection,
-    Retention, SelectionMode, Supply, add_version_req,
-    collect_closure_versioned_deps_excluding_with_dev, dependency_applies, entry_stays, keeps_edge,
-    keeps_unselected_entries, lists_dependency, needs_dev_path, resolve_package_selection,
+    Retention, SelectionMode, Supply, add_version_req, collect_closure_versioned_deps,
+    dependency_applies, entry_stays, keeps_edge, keeps_unselected_entries, lists_dependency,
+    needs_dev_path, resolve_package_selection,
 };

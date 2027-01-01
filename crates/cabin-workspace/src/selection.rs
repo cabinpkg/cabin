@@ -719,7 +719,11 @@ pub fn resolve_package_selection(
         return Err(WorkspaceError::ExcludeWithoutWorkspaceSelection);
     }
 
-    let exclude_indices = exclude_indices(graph, &selection.exclude)?;
+    let exclude_indices = selection
+        .exclude
+        .iter()
+        .map(|name| primary_index(graph, name))
+        .collect::<Result<BTreeSet<_>, _>>()?;
 
     let candidates: Cow<'_, [usize]> = match &selection.mode {
         SelectionMode::CurrentPackage => Cow::Borrowed(current_package_default(graph)),
@@ -745,19 +749,7 @@ pub fn resolve_package_selection(
         SelectionMode::ExplicitPackages(names) => {
             let mut out = Vec::with_capacity(names.len());
             for name in names {
-                let idx =
-                    graph
-                        .index_of(name)
-                        .ok_or_else(|| WorkspaceError::PackageNotInWorkspace {
-                            name: name.clone(),
-                            members: workspace_member_names(graph),
-                        })?;
-                if !graph.primary_packages.contains(&idx) {
-                    return Err(WorkspaceError::PackageNotInWorkspace {
-                        name: name.clone(),
-                        members: workspace_member_names(graph),
-                    });
-                }
+                let idx = primary_index(graph, name)?;
                 if !out.contains(&idx) {
                     out.push(idx);
                 }
@@ -799,27 +791,15 @@ fn current_package_default(graph: &PackageGraph) -> &[usize] {
     }
 }
 
-fn exclude_indices(
-    graph: &PackageGraph,
-    excludes: &[String],
-) -> Result<BTreeSet<usize>, WorkspaceError> {
-    let mut out = BTreeSet::new();
-    for name in excludes {
-        let idx = graph
-            .index_of(name)
-            .ok_or_else(|| WorkspaceError::PackageNotInWorkspace {
-                name: name.clone(),
-                members: workspace_member_names(graph),
-            })?;
-        if !graph.primary_packages.contains(&idx) {
-            return Err(WorkspaceError::PackageNotInWorkspace {
-                name: name.clone(),
-                members: workspace_member_names(graph),
-            });
-        }
-        out.insert(idx);
-    }
-    Ok(out)
+/// Index of the primary package `name`.
+fn primary_index(graph: &PackageGraph, name: &str) -> Result<usize, WorkspaceError> {
+    graph
+        .index_of(name)
+        .filter(|idx| graph.primary_packages.contains(idx))
+        .ok_or_else(|| WorkspaceError::PackageNotInWorkspace {
+            name: name.to_owned(),
+            members: workspace_member_names(graph),
+        })
 }
 
 /// Add `req` to the requirements on one name, unless an equal one is
@@ -844,7 +824,7 @@ pub fn add_version_req(reqs: &mut Vec<semver::VersionReq>, req: &semver::Version
 /// lockfile serves every platform - otherwise `None`. `idx` is
 /// the declaring package's closure index, threaded so the optional gate can
 /// consult `is_optional_dep_enabled`.
-fn versioned_dep_active<'a, F>(
+pub(crate) fn versioned_dep_active<'a, F>(
     dep: &'a cabin_core::Dependency,
     idx: usize,
     dev_active_here: bool,
@@ -898,7 +878,7 @@ where
 /// # Errors
 /// Returns [`WorkspaceError::PatchRequirement`] if an active edge
 /// requires a different version of a local fork.
-pub fn collect_closure_versioned_deps_excluding_with_dev<F>(
+pub fn collect_closure_versioned_deps<F>(
     graph: &PackageGraph,
     closure: &BTreeSet<usize>,
     is_optional_dep_enabled: F,
@@ -960,7 +940,7 @@ where
     })
 }
 
-/// [`collect_closure_versioned_deps_excluding_with_dev`]'s result:
+/// [`collect_closure_versioned_deps`]'s result:
 /// the requirements on each name plus the excluded (patched) names the
 /// walk actually reached on active edges - the set that decides
 /// which patches' own dependencies join resolution.
@@ -1326,7 +1306,7 @@ helper = { path = "../helper" }
         )
         .unwrap();
         let closure = sel.closure(&graph);
-        let deps = collect_closure_versioned_deps_excluding_with_dev(
+        let deps = collect_closure_versioned_deps(
             &graph,
             &closure,
             |_, _| false,
@@ -1380,7 +1360,7 @@ gtest = "^1.14"
         )
         .unwrap();
         let closure = sel.closure(&graph);
-        let deps = collect_closure_versioned_deps_excluding_with_dev(
+        let deps = collect_closure_versioned_deps(
             &graph,
             &closure,
             |_, _| false,
@@ -1430,7 +1410,7 @@ spdlog = "^1"
         let closure = sel.closure(&graph);
         let mut excluded: BTreeSet<String> = BTreeSet::new();
         excluded.insert("fmt".into());
-        let deps = collect_closure_versioned_deps_excluding_with_dev(
+        let deps = collect_closure_versioned_deps(
             &graph,
             &closure,
             |_, _| false,
