@@ -248,7 +248,8 @@ fn scaffold_c_library_links_from_cpp() {
         .current_dir(root.path())
         .args(["new", "--c", "--lib", "calc"])
         .assert()
-        .success();
+        .success()
+        .stderr(predicate::str::contains("library").and(predicate::str::contains("calc")));
     root.child("cabin.toml")
         .write_str(
             r#"[package]

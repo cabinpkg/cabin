@@ -878,6 +878,39 @@ mod tests {
         );
     }
 
+    /// The command line refuses the pair by itself.
+    #[test]
+    fn scaffold_refuses_modules_in_c_before_it_writes() {
+        let dir = TempDir::new().unwrap();
+        let request = ScaffoldRequest {
+            c: true,
+            modules: true,
+            ..binary_request(dir.path())
+        };
+        assert_matches!(scaffold(request), Err(ScaffoldError::ModulesInC));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scaffold_names_the_file_that_it_cannot_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new().unwrap();
+        let src = dir.child("src");
+        src.create_dir_all().unwrap();
+        let mode = |mode| std::fs::set_permissions(&src, std::fs::Permissions::from_mode(mode));
+        mode(0o500).unwrap();
+        // Root writes there all the same.
+        let writable = src.child("probe").touch().is_ok();
+        let result = scaffold(binary_request(dir.path()));
+        mode(0o700).unwrap();
+        if !writable {
+            let err = result.unwrap_err();
+            let main = src.path().join("main.cc");
+            assert_matches!(&err, ScaffoldError::Io { path, .. } if *path == main, "{err}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn scaffold_preserves_dangling_symlinks() {

@@ -142,6 +142,22 @@ fn default_archive_refuses_ignored_untracked_files_before_writing() {
     let archived = read_archive_entries(&dist.join("acme-fmt-10.2.1.zip"));
     assert!(archived.contains("keys/a.key") && archived.contains("keys/public.key"));
     assert!(!archived.contains(".env"));
+
+    // Few enough to be named each: not the one that a rule takes back.
+    fs::write(&path, &manifest).unwrap();
+    for key in ["a", "b", "c", "d", "e"] {
+        fs::remove_file(package.join(format!("keys/{key}.key"))).unwrap();
+    }
+    let failed = cabin().current_dir(&package).arg("package").assert();
+    let stderr = stderr_with_wrapping_joined(&failed.failure());
+    for (name, shown) in [
+        (".env", true),
+        ("keys/f.key", true),
+        ("keys/public.key", false),
+    ] {
+        let named = predicate::str::contains(name).eval(&stderr);
+        assert_eq!(named, shown, "{name}: {stderr}");
+    }
 }
 
 #[test]
@@ -154,15 +170,27 @@ fn default_archive_distinguishes_git_tracking_from_pattern_matches() {
         .unwrap();
     dir.child("nested/fmt/include/tracked.gen").touch().unwrap();
     dir.child("nested/fmt/build/ignored.gen").touch().unwrap();
-    // A user-wide exclusion of an untracked source must not block the archive.
+    // Excluded by its name. As a pattern, the one beside it matches it too.
+    dir.child("nested/fmt/build/notes.h").touch().unwrap();
+    dir.child("nested/fmt/[b]uild/notes.h").touch().unwrap();
+    // A user-wide exclusion of an untracked source must not block the
+    // archive, and neither must the rules of another tool.
     dir.child("user/git/ignore").write_str("*.cc\n").unwrap();
+    dir.child("nested/fmt/.ignore").write_str("*.cc\n").unwrap();
+    // Git takes a relative path from the root of the checkout.
+    dir.child("configured.gitconfig")
+        .write_str("[core]\n\texcludesFile = user/git/ignore\n")
+        .unwrap();
     let run = |dest: &str| {
         cabin()
             .current_dir(&package)
             .args(["package", "--output-dir"])
             .arg(dir.path().join(dest))
             .env("XDG_CONFIG_HOME", dir.path().join("user"))
-            .env("GIT_CONFIG_GLOBAL", dir.path().join("absent.gitconfig"))
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                dir.path().join(format!("{dest}.gitconfig")),
+            )
             .env("GIT_ICASE_PATHSPECS", "1")
             .assert()
     };
@@ -183,7 +211,11 @@ fn default_archive_distinguishes_git_tracking_from_pattern_matches() {
     git_fixture(&package, &["add", "-f", "include/tracked.gen"]);
     run("tracked").success();
     let files = read_archive_entries(&archive("tracked"));
+    run("configured").success();
+    assert_eq!(files, read_archive_entries(&archive("configured")));
     assert!(files.contains("src/fmt.cc"));
+    assert!(files.contains(".ignore"));
+    assert!(files.contains("[b]uild/notes.h"));
     assert!(files.contains("include/tracked.gen"));
     assert!(!files.contains("build/ignored.gen"));
     if let Some(outside) = outside {
@@ -219,7 +251,7 @@ fn default_archive_distinguishes_git_tracking_from_pattern_matches() {
 
 #[cfg(unix)]
 #[test]
-fn default_archive_drops_registry_credentials_from_git() {
+fn default_archive_gives_git_no_credential_and_no_lazy_fetch() {
     let dir = TempDir::new().unwrap();
     write_scoped_package(dir.path());
     git_fixture(dir.path(), &["init", "--template="]);
@@ -229,7 +261,14 @@ fn default_archive_drops_registry_credentials_from_git() {
         &tools.path().join("git"),
         r#"#!/bin/sh
 test -z "${CABIN_REGISTRY_TOKEN+x}${ACTIONS_ID_TOKEN_REQUEST_TOKEN+x}" || exit 4
-: > "$CHECKED"
+# Git may fetch an ignore file whose blob is missing from a partial clone.
+# The option before the subcommand does what the variable does.
+for word do
+    case "$word" in
+    --no-lazy-fetch) GIT_NO_LAZY_FETCH=1 ;;
+    ls-files) echo "value=$GIT_NO_LAZY_FETCH" >> "$CHECKED" && break ;;
+    esac
+done
 "#,
     );
     cabin()
@@ -237,11 +276,23 @@ test -z "${CABIN_REGISTRY_TOKEN+x}${ACTIONS_ID_TOKEN_REQUEST_TOKEN+x}" || exit 4
         .arg("package")
         .env("PATH", tools.path())
         .env("CHECKED", checked.path())
+        .env("GIT_NO_LAZY_FETCH", "0")
         .env(cabin_env::CABIN_REGISTRY_TOKEN, "synthetic")
         .env(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN, "synthetic")
         .assert()
         .success();
-    checked.assert(predicate::path::is_file());
+    // Git reads the variable as it reads a boolean setting.
+    for value in fs::read_to_string(checked.path()).unwrap().lines() {
+        Command::new("git")
+            .args(["-c", &format!("fixture.{value}")])
+            .args(["config", "--bool", "fixture.value"])
+            .env_remove("GIT_CONFIG")
+            .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
+            .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+            .assert()
+            .success()
+            .stdout("true\n");
+    }
 }
 
 /// A Git hook can leave these variables pointing at its own repository,
@@ -263,17 +314,58 @@ fn default_archive_checks_every_file_in_its_own_checkout() {
     other.child("src/z.generated").touch().unwrap();
     git_fixture(other.path(), &["init", "--template="]);
     git_fixture(other.path(), &["add", "-f", "src/z.generated"]);
-
-    for (variable, path) in [("GIT_DIR", ".git"), ("GIT_INDEX_FILE", ".git/index")] {
+    let monitored = other.child("monitored");
+    let refuse = |variable: &str, path: &str| {
         let refused = cabin()
             .current_dir(&dir)
             .arg("package")
             .env(variable, other.path().join(path))
+            .env("MONITORED", monitored.path())
             .assert()
             .failure();
         let stderr = stderr_with_wrapping_joined(&refused);
         assert!(stderr.contains("(src/z.generated)"), "{variable}: {stderr}");
+    };
+
+    // No file is staged yet, so this checkout has no index.
+    refuse("GIT_DIR", ".git");
+    refuse("GIT_INDEX_FILE", ".git/index");
+
+    // Git can run this for a command that reads the index.
+    git_fixture(dir.path(), &["add", "-f", "cabin.toml"]);
+    let monitor = r#": > "$MONITORED"; false"#;
+    git_fixture(dir.path(), &["config", "core.fsmonitor", monitor]);
+    for (variable, path) in [
+        ("GIT_DIR", ".git"),
+        ("GIT_INDEX_FILE", ".git/index"),
+        ("GIT_COMMON_DIR", ".git"),
+        // There is no `src/z.generated` below it.
+        ("GIT_WORK_TREE", "src"),
+    ] {
+        refuse(variable, path);
+        monitored.assert(predicate::path::missing());
     }
+}
+
+/// `git` is not even needed.
+#[test]
+fn an_empty_git_directory_is_not_a_checkout() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    // TMPDIR itself can be inside a checkout.
+    let above = dir.path().canonicalize().unwrap();
+    if above
+        .ancestors()
+        .skip(1)
+        .any(|path| path.join(".git").exists())
+    {
+        return;
+    }
+    let mut run = cabin();
+    run.current_dir(&package).arg("package");
+    run.env("PATH", dir.path()).assert().success();
 }
 
 #[cfg(unix)]
@@ -910,24 +1002,41 @@ fn package_overwrite_with_different_bytes_fails() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
-    assert_fs::fixture::ChildPath::new(dist.join("fmt-10.2.1.zip"))
-        .write_binary(b"not the same bytes")
-        .unwrap();
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("already exists"));
+    let package = || {
+        let mut package = cabin();
+        package.args(["package", "--manifest-path"]);
+        package.arg(dir.path().join("cabin.toml"));
+        package.arg("--output-dir").arg(&dist).assert()
+    };
+    let files = ["fmt-10.2.1.zip", "fmt-10.2.1.json"].map(|name| dist.join(name));
+    let read = || files.each_ref().map(|file| fs::read(file).unwrap());
+    package().success();
+    let packaged = read();
+    let same_size = |file: usize| {
+        let mut bytes = packaged[file].clone();
+        // The JSON still says the same.
+        *bytes.last_mut().unwrap() = b' ';
+        bytes
+    };
+    // Of the two, the one that is the same does not save the other.
+    for (changed, bytes) in [
+        (0, b"not the same bytes".to_vec()),
+        (0, same_size(0)),
+        (1, same_size(1)),
+    ] {
+        fs::write(&files[changed], bytes).unwrap();
+        let before = read();
+        let refused = package().failure();
+        let stderr = stderr_with_wrapping_joined(&refused);
+        let name = files[changed].file_name().unwrap().to_str().unwrap();
+        assert!(predicate::str::contains(name).eval(&stderr), "{stderr}");
+        let words = String::from_utf8_lossy(&refused.get_output().stderr).replace('│', " ");
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let reason = predicate::str::contains("already exists with different bytes");
+        assert!(reason.eval(&words), "{words}");
+        assert_eq!(read(), before);
+        fs::write(&files[changed], &packaged[changed]).unwrap();
+    }
 }
 
 /// `cabin package` writes the `[package.upstream]` provenance into the

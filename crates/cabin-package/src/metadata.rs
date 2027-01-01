@@ -667,6 +667,52 @@ mod tests {
         assert!(body.contains("\"build-dependencies\""), "{body}");
     }
 
+    /// The keys that `docs/package-index.md` lists, each only where it says
+    /// something else than its default.
+    #[test]
+    fn a_dependency_records_what_differs_from_the_defaults() {
+        let dep = || version_dep("fmt", "^10");
+        for (dep, expected) in [
+            (dep(), serde_json::json!("^10")),
+            (
+                Dependency {
+                    optional: true,
+                    ..dep()
+                },
+                serde_json::json!({"version": "^10", "optional": true}),
+            ),
+            (
+                Dependency {
+                    default_features: false,
+                    ..dep()
+                },
+                serde_json::json!({"version": "^10", "default-features": false}),
+            ),
+            (
+                Dependency {
+                    features: vec!["simd".to_owned()],
+                    ..dep()
+                },
+                serde_json::json!({"version": "^10", "features": ["simd"]}),
+            ),
+            (
+                Dependency {
+                    condition: Some(
+                        cabin_core::Condition::parse_cfg(r#"cfg(os = "linux")"#).unwrap(),
+                    ),
+                    ..dep()
+                },
+                serde_json::json!({"version": "^10", "target": r#"os = "linux""#}),
+            ),
+        ] {
+            let package = package("demo", "0.1.0", vec![dep]);
+            let metadata = canonical_metadata(&package, &test_checksum(), None);
+            let value: serde_json::Value =
+                serde_json::from_str(&render_canonical_json(&metadata).unwrap()).unwrap();
+            assert_eq!(value["dependencies"], serde_json::json!({"fmt": expected}));
+        }
+    }
+
     #[test]
     fn metadata_carries_target_links_and_omits_when_absent() {
         use cabin_core::{LanguageStandardSettings, Target, TargetKind, TargetName};

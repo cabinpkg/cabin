@@ -901,22 +901,42 @@ readme = "README""#
     fn staging_enforces_the_per_patch_byte_cap() {
         let dir = TempDir::new().unwrap();
         write_patched_upstream_package(&dir, true);
-        dir.child("patches/0001-fix.patch")
-            .write_str(&"x".repeat(cabin_core::MAX_PATCH_BYTES + 1))
-            .unwrap();
-        let err = stage_with_project(
-            &dir.path().join("cabin.toml"),
-            None,
-            None,
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .expect_err("an over-cap patch must fail staging");
-        match err {
-            PackageError::UpstreamPatchTooLarge { path, limit, .. } => {
-                assert_eq!(path, "patches/0001-fix.patch");
-                assert_eq!(limit, cabin_core::MAX_PATCH_BYTES);
+        let diff = |bytes: usize| {
+            let diff = r"--- a/src/lib.cc
++++ b/src/lib.cc
+@@ -1,1 +1,1 @@
+-x
++";
+            format!("{diff}{}\n", "y".repeat(bytes - diff.len() - 1))
+        };
+        let stage = |patch: &str| {
+            dir.child("patches/0001-fix.patch")
+                .write_str(patch)
+                .unwrap();
+            stage_with_project(
+                &dir.path().join("cabin.toml"),
+                None,
+                None,
+                &cabin_core::WorkspaceDependencies::new(),
+            )
+        };
+        let limit = 1024 * 1024;
+        stage(&diff(limit)).unwrap();
+        // One of them is no patch at all.
+        for over in [diff(limit + 1), "x".repeat(limit + 1)] {
+            let err = stage(&over).expect_err("an over-cap patch must fail staging");
+            match err {
+                PackageError::UpstreamPatchTooLarge {
+                    path,
+                    size,
+                    limit: named,
+                } => {
+                    assert_eq!(path, "patches/0001-fix.patch");
+                    assert_eq!(size, limit as u64 + 1);
+                    assert_eq!(named, limit);
+                }
+                other => panic!("expected UpstreamPatchTooLarge, got {other:?}"),
             }
-            other => panic!("expected UpstreamPatchTooLarge, got {other:?}"),
         }
     }
 
@@ -1053,6 +1073,25 @@ sources = ["src/main.cc"]
             Some(cabin_core::StandardDeclaration::Inherited(
                 cabin_core::CxxStandard::Cxx20
             ))
+        );
+    }
+
+    /// Else a marker that the rewrite does not know would be archived.
+    #[test]
+    fn a_rewrite_that_finds_no_marker_is_refused() {
+        let dir = TempDir::new().unwrap();
+        write_package(&dir);
+        let path = dir.path().join("cabin.toml");
+        let mut validated = validate::load_and_validate_with_project(&path, None).unwrap();
+        let reqs = cabin_core::WorkspaceDependencies::new();
+        assert_eq!(
+            resolve_manifest_substitute(&validated, &reqs).unwrap(),
+            None
+        );
+        validated.manifest_has_workspace_markers = true;
+        assert_matches!(
+            resolve_manifest_substitute(&validated, &reqs),
+            Err(PackageError::ManifestNormalizationIncomplete { path }) if path == validated.manifest_path
         );
     }
 
