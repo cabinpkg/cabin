@@ -173,8 +173,9 @@ fn a_run_keeps_the_pins_of_dev_and_optional_dependencies_it_does_not_use() {
     assert_eq!(run(root, &["update"]), updated);
 }
 
-/// `one` can use `two`, but no feature here makes it.  Locking `two` for
-/// another feature must not make every lockfile stale for one of them.
+/// `one` can use `two`, but no feature here makes it.  After the features
+/// `a` and `b` locked one package each, `--locked` must accept the same
+/// lockfile for either of them.
 #[test]
 fn one_lockfile_serves_features_that_select_different_packages() {
     let dir = TempDir::new().unwrap();
@@ -210,7 +211,8 @@ two = { version = "^1", optional = true }
     run(root, &["resolve", "--features", "a"]);
     run(root, &["resolve", "--features", "b"]);
     check(&["a", "b"]);
-    // Only a run that selects both lists `two` for `one`, as the error says.
+    // A run that selects both lists `two` in the entry of `one`, so the
+    // lockfile is stale for it.
     cabin()
         .current_dir(root)
         .args([
@@ -697,9 +699,10 @@ tools = ["dep:check"]
     assert_eq!(run(root, &["resolve", "--locked"]), updated);
 }
 
-/// The dev probe loads a local supply that was absent from the solve.
-/// It rules out the helper's own registry claim on that name, but not
-/// one another selection can use without activating dev paths.
+/// An update reads the test helper to see which pins it needs.  The helper
+/// takes `old` from a path, so its own registry requirement on `old` keeps
+/// no pin.  An optional requirement of `app` on `old` does, since a run
+/// with the feature `more` uses it without the dev-dependency.
 #[test]
 fn a_test_helper_cannot_keep_a_registry_pin_it_supplies_locally() {
     let dir = TempDir::new().unwrap();
@@ -1315,9 +1318,9 @@ fmt = "1"
     }
 }
 
-/// Only the helper of an unused fork loads `local`, but it answers the
-/// version requirement of `app`, whose features select its optional
-/// dependency.
+/// Only the helper of an unused fork loads `local`, but `local` answers
+/// the version requirement of `app`, whose feature selects the optional
+/// dependency `old` of `local`.
 #[test]
 fn a_run_keeps_the_pins_of_a_local_package_that_a_version_requirement_reaches() {
     let dir = TempDir::new().unwrap();
@@ -1395,8 +1398,9 @@ rt = ["dep:old"]
     assert!(!updated.contains("name = \"old\""), "{updated}");
 }
 
-/// The same for the optional dependency of a registry package, both for
-/// a pin and for a fork that leads to one.
+/// As [`an_omitted_prerelease_stays_while_every_declaration_asks_for_it`],
+/// for the optional dependency of a registry package, both for a pin and
+/// for a fork that leads to one.
 #[test]
 fn an_omitted_prerelease_needs_both_kinds_of_a_registry_package_to_ask_for_it() {
     let dir = TempDir::new().unwrap();

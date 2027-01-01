@@ -330,9 +330,9 @@ fn test_resolves_versioned_deps_of_dev_path_dependency() {
     // `app` dev-depends on path package `harness`, whose *normal*
     // `[dependencies]` include registry package `depcheck`.  The
     // dev edge makes `harness` reachable, so its versioned dep
-    // must resolve, fetch, link, and lock like any other - the
-    // resolver input walks the dev-aware closure, not the
-    // dev-blind initial graph.
+    // must resolve, fetch, link, and lock like any other: Cabin
+    // collects versioned dependencies from the graph with the dev
+    // edges, not from the first one, which has none.
     let archive = dir.path().join("index/archives/depcheck-1.0.0.zip");
     let hex = make_archive(
         &archive,

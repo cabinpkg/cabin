@@ -269,7 +269,8 @@ fn a_local_prerelease_does_not_opt_in_for_a_version_requirement() {
     }
 }
 
-/// The same for a fork that only a registry package requires.
+/// A fork that only a registry package requires can take a pre-release
+/// from a path dependency of its own.
 #[test]
 fn a_fork_reached_through_the_registry_can_use_a_local_prerelease() {
     let dir = TempDir::new().unwrap();

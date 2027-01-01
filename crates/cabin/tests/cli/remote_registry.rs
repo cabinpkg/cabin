@@ -116,9 +116,8 @@ fn registry_config_fields_need_no_experimental_flag() {
     );
 }
 
-/// The same registry without the remote-registry fields resolves
-/// identically with and without the flag: enabling the feature
-/// never changes behavior for existing registries.
+/// A registry without the remote-registry fields resolves identically
+/// with and without the flag.
 #[test]
 fn existing_registries_resolve_identically_with_the_flag() {
     let dir = TempDir::new().unwrap();
@@ -1108,11 +1107,9 @@ fn resolve_against_an_auth_required_registry_uses_the_credential() {
     );
 }
 
-/// A login-session token (`cabin_ses_<base64url>`, carrying `-` and `_`)
-/// is a first-class bearer at the CLI seam: `resolve` loads a stored
-/// one through `Token::parse`, which admits the base64url `cabin_ses_`
-/// payload, and authenticates with no env override.  The write side
-/// is `login_stores_the_session_keyed_by_normalized_origin`.
+/// A stored login-session token (`cabin_ses_<base64url>`, which can hold
+/// `-` and `_`) authenticates `cabin resolve` with no env override.  The
+/// write side is `login_stores_the_session_keyed_by_normalized_origin`.
 #[test]
 fn a_stored_session_token_authenticates_reads() {
     const SESSION_TOKEN: &str = "cabin_ses_abcdefghij-klmnopqrst_uvwxyzABCDEFGHIJKLMNO";
@@ -1236,8 +1233,8 @@ fn credentials_io_errors_show_each_cause_once() {
 }
 
 /// `cabin login` over a pre-session `token`-only credentials file
-/// replaces it wholesale - the actionable advice the unreadable-file
-/// errors give must actually work.
+/// replaces it wholesale, so that the advice in the unreadable-file
+/// errors works.
 #[test]
 fn login_replaces_an_unreadable_legacy_credentials_file() {
     let dir = TempDir::new().unwrap();
@@ -1412,10 +1409,9 @@ version = "0.1.0"
     );
 }
 
-/// The tokenless-read error for exactly the registry at `origin`.  Naming the origin
-/// is what makes the provenance assertions below structural: a run
-/// that silently fell back to some *other* registry cannot satisfy
-/// them by producing the same generic wording.
+/// The tokenless-read error for exactly the registry at `origin`.  A run
+/// that fell back to another registry would report the same error with
+/// that one's origin, and fail the assertions below.
 fn auth_required_for(origin: &str) -> String {
     format!("authentication required by registry `{origin}/`")
 }
@@ -1647,10 +1643,10 @@ index-url = "{declared}"
     }
 }
 
-/// The user's own config file is not the project speaking: a loopback
+/// A project does not control the user's own config file, so a loopback
 /// registry configured in `<CABIN_CONFIG_HOME>/config.toml` keeps the
-/// `CABIN_REGISTRY_TOKEN` override, so the local-registry testing
-/// workflow does not have to repeat `--index-url` on every command.
+/// `CABIN_REGISTRY_TOKEN` override.  Testing with a local registry then
+/// needs no `--index-url` on every command.
 #[test]
 fn a_user_config_loopback_index_still_receives_the_env_token() {
     let dir = TempDir::new().unwrap();
@@ -1736,8 +1732,8 @@ deps = ["acme/demo"]
         .arg(dir.path().join("build"))
         .assert()
         .success();
-    // The registry does not declare `auth-required`, so a token held
-    // for its origin stays home on the metadata and archive reads.
+    // The registry declares `auth-required: false`, so a token held for
+    // its origin is not sent with the metadata and archive reads.
     cabin()
         .args(["fetch", "--manifest-path"])
         .arg(dir.path().join("app/cabin.toml"))
@@ -1757,10 +1753,9 @@ deps = ["acme/demo"]
     );
 }
 
-/// The sparse read client never follows redirects, so a registry
-/// cannot bounce an authenticated read toward another server: the
-/// command fails on the 3xx and the redirect target receives zero
-/// requests - the credential is not forwarded because *nothing* is.
+/// The sparse read client never follows redirects, so a registry cannot
+/// send a read on to another server: the command fails on the 3xx and
+/// the redirect target receives no request.
 #[test]
 fn redirecting_registry_fails_without_contacting_the_target() {
     let dir = TempDir::new().unwrap();
@@ -1777,9 +1772,9 @@ fn redirecting_registry_fails_without_contacting_the_target() {
         untyped(302, "").with_header(header)
     });
 
-    // The credential makes the scenario adversarial: a client that
-    // followed the redirect could be steered off the credentialed
-    // origin.  (Loopback, so the env override is eligible.)
+    // The override is eligible here (loopback), but the redirected
+    // request is the one for `config.json`, which Cabin sends without a
+    // token.
     let assertion = cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2781,9 +2776,9 @@ fn publish_uploads_bytes_identical_to_cabin_package() {
 /// The credential-destination rule (`docs/remote-registry.md`,
 /// "When the token is sent"): a token stored under the index origin is
 /// sent to that `auth-required` origin's reads *and* to the `api`
-/// origin its `config.json` declares - here a different server, the
-/// hostname-role split's shape - and the mutation reaches only the api
-/// origin, never the index origin.
+/// origin its `config.json` declares - here a different one, as on the
+/// hosted registry - and the mutation reaches only the api origin, never
+/// the index origin.
 #[test]
 fn publish_sends_the_token_to_the_config_declared_api_origin() {
     let dir = TempDir::new().unwrap();
@@ -3698,8 +3693,8 @@ deps = ["acme/demo"]
     );
 }
 
-/// Revocation is exit-path behavior, not success-path behavior: a
-/// publish the registry refuses still revokes the minted token.
+/// Cabin asks the registry to revoke the minted token also when the
+/// publish is refused.
 #[test]
 fn revoke_runs_when_the_publish_fails() {
     let registry = trustpub_registry(&[403]);
@@ -3834,9 +3829,10 @@ fn github_actions_without_the_oidc_endpoint_fails_actionably() {
 
 /// `cabin yank` never auto-exchanges: the registry mints exchanged
 /// tokens with only the `publish` scope, so the yank route would
-/// refuse one - and the exchange outranking the store would shadow a
-/// working stored yank credential.  Under full Actions ambience the
-/// stored token is used and the runner's OIDC endpoint sees nothing.
+/// refuse one - and since an exchange outranks the store, it would take
+/// the place of a stored credential that can yank.  In a GitHub Actions
+/// run that could exchange, the stored token is used and the runner's
+/// OIDC endpoint sees nothing.
 #[test]
 fn yank_never_auto_exchanges_under_github_actions() {
     let registry = trustpub_registry(&[200]);
@@ -4529,7 +4525,7 @@ fn a_daily_upload_limit_is_not_retried_in_a_batch() {
     assert_eq!(uploads, 2, "the limited upload is attempted once, no more");
 }
 
-/// An upload failure mid-batch cannot swallow what already landed:
+/// An upload failure mid-batch loses no report of an earlier upload:
 /// the first package's report is emitted before the second package's
 /// refusal aborts the run, and the error names the failing member.
 #[test]

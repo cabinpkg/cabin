@@ -942,12 +942,10 @@ fn package_overwrite_with_different_bytes_fails() {
         .stderr(predicate::str::contains("already exists"));
 }
 
-/// `[package.upstream]` provenance rides through `cabin package`
-/// into the canonical metadata document in canonical normalized
-/// form (the URL in its `url`-crate serialization).  The archive
-/// contents are unchanged: provenance never adds archive entries,
-/// and packaging never fetches the upstream URL (this test runs
-/// fully offline against an unreachable host).
+/// `cabin package` writes the `[package.upstream]` provenance into the
+/// canonical metadata document.  The archive lacks the file that `copy`
+/// makes, and packaging never fetches the upstream URL, whose host here
+/// does not exist.
 #[test]
 fn package_metadata_preserves_upstream_provenance() {
     let sha = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
@@ -998,8 +996,8 @@ to = "config.h"
     assert!(!entries.iter().any(|e| e.contains("config.h")));
 }
 
-/// Declared patch files ride through packaging: the metadata carries
-/// the `patches` list and the archive ships the patch file itself.
+/// Packaging keeps declared patch files: the metadata carries the
+/// `patches` list and the archive ships the patch file itself.
 #[test]
 fn package_carries_declared_upstream_patches() {
     let sha = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";

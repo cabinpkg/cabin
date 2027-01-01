@@ -94,8 +94,8 @@ fn search_without_a_match_succeeds_and_says_so_on_stderr() {
 }
 
 /// The hosted registry has its index and its API on two origins.  The
-/// token belongs to the index's, and the API can use it even when the
-/// index does not.
+/// token is the one for the index's origin, but only the API gets it,
+/// also when the index does not ask for a token.
 #[test]
 fn search_sends_the_index_token_to_the_api_origin_only() {
     for (auth_required, token, status, expected) in [

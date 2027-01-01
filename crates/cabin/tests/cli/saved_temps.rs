@@ -48,8 +48,8 @@ fn planning(dir: &TempDir, version: &str) -> (Command, PathBuf) {
     (cabin, record)
 }
 
-/// GCC takes names for those files from version 11 on.  Another compiler
-/// gets one job if two of its compiles would name them alike.
+/// From version 11 on, GCC takes names for the kept files.  Another
+/// compiler gets one job if two of its compiles would name them alike.
 #[cfg(unix)]
 #[test]
 fn only_compiles_that_share_kept_files_run_one_at_a_time() {
@@ -144,8 +144,8 @@ fn a_flag_in_a_response_file_counts_for_a_check_that_could_not_be_built() {
     assert_eq!(argv.split('\u{001f}').next(), Some("-j1"));
 }
 
-/// A compiler that starts for its version only, as one does whose command
-/// is too long for the system once it has the flags.
+/// A compiler that answers `--version` and then cannot be started, like
+/// one whose command is too long for the system once it has the flags.
 #[cfg(unix)]
 #[test]
 fn flags_in_a_file_that_the_compiler_cannot_list_end_the_command() {
@@ -228,7 +228,7 @@ fn no_header_is_precompiled_without_its_macros() {
         let assert = cabin.env("CPPFLAGS", flag).args(args).assert();
         let case = format!("{args:?} of {language} with {version} and {flag}");
         assert_eq!(assert.get_output().status.success(), !refused, "{case}");
-        // Nothing compiles, and Ninja finds no stamp to go by.
+        // A refused command does not start Ninja, so nothing compiles.
         assert_eq!(record.exists(), !refused, "{case}");
         if refused {
             let named = predicate::str::contains(format!("with `{flag}`"));
@@ -237,10 +237,10 @@ fn no_header_is_precompiled_without_its_macros() {
     }
 }
 
-/// A check builds the tools of a build script, and refuses such a header
-/// of theirs, or one beside a header that a flag forces, before it compiles
-/// the script.  It also sees a flag that only
-/// the build machine's compiler reads from a file.
+/// A check builds the tools of a build script.  Before it compiles the
+/// script, it refuses a precompiled header of a tool that would lose its
+/// macros, or that stands beside a header that a flag forces.  It also
+/// sees a flag that only the build machine's compiler reads from a file.
 #[cfg(unix)]
 #[test]
 fn no_tool_of_a_build_script_is_compiled_without_its_macros() {
@@ -313,9 +313,9 @@ fn kept(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Sources of one name used to have one kept file, whichever compile
-/// wrote it last.  With a file each, no compile can read another's
-/// source, so an invalid one fails its check and leaves no stamp.
+/// If sources of one name shared a kept file, a compile could read back
+/// the source of another.  An invalid source could then pass its check
+/// and leave a stamp.
 #[test]
 fn each_gcc_compile_keeps_its_own_files() {
     require_c_and_cxx_build_tools();
@@ -382,8 +382,9 @@ fn clang_major(clang: &str) -> u32 {
     compiler.version.map_or(0, |version| version.major)
 }
 
-/// Cabin compiles a header unit without the flag, but cannot take it out
-/// of a file, also when a build script gets the program as a tool.
+/// Cabin leaves `-save-temps` out when it compiles a header unit with
+/// Clang, but cannot take it out of a file that Clang reads.  The same
+/// holds for a program that a build script gets as a tool.
 #[test]
 fn a_header_unit_is_refused_only_with_the_flag_in_a_file() {
     require_cxx_build_tools();

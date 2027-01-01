@@ -306,13 +306,13 @@ fn published_index_carries_per_target_standards_table() {
     assert_eq!(targets["cxxlib"]["interface"]["c"], "none");
     assert!(targets["cxxlib"].get("header-only").is_none());
 
-    // Undeclared C++ library: C++ is unconstrained (row 4), so the
-    // `c++` key is omitted - the unconstrained encoding.
+    // Undeclared C++ library: C++ is unconstrained, which the index
+    // writes by leaving the `c++` key out.
     assert_eq!(targets["plain"]["interface"]["c"], "none");
     assert!(targets["plain"]["interface"].get("c++").is_none());
 
     // C library carrying the `gnu-extensions` flag; C++ is
-    // unconstrained by the permissive C-to-C++ default (row 5).
+    // unconstrained by the permissive C-to-C++ default.
     assert_eq!(targets["clib"]["gnu-extensions"], true);
     assert_eq!(targets["clib"]["interface"]["c"]["min"], "c11");
     assert!(targets["clib"]["interface"].get("c++").is_none());
@@ -937,10 +937,10 @@ int main(void) { printf("%s %s\n", PLAT_NAME, cxx_name()); return 0; }
         .stdout(predicate::str::diff(format!("{name} {name}")).trim());
 }
 
-/// The strict reload after the artifact pipeline must not require a
-/// dormant patch's versioned deps either: an ordinary registry
-/// dependency plus an unused patch whose fork declares its own
-/// versioned dep builds cleanly.
+/// Once the registry packages are fetched, Cabin loads the workspace
+/// again.  That load must not require the versioned dependencies of a
+/// patch that nothing uses: here the unused fork declares one that the
+/// registry does not have.
 #[test]
 fn build_with_registry_dep_tolerates_dormant_patch() {
     require_cxx_build_tools();
@@ -1010,9 +1010,8 @@ sources = ["src/ghost.cc"]
 }
 
 /// One `cabin publish` invocation covers several packages: each
-/// `--manifest-path` publishes into the same registry (the argv-order
-/// guarantee is pinned on the remote path, where the wire records
-/// it).
+/// `--manifest-path` publishes into the same registry.  The tests in
+/// `remote_registry.rs` check the order, which shows in the requests.
 #[test]
 fn multiple_manifest_paths_publish_each_package() {
     let dir = TempDir::new().unwrap();
@@ -1142,12 +1141,9 @@ c-standard = "c11"
     );
 }
 
-/// A manifest that fails to resolve stops the batch before any work:
-/// every path is parsed and selected up front, so a broken manifest
-/// anywhere leaves the registry untouched.  (On this local
-/// `--registry-dir` flow, later per-package staging failures are not
-/// all-or-nothing - the remote flow is the one that stages everything
-/// before its first upload.)
+/// A manifest that does not load stops the batch before any work:
+/// Cabin reads and stages every package before it writes the first one,
+/// so a broken manifest anywhere leaves the registry untouched.
 #[test]
 fn a_bad_manifest_fails_the_batch_before_any_publish() {
     let dir = TempDir::new().unwrap();
@@ -1171,16 +1167,15 @@ fn a_bad_manifest_fails_the_batch_before_any_publish() {
 
     assert!(
         !registry.join("packages/fmtlib/fmt.json").exists(),
-        "nothing may publish when any manifest in the batch fails to stage"
+        "nothing may publish when a manifest in the batch does not load"
     );
 }
 
 /// `--manifest-path-file` names a batch as repeated `--manifest-path`
 /// does, one path a line with a byte order mark, CRLF endings and
 /// empty lines allowed and relative paths read from the current
-/// directory; a file that names
-/// none is refused rather than falling back to the current directory's
-/// manifest.
+/// directory; a file that names none is refused rather than falling back
+/// to the current directory's manifest.
 #[test]
 fn a_manifest_path_file_names_a_batch() {
     let dir = TempDir::new().unwrap();

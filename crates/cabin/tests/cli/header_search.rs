@@ -80,8 +80,9 @@ fn a_header_that_comes_first_now_is_compiled() {
     fs::remove_file(dir.join("cxx/deep/value.h")).unwrap();
     runs("C 2, C++ 2\n");
 
-    // An older Cabin compiles without the first header and says nothing of
-    // it.  On Windows, Ninja would need the compiler's environment.
+    // Stands in for an older Cabin, which writes no `stamps` number: it
+    // compiles without the first header and leaves the stamps as they are.
+    // On Windows, Ninja would need the compiler's environment.
     if cfg!(unix) {
         fs::remove_file(dir.join("first/deep/value.h")).unwrap();
         let profile_dir = dir.join("build/dev");

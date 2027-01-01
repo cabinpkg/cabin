@@ -117,8 +117,6 @@ fn publish(pkg_root: &Path, registry: &Path) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-// --- PL1 -----------------------------------------------------------
-
 /// PL1 rejects the publish with exit code 1 and leaves the registry
 /// entirely unwritten - the header-only direct pair `c++17`
 /// implementation, `c++20` interface.
@@ -177,8 +175,6 @@ interface-c-standard = "c17"
     );
     assert!(!registry.join("config.json").exists());
 }
-
-// --- PL2 -----------------------------------------------------------
 
 /// PL2 warns when a header-only target implements C++ but leaves its
 /// C++ interface to inference (declaring only the C interface), and
@@ -272,8 +268,6 @@ fn pl2_quiet_when_all_interfaces_declared() {
     );
 }
 
-// --- PL3 -----------------------------------------------------------
-
 /// PL3 warns when a patch release raises a declared C++ interface
 /// minimum versus the previous version, and cites the policy.
 #[test]
@@ -356,8 +350,6 @@ fn pl3_quiet_on_minor_release() {
         "a minor release must not fire PL3: {stderr}"
     );
 }
-
-// --- Dry-run and JSON ----------------------------------------------
 
 /// A staging-only `--dry-run` (no registry) runs the manifest lints
 /// but skips the registry-backed PL3, and says so in its output.

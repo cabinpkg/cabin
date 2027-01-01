@@ -546,10 +546,10 @@ fn stb_usage_builds_and_runs() {
 fn uthash_usage_builds_and_runs() {
     require_c_and_cxx_build_tools();
     let dir = copy_example("uthash-usage");
-    // The passing run proves the real uthash tarball - whose root
-    // carries an `include -> src` symlink entry - staged cleanly
-    // under the skip-symlinks port extraction policy before
-    // publishing, and the published package builds.
+    // Cabin skips symlinks when it extracts an upstream archive.  The
+    // passing run proves that the published package builds from the
+    // real uthash tarball, whose root carries an `include -> src`
+    // symlink entry.
     builds_and_prints(
         &dir,
         &["uthash lookup: cabin = 42", "uthash version: 2.4.0"],

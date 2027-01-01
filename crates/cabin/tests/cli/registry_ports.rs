@@ -1,17 +1,15 @@
 //! Ordinary-dependency behavior against `cabin-ports/*` registry
 //! packages, resolved from a hermetic file registry.
 //!
-//! The fixture registry is staged by `cabin_publish::upstream` from
-//! fixture manifests shaped like the committed ports, each published
-//! as its recipe beside the upstream archive it pins, so these tests
-//! consume packages in the canonical
-//! shape the hosted `cabin-ports` scope serves: scoped lowercase names,
-//! native-artifact target keys (`zlib`'s sole library target
-//! publishes as `z`), scoped inter-port dependencies, and stamped
-//! `[package.upstream]` provenance.
-//! Every upstream archive is a fake seeded into the port cache under
-//! an unreachable `https://` pin, so nothing here touches the
-//! network.
+//! `cabin_publish::upstream` stages the fixture registry from manifests
+//! shaped like those of the ports repository, each published as its
+//! recipe beside the upstream archive it pins, so these tests consume
+//! packages in the shape the hosted `cabin-ports` scope serves: scoped
+//! lowercase names, native-artifact target keys (`zlib`'s sole library
+//! target publishes as `z`), scoped inter-port dependencies, and stamped
+//! `[package.upstream]` provenance.  Every upstream archive is a fake
+//! seeded into the port cache under an unreachable `https://` pin, so
+//! nothing here touches the network.
 
 use super::*;
 
@@ -40,8 +38,7 @@ const FAKE_PNGLIBCONF_H: &str = include_str!(
 const LIBPNG_MANIFEST: &str = include_str!("../fixtures/fake-port-smoke/libpng/cabin.toml");
 const LIBPNG_MAIN_C: &str = include_str!("../fixtures/fake-libpng-transitive/consumer/src/main.c");
 
-// The fake stb port carries its own manifest, inline like the header
-// it ships, under the scoped published name like every committed port.
+// The manifest of the fake stb port, inline like the header it ships.
 const STB_MANIFEST: &str = r#"[package]
 name = "cabin-ports/stb"
 version = "2026.4.15"
@@ -66,8 +63,8 @@ int stb_answer(void) { return 42; }
 #endif
 ";
 
-// Only the multi-library scenario has no committed port shaped for
-// it, so it alone uses a synthetic manifest.
+// A made-up port with two libraries, for the explicit `package:target`
+// selectors.
 const TOOLBOX_MANIFEST: &str = r#"[package]
 name = "cabin-ports/toolbox"
 version = "1.2.3"
@@ -107,9 +104,8 @@ impl StagedPorts {
     }
 }
 
-/// Build the fixture port set from fixture manifests shaped like the
-/// committed ports (fake upstream sources under each port's real
-/// layout), and publish it into a file registry as recipes
+/// Build the fixture ports, with fake upstream sources under each port's
+/// real layout, and publish them into a file registry as recipes
 /// (`cabin_publish::upstream`):
 ///
 /// - `zlib` 1.3.1 - C library; the target key is the native stem `z`;
@@ -681,16 +677,16 @@ fn patched_port_round_trips_through_the_staged_registry() {
     );
 }
 
-/// The committed `[package.upstream]` pin round-trips end to end: the
-/// file registry's index entry carries the same pin (URL, SHA-256,
-/// format, strip-prefix, and the copy plan), and the archived
-/// manifest inside the fetched package still declares it.
+/// Publishing keeps the `[package.upstream]` pin of a port's manifest:
+/// the file registry's index entry carries the same pin (URL, SHA-256,
+/// format, strip-prefix, and the copy plan), and the archived manifest
+/// inside the fetched package still declares it.
 #[test]
 fn provenance_round_trips_committed_pin_into_index_and_archived_manifest() {
     let staged = stage_fixture_ports();
 
-    // Re-read the pin straight from the fixture's committed manifest
-    // so the assertion cannot drift from what was staged.
+    // `FakePortBuilder` computes the checksum when it packs the archive, so
+    // read it from the manifest that it wrote.
     let committed =
         fs::read_to_string(staged.root.path().join("ports/li/libpng/1.6.50/cabin.toml")).unwrap();
     let pinned_checksum = committed

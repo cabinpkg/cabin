@@ -217,8 +217,8 @@ fn add_and_remove_edit_the_table_of_a_platform() {
         .success()
         .stderr(limit);
 
-    // The order of the conditions decides which `-DLEVEL` applies: neither
-    // command changes it.
+    // The order of the conditions decides which `-DLEVEL` applies, so both
+    // commands refuse an edit that would change it.
     for (command, conditions) in [
         (
             ["remove", "example/a", "--platform", r#"cfg(os = "linux")"#],
@@ -1322,8 +1322,8 @@ version = "0.1.0"
         assert!(after.contains(entry), "{name}:\n{after}");
     }
 
-    // While a test's dependency does not load, what it depends on by path
-    // is not known, so no name goes to an index as if nothing had it.
+    // Cabin cannot know what a dev-dependency that does not load depends on
+    // by path, so it asks no index for a name that may be local to it.
     fs::remove_file(dir.path().join("bench/cabin.toml")).unwrap();
     offline(&["example/other"])
         .failure()

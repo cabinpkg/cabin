@@ -402,10 +402,10 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
     }
 }
 
-/// [`crate::target_dependencies::write_two_context_project`] as a workspace of `app`, its build
-/// tool `tool`, and `sibling`, whose feature `std` is on by default.
-/// Under `-p app` only build dependencies reach `tool`, and `sibling`
-/// is unselected.
+/// [`crate::target_dependencies::write_two_context_project`] as a
+/// workspace of `app`, its build tool `tool`, and `sibling`, whose
+/// feature `std` is on by default.  Under `-p app` only build
+/// dependencies reach `tool`, and `sibling` is unselected.
 fn write_two_context_workspace(root: &Path) {
     crate::target_dependencies::write_two_context_project(root);
     let root = assert_fs::fixture::ChildPath::new(root);
@@ -1122,8 +1122,9 @@ int main(void) {
             crate::standard_compat::flat_contains(&stderr, "need a pkg-config for that platform")
         };
         assert!(ungiven(None));
-        // A search path redirected into the target's sysroot is one, and
-        // so is naming the executable, the default's name included.
+        // Cabin takes a redirected search path, or a named executable, even
+        // one of the default name, for a pkg-config of the target. It does
+        // not check that the answers are for the target.
         assert!(!ungiven(Some((
             "PKG_CONFIG_LIBDIR",
             dir.path().as_os_str()

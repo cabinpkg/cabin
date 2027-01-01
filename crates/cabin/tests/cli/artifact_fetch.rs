@@ -348,8 +348,7 @@ fn fetch_fails_on_checksum_mismatch() {
 /// A checkout's committed `.cabin/config.toml` can point Cabin at a
 /// hostile local index.  Its `source.path` must not reach a file outside
 /// the index root, by absolute path or `..`, and the refusal must not
-/// report the outside file's digest (the old checksum-mismatch message
-/// did) or whether it exists.
+/// report the outside file's digest or whether it exists.
 #[test]
 fn fetch_refuses_a_source_path_outside_the_index_root() {
     let dir = TempDir::new().unwrap();

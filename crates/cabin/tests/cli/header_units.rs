@@ -485,7 +485,7 @@ int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
         // A depfile cannot name a shadowing file which did not exist.
         write(dir, "a/offset.h", "#include \"base.h\"\n");
         program("142");
-        // There a unit that reads a header of the SDK reruns every time.
+        // In `it's`, a unit that reads a header of the SDK reruns every time.
         if name == "search" {
             run(dir, &driver, &["-v", "build"])
                 .success()

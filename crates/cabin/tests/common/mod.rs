@@ -2,11 +2,11 @@
 //! binaries (`cli.rs`, `cabin_check.rs`, `cabin_examples.rs`,
 //! `foreign_targets.rs`, `import_std.rs`).
 //!
-//! This module exists so the `cabin()` command builder - and in
-//! particular its environment-scrub list, which is the harness's
-//! reproducibility contract - lives in exactly one place.  Each test
-//! binary declares `mod common;` and the file is compiled as a
-//! private submodule of that binary (Cargo does not treat
+//! The `cabin()` command builder, with the list of the environment
+//! variables that it clears, lives only here, so that every test
+//! binary runs Cabin in the same environment.  Each test binary
+//! declares `mod common;` and the file is compiled as a private
+//! submodule of that binary (Cargo does not treat
 //! `tests/common/mod.rs` as its own test target).
 //!
 //! Each test binary uses a different subset of these helpers, so
@@ -196,11 +196,9 @@ pub fn cabin() -> Command {
         "NINJA",
         "CFLAGS",
         "CXXFLAGS",
-        // CPPFLAGS is read by the build orchestration layer
-        // and merged into per-package compile flags.  Strip it
-        // so a developer's `CPPFLAGS=-I/opt/...` shell state
-        // cannot bleed into golden output or verbose-on-stderr
-        // assertions.
+        // Cabin adds CPPFLAGS to its compile commands.  Strip it
+        // so a developer's `CPPFLAGS=-I/opt/...` cannot change the
+        // commands that tests compare.
         "CPPFLAGS",
         "LDFLAGS",
         "CABIN_BUILD_DIR",
@@ -229,10 +227,6 @@ pub fn cabin() -> Command {
         // Ninja's progress prefix, which Cabin's `Compiling` lines parse.
         "NINJA_STATUS",
         "CABIN_CACHE_DIR",
-        // `CABIN_CACHE_HOME` redirects the per-user cache home;
-        // strip it so a developer's environment can't bleed into
-        // tests that observe cache state.  Tests that exercise cache
-        // traffic pass an explicit `--cache-dir` instead.
         "CABIN_CACHE_HOME",
         "CABIN_FMT",
         "CABIN_TIDY",
@@ -283,12 +277,8 @@ pub fn stderr_with_wrapping_joined(assert: &assert_cmd::assert::Assert) -> Strin
     String::from_utf8_lossy(&assert.get_output().stderr).replace(['\r', '\n', '│', ' '], "")
 }
 
-/// Pin `CABIN_CACHE_HOME` to an empty temp directory.  Tests
-/// routinely strip `HOME` for config isolation, which would
-/// otherwise leave the user-global cache fallback
-/// (`$CABIN_CACHE_HOME` ▶ `$XDG_CACHE_HOME/cabin` ▶
-/// `$HOME/.cache/cabin`) with nothing to resolve to in CI,
-/// where `XDG_CACHE_HOME` is unset.  A command that reads an index over
+/// Pin `CABIN_CACHE_HOME` to an empty temp directory, so that no test
+/// uses the developer's own cache.  A command that reads an index over
 /// HTTP saves its documents there, so no two tests may share it.
 pub fn pin_test_cache_home(cmd: &mut Command) {
     CACHE_HOME.with(|home| {

@@ -1236,9 +1236,9 @@ fn a_lockfile_written_offline_still_pins_the_archive() {
     assert_eq!(fs::read(&lockfile).unwrap(), locked);
 }
 
-/// An offline conflict says how old the index it is about may be, and a
-/// name the registry did not have stays one that only matters when it
-/// is needed.
+/// An offline run that finds no versions that fit says that its saved
+/// index may be old.  A name that the registry did not have matters only
+/// to a run that needs it.
 #[test]
 fn an_offline_run_knows_the_index_as_it_was_last_read() {
     let dir = TempDir::new().unwrap();

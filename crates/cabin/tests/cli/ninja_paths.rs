@@ -274,8 +274,10 @@ int main() { printf("read=%d,%d\n", fx_a(), fx_b()); }
     check_edit(3);
     check(&project("restored"), 3);
 
-    // Translation can track a final colon. The temporary directory's
-    // own name can select that channel even in the native fixture.
+    // Only `plain.cc` is checked. Without translation, a header name that
+    // ends in a colon makes its readers rebuild on every run. Whether
+    // Cabin translates the depfile also depends on the characters in the
+    // temporary directory's name, so this project can go either way.
     let repeat = run(&incremental)
         .assert()
         .success()

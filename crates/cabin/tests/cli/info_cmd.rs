@@ -79,7 +79,8 @@ features:
     ));
 }
 
-/// An entry holds less than that when nothing was declared.
+/// `cabin info` prints nothing for the optional members that an index
+/// entry lacks.
 #[test]
 fn info_leaves_out_what_the_index_entry_lacks() {
     let registry = registry(&[("1.0.0", false, "")]);
