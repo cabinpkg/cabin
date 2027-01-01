@@ -1113,6 +1113,23 @@ mod tests {
         revision
     }
 
+    /// The body of a version whose one revision is `revision`, as [`REV_A`].
+    fn version_with(revision: &serde_json::Value) -> String {
+        serde_json::json!({
+            "license": "MIT",
+            "revision": REV_A,
+            "revisions": { REV_A: revision }
+        })
+        .to_string()
+    }
+
+    /// [`version_with`] a revision whose archive is at `path`.
+    fn version_at(path: &str) -> String {
+        let mut revision = revision("a", None);
+        revision["source"]["path"] = path.into();
+        version_with(&revision)
+    }
+
     fn parse(document: &serde_json::Value) -> Result<IndexEntry, IndexError> {
         let context = SourceContext::LocalDir(Path::new("/registry/packages"));
         parse_package_entry(&document.to_string(), None, &context, None)
@@ -1300,43 +1317,29 @@ mod tests {
     #[test]
     fn revision_resolution_loads_and_selects() {
         let doc = |schema: u32, current: &str, dep_req: &str| {
-            format!(
-                r#"{{
-                "schema": {schema},
+            let resolution = serde_json::json!({
+                "dependencies": { "acme/c": "^2" },
+                "build-dependencies": { "acme/u": dep_req }
+            });
+            let document = serde_json::json!({
+                "schema": schema,
                 "name": "fmt",
-                "versions": {{
-                    "10.2.1": {{
-                        "license": "MIT",
-                        "dependencies": {{ "acme/b": "^1" }},
-                        "build-dependencies": {{ "acme/t": "^1" }},
-                        "build-script": "build.cpp",
-                        "revision": "{current}",
-                        "revisions": {{
-                            "aaaaaaaaaaaaaaaa": {{
-                                "checksum": "sha256:{a}",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": {{ "type": "archive", "path": "a.zip", "format": "zip" }},
-                                "resolution": {{
-                                    "dependencies": {{ "acme/c": "^2" }},
-                                    "build-dependencies": {{ "acme/u": "{dep_req}" }}
-                                }}
-                            }},
-                            "bbbbbbbbbbbbbbbb": {{
-                                "checksum": "sha256:{b}",
-                                "published-at": "2026-02-01T00:00:00Z",
-                                "source": {{ "type": "archive", "path": "b.zip", "format": "zip" }}
-                            }}
-                        }}
-                    }}
-                }}
-            }}"#,
-                a = "a".repeat(64),
-                b = "b".repeat(64),
-            )
+                "versions": { "10.2.1": {
+                    "license": "MIT",
+                    "dependencies": { "acme/b": "^1" },
+                    "build-dependencies": { "acme/t": "^1" },
+                    "build-script": "build.cpp",
+                    "revision": current,
+                    "revisions": {
+                        REV_A: revision("a", Some(resolution)),
+                        REV_B: revision("b", None)
+                    }
+                } }
+            });
+            document.to_string()
         };
         let context = SourceContext::LocalDir(Path::new("/registry/packages"));
-        let (rev_a, rev_b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
-        let entry = parse_package_entry(&doc(2, rev_b, "^2"), None, &context, None).unwrap();
+        let entry = parse_package_entry(&doc(2, REV_B, "^2"), None, &context, None).unwrap();
         let meta = &entry.versions[&semver::Version::new(10, 2, 1)];
         let names = |deps: &BTreeMap<PackageName, IndexPackageDependency>| {
             deps.keys()
@@ -1350,30 +1353,30 @@ mod tests {
         assert_eq!(names(&current.build_dependencies), ["acme/t"]);
         assert_eq!(current.build_script, Some(BuildScript::Cpp));
         let mut pinned = meta.clone();
-        pinned.select_revision(&meta.revisions[rev_a].checksum);
+        pinned.select_revision(&meta.revisions[REV_A].checksum);
         assert_eq!(names(&pinned.dependencies), ["acme/c"]);
         assert_eq!(names(&pinned.build_dependencies), ["acme/u"]);
         assert_eq!(pinned.build_script, None);
         // Only the two names are build scripts.
-        let aliased = doc(2, rev_b, "^2").replace("build.cpp", "build.cc");
+        let aliased = doc(2, REV_B, "^2").replace("build.cpp", "build.cc");
         assert_eq!(
             refusal(&aliased),
             "unknown variant `build.cc`, expected `build.c` or `build.cpp`"
         );
         // A schema-1 document cannot carry `resolution`, and neither can
         // the current revision, whose metadata the version fields hold.
-        assert!(refusal(&doc(2, rev_a, "^2")).contains("carries `resolution`"));
+        assert!(refusal(&doc(2, REV_A, "^2")).contains("carries `resolution`"));
         for (bad, reason) in [
             (
-                doc(2, rev_b, "not a requirement"),
+                doc(2, REV_B, "not a requirement"),
                 "has invalid requirement",
             ),
-            (doc(1, rev_b, "^2"), "requires `\"schema\": 2`"),
+            (doc(1, REV_B, "^2"), "requires `\"schema\": 2`"),
         ] {
             let entry = parse_package_entry(&bad, None, &context, None).unwrap();
             let meta = &entry.versions[&semver::Version::new(10, 2, 1)];
-            assert_eq!(Vec::from_iter(meta.revisions.keys()), [rev_b]);
-            assert!(meta.unreadable_revisions[rev_a].contains(reason));
+            assert_eq!(Vec::from_iter(meta.revisions.keys()), [REV_B]);
+            assert!(meta.unreadable_revisions[REV_A].contains(reason));
         }
     }
 
@@ -1770,32 +1773,9 @@ mod tests {
     #[test]
     fn loads_source_artifact_with_relative_path() {
         let dir = TempDir::new().unwrap();
+        let path = "../archives/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip";
         dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "dependencies": {},
-                        "yanked": false,
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": {
-                                    "type": "archive",
-                                    "path": "../archives/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip",
-                                    "format": "zip"
-                                }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
+            .write_str(&single_version(&version_at(path)))
             .unwrap();
         let index = load(dir.path(), &["fmt"]).unwrap();
         let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
@@ -1807,11 +1787,7 @@ mod tests {
         // Relative path resolved against the index file's directory.
         match source {
             SourceLocation::LocalPath(p) => {
-                assert_eq!(
-                    p,
-                    &dir.path()
-                        .join("../archives/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip")
-                );
+                assert_eq!(p, &dir.path().join(path));
             }
             SourceLocation::HttpUrl(_) => panic!("expected LocalPath, got {source:?}"),
         }
@@ -1825,28 +1801,9 @@ mod tests {
         } else {
             "/var/archives/fmt-10.2.1.zip".to_string()
         };
-        let body = format!(
-            r#"{{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {{
-                    "10.2.1": {{
-                        "license": "MIT",
-                        "dependencies": {{}},
-                        "yanked": false,
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {{
-                            "aaaaaaaaaaaaaaaa": {{
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": {{ "type": "archive", "path": "{abs}", "format": "zip" }}
-                            }}
-                        }}
-                    }}
-                }}
-            }}"#
-        );
-        dir.child("fmt.json").write_str(&body).unwrap();
+        dir.child("fmt.json")
+            .write_str(&single_version(&version_at(&abs)))
+            .unwrap();
         let index = load(dir.path(), &["fmt"]).unwrap();
         let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
         let meta = entry
@@ -1864,122 +1821,43 @@ mod tests {
     /// keeps the kind its `source` names.
     #[test]
     fn a_revision_carries_its_source_kind() {
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "revision": "bbbbbbbbbbbbbbbb",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "archive", "path": "a.zip", "format": "zip" }
-                            },
-                            "bbbbbbbbbbbbbbbb": {
-                                "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                                "published-at": "2026-01-02T00:00:00Z",
-                                "source": { "type": "recipe", "path": "b.zip", "format": "zip" }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
-            .unwrap();
-        let index = load(dir.path(), &["fmt"]).unwrap();
+        let mut recipe = revision("b", None);
+        recipe["source"]["type"] = "recipe".into();
+        let version = serde_json::json!({
+            "license": "MIT",
+            "revision": REV_B,
+            "revisions": { REV_A: revision("a", None), REV_B: recipe }
+        });
+        let index = load_single_version_entry(&version.to_string()).unwrap();
         let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
         let revisions = &entry.versions[&semver::Version::parse("10.2.1").unwrap()].revisions;
-        assert_eq!(revisions["aaaaaaaaaaaaaaaa"].kind, SourceKind::Archive);
-        assert_eq!(revisions["bbbbbbbbbbbbbbbb"].kind, SourceKind::Recipe);
+        assert_eq!(revisions[REV_A].kind, SourceKind::Archive);
+        assert_eq!(revisions[REV_B].kind, SourceKind::Recipe);
     }
 
     #[test]
     fn unsupported_source_type_errors() {
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "http", "path": "x", "format": "zip" }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
-            .unwrap();
+        let mut revision = revision("a", None);
+        revision["source"]["type"] = "http".into();
         assert!(
-            refusal_in(&dir, "fmt")
+            refused_entry(&version_with(&revision))
                 .starts_with(r#"unsupported source type "http" for package "fmt" version 10.2.1"#)
         );
     }
 
     #[test]
     fn unsupported_source_format_errors() {
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "archive", "path": "x", "format": "tar.zst" }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
-            .unwrap();
-        assert!(refusal_in(&dir, "fmt").starts_with(r#"unsupported source format "tar.zst""#));
+        let mut revision = revision("a", None);
+        revision["source"]["format"] = "tar.zst".into();
+        assert!(
+            refused_entry(&version_with(&revision))
+                .starts_with(r#"unsupported source format "tar.zst""#)
+        );
     }
 
     #[test]
     fn missing_source_path_errors() {
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "archive", "path": "", "format": "zip" }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
-            .unwrap();
-        assert!(refusal_in(&dir, "fmt").starts_with("missing `source.path`"));
+        assert!(refused_entry(&version_at("")).starts_with("missing `source.path`"));
     }
 
     // -------------------------------------------------------------------
@@ -2052,18 +1930,11 @@ mod tests {
 
     #[test]
     fn revisions_without_a_current_pointer_are_rejected() {
-        let err = refused_entry(
-            r#"{
-                "license": "MIT",
-                "revisions": {
-                    "aaaaaaaaaaaaaaaa": {
-                        "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "published-at": "2026-01-01T00:00:00Z",
-                        "source": { "type": "archive", "path": "a.zip", "format": "zip" }
-                    }
-                }
-            }"#,
-        );
+        let version = serde_json::json!({
+            "license": "MIT",
+            "revisions": { REV_A: revision("a", None) }
+        });
+        let err = refused_entry(&version.to_string());
         assert!(err.contains("requires a `revision`"), "{err}");
     }
 
@@ -2078,53 +1949,30 @@ mod tests {
     /// loadable.
     #[test]
     fn revision_id_must_prefix_its_checksum() {
-        let err = refused_entry(
-            r#"{
-                "license": "MIT",
-                "revision": "bbbbbbbbbbbbbbbb",
-                "revisions": {
-                    "bbbbbbbbbbbbbbbb": {
-                        "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "published-at": "2026-01-01T00:00:00Z",
-                        "source": { "type": "archive", "path": "a.zip", "format": "zip" }
-                    }
-                }
-            }"#,
-        );
+        let version = serde_json::json!({
+            "license": "MIT",
+            "revision": REV_B,
+            "revisions": { REV_B: revision("a", None) }
+        });
+        let err = refused_entry(&version.to_string());
         assert!(err.contains("not the prefix"), "{err}");
     }
 
     #[test]
     fn malformed_revision_ids_and_publish_stamps_are_rejected() {
         // Uppercase / short ids fail the grammar.
-        let err = refused_entry(
-            r#"{
-                "license": "MIT",
-                "revision": "AAAAAAAAAAAAAAAA",
-                "revisions": {
-                    "AAAAAAAAAAAAAAAA": {
-                        "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "published-at": "2026-01-01T00:00:00Z",
-                        "source": { "type": "archive", "path": "a.zip", "format": "zip" }
-                    }
-                }
-            }"#,
-        );
+        let upper = REV_A.to_uppercase();
+        let version = serde_json::json!({
+            "license": "MIT",
+            "revision": upper,
+            "revisions": { &upper: revision("a", None) }
+        });
+        let err = refused_entry(&version.to_string());
         assert!(err.contains("lowercase hex"), "{err}");
 
-        let err = refused_entry(
-            r#"{
-                "license": "MIT",
-                "revision": "aaaaaaaaaaaaaaaa",
-                "revisions": {
-                    "aaaaaaaaaaaaaaaa": {
-                        "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "published-at": "",
-                        "source": { "type": "archive", "path": "a.zip", "format": "zip" }
-                    }
-                }
-            }"#,
-        );
+        let mut revision = revision("a", None);
+        revision["published-at"] = "".into();
+        let err = refused_entry(&version_with(&revision));
         assert!(err.contains("published-at"), "{err}");
     }
 
@@ -2142,19 +1990,9 @@ mod tests {
             "sha512:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "",
         ] {
-            let err = refused_entry(&format!(
-                r#"{{
-                    "license": "MIT",
-                    "revision": "aaaaaaaaaaaaaaaa",
-                    "revisions": {{
-                        "aaaaaaaaaaaaaaaa": {{
-                            "checksum": "{checksum}",
-                            "published-at": "2026-01-01T00:00:00Z",
-                            "source": {{ "type": "archive", "path": "a.zip", "format": "zip" }}
-                        }}
-                    }}
-                }}"#,
-            ));
+            let mut revision = revision("a", None);
+            revision["checksum"] = checksum.into();
+            let err = refused_entry(&version_with(&revision));
             assert!(
                 err.contains("64 lowercase hexadecimal"),
                 "{checksum:?}: {err}"
@@ -2167,38 +2005,27 @@ mod tests {
     /// the `revision` pointer names.
     #[test]
     fn superseded_revisions_load_beside_the_current_one() {
-        let index = load_single_version_entry(
-            r#"{
-                "license": "MIT",
-                "revision": "bbbbbbbbbbbbbbbb",
-                "revisions": {
-                    "aaaaaaaaaaaaaaaa": {
-                        "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "published-at": "2026-01-01T00:00:00Z",
-                        "source": { "type": "archive", "path": "old.zip", "format": "zip" }
-                    },
-                    "bbbbbbbbbbbbbbbb": {
-                        "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                        "published-at": "2026-02-01T00:00:00Z",
-                        "source": { "type": "archive", "path": "new.zip", "format": "zip" }
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
+        let mut current = revision("b", None);
+        current["published-at"] = "2026-02-01T00:00:00Z".into();
+        let version = serde_json::json!({
+            "license": "MIT",
+            "revision": REV_B,
+            "revisions": { REV_A: revision("a", None), REV_B: current }
+        });
+        let index = load_single_version_entry(&version.to_string()).unwrap();
         let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
         let (_, meta) = entry.versions.iter().next().unwrap();
         assert_eq!(meta.revisions.len(), 2);
-        assert_eq!(meta.revision.as_deref(), Some("bbbbbbbbbbbbbbbb"));
+        assert_eq!(meta.revision.as_deref(), Some(REV_B));
         assert_eq!(
             meta.checksum.as_ref().map(cabin_core::Checksum::as_str),
             Some("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
         match meta.source.as_ref().unwrap() {
-            SourceLocation::LocalPath(p) => assert!(p.ends_with("new.zip"), "{p:?}"),
+            SourceLocation::LocalPath(p) => assert!(p.ends_with("b.zip"), "{p:?}"),
             other @ SourceLocation::HttpUrl(_) => panic!("expected LocalPath, got {other:?}"),
         }
-        let superseded = meta.revisions.get("aaaaaaaaaaaaaaaa").unwrap();
+        let superseded = meta.revisions.get(REV_A).unwrap();
         assert_eq!(
             superseded.checksum.as_str(),
             "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -2223,32 +2050,9 @@ mod tests {
             }"#,
             )
             .unwrap();
+        let path = "../archives/fmt/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip";
         dir.child("packages/fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "dependencies": {},
-                        "yanked": false,
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": {
-                                    "type": "archive",
-                                    "path": "../archives/fmt/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip",
-                                    "format": "zip"
-                                }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
+            .write_str(&single_version(&version_at(path)))
             .unwrap();
         let index = load(dir.path(), &["fmt"]).unwrap();
         let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
@@ -2431,35 +2235,7 @@ mod tests {
     fn index_loads_without_feature_fields() {
         // Index entries that predate the `features` field must still
         // parse.
-        let dir = TempDir::new().unwrap();
-        dir.child("fmt.json")
-            .write_str(
-                r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "dependencies": {},
-                        "yanked": false,
-                        "revision": "aaaaaaaaaaaaaaaa",
-                        "revisions": {
-                            "aaaaaaaaaaaaaaaa": {
-                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": {
-                                    "type": "archive",
-                                    "path": "../archives/fmt/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip",
-                                    "format": "zip"
-                                }
-                            }
-                        }
-                    }
-                }
-            }"#,
-            )
-            .unwrap();
-        let index = load(dir.path(), &["fmt"]).unwrap();
+        let index = load_single_version_entry(&version_at("a.zip")).unwrap();
         let entry = index
             .package(&PackageName::new("fmt").unwrap())
             .expect("fmt entry");
