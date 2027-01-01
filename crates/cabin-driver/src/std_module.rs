@@ -253,23 +253,35 @@ pub fn compile(
     }
 }
 
+/// An argument spells the option `one`, or `two` with a second dash.
+pub open spec fn selects(args: Seq<String>, one: Seq<char>, two: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < args.len() && ((#[trigger] args[i])@ == one || args[i]@ == two)
+}
+
 pub open spec fn conflict(format: ModuleFormat, args: Seq<String>) -> bool {
     match format {
-        ModuleFormat::Clang => exists|i: int| 0 <= i < args.len()
-            && ((#[trigger] args[i])@ == "-stdlib=libstdc++"@ || args[i]@ == "--stdlib=libstdc++"@
-                || args[i]@ == "-stdlib=platform"@ || args[i]@ == "--stdlib=platform"@),
-        ModuleFormat::Gcc => exists|i: int| 0 <= i < args.len()
-            && ((#[trigger] args[i])@ == "-stdlib=libc++"@ || args[i]@ == "--stdlib=libc++"@),
+        ModuleFormat::Clang => selects(args, "-stdlib=libstdc++"@, "--stdlib=libstdc++"@)
+            || selects(args, "-stdlib=platform"@, "--stdlib=platform"@),
+        ModuleFormat::Gcc => selects(args, "-stdlib=libc++"@, "--stdlib=libc++"@),
         _ => false,
     }
 }
 
 pub open spec fn runtime_words(format: ModuleFormat, args: Seq<String>) -> Seq<Seq<char>> {
-    let selected = exists|i: int| 0 <= i < args.len()
-        && ((#[trigger] args[i])@ == "-stdlib=libc++"@ || args[i]@ == "--stdlib=libc++"@);
-    if format is Clang && !conflict(format, args) && !selected {
+    if format is Clang && !conflict(format, args)
+        && !selects(args, "-stdlib=libc++"@, "--stdlib=libc++"@) {
         words(args).push("-stdlib=libc++"@)
     } else { words(args) }
+}
+
+fn has(args: &[String], one: &str, two: &str) -> (found: bool)
+    ensures found == selects(args@, one@, two@),
+{
+    args.iter().any(|arg: &String| -> (same: bool)
+        ensures same == (arg@ == one@ || arg@ == two@),
+    {
+        arg.as_str() == one || arg.as_str() == two
+    })
 }
 
 /// A link taking a libc++ provider also needs its runtime. Clang can
@@ -285,33 +297,21 @@ pub fn link_library(format: ModuleFormat, arguments: &mut Vec<String>) -> (resul
         result is Err <==> conflict(format, old(arguments)@),
         words(final(arguments)@) =~= runtime_words(format, old(arguments)@),
 {
-    if matches!(format, ModuleFormat::Gcc) && arguments.iter().any(|arg: &String| -> (other: bool)
-        ensures other == (arg@ == "-stdlib=libc++"@ || arg@ == "--stdlib=libc++"@),
-    {
-        arg.as_str() == "-stdlib=libc++" || arg.as_str() == "--stdlib=libc++"
-    }) {
-        return Err("`import-std` with libstdc++ cannot use `-stdlib=libc++` at link time. Check the link flags");
+    let libcxx = has(arguments, "-stdlib=libc++", "--stdlib=libc++");
+    match format {
+        ModuleFormat::Gcc if libcxx => {
+            Err("`import-std` with libstdc++ cannot use `-stdlib=libc++` at link time. Check the link flags")
+        }
+        ModuleFormat::Clang if has(arguments, "-stdlib=libstdc++", "--stdlib=libstdc++")
+            || has(arguments, "-stdlib=platform", "--stdlib=platform") => {
+            Err("`import-std` with libc++ requires `-stdlib=libc++` at link time. Check the link flags")
+        }
+        ModuleFormat::Clang if !libcxx => {
+            arguments.push("-stdlib=libc++".to_owned());
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    if !matches!(format, ModuleFormat::Clang) {
-        return Ok(());
-    }
-    if arguments.iter().any(|arg: &String| -> (other: bool)
-        ensures other == (arg@ == "-stdlib=libstdc++"@ || arg@ == "--stdlib=libstdc++"@
-            || arg@ == "-stdlib=platform"@ || arg@ == "--stdlib=platform"@),
-    {
-        arg.as_str() == "-stdlib=libstdc++" || arg.as_str() == "--stdlib=libstdc++"
-            || arg.as_str() == "-stdlib=platform" || arg.as_str() == "--stdlib=platform"
-    }) {
-        return Err("`import-std` with libc++ requires `-stdlib=libc++` at link time. Check the link flags");
-    }
-    if !arguments.iter().any(|arg: &String| -> (selected: bool)
-        ensures selected == (arg@ == "-stdlib=libc++"@ || arg@ == "--stdlib=libc++"@),
-    {
-        arg.as_str() == "-stdlib=libc++" || arg.as_str() == "--stdlib=libc++"
-    }) {
-        arguments.push("-stdlib=libc++".to_owned());
-    }
-    Ok(())
 }
 
 } // verus!
