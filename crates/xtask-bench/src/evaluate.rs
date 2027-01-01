@@ -132,7 +132,7 @@ struct Judged {
     /// Each group's ratio and mean milliseconds saved per command.
     groups: Vec<(String, f64, f64)>,
     /// `scenario metric` pairs that regressed.
-    regressed: BTreeSet<String>,
+    regressed: Vec<String>,
     qualifies: bool,
     /// Why it does not qualify.
     rejected: Vec<String>,
@@ -370,7 +370,7 @@ fn judge(
         let results = of(&label).context("a build without results")?;
         let score = score::compare(baseline, results);
         let (mut qualifies, mut rejected) = (false, Vec::new());
-        let mut regressed = BTreeSet::new();
+        let mut regressed = Vec::new();
         if config != Config::A {
             regressed = compare(out, baseline, results)?;
             let differs: &[String] = if copy_differs {
@@ -440,7 +440,7 @@ impl Judged {
             score: None,
             profile_effect: None,
             groups: Vec::new(),
-            regressed: BTreeSet::new(),
+            regressed: Vec::new(),
             qualifies: false,
             rejected: vec![format!("the build failed: {error}")],
             beats: BTreeSet::new(),
@@ -510,7 +510,7 @@ fn failures(baseline: &Results, candidate: &Results) -> Vec<String> {
 
 /// Write the harness's comparison of two binaries, and return what it
 /// finds regressed in wall time or peak memory.
-fn compare(out: &Path, baseline: &Results, candidate: &Results) -> Result<BTreeSet<String>> {
+fn compare(out: &Path, baseline: &Results, candidate: &Results) -> Result<Vec<String>> {
     let rows = report::compare(baseline, candidate);
     let dir = out.join(format!(
         "compare/{}-against-{}",
@@ -529,8 +529,10 @@ fn evidence(run: &Run) -> Evidence {
     let mut evidence = Evidence {
         qualifies: [false; CANDIDATES],
         beats: [[false; CANDIDATES]; CANDIDATES],
+        regressed: Default::default(),
     };
     for (&config, judged) in &run.candidates {
+        evidence.regressed[config as usize].clone_from(&judged.regressed);
         evidence.qualifies[config as usize] = judged.qualifies;
         for &simpler in &judged.beats {
             evidence.beats[config as usize][simpler as usize] = true;
@@ -566,18 +568,8 @@ fn decide(screen: Run, confirm: Option<Run>) -> Result<Decision> {
     }
     // Without finalists the screen alone keeps the present build.
     let mut both = evidence(&screen);
-    let mut reproduced = BTreeMap::new();
     if let Some(confirm) = &confirm {
-        let mut regressed = [false; CANDIDATES];
-        for (config, judged) in &confirm.candidates {
-            let before = &screen.candidates[config].regressed;
-            let twice: Vec<_> = before.intersection(&judged.regressed).cloned().collect();
-            if !twice.is_empty() {
-                regressed[*config as usize] = true;
-                reproduced.insert(*config, twice);
-            }
-        }
-        both = both.and(&evidence(confirm), &regressed);
+        both = both.and(&evidence(confirm));
     }
     let selected = Config::ALL[both.select()];
     let reasons = screen
@@ -585,6 +577,7 @@ fn decide(screen: Run, confirm: Option<Run>) -> Result<Decision> {
         .iter()
         .map(|(&config, judged)| {
             let second = confirm.as_ref().and_then(|run| run.candidates.get(&config));
+            let regressed = &both.regressed[config as usize];
             let reason = if config == selected {
                 match config {
                     Config::A => "the present build stays".to_owned(),
@@ -592,8 +585,8 @@ fn decide(screen: Run, confirm: Option<Run>) -> Result<Decision> {
                 }
             } else if config == Config::A {
                 "the present build".to_owned()
-            } else if let Some(twice) = reproduced.get(&config) {
-                format!("regressed in both runs: {}", twice.join(", "))
+            } else if second.is_some() && !regressed.is_empty() {
+                format!("regressed in both runs: {}", regressed.join(", "))
             } else if !judged.rejected.is_empty() {
                 format!("screen: {}", judged.rejected.join("; "))
             } else if let Some(second) = second.filter(|second| !second.rejected.is_empty()) {

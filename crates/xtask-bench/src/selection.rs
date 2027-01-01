@@ -14,7 +14,7 @@ pub const CANDIDATES: usize = 6;
 pub const PLAIN: usize = 3;
 
 /// What one run of all its candidates showed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Evidence {
     /// The candidate passed every check and gains enough on the present
     /// build.
@@ -22,6 +22,51 @@ pub struct Evidence {
     /// `beats[x][y]`: `x` is faster than `y` by enough to be worth more
     /// cost.
     pub beats: [[bool; CANDIDATES]; CANDIDATES],
+    /// Where each candidate regressed: a scenario and a metric.
+    pub regressed: [Vec<String>; CANDIDATES],
+}
+
+/// Whether `names` holds `name`.
+pub open spec fn holds(names: Seq<String>, name: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < names.len() && #[trigger] names[i]@ == name
+}
+
+/// The names that both lists hold.
+fn shared(first: &[String], second: &[String]) -> (both: Vec<String>)
+    ensures
+        forall|name: Seq<char>| #[trigger] holds(both@, name)
+            <==> holds(first@, name) && holds(second@, name),
+{
+    let mut both: Vec<String> = Vec::new();
+    for name in seen: first
+        invariant
+            forall|name: Seq<char>| #[trigger] holds(both@, name)
+                <==> holds(first@.take(seen.index@), name) && holds(second@, name),
+    {
+        let twice = second.contains(name);
+        proof {
+            let read = first@.take(seen.index@);
+            assert(first@.take(seen.index@ + 1) =~= read.push(*name));
+            assert(twice == holds(second@, name@));
+            lemma_holds_push(read, *name);
+            lemma_holds_push(both@, *name);
+        }
+        if twice {
+            both.push(name.clone());
+        }
+    }
+    assert(first@.take(first@.len() as int) =~= first@);
+    both
+}
+
+proof fn lemma_holds_push(names: Seq<String>, last: String)
+    ensures
+        forall|name: Seq<char>| #[trigger] holds(names.push(last), name)
+            == (holds(names, name) || last@ == name),
+{
+    let all = names.push(last);
+    assert(all[names.len() as int] == last);
+    assert(forall|i: int| 0 <= i < names.len() ==> all[i] == #[trigger] names[i]);
 }
 
 /// What one run showed of one candidate.
@@ -155,25 +200,37 @@ impl Evidence {
         again
     }
 
-    /// What both runs showed. `regressed` names the candidates with one
-    /// regression in both.
+    /// What both runs showed. A regression that both found rules its
+    /// candidate out, so [`Self::select`] does not take it.
     #[must_use]
-    pub fn and(&self, other: &Self, regressed: &[bool; CANDIDATES]) -> (both: Self)
+    pub fn and(mut self, other: &Self) -> (both: Self)
         ensures
+            forall|x: int, name: Seq<char>| 0 <= x < CANDIDATES ==>
+                (#[trigger] holds(both.regressed[x]@, name)
+                <==> holds(self.regressed[x]@, name) && holds(other.regressed[x]@, name)),
             forall|x: int| 0 <= x < CANDIDATES ==> #[trigger] both.qualifies[x]
-                == (self.qualifies[x] && other.qualifies[x] && !regressed[x]),
+                == (self.qualifies[x] && other.qualifies[x] && both.regressed[x]@.len() == 0),
             forall|x: int, y: int| 0 <= x < CANDIDATES && 0 <= y < CANDIDATES ==>
                 #[trigger] both.beats[x]@[y] == (self.beats[x]@[y] && other.beats[x]@[y]),
     {
-        let mut both = *self;
+        let ghost first = self;
         for x in 0..CANDIDATES
             invariant
-                forall|i: int| 0 <= i < CANDIDATES ==> #[trigger] both.qualifies[i]
-                    == (self.qualifies[i] && (i >= x || (other.qualifies[i] && !regressed[i]))),
+                forall|i: int| x <= i < CANDIDATES ==> #[trigger] self.regressed[i]
+                    == first.regressed[i],
+                forall|i: int, name: Seq<char>| 0 <= i < x ==>
+                    (#[trigger] holds(self.regressed[i]@, name)
+                    <==> holds(first.regressed[i]@, name) && holds(other.regressed[i]@, name)),
+                forall|i: int| x <= i < CANDIDATES ==> #[trigger] self.qualifies[i]
+                    == first.qualifies[i],
+                forall|i: int| 0 <= i < x ==> #[trigger] self.qualifies[i]
+                    == (first.qualifies[i] && other.qualifies[i] && self.regressed[i]@.len() == 0),
                 forall|i: int, j: int| 0 <= i < CANDIDATES && 0 <= j < CANDIDATES ==>
-                    #[trigger] both.beats[i]@[j] == (self.beats[i]@[j] && (i >= x || other.beats[i]@[j])),
+                    #[trigger] self.beats[i]@[j] == (first.beats[i]@[j] && (i >= x || other.beats[i]@[j])),
         {
-            both.qualifies[x] = self.qualifies[x] && other.qualifies[x] && !regressed[x];
+            let twice = shared(&self.regressed[x], &other.regressed[x]);
+            self.qualifies[x] = self.qualifies[x] && other.qualifies[x] && twice.is_empty();
+            self.regressed[x] = twice;
             let mut row = self.beats[x];
             for y in 0..CANDIDATES
                 invariant
@@ -183,9 +240,9 @@ impl Evidence {
             {
                 row[y] = self.beats[x][y] && other.beats[x][y];
             }
-            both.beats[x] = row;
+            self.beats[x] = row;
         }
-        both
+        self
     }
 }
 
@@ -200,6 +257,7 @@ mod tests {
         let mut evidence = Evidence {
             qualifies: [false; CANDIDATES],
             beats: [[false; CANDIDATES]; CANDIDATES],
+            regressed: Default::default(),
         };
         for &x in qualified {
             evidence.qualifies[x] = true;
@@ -250,14 +308,21 @@ mod tests {
 
     #[test]
     fn a_choice_needs_both_runs() {
-        let screen = evidence(&[1, 4], &[(4, 1)]);
-        let both = |confirm: &Evidence| screen.and(confirm, &[false; CANDIDATES]).select();
-        assert_eq!(both(&screen), 4);
+        let screen = || evidence(&[1, 4], &[(4, 1)]);
+        let both = |confirm: &Evidence| screen().and(confirm).select();
+        assert_eq!(both(&screen()), 4);
         assert_eq!(both(&evidence(&[1, 4], &[])), 1);
         assert_eq!(both(&evidence(&[4], &[(4, 1)])), 4);
         assert_eq!(both(&evidence(&[], &[])), 0);
-        let mut regressed = [false; CANDIDATES];
-        regressed[4] = true;
-        assert_eq!(screen.and(&screen, &regressed).select(), 1);
+        let regressing = |names: &[&str]| {
+            let mut evidence = screen();
+            evidence.regressed[4] = names.iter().map(ToString::to_string).collect();
+            evidence
+        };
+        let first = || regressing(&["x wall", "y wall"]);
+        let both = first().and(&regressing(&["y peak_rss", "x wall"]));
+        assert_eq!(both.regressed[4], ["x wall"]);
+        assert_eq!(both.select(), 1);
+        assert_eq!(first().and(&regressing(&["y peak_rss"])).select(), 4);
     }
 }
