@@ -229,22 +229,17 @@ impl RegistryApi {
         let outcome = match status {
             201 => PublishOutcome::Created,
             200 => PublishOutcome::AlreadyPublished,
-            status => {
-                return Err(RegistryApiError::ServerError {
-                    status,
-                    detail: None,
-                });
-            }
+            status => return Err(unexpected(status)),
         };
         let body = success_body(response);
         Ok(PublishReceipt {
             outcome,
-            verification: body.as_ref().and_then(|b| b.verification.clone()),
+            verification: body.verification,
             // Printed verbatim by `cabin publish`; a registry answer
             // that is not a packaging revision is dropped rather than
             // let onto the terminal.
             revision: body
-                .and_then(|b| b.revision)
+                .revision
                 .filter(|r| cabin_core::registry::is_valid_packaging_revision(r)),
         })
     }
@@ -277,10 +272,7 @@ impl RegistryApi {
             .set("Content-Type", "application/json");
         match self.send(request.send_string(&body), name, version)? {
             (200, _) => Ok(()),
-            (status, _) => Err(RegistryApiError::ServerError {
-                status,
-                detail: None,
-            }),
+            (status, _) => Err(unexpected(status)),
         }
     }
 
@@ -323,10 +315,7 @@ impl RegistryApi {
         let request = self.request("DELETE", route);
         match self.send_minted(request.call(), refused)? {
             (200 | 204, _) => Ok(()),
-            (status, _) => Err(RegistryApiError::ServerError {
-                status,
-                detail: None,
-            }),
+            (status, _) => Err(unexpected(status)),
         }
     }
 
@@ -349,24 +338,13 @@ impl RegistryApi {
         let (status, response) = self
             .send_minted(request.send_string(&body.to_string()), refused)
             .map_err(|err| match err {
-                RegistryApiError::ServerError { status, .. } => RegistryApiError::ServerError {
-                    status,
-                    detail: None,
-                },
+                RegistryApiError::ServerError { status, .. } => unexpected(status),
                 other => other,
             })?;
         if status != 200 {
-            return Err(RegistryApiError::ServerError {
-                status,
-                detail: None,
-            });
+            return Err(unexpected(status));
         }
-        let mut document = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_ERROR_BODY_BYTES as u64)
-            .read_to_end(&mut document)
-            .map_err(|_| unusable())?;
+        let document = body_up_to(response, MAX_ERROR_BODY_BYTES).map_err(|_| unusable())?;
         serde_json::from_slice(&document).map_err(|_| unusable())
     }
 
@@ -550,10 +528,7 @@ fn classify(
             // `.redirects(0)` refuses to follow, but ureq still
             // returns the 3xx as `Ok`; reject it explicitly.
             if (300..400).contains(&status) {
-                return Err(RegistryApiError::ServerError {
-                    status,
-                    detail: None,
-                });
+                return Err(unexpected(status));
             }
             Ok((status, response))
         }
@@ -832,20 +807,10 @@ pub fn request_device_authorization(
         .request("POST", &url)
         .set("Accept", "application/json")
         .send_form(&[("client_id", client_id), ("scope", "user:email")])
-        .map_err(|err| RegistryApiError::GithubDeviceFlow {
-            message: match err {
-                ureq::Error::Status(status, _) => {
-                    format!("GitHub's device-code endpoint answered {status}")
-                }
-                ureq::Error::Transport(transport) => transport.to_string(),
-            },
-        })?;
-    let parsed: DeviceCodeResponse = serde_json::from_reader(
-        response.into_reader().take(MAX_ERROR_BODY_BYTES as u64),
-    )
-    .map_err(|_| RegistryApiError::GithubDeviceFlow {
-        message: "GitHub's device-code response was not the expected JSON".to_owned(),
-    })?;
+        .map_err(|err| device_flow(request_failure("GitHub's device-code endpoint", &err)))?;
+    let parsed: DeviceCodeResponse =
+        serde_json::from_reader(response.into_reader().take(MAX_ERROR_BODY_BYTES as u64))
+            .map_err(|_| device_flow("GitHub's device-code response was not the expected JSON"))?;
     Ok(DeviceAuthorization {
         device_code: parsed.device_code,
         user_code: escape_control_chars(&parsed.user_code),
@@ -915,16 +880,13 @@ pub fn poll_device_token(
         if slept_secs > authorization.expires_in_secs
             || started.elapsed().as_secs() > authorization.expires_in_secs
         {
-            let message = match unanswered {
-                Some(cause) => format!(
+            return Err(match unanswered {
+                Some(cause) => device_flow(format!(
                     "the device code expired and the last poll of GitHub failed ({cause}); run \
                      `cabin login` again"
-                ),
-                None => "the device code expired before the login was approved; run `cabin \
-                         login` again"
-                    .to_owned(),
-            };
-            return Err(RegistryApiError::GithubDeviceFlow { message });
+                )),
+                None => device_flow(DEVICE_CODE_EXPIRED),
+            });
         }
         // GitHub signals the flow's own outcomes in the body under
         // varying HTTP statuses, so a client error still carries the
@@ -957,9 +919,9 @@ pub fn poll_device_token(
                 continue;
             }
             Err(_) => {
-                return Err(RegistryApiError::GithubDeviceFlow {
-                    message: "GitHub's token response was not the expected JSON".to_owned(),
-                });
+                return Err(device_flow(
+                    "GitHub's token response was not the expected JSON",
+                ));
             }
         };
         unanswered = None;
@@ -972,28 +934,18 @@ pub fn poll_device_token(
             (Some(token), None) => return Ok(token),
             (_, Some("authorization_pending")) => {}
             (_, Some("slow_down")) => interval_secs += 5,
-            (_, Some("expired_token")) => {
-                return Err(RegistryApiError::GithubDeviceFlow {
-                    message: "the device code expired before the login was approved; run `cabin \
-                              login` again"
-                        .to_owned(),
-                });
-            }
+            (_, Some("expired_token")) => return Err(device_flow(DEVICE_CODE_EXPIRED)),
             (_, Some("access_denied")) => {
-                return Err(RegistryApiError::GithubDeviceFlow {
-                    message: "the login request was denied on github.com".to_owned(),
-                });
+                return Err(device_flow("the login request was denied on github.com"));
             }
             (_, Some(error)) => {
-                return Err(RegistryApiError::GithubDeviceFlow {
-                    message: format!("GitHub answered `{}`", escape_control_chars(error)),
-                });
+                let error = escape_control_chars(error);
+                return Err(device_flow(format!("GitHub answered `{error}`")));
             }
             (None, None) => {
-                return Err(RegistryApiError::GithubDeviceFlow {
-                    message: "GitHub's token response carried neither a token nor an error"
-                        .to_owned(),
-                });
+                return Err(device_flow(
+                    "GitHub's token response carried neither a token nor an error",
+                ));
             }
         }
     }
@@ -1004,11 +956,33 @@ pub fn poll_device_token(
 /// beyond loopback, mirroring the registry-API rule.
 fn github_oauth_agent(github_url: &str) -> Result<ureq::Agent, RegistryApiError> {
     if !github_url.starts_with("https://") && !cabin_credentials::url_is_loopback(github_url) {
-        return Err(RegistryApiError::GithubDeviceFlow {
-            message: "the GitHub OAuth endpoint is not an https URL".to_owned(),
-        });
+        return Err(device_flow("the GitHub OAuth endpoint is not an https URL"));
     }
     Ok(agent())
+}
+
+const DEVICE_CODE_EXPIRED: &str =
+    "the device code expired before the login was approved; run `cabin login` again";
+
+fn device_flow(message: impl Into<String>) -> RegistryApiError {
+    RegistryApiError::GithubDeviceFlow {
+        message: message.into(),
+    }
+}
+
+fn oidc(message: impl Into<String>) -> RegistryApiError {
+    RegistryApiError::GithubOidc {
+        message: message.into(),
+    }
+}
+
+/// The status that `endpoint` refused a request with, or why there was no
+/// answer.
+fn request_failure(endpoint: &str, err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(status, _) => format!("{endpoint} answered {status}"),
+        ureq::Error::Transport(transport) => transport.to_string(),
+    }
 }
 
 /// The agent behind every request of this crate.  Redirects are
@@ -1047,10 +1021,9 @@ pub fn fetch_github_actions_jwt(
     // The bearer request token must not travel in cleartext; loopback
     // is carved out for tests, mirroring the registry-API rule.
     if !request_url.starts_with("https://") && !cabin_credentials::url_is_loopback(request_url) {
-        return Err(RegistryApiError::GithubOidc {
-            message: "the runner's OIDC endpoint is not an https URL".to_owned(),
-        });
+        return Err(oidc("the runner's OIDC endpoint is not an https URL"));
     }
+    let endpoint = "the runner's OIDC endpoint";
     let agent = agent();
     let url = format!("{request_url}&audience={audience}");
     // The runner's token service is known-flaky under load: GitHub's
@@ -1064,41 +1037,23 @@ pub fn fetch_github_actions_jwt(
             .request("GET", &url)
             .set("Authorization", &format!("Bearer {request_token}"))
             .call();
-        let retryable = match &result {
-            Ok(response) => response.status() >= 500,
-            Err(ureq::Error::Status(status, _)) => *status >= 500,
-            Err(ureq::Error::Transport(_)) => true,
-        };
+        let retryable = matches!(
+            result,
+            Err(ureq::Error::Status(500.., _) | ureq::Error::Transport(_))
+        );
         if retryable && attempt < 3 {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
-        break result.map_err(|err| RegistryApiError::GithubOidc {
-            message: match err {
-                ureq::Error::Status(status, _) => {
-                    format!("the runner's OIDC endpoint answered {status}")
-                }
-                ureq::Error::Transport(transport) => transport.to_string(),
-            },
-        })?;
+        break result.map_err(|err| oidc(request_failure(endpoint, &err)))?;
     };
     if response.status() != 200 {
-        return Err(RegistryApiError::GithubOidc {
-            message: format!("the runner's OIDC endpoint answered {}", response.status()),
-        });
+        return Err(oidc(format!("{endpoint} answered {}", response.status())));
     }
-    let mut body = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_ERROR_BODY_BYTES as u64)
-        .read_to_end(&mut body)
-        .map_err(|err| RegistryApiError::GithubOidc {
-            message: format!("cannot read the runner's OIDC response: {err}"),
-        })?;
-    let parsed: OidcResponse =
-        serde_json::from_slice(&body).map_err(|_| RegistryApiError::GithubOidc {
-            message: "the runner's OIDC response carried no token value".to_owned(),
-        })?;
+    let body = body_up_to(response, MAX_ERROR_BODY_BYTES)
+        .map_err(|err| oidc(format!("cannot read the runner's OIDC response: {err}")))?;
+    let parsed: OidcResponse = serde_json::from_slice(&body)
+        .map_err(|_| oidc("the runner's OIDC response carried no token value"))?;
     Ok(parsed.value)
 }
 
@@ -1142,7 +1097,7 @@ struct ErrorEntry {
 /// Serde shape of a publish success body's optional `"verification"`
 /// and `"revision"` fields; every other field is ignored, and a
 /// registry that omits either field yields `None` for it.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct PublishSuccessBody {
     #[serde(default)]
     verification: Option<String>,
@@ -1150,36 +1105,35 @@ struct PublishSuccessBody {
     revision: Option<String>,
 }
 
-/// Read a publish success body (capped like the error envelope)
-/// tolerantly: a missing, oversized, or malformed body yields `None`
-/// rather than an error.
-fn success_body(response: ureq::Response) -> Option<PublishSuccessBody> {
+/// The first `limit` bytes of the body of `response`.
+fn body_up_to(response: ureq::Response, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut body = Vec::new();
     response
         .into_reader()
-        .take(MAX_ERROR_BODY_BYTES as u64)
-        .read_to_end(&mut body)
-        .ok()?;
-    serde_json::from_slice::<PublishSuccessBody>(&body).ok()
+        .take(limit as u64)
+        .read_to_end(&mut body)?;
+    Ok(body)
 }
 
-/// Read a non-2xx response body (capped) and extract the first error
-/// envelope entry.  A malformed or missing envelope yields `None`, so
-/// the caller's message degrades to the raw status.
+/// Read the first 64 KiB of a publish success body tolerantly: if they
+/// are missing or malformed, the answer has none of the fields and is no
+/// error.
+fn success_body(response: ureq::Response) -> PublishSuccessBody {
+    body_up_to(response, MAX_ERROR_BODY_BYTES)
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or_default()
+}
+
+/// The first entry of the error envelope in a non-2xx answer's body.
+/// `None` when the body cannot be read, is over the cap, is no envelope or
+/// has no entry.
 ///
-/// The cap is a rejection, not a truncation: reading one byte past it and
-/// refusing what overflows is what stops an oversized body whose first
-/// 64 KiB happens to parse - a coded envelope followed by padding - from
-/// being accepted as the envelope it is not.  The `code` this returns
-/// decides the `503` mapping, so a near-miss here is a wrong diagnosis,
-/// not just a wrong message.
+/// The first bytes of a body over the cap could still parse, a whole
+/// envelope that padding follows, and the `code` of an envelope decides
+/// what a `503` means.
 fn envelope_entry(response: ureq::Response) -> Option<ErrorEntry> {
-    let mut body = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_ERROR_BODY_BYTES as u64 + 1)
-        .read_to_end(&mut body)
-        .ok()?;
+    let body = body_up_to(response, MAX_ERROR_BODY_BYTES + 1).ok()?;
     if body.len() > MAX_ERROR_BODY_BYTES {
         return None;
     }
@@ -1187,6 +1141,14 @@ fn envelope_entry(response: ureq::Response) -> Option<ErrorEntry> {
     let mut entry = envelope.errors.into_iter().next()?;
     entry.detail = escape_control_chars(&entry.detail);
     Some(entry)
+}
+
+/// The answer `status`, which the route has no meaning for.
+fn unexpected(status: u16) -> RegistryApiError {
+    RegistryApiError::ServerError {
+        status,
+        detail: None,
+    }
 }
 
 /// The publish `409` explanation: the server's envelope detail
