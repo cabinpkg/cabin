@@ -320,7 +320,8 @@ fn profile_name_problem(name: &str) -> Option<&'static str> {
         PortabilityViolation::WindowsDeviceName => Some(
             "profile names must not be a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, or `LPT1`-`LPT9`, in any letter case and with or without an extension), which Windows cannot use as a build directory",
         ),
-        // Of the rest, the character checks above leave the name rules.
+        // Another violation that the character checks above let through,
+        // such as the name of a precompiled header (`x.gch`).
         other => Some(other.detail()),
     }
 }
@@ -376,8 +377,8 @@ impl ProfileSelection {
         }
     }
 
-    /// Selection produced by the legacy `--release` flag, kept as
-    /// a compatibility alias for `--profile release`.
+    /// Selection from the `--release` flag, the short form of
+    /// `--profile release`.
     pub fn release_alias() -> Self {
         Self {
             name: ProfileName::builtin(BuiltinProfile::Release),

@@ -55,10 +55,8 @@ pub const DEFAULT_FEATURE_KEY: &str = "default";
 ///   feature on a Cabin package dependency.  If the dependency is
 ///   optional, this form also enables it.
 ///
-/// The on-disk shape stays a flat list of strings so older
-/// readers and the canonical metadata format remain
-/// byte-identical for packages that only use the local-feature
-/// form.
+/// Package metadata and package indexes store the entries as these
+/// strings, not in the parsed form.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Features {
@@ -303,8 +301,8 @@ impl FeatureEntry {
     /// The dependency/feature split is on the *last* `/`: feature
     /// names never contain `/`, while a dependency name may be
     /// scoped (`<scope>/<name>`), so `fmtlib/fmt/json` reads as
-    /// dependency `fmtlib/fmt` + feature `json` and the legacy
-    /// `fmt/json` keeps meaning dependency `fmt` + feature `json`.
+    /// dependency `fmtlib/fmt` + feature `json`, and `fmt/json` as
+    /// dependency `fmt` + feature `json`.
     ///
     /// # Errors
     /// Returns [`InvalidFeatureEntryKind::Empty`] for an empty input,
@@ -729,11 +727,12 @@ fn hash_features(hasher: &mut Sha256, declared: &Features, enabled: &BTreeSet<St
     }
 }
 
-/// Both languages of a target see a dependency that sets
-/// `ignore-interface-standard`.  All dependencies count, since one package
-/// can be declared in two tables and only one of the two decides: which one
-/// rests on the features too.  A build script links the `targets` of a build
-/// dependency.
+/// The declared dependencies.  `ignore-interface-standard` counts, since
+/// with it both languages of a target see the dependency.  So do the
+/// `targets` of a build dependency, which are the libraries that the build
+/// script links and the programs that it can run.  All dependencies count:
+/// one package can be declared in two tables, only one of the two
+/// declarations decides, and which one depends on the features too.
 fn hash_dependencies(hasher: &mut Sha256, dependencies: &[crate::Dependency]) {
     for dependency in dependencies {
         // What it resolves to and the features it asks for belong to the
@@ -1345,8 +1344,9 @@ mod tests {
         assert_eq!(gnu(GnuExtensions::IfAvailable), gnu(GnuExtensions::On));
     }
 
-    /// The same text in each list: which one it is in counts, and in it the
-    /// order, as on the command line.
+    /// Every list gets the same values.  The fingerprint depends on the list
+    /// that a value is in and on the order in that list, as the command line
+    /// does.
     #[test]
     fn fingerprint_covers_each_list_of_flags_by_itself() {
         type Set = fn(&mut ResolvedProfileFlags, Vec<String>);
@@ -1369,8 +1369,8 @@ mod tests {
         ];
         let mut cases = vec![("no flags".to_owned(), fingerprint(defaults()))];
         for (name, set) in lists {
-            // Where a value ends counts, and one that is the label of another
-            // list is a value.
+            // Some differ only in where one value ends and the next starts,
+            // and one value is the label of another list.
             for list in [
                 &["-DA=1"][..],
                 &["-DA=1", "-DB"],

@@ -2441,7 +2441,8 @@ fn dependency_table_with_truly_unknown_field_errors_at_toml_layer() {
 
 #[test]
 fn parses_supported_version_requirement_shapes() {
-    // Smoke-test the requirement subset called out in the spec.
+    // Forms that `docs/manifest.md` lists under "Version requirement
+    // syntax".
     let cases: &[(&str, &str)] = &[
         ("=1.2.3", "1.2.3"),
         (">=1.2.3", "1.2.3"),
@@ -3000,9 +3001,10 @@ fn unknown_top_level_table_is_rejected_by_deny_unknown_fields() {
     );
 }
 
-/// An entry that still carries `system` asked for a library of the
-/// system.  Read past, it would name a registry package instead, so
-/// it is refused in every dependency table, whatever it is set to.
+/// In Cabin 0.18.0 and before, `system = true` asked for a library of the
+/// system.  If the key were ignored, such an entry could select a registry
+/// package of the same name instead, so the key is refused in every
+/// dependency table, whatever it is set to.
 #[test]
 fn the_removed_system_key_is_refused_in_every_dependency_table() {
     for table in [
@@ -3047,7 +3049,6 @@ fn same_package_name_across_different_kinds_is_allowed() {
             fmt = ">=10"
         "#,
     );
-    // The duplicate-policy spec: same name across kinds is allowed.
     assert_eq!(deps_of_kind(&package, DependencyKind::Normal).len(), 1);
     assert_eq!(deps_of_kind(&package, DependencyKind::Dev).len(), 1);
 }
@@ -5211,8 +5212,8 @@ fn package_upstream_rejects_multi_component_strip_prefix() {
 
 #[test]
 fn package_upstream_rejects_snake_case_strip_prefix_key() {
-    // Manifest field names are kebab-case; the port-recipe spelling
-    // `strip_prefix` is not accepted here.
+    // Manifest field names are kebab-case, so `strip_prefix` is an
+    // unknown field.
     let err = parse_project_err(&UPSTREAM.replace("strip-prefix =", "strip_prefix ="));
     assert!(err.to_string().contains("unknown field"), "{err:?}");
 }

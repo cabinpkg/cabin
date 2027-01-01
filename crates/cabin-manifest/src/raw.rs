@@ -33,9 +33,8 @@ pub(crate) struct RawManifest {
     #[serde(default)]
     pub(crate) dependencies: BTreeMap<String, RawDependency>,
     /// `[dev-dependencies]` - Cabin package dependencies for
-    /// `test` / `example` targets.  Declaration-only for
-    /// ordinary commands; `cabin test` activates them for the
-    /// selected primary packages.
+    /// `test` / `example` targets; see
+    /// [`DependencyKind::Dev`](cabin_core::DependencyKind::Dev).
     #[serde(default, rename = "dev-dependencies")]
     pub(crate) dev_dependencies: BTreeMap<String, RawDependency>,
     /// `[build-dependencies]` - Cabin packages built for the build

@@ -20,8 +20,8 @@ use vstd::prelude::verus_verify;
 ///
 /// No caller assigns `Manifest`: manifest-derived toolchain and
 /// wrapper values carry [`crate::ToolSource`] and
-/// [`crate::CompilerWrapperSource`] to preserve the existing metadata
-/// shape.
+/// [`crate::CompilerWrapperSource`], whose labels `cabin metadata`
+/// reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[verus_verify]
 #[serde(remote = "ConfigValueSource", rename_all = "kebab-case")]

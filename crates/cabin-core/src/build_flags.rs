@@ -323,13 +323,12 @@ pub struct ResolvedProfileFlags {
     /// Applied to every compile command, both C/C++.
     pub extra_compile_args: Vec<String>,
     /// C-only compile-time escape-hatch arguments.  Applied only
-    /// when the compile command produces an object from a `.c`
-    /// translation unit.
+    /// to compile commands whose language is
+    /// [`crate::SourceLanguage::C`].
     pub cflags: Vec<String>,
     /// C++-only compile-time escape-hatch arguments.  Applied only
-    /// when the compile command produces an object from a C++
-    /// translation unit (`.cc` / `.cpp` / `.cxx` / `.c++` /
-    /// `.C`).
+    /// to compile commands whose language is
+    /// [`crate::SourceLanguage::Cxx`].
     pub cxxflags: Vec<String>,
     pub ldflags: Vec<String>,
     /// Validated bare system-library names that propagate to the

@@ -730,10 +730,11 @@ impl Condition {
         tests
     }
 
-    /// A feature this condition tests and the package does not declare,
-    /// wherever it stands: negated or beside a test that decides alone
-    /// it is as much a mistake.  `listed` says whether the `[features]`
-    /// table has a name, and has to answer for every one.
+    /// A feature this condition tests and the package does not declare.
+    /// Its place does not matter: under `not(...)`, or beside a test
+    /// that decides the result on its own, it is as much a mistake.
+    /// `listed` says whether the `[features]` table has a name, and has
+    /// to answer for every one.
     #[verifier::loop_isolation(false)]
     pub fn undeclared_feature<F: Fn(&str) -> bool>(&self, listed: &F) -> (found: Option<&str>)
         requires
@@ -1258,7 +1259,8 @@ fn triple_directory_problem(triple: &str) -> Option<&'static str> {
         cabin_fs::path::PortabilityViolation::WindowsDeviceName => {
             Some("the part before its first `.` is a Windows device name")
         }
-        // Of the rest, the character checks above leave the name rules.
+        // Another violation that a triple can have, such as the name of
+        // a precompiled header (`x86_64-linux-gnu.gch`).
         other => Some(other.detail()),
     }
 }
@@ -2400,8 +2402,8 @@ mod tests {
 
     #[test]
     fn deserialize_rejects_over_cap_nesting() {
-        // The `Deserialize` face is the one registry index entries and
-        // downloaded package metadata reach; it must share the guard.
+        // The conditions of the dependencies in registry index entries are
+        // read through `Deserialize`, which must have the same cap.
         let json = serde_json::to_string(&nested_not(MAX_CONDITION_DEPTH)).unwrap();
         let err = serde_json::from_str::<Condition>(&json)
             .unwrap_err()

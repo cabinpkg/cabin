@@ -106,8 +106,8 @@ pub struct MisspelledKey<'a> {
     pub entry: &'a SourceReplacementEntry,
     /// The source of the chain that the key names.
     pub source: SourceLocator,
-    /// Whether a replacement gives that source, so that the key has to be
-    /// written as in there.
+    /// Whether that source is the target of a replacement, whose spelling
+    /// the key has to repeat.  `false` for the source the chain starts at.
     pub replaced: bool,
 }
 
@@ -171,11 +171,12 @@ impl SourceReplacementSettings {
     }
 
     /// The keys that `found`, a result of [`Self::resolve`], did not use
-    /// although they name a source of its chain in another spelling, and
-    /// that would lead to another end if written like that source.  A key
-    /// that would lead back into the chain is right as it is, and one that
-    /// would lose to the key in use makes no difference.  A rule that a
-    /// higher config level hides is gone here, so it plays no part.
+    /// only because of their spelling: each names a source of the chain,
+    /// and if it were written like that source, the chain would have
+    /// another end.  So a key that would then lead back into the chain is
+    /// right as it is, and one that would lose to the key in use makes no
+    /// difference.  `self` no longer holds a rule that a higher config
+    /// level overrides, so such a rule plays no part.
     ///
     /// Verus proves `is_mistake`, but has no specification of the order of
     /// the map's keys.
@@ -184,7 +185,8 @@ impl SourceReplacementSettings {
     /// is given.
     pub fn misspelled(&self, found: &SourceReplacementResolution) -> Vec<MisspelledKey<'_>> {
         let first = found.hops.first().unwrap_or(&found.resolved);
-        // Each source as a key has to spell it, and where it is.
+        // Each source of the chain: as a key has to spell it, where it is,
+        // and whether it is the target of a replacement.
         let mut sources = vec![(first.clone(), first.clone(), false)];
         for hop in &found.hops {
             let entry = &self.entries[hop];
@@ -299,8 +301,7 @@ impl SourceReplacementResolution {
 }
 
 /// Errors produced while parsing / resolving source
-/// replacements.  Wording is stable so integration tests can
-/// match substrings.
+/// replacements.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SourceReplacementError {
     /// The entry declares neither `index-path` nor `index-url`, or

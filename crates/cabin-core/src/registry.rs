@@ -81,9 +81,10 @@ pub fn with_retry(base: &str, retry_after_secs: Option<u64>) -> String {
 #[verus_verify]
 pub const DEFAULT_INDEX_URL: &str = "https://registry.cabinpkg.com";
 
-/// Whether `cabin login` serves the registry at the normalized `origin`,
-/// `None` for a URL that has none: only the hosted one, or one whose host
-/// is `loopback`, since the login's GitHub grant goes to no other.
+/// Whether `cabin login` serves the registry at the normalized `origin`
+/// (`None` for a URL that has none).  It serves only the hosted registry
+/// and one whose host is `loopback`, since the login's GitHub grant goes
+/// to no other.
 #[must_use]
 #[verus_spec(serves =>
     ensures serves == (origin matches Some(origin)

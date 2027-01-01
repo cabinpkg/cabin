@@ -60,9 +60,9 @@ impl std::fmt::Debug for SourceContext<'_> {
 ///    lands at `<root>/archives/<name>/<name>-<version>-<revision>.zip`.
 ///    The `config.archives` field is accepted for schema
 ///    compatibility but is not consulted during resolution.
-/// 2. **Flat layout**.  Used by hand-written fixtures that drop
-///    `<name>.json` directly under `<root>` with no `config.json`.
-///    Source paths resolve relative to `<root>`.
+/// 2. **Flat layout**.  `<name>.json` files directly under `<root>`,
+///    with no `config.json`.  Source paths resolve relative to
+///    `<root>`.
 ///
 /// In both shapes a scoped package `<scope>/<name>` nests exactly one
 /// level deeper as `<scope>/<name>.json`; its source paths resolve
@@ -266,9 +266,9 @@ fn load_package_file(
 /// Every rule holds for a version entry as a whole: an entry that breaks
 /// one, by a field or a value of a later release for example, is not
 /// read in part.  It becomes an [`UnreadableVersion`] instead of an
-/// error, so a registry can publish what this Cabin does not know
-/// without taking the package's other versions from it.  A superseded
-/// packaging revision is held to the same rules by itself, in
+/// error, so the package's other versions stay usable when a registry
+/// publishes what this Cabin does not know.  A superseded packaging
+/// revision is held to the same rules by itself, in
 /// [`VersionMetadata::unreadable_revisions`].
 ///
 /// # Errors
@@ -430,9 +430,10 @@ impl EntryContext<'_> {
     /// current revision does and is unreadable with it.  None is known to
     /// be superseded when `revision` names none that is listed.
     ///
-    /// The one it names may be in a form that only a later Cabin reads, its
-    /// id included.  That trusts the registry with nothing new: it states
-    /// the `resolution` of the others in an entry this Cabin reads as well.
+    /// The revision it names may be in a form that only a later Cabin
+    /// reads, its id included.  That trusts the registry with nothing new:
+    /// in an entry this Cabin reads, the registry states the `resolution`
+    /// of the superseded revisions too.
     ///
     /// What decides is whether `serde` reads a value, whether the text of
     /// `yanked` is `false`, and whether a map has a key.  Verus has no
@@ -858,50 +859,43 @@ struct RawVersion<'a> {
     /// id: each a [`RawRevision`], parsed on its own.
     #[serde(borrow, default)]
     revisions: BTreeMap<String, &'a RawValue>,
-    /// Declared `[features]`.  Optional; older registry
-    /// entries that omit the field continue to load.
+    /// Declared `[features]`; absent when there are none.
     #[serde(default)]
     features: cabin_core::Features,
-    /// Declared `[profile.*]` tables.  Optional; older registries
-    /// that omit the field continue to load.  The loader does not
-    /// validate the inner shape - the file-registry writer
-    /// already produced it from a typed Cabin model.
+    /// Declared `[profile.*]` tables; absent when there are none.  The
+    /// loader does not validate the inner shape - the file-registry
+    /// writer already produced it from a typed Cabin model.
     #[serde(default)]
     profiles: Option<serde_json::Value>,
-    /// Declared `[toolchain]` block.  Optional; older registries
-    /// that omit the field continue to load.
+    /// Declared `[toolchain]` settings, conditional ones included; absent
+    /// when there are none.
     #[serde(default)]
     toolchain: Option<serde_json::Value>,
-    /// Declared `[profile]` block.  Optional; older registries
-    /// that omit the field continue to load.
+    /// Declared `[profile]` settings, conditional ones included; absent
+    /// when there are none.
     #[serde(default)]
     build: Option<serde_json::Value>,
-    /// Declared `[build] compiler-wrapper`. Optional; older registries
-    /// that omit the field continue to load.
+    /// Declared `[build] compiler-wrapper`; absent when there is none.
     #[serde(default)]
     compiler_wrapper: Option<serde_json::Value>,
-    /// Declared `[package]`-level language standard fields.
-    /// Optional; older registries that omit the field continue to
-    /// load.
+    /// Declared `[package]`-level language standard fields; absent when
+    /// there are none.
     #[serde(default)]
     language: Option<serde_json::Value>,
-    /// Declared per-target standard-compatibility table.  Optional;
-    /// absence (all pre-`standards` entries) is an empty table, i.e.
-    /// unconstrained.  Parsed into the typed
-    /// [`cabin_core::StandardsMetadata`], which rejects an empty
+    /// Declared per-target standard-compatibility table.  An absent
+    /// table is an empty one, i.e. unconstrained.  Parsed into the
+    /// typed [`cabin_core::StandardsMetadata`], which rejects an empty
     /// `min` / `max` range and a bare standard-string cell.
     #[serde(default)]
     standards: cabin_core::StandardsMetadata,
-    /// Declared per-target `links` identity claims.  Optional;
-    /// absence (all pre-`links` entries) means the version claims
-    /// nothing.
+    /// Declared per-target `links` identity claims; absent when the
+    /// version claims nothing.
     #[serde(default)]
     links: BTreeMap<String, String>,
-    /// Declared `[package.upstream]` provenance.  Optional; older
-    /// registries that omit the field continue to load.  Parsed into
-    /// the typed [`cabin_core::UpstreamProvenance`], whose
-    /// deserializer re-validates the declaration (HTTPS, hex digest,
-    /// supported format, safe paths).
+    /// Declared `[package.upstream]` provenance; absent when there is
+    /// none.  Parsed into the typed [`cabin_core::UpstreamProvenance`],
+    /// whose deserializer re-validates the declaration (HTTPS, hex
+    /// digest, supported format, safe paths).
     #[serde(default)]
     upstream: Option<cabin_core::UpstreamProvenance>,
     /// Declared `[package] license`, required: publishing refuses a
@@ -950,9 +944,9 @@ struct RawResolution {
 }
 
 /// On-disk shape of one Cabin package dependency entry inside an
-/// index version document.  Either a bare requirement string
-/// (oldest shape) or a table that records
-/// `optional` / `features` / `default-features` / `target`.
+/// index version document.  Either a table that records `optional` /
+/// `features` / `default-features` / `target`, or a bare requirement
+/// string, for a dependency that sets none of them.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RawIndexPackageDep {
@@ -972,8 +966,8 @@ struct RawIndexPackageDepTable {
     default_features: bool,
     /// Canonical inner-expression form of a `cfg(...)` predicate
     /// (`os = "linux"`, `all(os = "linux", arch = "x86_64")`, …),
-    /// round-tripped via `Condition`'s string serde.  Optional so
-    /// older metadata that omits this field continues to parse.
+    /// round-tripped via `Condition`'s string serde; absent when the
+    /// dependency has no condition.
     #[serde(default)]
     target: Option<Condition>,
 }
@@ -1092,9 +1086,10 @@ mod tests {
         parse_package_entry(&document.to_string(), None, &context, None)
     }
 
-    /// What a later Cabin publishes costs a package the version that
-    /// uses it, whole, and nothing else: the others load as they do from
-    /// a document without that version.
+    /// A version entry that uses what only a later Cabin knows is
+    /// unreadable as a whole, unless only a revision that is not current
+    /// uses it.  The other versions load as they do from a document
+    /// without it.
     #[test]
     fn an_unreadable_version_leaves_the_others_as_they_are() {
         let old = serde_json::json!({
@@ -1156,9 +1151,11 @@ mod tests {
         assert_matches!(parse(&document), Err(IndexError::Json { .. }));
     }
 
-    /// A pin outlives a respin this Cabin cannot read if its revision
-    /// says itself how it resolves.  The version-level fields belong to
-    /// the respin, so without `resolution` they are the pin's too.
+    /// A pin outlives a respin this Cabin cannot read if the pinned
+    /// revision is readable and carries its own `resolution`, and the
+    /// version names another listed revision as the current one.  Without
+    /// a `resolution`, the pinned revision resolves by the version-level
+    /// fields, which belong to the respin, and is unreadable with it.
     #[test]
     fn a_pinned_revision_outlives_an_unreadable_respin() {
         let resolution = serde_json::json!({ "dependencies": { "acme/old": "^1" } });
@@ -1198,7 +1195,8 @@ mod tests {
         before.license.clear();
         assert_eq!(pinned, before);
 
-        // Nothing at the version level bears on it, whatever its form.
+        // No version-level field but `yanked`, `revision` and `revisions`
+        // bears on it, whatever its form.
         let mut later = document(&old);
         later["versions"]["1.0.0"]["license"] = serde_json::json!({ "spdx": "MIT" });
         for (said, yanked) in [
@@ -1216,7 +1214,7 @@ mod tests {
             );
         }
 
-        // A later form of the revisions leaves the yank.
+        // The yank is read even when `revisions` is in a later form.
         later["versions"]["1.0.0"]["revisions"] = serde_json::json!([]);
         assert!(parse(&later).unwrap().unreadable[&version].yanked);
 
@@ -1239,7 +1237,8 @@ mod tests {
             serde_json::json!({ REV_A: old, id: { "signature": "x" } });
         assert_eq!(selected_in(&later, "a"), Some(pinned.clone()));
 
-        // Refused for its `resolution`, so not to be had by a pin either.
+        // The current revision is refused for its `resolution`, so a pin
+        // cannot select it either.
         let mut current = document(&old);
         current["versions"]["1.0.0"]["revision"] = REV_A.into();
         assert_eq!(selected_in(&current, "a"), None);
@@ -1849,8 +1848,7 @@ mod tests {
     }
 
     /// Registry versions are plain upstream versions: a version key
-    /// carrying build metadata (the removed `+cabin.N` shape) fails
-    /// ordinary validation.
+    /// carrying build metadata fails validation.
     #[test]
     fn version_key_with_build_metadata_is_rejected() {
         let dir = TempDir::new().unwrap();
@@ -1871,14 +1869,13 @@ mod tests {
         );
     }
 
-    /// The previous release's version-entry shape - top-level
+    /// Cabin 0.14.0 to 0.17.0 wrote version entries with top-level
     /// `checksum` / `source` instead of the `revision` / `revisions`
-    /// fields - fails ordinary unknown-field validation.  Deliberate,
-    /// per the pre-1.0 convention: no compatibility shim and no
-    /// migration diagnostic; such a registry is republished with a
-    /// current cabin, not translated on read.
+    /// fields.  They fail ordinary unknown-field validation.  That is
+    /// deliberate: such a registry is republished with a current Cabin,
+    /// not translated on read.
     #[test]
-    fn previous_release_version_entries_are_rejected() {
+    fn version_entries_of_0_17_and_earlier_are_rejected() {
         let err = refused_entry(
             r#"{
                 "license": "MIT",
@@ -1940,12 +1937,12 @@ mod tests {
 
     /// Every revision checksum is parsed through the strict
     /// `sha256:<64 lowercase hex>` grammar at the load boundary: a
-    /// bare digest, uppercase hex, or a truncated body never
-    /// produces a loaded index.
+    /// bare digest, uppercase hex, or a truncated body makes the
+    /// version unreadable when the revision is the current one.
     #[test]
     fn malformed_revision_checksums_are_rejected() {
         for checksum in [
-            // The bare pre-prefix spelling carries no algorithm.
+            // A bare digest names no algorithm.
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "sha256:aaaaaaaaaaaaaaaa",
@@ -2075,10 +2072,8 @@ mod tests {
 
     #[test]
     fn flat_layout_with_config_named_file_is_treated_as_registry() {
-        // A flat layout that happens to contain a top-level
-        // `config.json` is interpreted as a registry root, not as a
-        // package called "config".  This keeps the rule deterministic
-        // without ever silently parsing a config as a package.
+        // A top-level `config.json` makes the directory a registry
+        // root; it is never read as a package called "config".
         let dir = TempDir::new().unwrap();
         dir.child("config.json")
             .write_str(
@@ -2090,8 +2085,8 @@ mod tests {
             }"#,
             )
             .unwrap();
-        // The flat-style fmt.json sitting at the root must NOT be
-        // loaded once we've decided this is registry layout.
+        // `config.json` names the directory of the packages, so an
+        // fmt.json directly under the root is not loaded.
         dir.child("fmt.json")
             .write_str(r#"{ "schema": 1, "name": "fmt", "versions": {} }"#)
             .unwrap();
@@ -2485,8 +2480,8 @@ mod tests {
         }
     }
 
-    /// An entry with no `standards` field (every pre-`standards`
-    /// entry) loads with an empty, all-unconstrained table.
+    /// An entry with neither `standards` nor `links` loads with an empty,
+    /// all-unconstrained table.
     #[test]
     fn index_without_standards_is_unconstrained() {
         let dir = TempDir::new().unwrap();

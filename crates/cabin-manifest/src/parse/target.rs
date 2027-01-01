@@ -510,7 +510,7 @@ pub(super) struct RawConditionalTarget<D = RawDependency> {
     pub(super) toolchain: Option<crate::raw::RawToolchain>,
     pub(super) profile: Option<cabin_core::ProfileFlags>,
     pub(super) named_profiles: Vec<(cabin_core::ProfileName, cabin_core::ProfileFlags)>,
-    /// Target name -> sources added on matching hosts.
+    /// Target name -> sources added on matching platforms.
     pub(super) sources: BTreeMap<String, Vec<Utf8PathBuf>>,
     /// Target name -> interface definitions added on matching platforms.
     pub(super) interface_defines: BTreeMap<String, Vec<String>>,
@@ -536,10 +536,10 @@ struct RawConditionalTargetTable {
 }
 
 /// Whether a `[target.<NAME>]` entry name should be interpreted
-/// as a `cfg(...)` expression.  Cabin's existing buildable-target
-/// names cannot contain whitespace or parentheses, so the rule
-/// is unambiguous: any name that lexically starts with `cfg(`
-/// and ends with `)` is treated as a cfg expression.
+/// as a `cfg(...)` expression.  The name of a buildable target cannot
+/// contain whitespace or parentheses, so the rule is unambiguous:
+/// any name that lexically starts with `cfg(` and ends with `)` is
+/// treated as a cfg expression.
 pub(super) fn is_cfg_expression(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.starts_with("cfg(") && trimmed.ends_with(')')

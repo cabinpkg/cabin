@@ -61,8 +61,8 @@ pub(crate) fn normalize(input: &str) -> String {
 
 /// The versions `comparator` allows.  This is exact for releases only: the
 /// span may hold pre-releases that `comparator` does not match.  `None`
-/// when `semver`, whose operators may grow, adds one that Cabin does not
-/// know.
+/// for an operator that Cabin does not know, which a later `semver` may
+/// add (`semver::Op` is non-exhaustive).
 #[must_use]
 pub fn allowed(comparator: &semver::Comparator) -> Option<Span> {
     let op = operator(comparator.op)?;

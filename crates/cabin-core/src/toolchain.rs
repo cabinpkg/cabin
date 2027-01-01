@@ -299,21 +299,22 @@ pub(crate) fn tool_source_label(source: ToolSource) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct ResolvedToolchain {
-    /// C++ compiler.  Used for `.cc` / `.cpp` / `.cxx` / `.c++` /
-    /// `.C` compiles and for linking any target whose object set
-    /// contains a C++ translation unit.  Optional like `cc`, so a
+    /// C++ compiler.  Used for the compiles of
+    /// [`crate::SourceLanguage::Cxx`] and for linking any target whose
+    /// object set contains a C++ translation unit.  Optional like `cc`, so a
     /// C-only build needs no C++ compiler: the planner errors with
     /// `MissingCxxCompiler` only when something needs it.  At least
     /// one of `cc` and `cxx` is populated.
     pub cxx: Option<ResolvedTool>,
     /// Static-library archiver.  Always populated.
     pub ar: ResolvedTool,
-    /// C compiler.  Used for `.c` compiles and as the link driver
-    /// for targets whose objects are pure C.  Optional: the resolver
+    /// C compiler.  Used for the compiles of
+    /// [`crate::SourceLanguage::C`] and as the link driver for
+    /// targets whose objects are pure C.  Optional: the resolver
     /// also probes the fallback list ([`ToolSource::Default`]) so any
     /// standard system populates this without an explicit selection.
     /// Only `None` when no candidate exists on `PATH`; the planner
-    /// then errors with `MissingCCompiler` if a `.c` source is
+    /// then errors with `MissingCCompiler` if a C source is
     /// encountered.
     pub cc: Option<ResolvedTool>,
 }

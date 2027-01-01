@@ -120,8 +120,7 @@ impl PatchManifestSettings {
     }
 }
 
-/// Errors produced while validating patch declarations.  Integration
-/// tests match substrings of these messages.
+/// Errors produced while validating patch declarations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PatchValidationError {
     /// A patch entry has no `path`, or its `path` is empty or
