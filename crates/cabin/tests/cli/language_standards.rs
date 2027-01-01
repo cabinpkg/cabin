@@ -47,6 +47,21 @@ fn build_ninja(dir: &Path) -> String {
     fs::read_to_string(dir.join("build/dev/build.ninja")).unwrap()
 }
 
+/// Each source's compile in `profile`, a profile's output directory,
+/// selects the standard given beside it and no other, and `build.ninja`
+/// has each of these standards.
+#[track_caller]
+pub(super) fn assert_standards(profile: &Path, expected: &[(&str, &str)]) {
+    let ninja = fs::read_to_string(profile.join("build.ninja")).unwrap();
+    for (source, standard) in expected {
+        let declared = host_std_flag(standard);
+        let mut flags = compile_arguments(profile, source);
+        flags.retain(|flag| flag.starts_with(&host_std_flag("")));
+        assert_eq!(flags, [&*declared], "{source} in {}", profile.display());
+        assert!(ninja.contains(&declared), "{source}: {ninja}");
+    }
+}
+
 #[test]
 fn declared_cxx_standard_reaches_ninja_and_compile_commands() {
     require_cxx_build_tools();
@@ -60,20 +75,13 @@ fn declared_cxx_standard_reaches_ninja_and_compile_commands() {
         .assert()
         .success();
     let ninja = build_ninja(dir.path());
-    let declared = host_std_flag("c++14");
-    let undeclared = host_std_flag("c++17");
     assert!(
-        ninja.contains(&declared),
-        "expected `{declared}` in build.ninja: {ninja}"
-    );
-    assert!(
-        !ninja.contains(&undeclared),
+        !ninja.contains(&host_std_flag("c++17")),
         "only the declared standard may appear: {ninja}"
     );
-    let ccdb = fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap();
-    assert!(
-        ccdb.contains(&declared),
-        "expected `{declared}` in compile_commands.json: {ccdb}"
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("src/core.cc", "c++14"), ("src/main.cc", "c++14")],
     );
 }
 
@@ -137,29 +145,9 @@ int main() { return util() == 1 ? 0 : 1; }
         .success();
     // The C compile carries the declared C standard; the C++ side
     // carries its own declared standard.
-    let ccdb: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap(),
-    )
-    .unwrap();
-    let arguments = |source: &str| -> Vec<String> {
-        let entry = ccdb
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["file"].as_str().unwrap().ends_with(source))
-            .unwrap_or_else(|| panic!("no compile command for {source}: {ccdb}"));
-        serde_json::from_value(entry["arguments"].clone()).unwrap()
-    };
-    let (c_flag, cxx_flag) = (host_std_flag(c_standard), host_std_flag("c++17"));
-    let c_args = arguments("util.c");
-    assert!(
-        c_args.contains(&c_flag) && !c_args.contains(&cxx_flag),
-        "the C compile must carry only `{c_flag}`: {c_args:?}"
-    );
-    let cxx_args = arguments("main.cc");
-    assert!(
-        cxx_args.contains(&cxx_flag) && !cxx_args.contains(&c_flag),
-        "the C++ compile must carry only `{cxx_flag}`: {cxx_args:?}"
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("src/util.c", c_standard), ("src/main.cc", "c++17")],
     );
     let ninja = build_ninja(dir.path());
     assert!(
@@ -185,27 +173,25 @@ fn target_override_beats_package_default() {
         .arg(dir.path().join("build"))
         .assert()
         .success();
-    let ninja = build_ninja(dir.path());
-    // Both standards appear: the library override and the package
-    // default for the executable.
-    assert!(ninja.contains(&host_std_flag("c++17")), "{ninja}");
-    assert!(ninja.contains(&host_std_flag("c++14")), "{ninja}");
+    // The library takes its override, the executable the package default.
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("src/core.cc", "c++17"), ("src/main.cc", "c++14")],
+    );
 }
 
 #[test]
 fn conflict_between_declared_standard_and_cxxflags_errors() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_lib_and_app(dir.path(), "cxx-standard = \"c++17\"", "", "");
-    let manifest_path = dir.path().join("cabin.toml");
-    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
-    manifest.push_str("\n[profile]\ncxxflags = [\"-std=c++14\"]\n");
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
+    let package_fields = r#"cxx-standard = "c++17"
+
+[profile]
+cxxflags = ["-std=c++14"]"#;
+    write_lib_and_app(dir.path(), package_fields, "", "");
     let assertion = cabin()
         .args(["build", "--manifest-path"])
-        .arg(&manifest_path)
+        .arg(dir.path().join("cabin.toml"))
         .arg("--build-dir")
         .arg(dir.path().join("build"))
         .assert()
@@ -361,8 +347,10 @@ fn interface_standard_relaxes_the_requirement() {
         .success();
     // The library still compiles with its declared implementation
     // standard.
-    let ninja = build_ninja(dir.path());
-    assert!(ninja.contains(&host_std_flag("c++20")), "{ninja}");
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("src/core.cc", "c++20"), ("src/main.cc", "c++17")],
+    );
 }
 
 #[test]
@@ -469,48 +457,61 @@ include-dirs = ["include"]
     );
 }
 
+/// A dependency compiles with the standard that the manifest in its
+/// archive declares, for the package or for the target.  The consumer
+/// compiles with its own.
 #[test]
 fn registry_package_standards_apply_at_the_consumer() {
     require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-
-    // Publish a library that declares its implementation standard.
-    let pkg_root = dir.path().join("pkg");
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    let tmp = TempDir::new().unwrap();
+    for (placement, package_standard, target_standard) in [
+        ("in-package", "cxx-standard = \"c++14\"", ""),
+        ("in-target", "", "cxx-standard = \"c++14\""),
+    ] {
+        // The paths in a failure name the placement.
+        let dir = tmp.path().join(placement);
+        let pkg_root = dir.join("pkg");
+        write(
+            &pkg_root,
+            "cabin.toml",
+            &format!(
+                r#"[package]
 name = "acme/fmt"
 version = "10.2.1"
 license = "MIT"
-cxx-standard = "c++14"
+{package_standard}
 
 [target.fmt]
 type = "library"
 sources = ["src/fmt.cc"]
 include-dirs = ["include"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/fmt.h"))
-        .write_str("#pragma once\nint fmt_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/fmt.cc"))
-        .write_str("#include \"fmt.h\"\nint fmt_value() { return 41; }\n")
-        .unwrap();
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
+{target_standard}
+"#
+            ),
+        );
+        write(
+            &pkg_root,
+            "include/fmt.h",
+            "#pragma once\nint fmt_value();\n",
+        );
+        write(
+            &pkg_root,
+            "src/fmt.cc",
+            "#include \"fmt.h\"\nint fmt_value() { return 41; }\n",
+        );
+        let registry = dir.join("registry");
+        cabin()
+            .args(["publish", "--no-verify", "--manifest-path"])
+            .arg(pkg_root.join("cabin.toml"))
+            .arg("--registry-dir")
+            .arg(&registry)
+            .assert()
+            .success();
 
-    // Consume it: the extracted dependency's own manifest drives its
-    // compile standard.
-    let app_root = dir.path().join("app");
-    assert_fs::fixture::ChildPath::new(app_root.join("cabin.toml"))
-        .write_str(
+        let app_root = dir.join("app");
+        write(
+            &app_root,
+            "cabin.toml",
             r#"[package]
 name = "app"
 version = "0.1.0"
@@ -524,27 +525,28 @@ type = "executable"
 sources = ["src/main.cc"]
 deps = ["acme/fmt"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(app_root.join("src/main.cc"))
-        .write_str("#include \"fmt.h\"\nint main() { return fmt_value() == 41 ? 0 : 1; }\n")
-        .unwrap();
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(app_root.join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(app_root.join("build"))
-        .assert()
-        .success();
-    let ninja = fs::read_to_string(app_root.join("build/dev/build.ninja")).unwrap();
-    // The dependency compiles with its declared c++14; the consumer
-    // with its own declared c++17.
-    assert!(ninja.contains(&host_std_flag("c++14")), "{ninja}");
-    assert!(ninja.contains(&host_std_flag("c++17")), "{ninja}");
+        );
+        write(
+            &app_root,
+            "src/main.cc",
+            "#include \"fmt.h\"\nint main() { return fmt_value() == 41 ? 0 : 1; }\n",
+        );
+        cabin()
+            .args(["build", "--manifest-path"])
+            .arg(app_root.join("cabin.toml"))
+            .arg("--index-path")
+            .arg(&registry)
+            .arg("--cache-dir")
+            .arg(dir.join("cache"))
+            .arg("--build-dir")
+            .arg(app_root.join("build"))
+            .assert()
+            .success();
+        assert_standards(
+            &app_root.join("build/dev"),
+            &[("src/fmt.cc", "c++14"), ("src/main.cc", "c++17")],
+        );
+    }
 }
 
 #[test]
@@ -1280,15 +1282,9 @@ int util(void);
         .arg(dir.path().join("build"))
         .assert()
         .success();
-    let ninja = build_ninja(dir.path());
-    assert!(
-        ninja.contains("-std=gnu++17") && ninja.contains("-std=gnu11"),
-        "expected the GNU spellings in build.ninja: {ninja}"
-    );
-    let ccdb = fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap();
-    assert!(
-        ccdb.contains("-std=gnu++17") && ccdb.contains("-std=gnu11"),
-        "expected the GNU spellings in compile_commands.json: {ccdb}"
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("src/main.cc", "gnu++17"), ("src/util.c", "gnu11")],
     );
 }
 
@@ -1357,92 +1353,13 @@ fn metadata_stays_fail_soft_on_conflicting_manifest() {
     // A manifest whose build fails on the escape-hatch conflict:
     // `cabin metadata` is an observer and must still succeed and
     // report the declared configuration.
-    write_lib_and_app(dir.path(), "cxx-standard = \"c++17\"", "", "");
-    let manifest_path = dir.path().join("cabin.toml");
-    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
-    manifest.push_str("\n[profile]\ncxxflags = [\"-std=c++14\"]\n");
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
-    let value = run_metadata(&manifest_path);
+    let package_fields = r#"cxx-standard = "c++17"
+
+[profile]
+cxxflags = ["-std=c++14"]"#;
+    write_lib_and_app(dir.path(), package_fields, "", "");
+    let value = run_metadata(&dir.path().join("cabin.toml"));
     let language = &package_in(&value, "demo")["configuration"]["language"];
     assert_eq!(language["cxx"]["standard"], "c++17");
     assert_eq!(language["cxx"]["source"], "package");
-}
-
-#[test]
-fn registry_target_level_standard_applies_at_the_consumer() {
-    require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-
-    // Publish a library whose *target* declares the implementation
-    // standard; the extracted manifest must carry it to the consumer.
-    let pkg_root = dir.path().join("pkg");
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "acme/fmt"
-version = "10.2.1"
-license = "MIT"
-
-[target.fmt]
-type = "library"
-sources = ["src/fmt.cc"]
-include-dirs = ["include"]
-cxx-standard = "c++14"
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/fmt.h"))
-        .write_str("#pragma once\nint fmt_value();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/fmt.cc"))
-        .write_str("#include \"fmt.h\"\nint fmt_value() { return 41; }\n")
-        .unwrap();
-    let registry = dir.path().join("registry");
-    cabin()
-        .args(["publish", "--no-verify", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--registry-dir")
-        .arg(&registry)
-        .assert()
-        .success();
-
-    let app_root = dir.path().join("app");
-    assert_fs::fixture::ChildPath::new(app_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[dependencies]
-"acme/fmt" = "10.2.1"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc"]
-deps = ["acme/fmt"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(app_root.join("src/main.cc"))
-        .write_str("#include \"fmt.h\"\nint main() { return fmt_value() == 41 ? 0 : 1; }\n")
-        .unwrap();
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(app_root.join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&registry)
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(app_root.join("build"))
-        .assert()
-        .success();
-    let ninja = fs::read_to_string(app_root.join("build/dev/build.ninja")).unwrap();
-    // The dependency compiles with its target-declared c++14; the
-    // consumer with its own declared c++17.
-    assert!(ninja.contains(&host_std_flag("c++14")), "{ninja}");
-    assert!(ninja.contains(&host_std_flag("c++17")), "{ninja}");
 }

@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use super::*;
 
 /// `metadata`'s JSON view exposes per-package build flags
@@ -25,14 +27,9 @@ fn fingerprint_for(dir: &Path, cmd_env: &[(&str, &str)], package: &str) -> Strin
     for (k, v) in cmd_env {
         cmd.env(k, v);
     }
-    let assertion = cmd
-        .current_dir(dir)
-        .args(["explain", "build-config", package, "--format", "json"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    let v: serde_json::Value = serde_json::from_str(&stdout).expect("explain JSON");
-    v["configuration"]["fingerprint"]
+    cmd.current_dir(dir)
+        .args(["explain", "build-config", package, "--format", "json"]);
+    run_json(&mut cmd)["configuration"]["fingerprint"]
         .as_str()
         .expect("fingerprint string")
         .to_owned()
@@ -43,9 +40,7 @@ fn metadata_view(cmd_env: &[(&str, &str)], dir: &Path) -> serde_json::Value {
     for (k, v) in cmd_env {
         cmd.env(k, v);
     }
-    let assertion = cmd.current_dir(dir).arg("metadata").assert().success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    serde_json::from_str(&stdout).expect("metadata stdout must be JSON")
+    run_json(cmd.current_dir(dir).arg("metadata"))
 }
 
 #[test]
@@ -57,40 +52,12 @@ fn cppflags_appear_in_language_neutral_compile_args() {
         dir.path(),
     );
     let pkg = package_build_flags(&view);
-    let extras: Vec<String> = pkg["extra_compile_args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        extras.contains(&"-DENV_FROM_CPP=1".to_owned()),
-        "CPPFLAGS must reach language-neutral bucket: {extras:?}",
+    assert_eq!(
+        pkg["extra_compile_args"],
+        json!(["-DENV_FROM_CPP=1", "-I/opt/include"])
     );
-    assert!(
-        extras.contains(&"-I/opt/include".to_owned()),
-        "CPPFLAGS tokens preserved verbatim: {extras:?}",
-    );
-    let c_only: Vec<String> = pkg["cflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    let cxx_only: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        c_only.is_empty(),
-        "CPPFLAGS must not enter C-only bucket: {c_only:?}"
-    );
-    assert!(
-        cxx_only.is_empty(),
-        "CPPFLAGS must not enter C++-only bucket: {cxx_only:?}"
-    );
+    assert_eq!(pkg["cflags"], json!([]));
+    assert_eq!(pkg["cxxflags"], json!([]));
 }
 
 #[test]
@@ -99,33 +66,9 @@ fn cflags_only_reach_c_compile_bucket() {
     write_hello_project(dir.path());
     let view = metadata_view(&[("CFLAGS", "-std=c11 -Wmissing-prototypes")], dir.path());
     let pkg = package_build_flags(&view);
-    let c_only: Vec<String> = pkg["cflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(c_only, vec!["-std=c11", "-Wmissing-prototypes"]);
-    let cxx_only: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        cxx_only.is_empty(),
-        "CFLAGS must never reach C++ bucket: {cxx_only:?}"
-    );
-    let link: Vec<String> = pkg["ldflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        link.is_empty(),
-        "CFLAGS must never reach link bucket: {link:?}"
-    );
+    assert_eq!(pkg["cflags"], json!(["-std=c11", "-Wmissing-prototypes"]));
+    assert_eq!(pkg["cxxflags"], json!([]));
+    assert_eq!(pkg["ldflags"], json!([]));
 }
 
 #[test]
@@ -134,23 +77,8 @@ fn cxxflags_only_reach_cxx_compile_bucket() {
     write_hello_project(dir.path());
     let view = metadata_view(&[("CXXFLAGS", "-fno-rtti -fno-exceptions")], dir.path());
     let pkg = package_build_flags(&view);
-    let cxx_only: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(cxx_only, vec!["-fno-rtti", "-fno-exceptions"]);
-    let c_only: Vec<String> = pkg["cflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        c_only.is_empty(),
-        "CXXFLAGS must never reach C bucket: {c_only:?}"
-    );
+    assert_eq!(pkg["cxxflags"], json!(["-fno-rtti", "-fno-exceptions"]));
+    assert_eq!(pkg["cflags"], json!([]));
 }
 
 #[test]
@@ -159,23 +87,8 @@ fn ldflags_only_reach_link_bucket() {
     write_hello_project(dir.path());
     let view = metadata_view(&[("LDFLAGS", "-L/opt/lib -lextra")], dir.path());
     let pkg = package_build_flags(&view);
-    let link: Vec<String> = pkg["ldflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(link, vec!["-L/opt/lib", "-lextra"]);
-    let extras: Vec<String> = pkg["extra_compile_args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        extras.is_empty(),
-        "LDFLAGS must never reach compile bucket: {extras:?}"
-    );
+    assert_eq!(pkg["ldflags"], json!(["-L/opt/lib", "-lextra"]));
+    assert_eq!(pkg["extra_compile_args"], json!([]));
 }
 
 #[test]
@@ -225,58 +138,29 @@ fn quoted_and_escaped_arguments_parse_correctly() {
     // and the quoting characters are removed.
     let view = metadata_view(&[("CXXFLAGS", "-DNAME='hello world' -O\\ 2")], dir.path());
     let pkg = package_build_flags(&view);
-    let cxx: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        cxx,
-        vec!["-DNAME=hello world".to_owned(), "-O 2".to_owned(),],
-    );
+    assert_eq!(pkg["cxxflags"], json!(["-DNAME=hello world", "-O 2"]));
 }
 
 #[test]
-fn malformed_quote_errors_name_variable() {
+fn malformed_quote_or_escape_errors_name_variable() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("CXXFLAGS", "'oops")
-        .arg("metadata")
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains("CXXFLAGS"),
-        "error must name CXXFLAGS: {stderr}"
-    );
-    assert!(
-        stderr.contains("shell"),
-        "error must explain the parse issue: {stderr}",
-    );
-}
-
-#[test]
-fn malformed_escape_errors_name_variable() {
-    let dir = TempDir::new().unwrap();
-    write_hello_project(dir.path());
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("LDFLAGS", "-L/lib\\")
-        .arg("metadata")
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains("LDFLAGS"),
-        "error must name LDFLAGS: {stderr}"
-    );
-    assert!(
-        stderr.contains("shell"),
-        "error must explain the parse issue: {stderr}",
-    );
+    for (variable, value) in [("CXXFLAGS", "'oops"), ("LDFLAGS", "-L/lib\\")] {
+        let output = cabin()
+            .current_dir(dir.path())
+            .env(variable, value)
+            .arg("metadata")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{variable}={value}: {stderr}");
+        for expected in [variable, "shell"] {
+            assert!(
+                stderr.contains(expected),
+                "{variable}={value}: no `{expected}` in {stderr}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -285,13 +169,10 @@ fn order_preserved_within_a_single_variable() {
     write_hello_project(dir.path());
     let view = metadata_view(&[("CPPFLAGS", "-Dfirst -Dsecond -Dthird")], dir.path());
     let pkg = package_build_flags(&view);
-    let extras: Vec<String> = pkg["extra_compile_args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(extras, vec!["-Dfirst", "-Dsecond", "-Dthird"]);
+    assert_eq!(
+        pkg["extra_compile_args"],
+        json!(["-Dfirst", "-Dsecond", "-Dthird"])
+    );
 }
 
 #[test]
@@ -320,24 +201,8 @@ ldflags = ["-Wl,--as-needed"]
         dir.path(),
     );
     let pkg = package_build_flags(&view);
-    let cxx: Vec<String> = pkg["cxxflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        cxx,
-        vec!["-DFROM_MANIFEST", "-DFROM_ENV"],
-        "env flags must append *after* manifest [profile] flags",
-    );
-    let link: Vec<String> = pkg["ldflags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(link, vec!["-Wl,--as-needed", "-L/from/env"]);
+    assert_eq!(pkg["cxxflags"], json!(["-DFROM_MANIFEST", "-DFROM_ENV"]));
+    assert_eq!(pkg["ldflags"], json!(["-Wl,--as-needed", "-L/from/env"]));
 }
 
 #[test]
@@ -397,10 +262,10 @@ fn cabin_build_emits_cppflags_into_compile_commands_for_cxx_sources() {
         .arg(&build_dir)
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
+    let arguments = compile_arguments(&build_dir.join("dev"), "src/main.cc");
     assert!(
-        cc.contains("-DBUILD_FROM_ENV"),
-        "CPPFLAGS must appear in compile_commands.json: {cc}",
+        arguments.iter().any(|a| a == "-DBUILD_FROM_ENV"),
+        "CPPFLAGS must appear in compile_commands.json: {arguments:?}",
     );
 }
 
@@ -438,40 +303,14 @@ sources = ["src/main.cc", "src/helper.c"]
         .arg(&build_dir)
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
-    let view: serde_json::Value = serde_json::from_str(&cc).unwrap();
-    let entries = view.as_array().expect("compile_commands is an array");
-    let mut cxx_seen = false;
-    let mut c_seen = false;
-    for entry in entries {
-        let file = entry["file"].as_str().unwrap();
-        let command = entry["arguments"].to_string();
-        if file.ends_with("main.cc") {
-            cxx_seen = true;
-            assert!(
-                command.contains("-DSEEN_BY_CXX_ONLY"),
-                "C++ compile must include CXXFLAGS: {command}",
-            );
-            assert!(
-                !command.contains("-DSEEN_BY_C_ONLY"),
-                "C++ compile must NOT include CFLAGS: {command}",
-            );
-        } else if file.ends_with("helper.c") {
-            c_seen = true;
-            assert!(
-                command.contains("-DSEEN_BY_C_ONLY"),
-                "C compile must include CFLAGS: {command}",
-            );
-            assert!(
-                !command.contains("-DSEEN_BY_CXX_ONLY"),
-                "C compile must NOT include CXXFLAGS: {command}",
-            );
-        }
+    for (source, flag) in [
+        ("src/main.cc", "-DSEEN_BY_CXX_ONLY"),
+        ("src/helper.c", "-DSEEN_BY_C_ONLY"),
+    ] {
+        let mut seen = compile_arguments(&build_dir.join("dev"), source);
+        seen.retain(|argument| argument.contains("-DSEEN_BY"));
+        assert_eq!(seen, [flag], "{source}");
     }
-    assert!(
-        cxx_seen && c_seen,
-        "expected both C/C++ entries in the compile DB"
-    );
 }
 
 #[cfg(unix)]
@@ -558,10 +397,10 @@ fn cabin_run_build_phase_uses_env_flags() {
         .arg(&build_dir)
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
+    let arguments = compile_arguments(&build_dir.join("dev"), "src/main.cc");
     assert!(
-        cc.contains("-DRUN_PHASE_FLAG"),
-        "cabin run must propagate CPPFLAGS to the build phase: {cc}",
+        arguments.iter().any(|a| a == "-DRUN_PHASE_FLAG"),
+        "cabin run must propagate CPPFLAGS to the build phase: {arguments:?}",
     );
 }
 
@@ -594,10 +433,10 @@ sources = ["src/test.cc"]
         .arg(&build_dir)
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
+    let arguments = compile_arguments(&build_dir.join("dev"), "src/test.cc");
     assert!(
-        cc.contains("-DTEST_PHASE_FLAG"),
-        "cabin test must propagate CXXFLAGS to the build phase: {cc}",
+        arguments.iter().any(|a| a == "-DTEST_PHASE_FLAG"),
+        "cabin test must propagate CXXFLAGS to the build phase: {arguments:?}",
     );
 }
 
@@ -622,10 +461,10 @@ fn cabin_tidy_compile_db_sees_env_flags() {
         .arg("tidy")
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
+    let arguments = compile_arguments(&build_dir.join("dev"), "src/main.cc");
     assert!(
-        cc.contains("-DTIDY_DB_SEES_THIS"),
-        "cabin tidy compile DB must include CPPFLAGS: {cc}",
+        arguments.iter().any(|a| a == "-DTIDY_DB_SEES_THIS"),
+        "cabin tidy compile DB must include CPPFLAGS: {arguments:?}",
     );
 }
 
@@ -675,16 +514,13 @@ fn new_init_clean_and_fmt_ignore_the_build_flag_env() {
 fn metadata_stdout_stays_clean_with_env_flags_under_verbose() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .env("CPPFLAGS", "-DCHATTY=1")
-        .env("LDFLAGS", "-L/opt/lib")
-        .args(["-v", "metadata"])
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    let _view: serde_json::Value =
-        serde_json::from_str(&stdout).expect("metadata stdout JSON under -v");
+    run_json(
+        cabin()
+            .current_dir(dir.path())
+            .env("CPPFLAGS", "-DCHATTY=1")
+            .env("LDFLAGS", "-L/opt/lib")
+            .args(["-v", "metadata"]),
+    );
 }
 
 #[test]

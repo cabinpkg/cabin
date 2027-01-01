@@ -133,8 +133,11 @@ include-dirs = ["include"]
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked 1 file"));
-    let db = fs::read_to_string(dir.path().join("app/build/dev/compile_commands.json")).unwrap();
-    assert!(normalize(&db).contains("helper/include"), "{db}");
+    let unit = compile_arguments(&dir.path().join("app/build/dev"), "app/unit.cc");
+    assert!(
+        unit.iter().any(|a| normalize(a).contains("helper/include")),
+        "{unit:?}"
+    );
 }
 
 /// `cabin tidy` analyzes the sources of `test` and `example` targets
@@ -706,22 +709,9 @@ fp-contract = "off"
         .assert()
         .success();
 
-    let cdb: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap(),
-    )
-    .unwrap();
-    let arguments: Vec<&str> = cdb[0]["arguments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    let gnu = arguments.contains(&"-std=c++17");
-    assert_eq!(
-        arguments.contains(&"-ffp-contract=off"),
-        gnu,
-        "{arguments:?}"
-    );
+    let arguments = compile_arguments(&dir.path().join("build/dev"), "src/main.cc");
+    let has = |flag: &str| arguments.iter().any(|a| a == flag);
+    assert_eq!(has("-ffp-contract=off"), has("-std=c++17"), "{arguments:?}");
 }
 
 /// `run-clang-tidy` selects an entry by its own spelling of `file`,

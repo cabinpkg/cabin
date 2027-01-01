@@ -15,27 +15,6 @@ fn fp_contract_flag(arguments: &[String]) -> Option<&'static str> {
     }
 }
 
-/// The arguments `compile_commands.json` gives the source whose path
-/// ends with `source`.
-fn database(build: &Path, source: &str) -> Vec<String> {
-    let database = fs::read_to_string(build.join("dev/compile_commands.json")).unwrap();
-    let database: Vec<serde_json::Value> = serde_json::from_str(&database).unwrap();
-    let entry = database.iter().find(|entry| {
-        entry["file"]
-            .as_str()
-            .unwrap()
-            .replace('\\', "/")
-            .ends_with(source)
-    });
-    let arguments = entry.unwrap_or_else(|| panic!("{source}"))["arguments"]
-        .as_array()
-        .unwrap();
-    arguments
-        .iter()
-        .map(|a| a.as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// Whether `arguments` stop contraction the way their compiler is told
 /// to; with no flag, whether they say nothing of it.
 fn says_fp_contract_off(arguments: &[String]) -> bool {
@@ -183,12 +162,13 @@ deps = ["acme/blas"]
     let output = std::process::Command::new(&exe).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "11 13");
 
+    let profile = build.join("dev");
     for source in ["src/dot.c", "src/axpy.cc"] {
-        let arguments = database(&build, source);
+        let arguments = compile_arguments(&profile, source);
         assert!(says_fp_contract_off(&arguments), "{arguments:?}");
     }
     for source in ["app/src/main.cc", "app/src/half.c"] {
-        let arguments = database(&build, source);
+        let arguments = compile_arguments(&profile, source);
         assert!(says_nothing_of_fp_contract(&arguments), "{arguments:?}");
     }
 }
@@ -240,8 +220,9 @@ deps = ["blas"]
     assert!(cabin_in(&["-v", "build"]).contains("ninja: no work to do."));
 
     // A GCC-style build writes `-ffp-contract=off` into its log.
-    let build = dir.join("build");
-    let gnu = fp_contract_flag(&database(&build, "src/dot.c")).filter(|f| f.starts_with('-'));
+    let profile = dir.join("build/dev");
+    let gnu =
+        fp_contract_flag(&compile_arguments(&profile, "src/dot.c")).filter(|f| f.starts_with('-'));
 
     write(dir, "cabin.toml", &manifest(r#"fp-contract = "off""#));
     let rebuilt = cabin_in(&["-v", "build"]);
@@ -259,10 +240,12 @@ deps = ["blas"]
     }
     assert!(cabin_in(&["-v", "build"]).contains("ninja: no work to do."));
     for source in ["src/dot.c", "src/axpy.cc"] {
-        assert!(says_fp_contract_off(&database(&build, source)));
+        let arguments = compile_arguments(&profile, source);
+        assert!(says_fp_contract_off(&arguments), "{arguments:?}");
     }
     for source in ["src/main.cc", "src/half.c"] {
-        assert!(says_nothing_of_fp_contract(&database(&build, source)));
+        let arguments = compile_arguments(&profile, source);
+        assert!(says_nothing_of_fp_contract(&arguments), "{arguments:?}");
     }
 
     if let Some(flag) = gnu {

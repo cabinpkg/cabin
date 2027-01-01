@@ -321,16 +321,10 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         program("42");
         cabin_in(&["-v", "build"]).stderr(predicate::function(idle));
 
-        let db = compile_commands(&build_dir(dir, &driver));
+        let profile = build_dir(dir, &driver).join("dev");
         let modules = |source: &str| {
-            let entry = db
-                .iter()
-                .find(|entry| entry["file"].as_str().unwrap().ends_with(source))
-                .unwrap();
-            let words = entry["arguments"].as_array().unwrap().iter();
-            let words = words.map(|word| word.as_str().unwrap());
             let mut units = Vec::new();
-            for word in words {
+            for word in compile_arguments(&profile, source) {
                 if let Some(unit) = word.strip_prefix("-fmodule-file=") {
                     units.push(PathBuf::from(unit));
                 } else if let Some(map) = word.strip_prefix("-fmodule-mapper=") {

@@ -71,22 +71,8 @@ fn a_mingw_build_takes_the_drivers_siblings_and_names_executables_exe() {
     let ninja = fs::read_to_string(out.join("build.ninja")).unwrap();
     assert!(ninja.contains("packages/mixed/app.exe"), "{ninja}");
     assert!(ninja.contains("x86_64-w64-mingw32-ar"), "{ninja}");
-    let database: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(out.join("compile_commands.json")).unwrap())
-            .unwrap();
-    let c_part = database
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["file"].as_str().unwrap().ends_with("c_part.c"))
-        .unwrap();
-    assert!(
-        c_part["arguments"][0]
-            .as_str()
-            .unwrap()
-            .contains("x86_64-w64-mingw32-gcc"),
-        "{c_part}"
-    );
+    let c_part = compile_arguments(&out, "c_part.c");
+    assert!(c_part[0].contains("x86_64-w64-mingw32-gcc"), "{c_part:?}");
 }
 
 /// Fake GCCs in `bin` that compile nothing: a GCC 13 building for
@@ -299,13 +285,10 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
         .env("HOST_AR", &ar)
         .output()
         .unwrap();
-    let database: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            app.join("build/.targets/riscv64-unknown-linux-gnu/dev/compile_commands.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let profile = app.join("build/.targets/riscv64-unknown-linux-gnu/dev");
+    let database: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(profile.join("compile_commands.json")).unwrap())
+            .unwrap();
     // `(context, package)` for each compile; a package's one source is
     // named after it.
     let planned: std::collections::BTreeSet<(&str, String)> = database
@@ -328,25 +311,17 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
     // `shared`'s conditional interface defines follow the platform of
     // each consumer's compile: `app` for `--target`, `tool` for the
     // build machine.
-    let mut consumers = 0;
-    for entry in database.as_array().unwrap() {
-        let file = entry["file"].as_str().unwrap();
-        let (defined, absent) = if file.ends_with("app.cc") {
-            ("SHARED_ON", "SHARED_OFF")
-        } else if file.ends_with("tool.cc") {
-            ("SHARED_OFF", "SHARED_ON")
-        } else {
-            continue;
-        };
-        let arguments = entry["arguments"].as_array().unwrap();
+    for (source, defined, absent) in [
+        ("src/app.cc", "-DSHARED_ON", "SHARED_OFF"),
+        ("src/tool.cc", "-DSHARED_OFF", "SHARED_ON"),
+    ] {
+        let arguments = compile_arguments(&profile, source);
+        assert!(arguments.iter().any(|a| a == defined), "{arguments:?}");
         assert!(
-            arguments.contains(&serde_json::json!(format!("-D{defined}"))),
-            "{entry}"
+            !arguments.iter().any(|a| a.contains(absent)),
+            "{arguments:?}"
         );
-        assert!(!entry["arguments"].to_string().contains(absent), "{entry}");
-        consumers += 1;
     }
-    assert_eq!(consumers, 2, "{database:#}");
 
     let metadata = run_json(cabin().current_dir(&app).args([
         "metadata",

@@ -4,27 +4,6 @@
 
 use super::*;
 
-/// The arguments the compile database of the `triple` build in `build`
-/// gives the source whose path ends with `source`.
-fn database(build: &Path, triple: &str, source: &str) -> Vec<String> {
-    let path = build
-        .join(".targets")
-        .join(triple)
-        .join("dev/compile_commands.json");
-    let database: Vec<serde_json::Value> =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let entry = database
-        .iter()
-        .find(|entry| entry["file"].as_str().unwrap().ends_with(source))
-        .unwrap_or_else(|| panic!("{source}"));
-    entry["arguments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// A registry package's `float-store` rides in its archive and reaches
 /// its own C and C++ compiles when GCC builds them for 32-bit x86, and
 /// never its consumer's; GCC for x86-64 and Clang for 32-bit x86 take
@@ -136,8 +115,9 @@ deps = ["acme/geo"]
             .arg(&ar)
             .output()
             .unwrap();
+        let profile = build.join(".targets").join(triple).join("dev");
         for source in ["src/dd.c", "src/orient.cc"] {
-            let arguments = database(&build, triple, source);
+            let arguments = compile_arguments(&profile, source);
             assert_eq!(
                 arguments.iter().any(|a| a == "-ffloat-store"),
                 float_store,
@@ -145,7 +125,7 @@ deps = ["acme/geo"]
             );
         }
         for source in ["app/src/main.cc", "app/src/half.c"] {
-            let arguments = database(&build, triple, source);
+            let arguments = compile_arguments(&profile, source);
             assert!(
                 !arguments.iter().any(|a| a.contains("float-store")),
                 "{case}: {arguments:?}"
