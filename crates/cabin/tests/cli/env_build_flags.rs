@@ -686,3 +686,44 @@ fn metadata_stdout_stays_clean_with_env_flags_under_verbose() {
     let _view: serde_json::Value =
         serde_json::from_str(&stdout).expect("metadata stdout JSON under -v");
 }
+
+#[test]
+fn applied_flags_are_reported_in_variable_order() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    for (verbosity, cflags, report) in [
+        (
+            "-v",
+            "-DC",
+            &[
+                "cabin: applying CPPFLAGS (2 args)",
+                "cabin: applying CFLAGS (1 arg)",
+                "cabin: applying CXXFLAGS (1 arg)",
+                "cabin: applying LDFLAGS (1 arg)",
+            ][..],
+        ),
+        // A variable without a flag is left out.
+        (
+            "-vv",
+            " ",
+            &[
+                "cabin: CPPFLAGS = -DA -DB",
+                "cabin: CXXFLAGS = -DD",
+                "cabin: LDFLAGS = -lm",
+            ],
+        ),
+    ] {
+        let output = cabin()
+            .current_dir(dir.path())
+            .env("CPPFLAGS", "-DA -DB")
+            .env("CFLAGS", cflags)
+            .env("CXXFLAGS", "-DD")
+            .env("LDFLAGS", "-lm")
+            .args(["metadata", verbosity])
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        let lines: Vec<&str> = stderr.lines().filter(|it| it.contains("FLAGS")).collect();
+        assert_eq!(lines, report, "{stderr}");
+    }
+}

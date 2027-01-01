@@ -10,33 +10,7 @@
 //!   precedence rule: CLI > `CABIN_TERM_COLOR` > config
 //!   `term.color` > default.
 
-use cabin_config::{
-    ConfigDiscoveryInputs, EffectiveConfig, discover_config_files, merge_loaded_files,
-};
 use cabin_core::{ColorChoice, ColorEnvError, ConfigValueSource};
-
-/// Discover the user-level Cabin config (no workspace context)
-/// and return its `term.color` value and source, if any.  Errors are
-/// swallowed: a missing or unparsable config must not block
-/// the early `render_error` path.  A subcommand that
-/// subsequently loads its own [`EffectiveConfig`] (with the
-/// proper workspace layout) will surface any parse errors
-/// through its normal error chain.
-///
-/// This is the production input for the `config` slot of
-/// [`resolve_color_choice`] before any subcommand has loaded a
-/// workspace.  It honors `CABIN_NO_CONFIG`, `CABIN_CONFIG`, and
-/// `CABIN_CONFIG_HOME` exactly as discovery does for the rest
-/// of Cabin.
-pub(crate) fn discover_early_config_color() -> Option<(ColorChoice, ConfigValueSource)> {
-    let inputs = ConfigDiscoveryInputs::from_process(None);
-    let discovery = discover_config_files(&inputs).ok()?;
-    let effective: EffectiveConfig = merge_loaded_files(discovery.loaded_files);
-    effective
-        .term
-        .color
-        .map(|c| (c.choice, crate::cli::config::config_value_source(c.source)))
-}
 
 /// Clap-facing color-choice enum.  Mirrors
 /// [`cabin_core::ColorChoice`] one-for-one.  Lives on the CLI
