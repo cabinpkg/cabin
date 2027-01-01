@@ -118,8 +118,8 @@ pub enum BuildError {
     },
 
     /// A `[build-dependencies]` entry's `targets` names no target of
-    /// the dependency.  `candidates` are the dependency's library,
-    /// header-only, and executable targets.
+    /// the dependency.  `candidates` are the dependency's
+    /// default-buildable targets.
     #[error(
         "build dependency `{dependency}` of `{dependent}` has no target `{target}` named in `targets`; its targets are `{}`",
         .candidates.join("`, `")
@@ -293,6 +293,9 @@ pub enum BuildError {
     #[error("path {} is not valid UTF-8 and cannot be used in build commands", .0.display())]
     NonUtf8Path(PathBuf),
 
+    /// The selected packages yield no C/C++ target, and none was skipped
+    /// for its `required-features`.  The planner reports this only when
+    /// the request holds no build script either.
     #[error(
         "selected workspace packages declare no C/C++ targets to build; pick a package with at least one library or executable"
     )]
@@ -453,11 +456,10 @@ pub struct ExBuildError(BuildError);
 
 } // verus!
 
-/// A problem the planner records against one planned action
-/// ([`crate::StandardViolation`]) instead of failing at once, so the
-/// `cabin check` rewrite can drop those of pruned compiles.
-/// `validate_planned_standards` surfaces the first survivor as
-/// [`BuildError::PlannedStandard`].
+/// A problem the planner finds.  Where the `cabin check` rewrite may drop
+/// it, the graph records it ([`crate::StandardViolation`]) instead of the
+/// plan failing at once.  `validate_planned_standards` surfaces the first
+/// survivor as [`BuildError::PlannedStandard`].
 #[derive(Debug, PartialEq, Eq)]
 #[verus_verify]
 pub enum PlannedStandardError {
@@ -477,7 +479,8 @@ pub enum PlannedStandardError {
     },
 
     /// An assembly source whose syntax the active toolchain cannot
-    /// assemble: GNU `.S` needs GCC/Clang, MASM `.asm` needs MSVC.
+    /// assemble: GNU `.S` needs GCC/Clang, MASM `.asm` needs `cl.exe`,
+    /// which `ml64.exe` comes with.
     AssemblyNeedsToolchain {
         target: String,
         path: Utf8PathBuf,

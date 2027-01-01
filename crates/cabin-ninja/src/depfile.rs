@@ -7,10 +7,10 @@ use vstd::std_specs::char::to_ascii_lowercase;
 #[cfg(verus_only)]
 use vstd::utf8::encode_utf8;
 
-/// Read the prerequisites the compiler recorded for a module scan.
+/// Read the prerequisites the compiler recorded in the depfile at `path`.
 ///
 /// # Errors
-/// When the retained scan depfile cannot be read.
+/// When the depfile cannot be read.
 pub fn read_prerequisites(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
     Ok(depfile_prerequisites(&std::fs::read(path)?))
 }

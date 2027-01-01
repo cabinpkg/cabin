@@ -63,7 +63,7 @@ pub fn select_build_dependency_targets(
 /// name, in the entries' order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct BuildScriptInputs {
-    /// The library and header-only targets the script links.
+    /// The library-like targets the script links.
     pub libraries: Vec<(usize, String)>,
     /// The executables the script may run.
     pub tools: Vec<(usize, String)>,

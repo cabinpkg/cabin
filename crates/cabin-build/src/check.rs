@@ -1219,9 +1219,10 @@ fn compiled(actions: &[BuildAction], object: &Utf8PathBuf) -> (found: bool)
     false
 }
 
-/// An interface conflict can be recorded against an assembly object
-/// when a target compiles no C or C++. It matters only if a compile
-/// survives. A dependency's retained compiles still need their standards.
+/// A conflict in an interface that the assembly of a target reads, but
+/// none of its C or C++ sources, is recorded against an assembly object.
+/// It matters only if a compile survives. A dependency's retained
+/// compiles still need their standards.
 pub open spec fn relevant(
     actions: Seq<BuildAction>,
     dirs: Seq<PathBuf>,

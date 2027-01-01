@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use thiserror::Error;
 use vstd::prelude::*;
 
-/// Errors produced while serializing a [`cabin_build::BuildGraph`] as Ninja
-/// or as `compile_commands.json`.
+/// Errors produced while rendering or writing the files of a build, such
+/// as `build.ninja` and `compile_commands.json`.
 #[derive(Debug, Error)]
 pub enum NinjaError {
     #[error("failed to write {path}", path = path.display())]
@@ -46,15 +46,14 @@ pub enum NinjaError {
     /// statement; a carriage return that does not precede one, or a
     /// NUL, makes Ninja reject the file.  We refuse all three before
     /// the file is written.  Carries the offending value verbatim so
-    /// the diagnostic points at the manifest-derived input.
+    /// the diagnostic points at the input it came from.
     #[error("Ninja variable value contains a newline, carriage return, or NUL: {0:?}")]
     ValueHasNewline(String),
 
-    /// A command argument could not be safely encoded as a POSIX
-    /// shell token (for example, it contained a NUL byte).  The
-    /// generated `build.ninja` would otherwise be ambiguous when
-    /// re-parsed by `sh`, so we refuse the whole render.  Carries the
-    /// offending argument verbatim.
+    /// A command argument has no spelling in the command line that
+    /// Ninja runs: it holds a NUL, which neither a POSIX shell nor
+    /// Windows takes in an argument.  Carries the offending argument
+    /// verbatim.
     #[error("command argument cannot be shell-quoted: {0:?}")]
     UnquotableArgument(String),
 

@@ -3,9 +3,12 @@
 //!
 //! This is the single point where compile/assemble/archive/link intent becomes
 //! a real command line. [`lower()`] dispatches on the dialect; the
-//! GNU/Clang and MSVC spellings live side by side below.  The planner,
-//! the IR, and the Ninja writer never spell a flag themselves - they
-//! call [`lower()`] (or [`compile_argv`] for the compilation database).
+//! GNU/Clang and MSVC spellings live side by side below.  The Ninja
+//! writer takes the commands of the tools from [`lower()`], and the
+//! planner those of the compilation database from [`compile_argv`].
+//! Flags that an action carries as text, such as
+//! [`extra_flags`](crate::CompileArguments::extra_flags), go into the
+//! command as they are.
 
 #[cfg(test)]
 use camino::Utf8Path;
@@ -139,8 +142,8 @@ impl std::error::Error for Unlowerable {}
 /// # Errors
 /// [`Unlowerable`] when the action is a compile `dialect` has no
 /// command line for.  `cabin_build::validate_planned_standards`
-/// reports the two a manifest can ask for with their targets, so it
-/// runs first.
+/// names the target that asks for a standard or for GNU extensions
+/// the dialect lacks, so it runs first.
 #[verus_spec(lowered =>
     ensures
         match lowered {
@@ -601,8 +604,9 @@ pub open spec fn gnu_link_tail_words(link: LinkAction) -> Seq<Seq<char>> {
     ]
 }
 
-/// `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>...
-/// -Xlinker -weak_framework -Xlinker <name>... -o <output>`.
+/// `<driver> <target> <kind> <inputs...> <ldflags...> -l<lib>... -framework <name>...
+/// -Xlinker -weak_framework -Xlinker <name>... <library name> <run paths>
+/// <link-time library paths> -o <output>`.
 pub open spec fn gnu_link_words(link: LinkAction) -> Seq<Seq<char>> {
     gnu_link_head_words(link) + gnu_link_middle(link) + gnu_link_tail_words(link)
 }

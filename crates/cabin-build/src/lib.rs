@@ -2,9 +2,8 @@
 //! directory the plan writes to.
 //!
 //! [`planner`] turns a workspace package graph plus a resolved C/C++
-//! toolchain into a [`BuildGraph`]: compile, assemble, archive, and link
-//! actions plus the metadata needed to write a Clang-style compilation
-//! database.
+//! toolchain into a [`BuildGraph`]: the actions of the build plus the
+//! metadata needed to write a Clang-style compilation database.
 //! The graph is backend-agnostic: `cabin-ninja` serializes it as
 //! `build.ninja` + `compile_commands.json`.  [`check`] rewrites it for
 //! `cabin check`, and [`validate`] refuses a toolchain that cannot run it.

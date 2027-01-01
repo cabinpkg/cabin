@@ -10,8 +10,9 @@ use vstd::prelude::*;
 use crate::error::NinjaError;
 use crate::writer::Changed;
 
-/// Write a Clang JSON Compilation Database describing every C/C++ compile in
-/// `graph` to `path`, and return whether the file changed.
+/// Write a Clang JSON Compilation Database of the
+/// [`BuildGraph::compile_commands`] of `graph` to `path`, and return
+/// whether the file changed.
 ///
 /// Each entry spells its command as an `arguments` array, which Clang
 /// reads verbatim on every host; a `command` string would need the
@@ -24,7 +25,7 @@ use crate::writer::Changed;
 /// run leaves the previous `compile_commands.json` in place.  The parent
 /// directory must already exist.
 ///
-/// The commands read the empty header that [`crate::write_build_ninja`]
+/// GNU commands can read the empty header that [`crate::write_build_ninja`]
 /// puts into the profile directory; without one, call
 /// [`crate::write_empty_header`].
 ///

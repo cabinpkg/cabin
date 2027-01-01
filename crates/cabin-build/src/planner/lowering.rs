@@ -74,9 +74,9 @@ pub(super) fn resolve_target_dep(
     // enabled for this package in this plan's context: another
     // consumer or the other context reaching the same package
     // activates nothing here.  Dev
-    // edges only exist in the graph when the loader activated them
-    // for the owning package (`cabin test` does, for the selected
-    // packages), so ordinary builds never resolve through them.
+    // edges only exist in the graph when the command had the loader
+    // activate them for the owning package, one of the selected ones,
+    // so any other plan never resolves through them.
     let find_dep_edge = |name: &str| -> Option<usize> {
         req.visible_edges(pkg_idx, dev_deps_visible)
             .map(|edge| edge.index)
@@ -295,8 +295,10 @@ pub(super) fn topo_sort_targets(
 /// that see every dependency.
 /// Two visible dependencies whose `interface-defines`, of the manifest or
 /// of a build script, define one macro differently are recorded
-/// against `object`, one of `start`'s compiles, which the `cabin check`
-/// rewrite prunes the conflict with.
+/// against `object`, that of one of `start`'s sources.  The `cabin check`
+/// rewrite keeps the conflict only with the compile of that source.  An
+/// empty `object` says that no source compiles with this interface, and
+/// the caller decides what the conflict means.
 /// [`settings::offer`] proves that it finds each of them.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) fn collect_interface(
@@ -427,10 +429,10 @@ pub(super) fn collect_interface(
 
 /// The interfaces the sources of `start` compile against, one for a
 /// language that an edge leaves out.  A definition conflict in one of
-/// these interfaces is recorded against one compile that reads it, that of
-/// a module source if there is one: the `cabin check` rewrite keeps a
-/// conflict only with its compile, and of a dependency it keeps only the
-/// compiles of module sources.
+/// these interfaces is recorded against one source that reads it, if
+/// any does, and a module source if there is one: the `cabin check`
+/// rewrite keeps a conflict only with its compile, and of a package that
+/// is not selected it keeps only the compiles of module sources.
 pub(super) fn collect_interfaces(
     start: &TargetId,
     include_dirs: &[Utf8PathBuf],

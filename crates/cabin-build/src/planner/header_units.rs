@@ -64,7 +64,7 @@ pub(super) fn directory(
 ) -> Utf8PathBuf {
     // The depfile names the previous winner. A new file earlier in
     // the search can shadow it without changing any tracked file.
-    // Use the package's names so targets sharing a PCM agree on its key.
+    // Use the package's names so targets sharing a unit agree on its key.
     let names: std::collections::BTreeSet<_> = targets
         .iter()
         .flat_map(|target| target.header_units.values().flatten())

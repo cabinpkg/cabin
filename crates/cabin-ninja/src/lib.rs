@@ -10,8 +10,8 @@
 //! scans that [`collate_modules`] turns into the dyndep file and the
 //! module maps of the compiles.
 //!
-//! Ninja-specific concerns (rule layout, escaping, depfile wiring) live
-//! here.  The build planner stays Ninja-agnostic.
+//! The Ninja syntax of a build (rule layout, escaping, depfile wiring)
+//! is settled here.
 
 #[cfg_attr(verus_only, verus::untrusted)]
 mod collate;

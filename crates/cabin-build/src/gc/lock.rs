@@ -16,14 +16,15 @@ pub const LOCK_FILENAME: &str = ".cabin-build.lock";
 /// Ninja there.
 ///
 /// Commands that use build outputs hold the build directory's lock
-/// shared for as long as they use them, including while `cabin run` and
-/// `cabin test` run what they built; `cabin clean` and collection hold
-/// it exclusively.  The OS releases a lock when its handle closes,
-/// including when the process dies.  The build directory's file is never
-/// removed, not even by `cabin clean`: a process already waiting on a
-/// removed file would lock a different file than one that recreated the
-/// path.  The catalog's and a profile directory's go with their
-/// directories in a `cabin clean`, when no command holds or waits on
+/// shared for as long as they use them, including while a program they
+/// built runs.  Cleaning the directory, a collection that deletes, and
+/// recording its owner ([`crate::owner`]) hold it exclusively.  On a file
+/// system without file locks, nothing is held.  The OS releases a lock
+/// when its handle closes, including when the process dies.  `cabin
+/// clean` leaves the build directory's file in place: a process already
+/// waiting on a removed file would lock a different file than one that
+/// recreated the path.  The catalog's and a profile directory's go with
+/// their directories in a `cabin clean`, when no command holds or waits on
 /// them (see [`super::record_use`]).
 #[derive(Debug)]
 pub struct BuildDirLock {

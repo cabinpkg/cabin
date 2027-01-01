@@ -60,14 +60,13 @@ pub struct CleanRequest<'a> {
     /// the safety check that refuses to clean the workspace
     /// itself.
     pub workspace_root: &'a Path,
-    /// Manifest directories of every loaded package - single
-    /// package or every workspace member.  Used to refuse a
-    /// build directory that points at a package source tree.
+    /// Manifest directories of every loaded package.  Used to
+    /// refuse a build directory that is or holds one.
     pub package_roots: &'a [PathBuf],
-    /// Source files and source-owned directories that must not
-    /// be contained by the build directory.  This lets in-tree
-    /// build dirs like `<pkg>/build` keep working while rejecting
-    /// dangerous settings such as `--build-dir src`.
+    /// Source files and source-owned directories.  None of them
+    /// may lie in the build directory or contain it.  This allows
+    /// a build directory beside them, such as `<pkg>/build`, and
+    /// refuses `--build-dir src` where `src` holds sources.
     pub protected_source_paths: &'a [PathBuf],
     /// What to clean.
     pub scope: CleanScope,
