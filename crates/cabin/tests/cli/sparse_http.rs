@@ -1,4 +1,5 @@
 use super::loopback::{Loopback, file};
+use super::registry_revisions::edit_fmt;
 use super::*;
 use std::path::PathBuf;
 
@@ -22,6 +23,29 @@ impl TestServer {
         requests.map(|request| request.path).collect()
     }
 }
+
+/// `cabin <command>` on the package at `<dir>/app` with the index that
+/// `server` serves.
+fn on_app(dir: &Path, command: &str, server: &TestServer) -> Command {
+    let mut cmd = cabin();
+    cmd.args([command, "--manifest-path"])
+        .arg(dir.join("app/cabin.toml"))
+        .args(["--index-url", server.url()]);
+    cmd
+}
+
+/// The names of the packages in the JSON output of `cabin resolve`.
+fn resolved_names(value: &serde_json::Value) -> Vec<&str> {
+    value["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect()
+}
+
+const CONFIG: &str =
+    r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#;
 
 /// Publish the scoped package `fmtlib/fmt` into a fresh file
 /// registry through the real `cabin publish --registry-dir` flow, so
@@ -68,129 +92,6 @@ void say_hello() { std::cout << "hello from fmt\n"; }
     registry
 }
 
-/// Hand-assemble a *bare*-name registry (`packages/fmt.json`,
-/// `archives/fmt/fmt-10.2.1.zip`) from `cabin package` staging
-/// output: `cabin publish` requires scoped names, `cabin package`
-/// does not.
-fn assemble_bare_fmt_registry(dir: &Path) -> PathBuf {
-    let pkg_root = dir.join("pkg");
-    assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
-        .write_str(
-            r#"[package]
-name = "fmt"
-version = "10.2.1"
-cxx-standard = "c++17"
-
-[target.fmt]
-type = "library"
-sources = ["src/fmt.cc"]
-include-dirs = ["include"]
-"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("include/fmt.h"))
-        .write_str("#pragma once\nvoid say_hello();\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(pkg_root.join("src/fmt.cc"))
-        .write_str(
-            r#"#include <iostream>
-#include "fmt.h"
-void say_hello() { std::cout << "hello from fmt\n"; }
-"#,
-        )
-        .unwrap();
-    let dist = dir.join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(pkg_root.join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
-    let staged: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(dist.join("fmt-10.2.1.json")).unwrap()).unwrap();
-    let revision = staged["checksum"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("sha256:")
-        .unwrap()[..16]
-        .to_owned();
-    let mut revisions = serde_json::Map::new();
-    revisions.insert(
-        revision.clone(),
-        serde_json::json!({
-            "checksum": staged["checksum"],
-            "published-at": "2026-01-01T00:00:00Z",
-            "source": {
-                "type": "archive",
-                "path": "../archives/fmt/fmt-10.2.1.zip",
-                "format": "zip"
-            }
-        }),
-    );
-    let mut version_entry = serde_json::json!({
-        "license": "MIT",
-        "dependencies": {},
-        "yanked": false,
-        "revision": revision,
-        "revisions": revisions
-    });
-    if let Some(standards) = staged.get("standards") {
-        version_entry["standards"] = standards.clone();
-    }
-    if let Some(links) = staged.get("links") {
-        version_entry["links"] = links.clone();
-    }
-    let index = serde_json::json!({
-        "schema": 1,
-        "name": "fmt",
-        "versions": { "10.2.1": version_entry }
-    });
-    let registry = dir.join("registry");
-    assert_fs::fixture::ChildPath::new(registry.join("config.json"))
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("packages/fmt.json"))
-        .write_str(&index.to_string())
-        .unwrap();
-    fs::create_dir_all(registry.join("archives/fmt")).unwrap();
-    fs::copy(
-        dist.join("fmt-10.2.1.zip"),
-        registry.join("archives/fmt/fmt-10.2.1.zip"),
-    )
-    .unwrap();
-    registry
-}
-
-#[test]
-fn resolve_via_index_url_finds_published_package() {
-    let dir = TempDir::new().unwrap();
-    let registry = publish_scoped_fmt_to_registry(dir.path());
-    write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-url")
-            .arg(server.url())
-            .args(["--format", "json"]),
-    );
-    let names: Vec<&str> = value["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["name"].as_str().unwrap())
-        .collect();
-    assert!(
-        names.contains(&"fmtlib/fmt"),
-        "fmtlib/fmt missing from resolve: {names:?}"
-    );
-}
-
 /// A lockfile written by one resolve run is reused by the next:
 /// `--locked` succeeds against the same registry and the lockfile
 /// bytes do not change.
@@ -201,22 +102,18 @@ fn resolve_reuses_the_lockfile_under_locked() {
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry);
 
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
-        .assert()
-        .success();
+    let value = run_json(on_app(dir.path(), "resolve", &server).args(["--format", "json"]));
+    let names = resolved_names(&value);
+    assert!(
+        names.contains(&"fmtlib/fmt"),
+        "fmtlib/fmt missing from resolve: {names:?}"
+    );
     let lock_path = dir.path().join("app/cabin.lock");
     let first = std::fs::read_to_string(&lock_path).unwrap();
     assert!(first.contains("fmtlib/fmt"), "{first}");
 
-    cabin()
-        .args(["resolve", "--locked", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    on_app(dir.path(), "resolve", &server)
+        .arg("--locked")
         .assert()
         .success();
     assert_eq!(
@@ -233,60 +130,31 @@ fn resolve_reuses_the_lockfile_under_locked() {
 #[test]
 fn resolve_via_index_url_reads_bare_name_layouts() {
     let dir = TempDir::new().unwrap();
-    let registry = assemble_bare_fmt_registry(dir.path());
-    write_app_using_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-url")
-            .arg(server.url())
-            .args(["--format", "json"]),
+    let index = dir.path().join("index");
+    dir.child("index/config.json").write_str(CONFIG).unwrap();
+    let checksum = make_archive(
+        &index.join("archives/fmt/fmt-10.2.1.zip"),
+        &[(
+            "cabin.toml",
+            "[package]\nname = \"fmt\"\nversion = \"10.2.1\"\n",
+        )],
     );
-    let names: Vec<&str> = value["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["name"].as_str().unwrap())
-        .collect();
+    write_index_entry(
+        &index.join("packages"),
+        "fmt",
+        "10.2.1",
+        "{}",
+        &checksum,
+        "../archives/fmt/fmt-10.2.1.zip",
+    );
+    write_app_using_fmt(dir.path(), None);
+    let server = TestServer::serve(index);
+
+    let value = run_json(on_app(dir.path(), "resolve", &server).args(["--format", "json"]));
+    let names = resolved_names(&value);
     assert!(
         names.contains(&"fmt"),
         "fmt missing from resolve: {names:?}"
-    );
-}
-
-#[test]
-fn fetch_via_index_url_extracts_archive_into_cache() {
-    let dir = TempDir::new().unwrap();
-    let registry = publish_scoped_fmt_to_registry(dir.path());
-    write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-
-    let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
-        .arg("--cache-dir")
-        .arg(&cache)
-        .assert()
-        .success();
-    let sources = cache.join("sources/sha256");
-    assert!(sources.is_dir());
-    let mut found_cabin_toml = false;
-    for entry in fs::read_dir(&sources).unwrap() {
-        let entry = entry.unwrap();
-        if entry.path().join("cabin.toml").is_file() {
-            found_cabin_toml = true;
-            break;
-        }
-    }
-    assert!(
-        found_cabin_toml,
-        "expected an extracted cabin.toml in cache"
     );
 }
 
@@ -397,11 +265,7 @@ fn build_via_index_url_builds_executable() {
 
     let cache = dir.path().join("cache");
     let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    on_app(dir.path(), "build", &server)
         .arg("--cache-dir")
         .arg(&cache)
         .arg("--build-dir")
@@ -807,13 +671,9 @@ fn index_path_and_index_url_together_fail() {
     let registry = publish_scoped_fmt_to_registry(dir.path());
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry.clone());
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
+    on_app(dir.path(), "resolve", &server)
         .arg("--index-path")
         .arg(&registry)
-        .arg("--index-url")
-        .arg(server.url())
         .assert()
         .failure()
         .stderr(predicate::str::contains("--index-path"))
@@ -823,25 +683,10 @@ fn index_path_and_index_url_together_fail() {
 #[test]
 fn http_package_not_found_surfaces_clear_error() {
     let dir = TempDir::new().unwrap();
-    let empty_registry = dir.path().join("registry");
-    assert_fs::fixture::ChildPath::new(empty_registry.join("packages"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(empty_registry.join("archives"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(empty_registry.join("config.json"))
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
+    dir.child("registry/config.json").write_str(CONFIG).unwrap();
     write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(empty_registry);
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    let server = TestServer::serve(dir.path().join("registry"));
+    on_app(dir.path(), "resolve", &server)
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -852,28 +697,13 @@ fn http_package_not_found_surfaces_clear_error() {
 #[test]
 fn http_invalid_metadata_surfaces_clear_error() {
     let dir = TempDir::new().unwrap();
-    let registry = dir.path().join("registry");
-    assert_fs::fixture::ChildPath::new(registry.join("packages"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("archives"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("config.json"))
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("packages/fmtlib/fmt.json"))
-        .write_binary(b"{ not really json")
+    dir.child("registry/config.json").write_str(CONFIG).unwrap();
+    dir.child("registry/packages/fmtlib/fmt.json")
+        .write_str("{ not really json")
         .unwrap();
     write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    let server = TestServer::serve(dir.path().join("registry"));
+    on_app(dir.path(), "resolve", &server)
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid package metadata"));
@@ -884,31 +714,17 @@ fn http_invalid_metadata_surfaces_clear_error() {
 #[test]
 fn http_metadata_cannot_smuggle_terminal_escapes_into_diagnostics() {
     let dir = TempDir::new().unwrap();
-    let registry = dir.path().join("registry");
-    assert_fs::fixture::ChildPath::new(registry.join("packages"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("archives"))
-        .create_dir_all()
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(registry.join("config.json"))
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
+    dir.child("registry/config.json").write_str(CONFIG).unwrap();
     // Valid JSON whose sole key is unknown, so `deny_unknown_fields`
     // quotes the key back; `\u001b` decodes to ESC, and `ESC [ 2 K`
     // erases the line the terminal is on.
-    assert_fs::fixture::ChildPath::new(registry.join("packages/fmtlib/fmt.json"))
+    dir.child("registry/packages/fmtlib/fmt.json")
         .write_str(r#"{"\u001b[2Khidden":1}"#)
         .unwrap();
     write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-    let assertion = cabin()
-        .args(["resolve", "--color", "never", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    let server = TestServer::serve(dir.path().join("registry"));
+    let assertion = on_app(dir.path(), "resolve", &server)
+        .args(["--color", "never"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("\u{1b}").not());
@@ -923,25 +739,15 @@ fn http_metadata_cannot_smuggle_terminal_escapes_into_diagnostics() {
 fn cross_origin_http_artifact_url_is_rejected() {
     let dir = TempDir::new().unwrap();
     let registry = publish_scoped_fmt_to_registry(dir.path());
-    let pkg_index = registry.join("packages/fmtlib/fmt.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&pkg_index).unwrap()).unwrap();
-    let revision = value["versions"]["10.2.1"]["revision"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    value["versions"]["10.2.1"]["revisions"][&revision]["source"]["path"] =
-        serde_json::Value::String("http://127.0.0.1/archives/fmt.zip".into());
-    assert_fs::fixture::ChildPath::new(&pkg_index)
-        .write_str(&(serde_json::to_string_pretty(&value).unwrap() + "\n"))
-        .unwrap();
+    edit_fmt(&registry, |document| {
+        let version = &mut document["versions"]["10.2.1"];
+        let revision = version["revision"].as_str().unwrap().to_owned();
+        version["revisions"][&revision]["source"]["path"] =
+            "http://127.0.0.1/archives/fmt.zip".into();
+    });
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry);
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    on_app(dir.path(), "resolve", &server)
         .assert()
         .failure()
         .stderr(predicate::str::contains("same origin"));
@@ -956,11 +762,7 @@ fn http_artifact_not_found_names_the_cause() {
     fs::remove_dir_all(registry.join("archives")).unwrap();
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry);
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    on_app(dir.path(), "fetch", &server)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
         .assert()
@@ -972,31 +774,20 @@ fn http_artifact_not_found_names_the_cause() {
 fn http_artifact_checksum_mismatch_fails() {
     let dir = TempDir::new().unwrap();
     let registry = publish_scoped_fmt_to_registry(dir.path());
-    let pkg_index = registry.join("packages/fmtlib/fmt.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&pkg_index).unwrap()).unwrap();
-    let revision = value["versions"]["10.2.1"]["revision"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // Tamper only the digest's tail: the revision id stays the
-    // checksum's prefix (the loader validates that pairing), so the
-    // mismatch surfaces at fetch time, not at load time.
-    value["versions"]["10.2.1"]["revisions"][&revision]["checksum"] =
-        serde_json::Value::String(format!("sha256:{revision}{}", "0".repeat(48)));
-    assert_fs::fixture::ChildPath::new(&pkg_index)
-        .write_str(&(serde_json::to_string_pretty(&value).unwrap() + "\n"))
-        .unwrap();
+    edit_fmt(&registry, |document| {
+        let version = &mut document["versions"]["10.2.1"];
+        let revision = version["revision"].as_str().unwrap().to_owned();
+        // Tamper only the digest's tail: the revision id stays the
+        // checksum's prefix (the loader validates that pairing), so the
+        // mismatch surfaces at fetch time, not at load time.
+        version["revisions"][&revision]["checksum"] =
+            format!("sha256:{revision}{}", "0".repeat(48)).into();
+    });
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry);
-    let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
+    on_app(dir.path(), "fetch", &server)
         .arg("--cache-dir")
-        .arg(&cache)
+        .arg(dir.path().join("cache"))
         .assert()
         .failure()
         .stderr(predicate::str::contains("checksum mismatch"));
@@ -1196,12 +987,8 @@ fn a_lockfile_written_offline_still_pins_the_archive() {
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry.clone());
     let run = |args: &[&str]| {
-        cabin()
-            .arg("fetch")
+        on_app(dir.path(), "fetch", &server)
             .args(args)
-            .arg("--manifest-path")
-            .arg(dir.path().join("app/cabin.toml"))
-            .args(["--index-url", server.url()])
             .env("CABIN_CACHE_DIR", dir.path().join("cache"))
             .assert()
     };
@@ -1212,22 +999,15 @@ fn a_lockfile_written_offline_still_pins_the_archive() {
     run(&["--offline"]).success();
     assert_eq!(fs::read(&lockfile).unwrap(), locked);
 
-    let document = registry.join("packages/fmtlib/fmt.json");
-    let mut entry: serde_json::Value =
-        serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
-    let version = &mut entry["versions"]["10.2.1"];
-    let mut revision = version["revisions"]
-        .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap()
-        .clone();
-    let other = "0".repeat(64);
-    revision["checksum"] = format!("sha256:{other}").into();
-    version["revision"] = other[..16].into();
-    version["revisions"] = serde_json::json!({ &other[..16]: revision });
-    fs::write(&document, entry.to_string()).unwrap();
+    edit_fmt(&registry, |document| {
+        let version = &mut document["versions"]["10.2.1"];
+        let id = version["revision"].as_str().unwrap().to_owned();
+        let mut revision = version["revisions"][&id].take();
+        let other = "0".repeat(64);
+        revision["checksum"] = format!("sha256:{other}").into();
+        version["revision"] = other[..16].into();
+        version["revisions"] = serde_json::json!({ &other[..16]: revision });
+    });
     run(&["--locked"])
         .failure()
         .stderr(predicate::str::contains(
@@ -1243,11 +1023,7 @@ fn a_lockfile_written_offline_still_pins_the_archive() {
 fn an_offline_run_knows_the_index_as_it_was_last_read() {
     let dir = TempDir::new().unwrap();
     let index = dir.path().join("index");
-    dir.child("index/config.json")
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
+    dir.child("index/config.json").write_str(CONFIG).unwrap();
     let checksum = make_archive(
         &index.join("archives/lib.zip"),
         &[(
@@ -1279,12 +1055,8 @@ fn an_offline_run_knows_the_index_as_it_was_last_read() {
                 "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = \"{requirement}\"\n"
             ))
             .unwrap();
-        cabin()
-            .arg("fetch")
+        on_app(dir.path(), "fetch", &server)
             .args(flags)
-            .arg("--manifest-path")
-            .arg(dir.path().join("app/cabin.toml"))
-            .args(["--index-url", server.url()])
             .env("CABIN_CACHE_DIR", dir.path().join("cache"))
             .assert()
     };
@@ -1320,13 +1092,11 @@ fn an_offline_run_needs_no_document_of_a_version_it_does_not_select() {
     let lockfile = dir.path().join("app/cabin.lock");
     let locked = fs::read(&lockfile).unwrap();
 
-    let document = registry.join("packages/fmtlib/fmt.json");
-    let mut entry: serde_json::Value =
-        serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
-    let mut newer = entry["versions"]["10.2.1"].clone();
-    newer["dependencies"] = serde_json::json!({ "fmtlib/extra": "^1" });
-    entry["versions"]["10.2.2"] = newer;
-    fs::write(&document, entry.to_string()).unwrap();
+    edit_fmt(&registry, |document| {
+        let mut newer = document["versions"]["10.2.1"].clone();
+        newer["dependencies"] = serde_json::json!({ "fmtlib/extra": "^1" });
+        document["versions"]["10.2.2"] = newer;
+    });
     run(&["info", "fmtlib/fmt"]).success();
 
     for args in [
@@ -1387,11 +1157,7 @@ sources = ["user.cc"]
 fn index_url_extends_crawl_for_transitively_activated_patch_deps() {
     let dir = TempDir::new().unwrap();
     let registry = dir.path().join("registry");
-    assert_fs::fixture::ChildPath::new(registry.join("config.json"))
-        .write_str(
-            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
-        )
-        .unwrap();
+    dir.child("registry/config.json").write_str(CONFIG).unwrap();
     for (name, deps) in [
         ("aaa", r#"{ "bbb": ">=1" }"#),
         ("bbb", r#"{}"#),
@@ -1458,20 +1224,8 @@ c-standard = "c11"
         .unwrap();
     let server = TestServer::serve(registry);
 
-    let value = run_json(
-        cabin()
-            .args(["resolve", "--manifest-path"])
-            .arg(dir.path().join("app/cabin.toml"))
-            .arg("--index-url")
-            .arg(server.url())
-            .args(["--format", "json"]),
-    );
-    let names: Vec<&str> = value["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["name"].as_str().unwrap())
-        .collect();
+    let value = run_json(on_app(dir.path(), "resolve", &server).args(["--format", "json"]));
+    let names = resolved_names(&value);
     assert!(
         names.contains(&"ccc"),
         "the fork's crawl-invisible dependency must resolve: {names:?}"
