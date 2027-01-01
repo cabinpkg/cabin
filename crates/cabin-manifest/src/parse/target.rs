@@ -641,7 +641,7 @@ fn validate_named_overlay_fields(
             "inherits" => {
                 return Err(ManifestError::NamedTargetProfileInherits {
                     table,
-                    profile: profile.as_str().to_owned(),
+                    profile: toml_edit::Key::new(profile.as_str()).to_string(),
                 });
             }
             "debug" | "opt-level" | "assertions" | "toolchain" => {
@@ -662,12 +662,9 @@ fn validate_named_overlay_fields(
 }
 
 fn named_overlay_table(raw_target_name: &str, profile: &cabin_core::ProfileName) -> String {
-    let profile = if profile.as_str().contains('.') {
-        format!("'{}'", profile.as_str())
-    } else {
-        profile.as_str().to_owned()
-    };
-    format!("`[target.'{raw_target_name}'.profile.{profile}]`")
+    let target = toml_edit::Key::new(raw_target_name);
+    let profile = toml_edit::Key::new(profile.as_str());
+    format!("`[target.{target}.profile.{profile}]`")
 }
 
 pub(super) fn parse_target_table(
