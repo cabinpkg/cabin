@@ -265,8 +265,7 @@ fn refuse_system_dependencies(output: &ResolveOutput, index: &PackageIndex) -> R
             continue;
         }
         let listed = index
-            .package(&resolved.name)
-            .and_then(|entry| entry.versions.get(&resolved.version))
+            .version(&resolved.name, &resolved.version)
             .map_or(&[][..], |meta| &meta.system_dependencies);
         if !listed.is_empty() {
             let name = resolved.name.as_str();
@@ -1516,10 +1515,7 @@ pub(crate) fn run_artifact_pipeline(
         .packages
         .iter()
         .filter_map(|fetched| {
-            let meta = index
-                .package(&fetched.name)?
-                .versions
-                .get(&fetched.version)?;
+            let meta = index.version(&fetched.name, &fetched.version)?;
             Some((fetched.name.clone(), meta.build_script?.file_name()))
         })
         .collect();
@@ -1708,13 +1704,22 @@ pub(crate) fn http_client(
 }
 
 /// Build a [`FetchPlan`] from a resolver output, the index it ran
-/// against, and the lockfile the run just settled on.  Each resolved
-/// registry package contributes exactly one fetch entry.
+/// against, and the lockfile made from both.  Each resolved registry
+/// package contributes exactly one fetch entry.
 ///
-/// The lockfile checksum selects the archive from the matching
+/// That lockfile pins the resolved version of each of these packages to
+/// a revision, the kept one or else the index's current one, unless the
+/// index lists none.  The checksum selects the archive from the matching
 /// `revisions` entry even after a respin.  A failed download cannot
-/// switch the plan to a newer revision.  Without a pin, planning
-/// requires the index's current revision.
+/// switch the plan to a newer revision.
+///
+/// Outside Verus: the index and the lockfile have no specification.
+/// Assumed is that the lockfile is [`lockfile_from_resolution`]'s for
+/// this output and index, which
+/// `respins_keep_existing_pins_and_new_consumers_get_the_latest_revision`
+/// covers for a kept pin and a new one.
+/// `pinned_superseded_revisions_stay_fetchable` fetches a revision that is
+/// no longer the current one.
 ///
 /// `access` decides whether HTTP-resolved sources get the opener of
 /// their download here (so `cabin-artifact` stays HTTP-free) or
@@ -1740,67 +1745,43 @@ fn build_fetch_plan(
         if resolved.source != ResolvedSource::Index {
             continue;
         }
-        let entry = index.package(&resolved.name).ok_or_else(|| {
-            anyhow::anyhow!(
-                "resolver chose `{} {}`, but it is not in the index",
-                resolved.name.as_str(),
-                resolved.version
-            )
+        let label = format!("{} {}", resolved.name.as_str(), resolved.version);
+        let entry = index
+            .package(&resolved.name)
+            .with_context(|| format!("resolver chose `{label}`, but it is not in the index"))?;
+        let meta = entry.versions.get(&resolved.version).with_context(|| {
+            format!("resolver chose `{label}`, but the index has no entry for this version")
         })?;
-        let meta = entry.versions.get(&resolved.version).ok_or_else(|| {
-            anyhow::anyhow!(
-                "resolver chose `{} {}`, but the index has no entry for this version",
-                resolved.name.as_str(),
-                resolved.version
-            )
-        })?;
-        let pinned_checksum = lockfile
+        let pinned = lockfile
             .find(&resolved.name)
-            .filter(|locked| locked.version == resolved.version)
-            .and_then(|locked| locked.checksum.clone());
-        let (source, checksum, kind) = if let Some(pinned) = pinned_checksum {
-            let revision = meta
-                .revisions
-                .values()
-                .find(|rev| rev.checksum == pinned)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "the lockfile pins `{} {}` to a packaging revision with checksum \
-                         {pinned} which the index no longer lists. Verify the source and revision \
-                         change, then use `cabin update` if it selects this package or regenerate \
-                         the lockfile",
-                        resolved.name.as_str(),
-                        resolved.version
-                    )
-                })?;
-            (&revision.source, pinned.clone(), revision.kind)
-        } else {
-            let revision = meta
-                .revision
-                .as_ref()
-                .and_then(|id| meta.revisions.get(id))
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "package `{} {}` has no source artifact in the index",
-                        resolved.name.as_str(),
-                        resolved.version
-                    )
-                })?;
-            (&revision.source, revision.checksum.clone(), revision.kind)
-        };
+            .and_then(|locked| locked.checksum.as_ref())
+            .with_context(|| format!("package `{label}` has no source artifact in the index"))?;
+        let revision = meta
+            .revisions
+            .values()
+            .find(|rev| rev.checksum == *pinned)
+            .with_context(|| {
+                format!(
+                    "the lockfile pins `{label}` to a packaging revision with checksum \
+                     {pinned} which the index no longer lists. Verify the source and revision \
+                     change, then use `cabin update` if it selects this package or regenerate \
+                     the lockfile"
+                )
+            })?;
         // A candidate's archive lies in the registry it was read from.
         let root = match request.candidates {
             Some(candidates) if candidates.names.contains(&resolved.name) => candidates.registry,
             _ => index.root.as_path(),
         };
         // A file registry may carry the upstream archive itself.
-        let upstream =
-            (kind == cabin_index::SourceKind::Recipe).then(|| cabin_artifact::UpstreamFetch {
-                registry: matches!(source, cabin_index::SourceLocation::LocalPath(_))
+        let upstream = (revision.kind == cabin_index::SourceKind::Recipe).then(|| {
+            cabin_artifact::UpstreamFetch {
+                registry: matches!(revision.source, cabin_index::SourceLocation::LocalPath(_))
                     .then(|| root.to_path_buf()),
                 download: download_upstream.cloned(),
-            });
-        let fetch_source = match (source, access) {
+            }
+        });
+        let source = match (&revision.source, access) {
             (cabin_index::SourceLocation::LocalPath(p), _) => {
                 cabin_artifact::FetchSource::LocalArchive {
                     root: root.to_path_buf(),
@@ -1817,7 +1798,6 @@ fn build_fetch_plan(
                 }))
             }
             (cabin_index::SourceLocation::HttpUrl(url), IndexAccess::Http(Some(client))) => {
-                let label = format!("{} {}", resolved.name.as_str(), resolved.version);
                 let (client, url) = (client.clone(), url.clone());
                 cabin_artifact::FetchSource::Remote(std::sync::Arc::new(move || {
                     client
@@ -1830,17 +1810,15 @@ fn build_fetch_plan(
             }
             (cabin_index::SourceLocation::HttpUrl(_), IndexAccess::Local) => {
                 bail!(
-                    "package `{} {}` has an HTTP source URL but the run is using a local index",
-                    resolved.name.as_str(),
-                    resolved.version
+                    "package `{label}` has an HTTP source URL but the run is using a local index"
                 );
             }
         };
         entries.push(FetchEntry {
             name: resolved.name.clone(),
             version: resolved.version.clone(),
-            checksum,
-            source: fetch_source,
+            checksum: revision.checksum.clone(),
+            source,
             upstream,
         });
     }
@@ -2013,13 +1991,9 @@ fn lockfile_from_resolution<'g>(
         .collect();
     resolved.extend(output.packages.iter().map(|pkg| {
         let meta = pkg.source.is_index().then(|| {
-            let entry = index
-                .package(&pkg.name)
-                .expect("index has every resolved package");
-            entry
-                .versions
-                .get(&pkg.version)
-                .expect("index has the resolved version")
+            index
+                .version(&pkg.name, &pkg.version)
+                .expect("index has every resolved package and version")
         });
         (pkg.name.as_str(), meta)
     }));

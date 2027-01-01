@@ -475,8 +475,7 @@ fn held_back_report(
         // own unmet requirement, with no compatible alternative to
         // name.
         let selected_advertised = index
-            .package(&package.name)
-            .and_then(|entry| entry.versions.get(&package.version))
+            .version(&package.name, &package.version)
             .map(|meta| meta.standards.version_wide_join());
         if let Some(advertised) = selected_advertised {
             let blocked_by = blocking_requirements(consumer, advertised);
@@ -509,8 +508,7 @@ fn held_back_report(
             continue;
         }
         let Some(standards) = index
-            .package(&package.name)
-            .and_then(|entry| entry.versions.get(newest))
+            .version(&package.name, newest)
             .map(|meta| &meta.standards)
         else {
             continue;

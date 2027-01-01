@@ -74,8 +74,7 @@ pub fn validate_registry_manifest(
     // names, requirements, conditions and every feature setting.
     // The CLI tests alter one declaration or feature table at a time.
     let agreement = index
-        .package(&package.name)
-        .and_then(|entry| entry.versions.get(&package.version))
+        .version(&package.name, &package.version)
         .map(|selected| Agreement {
             normal: selected.dependencies == manifest.dependencies,
             build: selected.build_dependencies == manifest.build_dependencies,
