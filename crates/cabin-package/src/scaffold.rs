@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 
 use cabin_core::{PackageName, SourceLanguage, ValidationError};
 use cabin_fs::write_atomic;
-pub use template::BINARY_MAIN_CC_TEMPLATE;
 use thiserror::Error;
 
 /// Conventional manifest filename used by every Cabin command.
@@ -26,7 +25,7 @@ pub const MANIFEST_FILENAME: &str = crate::archive::ROOT_MANIFEST_NAME;
 
 /// Package name used when no `--name` is given and the target
 /// directory's final component is not a usable package name.
-pub const FALLBACK_PACKAGE_NAME: &str = "cabin-package";
+const FALLBACK_PACKAGE_NAME: &str = "cabin-package";
 
 /// Conventional `.gitignore` body emitted by `cabin new` and by
 /// `cabin init` when one does not already exist.  Cabin's default
@@ -34,7 +33,7 @@ pub const FALLBACK_PACKAGE_NAME: &str = "cabin-package";
 /// output directory. `cabin.lock` is not ignored: it is committed so
 /// collaborators converge on the same resolution (see
 /// `docs/lockfile.md`).
-pub const GITIGNORE_TEMPLATE: &str = "/build/\n/dist/\n";
+const GITIGNORE_TEMPLATE: &str = "/build/\n/dist/\n";
 
 /// What scaffold kind to generate.  Binary produces an `executable`
 /// target; Library produces a `library` target with a public header
@@ -76,8 +75,7 @@ pub struct ScaffoldRequest<'a> {
     /// Explicit package name override, used verbatim: it must already
     /// be a valid bare package name.  When `None`, the default is the
     /// final component of `dest_dir`, ASCII-lowercased, falling back
-    /// to [`FALLBACK_PACKAGE_NAME`] when that is not a valid package
-    /// name.
+    /// to `cabin-package` when that is not a valid package name.
     pub name_override: Option<&'a str>,
     /// Scaffold kind.  Selects between binary and library
     /// layouts.
@@ -247,15 +245,12 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
     let stems = LibraryStems::from_package_name(name.as_str());
     match request.kind {
         ScaffoldKind::Binary => {
-            if !entry_exists(&main)? {
-                let body = if request.modules {
-                    render_module_main(&stems)
-                } else {
-                    template.main.to_owned()
-                };
-                write_new_file(&main, body.as_bytes())?;
-                files_created.push(main);
-            }
+            let body = if request.modules {
+                render_module_main(&stems)
+            } else {
+                template.main.to_owned()
+            };
+            write_if_absent(main, &body, &mut files_created)?;
         }
         // The module below is all of the library.
         ScaffoldKind::Library if request.modules => {}
@@ -265,36 +260,36 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
 
             let (signature, end) = template::declaration(template.language, &stems.namespace);
             let header = format!("{name}.{}", template.header_ext);
-            let header_path = include_pkg_dir.join(&header);
-            if !entry_exists(&header_path)? {
-                let header_body = render_library_header(template.header_linkage, &signature, &end);
-                write_new_file(&header_path, header_body.as_bytes())?;
-                files_created.push(header_path);
-            }
+            let header_body = render_library_header(template.header_linkage, &signature, &end);
+            write_if_absent(
+                include_pkg_dir.join(&header),
+                &header_body,
+                &mut files_created,
+            )?;
 
-            let src_path = src_dir.join(format!("{name}.{}", template.source_ext));
-            if !entry_exists(&src_path)? {
-                let include = format!("{name}/{header}");
-                let source_body = render_library_source(&include, &signature, &end);
-                write_new_file(&src_path, source_body.as_bytes())?;
-                files_created.push(src_path);
-            }
+            let include = format!("{name}/{header}");
+            let source_body = render_library_source(&include, &signature, &end);
+            write_if_absent(
+                src_dir.join(format!("{name}.{}", template.source_ext)),
+                &source_body,
+                &mut files_created,
+            )?;
         }
     }
 
     if request.modules {
-        let module_path = src_dir.join(format!("{name}.cppm"));
-        if !entry_exists(&module_path)? {
-            write_new_file(&module_path, render_module_source(&stems).as_bytes())?;
-            files_created.push(module_path);
-        }
+        write_if_absent(
+            src_dir.join(format!("{name}.cppm")),
+            &render_module_source(&stems),
+            &mut files_created,
+        )?;
     }
 
-    let gitignore_path = request.dest_dir.join(".gitignore");
-    if !entry_exists(&gitignore_path)? {
-        write_new_file(&gitignore_path, GITIGNORE_TEMPLATE.as_bytes())?;
-        files_created.push(gitignore_path);
-    }
+    write_if_absent(
+        request.dest_dir.join(".gitignore"),
+        GITIGNORE_TEMPLATE,
+        &mut files_created,
+    )?;
 
     Ok(ScaffoldReport {
         name,
@@ -629,6 +624,20 @@ fn entry_exists(path: &Path) -> Result<bool, ScaffoldError> {
             source,
         }),
     }
+}
+
+/// Write `body` to `path` and record the file, unless something is
+/// there: the scaffold never replaces what the user has.
+fn write_if_absent(
+    path: PathBuf,
+    body: &str,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), ScaffoldError> {
+    if !entry_exists(&path)? {
+        write_new_file(&path, body.as_bytes())?;
+        created.push(path);
+    }
+    Ok(())
 }
 
 fn write_new_file(path: &Path, body: &[u8]) -> Result<(), ScaffoldError> {

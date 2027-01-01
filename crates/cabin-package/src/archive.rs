@@ -49,7 +49,7 @@ pub const EXCLUDED_DIR_NAMES: &[&str] = &[
 
 /// File names excluded from package archives by default.  Matched
 /// anywhere in the tree.
-pub const EXCLUDED_FILE_NAMES: &[&str] = &[
+const EXCLUDED_FILE_NAMES: &[&str] = &[
     ".DS_Store",
     "compile_commands.json",
     "build.ninja",
@@ -165,19 +165,13 @@ fn reject_case_conflicts(files: &[PackageFile]) -> Result<(), PackageError> {
         }
     }
     for file in files {
-        let path = &file.rel_path;
-        let mut boundary = 0;
-        while let Some(slash) = path[boundary..].find('/') {
-            boundary += slash;
-            if let Some(existing) =
-                folded.get(&cabin_core::upstream::collision_fold(&path[..boundary]))
-            {
+        for dir in directories_of(&file.rel_path) {
+            if let Some(existing) = folded.get(&cabin_core::upstream::collision_fold(dir)) {
                 return Err(PackageError::CaseConflictingPaths {
                     first: existing.clone(),
-                    second: path.clone(),
+                    second: file.rel_path.clone(),
                 });
             }
-            boundary += 1;
         }
     }
     Ok(())
@@ -312,11 +306,7 @@ pub fn build_zip(
     }
     let directories: std::collections::HashSet<&str> = files
         .iter()
-        .flat_map(|f| {
-            f.rel_path
-                .match_indices('/')
-                .map(|(end, _)| &f.rel_path[..end])
-        })
+        .flat_map(|f| directories_of(&f.rel_path))
         .collect();
     if directories.len() > MAX_ENTRIES {
         return Err(PackageError::TooManyDirectories {
@@ -355,12 +345,15 @@ fn zip_write_error(source: zip::result::ZipError) -> PackageError {
     PackageError::ArchiveWrite(std::io::Error::other(source))
 }
 
+/// Each directory above `path`, the topmost first.
+fn directories_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(slash, _)| &path[..slash])
+}
+
 /// `path` and each directory above it: the spellings an `include`
 /// entry holding `path` can have.
 fn at_or_above(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/')
-        .map(|(slash, _)| &path[..slash])
-        .chain(std::iter::once(path))
+    directories_of(path).chain(std::iter::once(path))
 }
 
 /// The `include` entries, ordered so that a lookup does not walk the
@@ -435,13 +428,12 @@ fn walk(
             path: path.clone(),
             source,
         })?;
-        if include
-            .is_some_and(|include| !included(&rel_str(root, &path), file_type.is_dir(), include))
-        {
+        let rel = rel_str(root, &path);
+        if include.is_some_and(|include| !included(&rel, file_type.is_dir(), include)) {
             continue;
         }
         if file_type.is_symlink() {
-            return Err(PackageError::SymlinkNotSupported(rel_str(root, &path)));
+            return Err(PackageError::SymlinkNotSupported(rel));
         }
         // Version-control state under any spelling, and the `.git` file
         // that marks a submodule or linked worktree.
@@ -455,7 +447,7 @@ fn walk(
             if matches!(exclude_dir, Some(excluded) if path == excluded) {
                 continue;
             }
-            reject_non_portable(root, &path, name)?;
+            reject_non_portable(&rel, name)?;
             walk(root, &path, exclude_dir, include, out)?;
         } else if file_type.is_file() {
             if EXCLUDED_FILE_NAMES.contains(&name)
@@ -463,14 +455,13 @@ fn walk(
             {
                 continue;
             }
-            reject_non_portable(root, &path, name)?;
-            let rel = rel_str(root, &path);
+            reject_non_portable(&rel, name)?;
             out.push(PackageFile {
                 rel_path: rel,
                 abs_path: path,
             });
         } else {
-            return Err(PackageError::UnsupportedFileType(rel_str(root, &path)));
+            return Err(PackageError::UnsupportedFileType(rel));
         }
     }
     Ok(())
@@ -496,15 +487,15 @@ pub(super) fn rel_str(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-/// Fail packaging when the path component `name` would name a
+/// Fail packaging when `name`, the last component of `rel`, would name a
 /// different file on another platform (a Win32-reserved device name,
 /// a trailing dot or space, a forbidden character).  Run for every
 /// collected file and directory so authors hit the named rule locally
 /// instead of an asynchronous registry rejection.
-fn reject_non_portable(root: &Path, path: &Path, name: &str) -> Result<(), PackageError> {
+fn reject_non_portable(rel: &str, name: &str) -> Result<(), PackageError> {
     if let Some(violation) = cabin_fs::path::component_portability(name) {
         return Err(PackageError::NonPortablePath {
-            path: rel_str(root, path),
+            path: rel.to_owned(),
             detail: violation.detail(),
         });
     }

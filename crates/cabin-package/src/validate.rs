@@ -48,11 +48,9 @@ pub struct ValidatedPackage {
 /// table, [`PackageError::SharedPathOutsidePackage`] for a workspace
 /// root whose `[workspace.dependencies]` has a path that leads outside
 /// it, [`PackageError::Io`] if canonicalizing the manifest path
-/// fails, [`PackageError::ManifestNotAtRoot`] if it resolves to a
-/// file not named `cabin.toml`, and
-/// [`PackageError::ManifestPathHasNoParent`] if it has no parent
-/// directory.  Validation additionally yields every error of
-/// [`validate_publishable`].
+/// fails, and [`PackageError::ManifestNotAtRoot`] if it resolves to a
+/// file not named `cabin.toml`.  Validation additionally yields every
+/// error of [`validate_publishable`].
 pub fn load_and_validate_with_project(
     manifest_path: &Path,
     project_override: Option<cabin_core::Package>,
@@ -66,7 +64,7 @@ pub fn load_and_validate_with_project(
     // `[workspace]` table.
     for (name, dep) in parsed.workspace.iter().flat_map(|w| &w.dependencies) {
         if let DependencySource::Path(path) = &dep.source
-            && ensure_within_root(path.as_std_path()).is_err()
+            && !is_within_root(path.as_std_path())
         {
             return Err(PackageError::SharedPathOutsidePackage {
                 name: name.as_str().to_owned(),
@@ -91,17 +89,16 @@ pub fn load_and_validate_with_project(
         })?;
     // The archive carries the root `cabin.toml`; metadata read from
     // any other file would describe a different package.
-    if manifest_path.file_name() != Some(OsStr::new(ROOT_MANIFEST_NAME)) {
-        return Err(PackageError::ManifestNotAtRoot {
-            path: manifest_path,
-        });
-    }
-    let package_root = manifest_path
-        .parent()
-        .ok_or_else(|| PackageError::ManifestPathHasNoParent {
-            path: manifest_path.clone(),
-        })?
-        .to_path_buf();
+    let package_root = match manifest_path.parent() {
+        Some(root) if manifest_path.file_name() == Some(OsStr::new(ROOT_MANIFEST_NAME)) => {
+            root.to_path_buf()
+        }
+        _ => {
+            return Err(PackageError::ManifestNotAtRoot {
+                path: manifest_path,
+            });
+        }
+    };
 
     validate_publishable(&package)?;
 
@@ -187,42 +184,36 @@ pub fn validate_publishable(package: &Package) -> Result<(), PackageError> {
 
     for target in &package.targets {
         for source in target.declared_inputs() {
-            ensure_within_root(source.as_std_path()).map_err(|path| {
-                PackageError::SourceEscapesPackageRoot {
+            if !is_within_root(source.as_std_path()) {
+                return Err(PackageError::SourceEscapesPackageRoot {
                     target: target.name.as_str().to_owned(),
-                    path,
-                }
-            })?;
+                    path: source.as_std_path().to_path_buf(),
+                });
+            }
         }
     }
 
     Ok(())
 }
 
-/// Verify that a manifest-relative path stays inside the package
-/// root, lexically.  Symlinks and special files are rejected later,
-/// during archive enumeration.
-fn ensure_within_root(candidate: &Path) -> Result<(), PathBuf> {
-    if candidate.is_absolute() {
-        return Err(candidate.to_path_buf());
-    }
-    let mut depth: i32 = 0;
-    for component in candidate.components() {
+/// Whether a manifest-relative path stays inside the package root,
+/// lexically.  Symlinks and special files are rejected later, during
+/// archive enumeration.
+///
+/// Outside Verus, which has no specification of [`Path::components`];
+/// `rejects_target_source_outside_root` and
+/// `rejects_absolute_target_source` cover it.
+fn is_within_root(candidate: &Path) -> bool {
+    let mut depth = 0;
+    candidate.components().all(|component| {
         match component {
             Component::Normal(_) => depth += 1,
             Component::CurDir => {}
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(candidate.to_path_buf());
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(candidate.to_path_buf());
-            }
+            Component::ParentDir => depth -= 1,
+            Component::RootDir | Component::Prefix(_) => return false,
         }
-    }
-    Ok(())
+        depth >= 0
+    })
 }
 
 #[cfg(test)]
@@ -320,22 +311,28 @@ fmt = ">=10.0.0 <11.0.0"
 
     #[test]
     fn rejects_target_source_outside_root() {
-        let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str(
-                r#"[package]
+        for source in ["../outside.cc", "src/../../outside.cc"] {
+            let dir = TempDir::new().unwrap();
+            dir.child("cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
 name = "app"
 version = "0.1.0"
 cxx-standard = "c++17"
 
 [target.app]
 type = "executable"
-sources = ["../outside.cc"]
-"#,
-            )
-            .unwrap();
-        let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert_matches!(err, PackageError::SourceEscapesPackageRoot { .. });
+sources = ["{source}"]
+"#
+                ))
+                .unwrap();
+            let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
+            assert_matches!(
+                err,
+                PackageError::SourceEscapesPackageRoot { .. },
+                "{source}"
+            );
+        }
     }
 
     #[test]
