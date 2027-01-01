@@ -7,6 +7,20 @@ use super::*;
 #[cfg(unix)]
 use std::path::PathBuf;
 
+const DEMO: &str = r#"[package]
+name = "demo"
+version = "0.1.0"
+"#;
+
+/// `cabin metadata` on the package in `dir`, with `path` as `PATH`.
+fn metadata(dir: &Path, path: &Path) -> Command {
+    let mut cmd = cabin();
+    cmd.args(["metadata", "--manifest-path"])
+        .arg(dir.join("cabin.toml"))
+        .env("PATH", path);
+    cmd
+}
+
 /// Write a fake compiler/archiver `name` into `dir` and return its
 /// absolute path.  The fake is a POSIX shell script that exits 0, so
 /// `--cxx /path/to/it` resolves; `cabin metadata`'s fail-soft
@@ -22,21 +36,8 @@ fn fake_tool(dir: &Path, name: &str) -> PathBuf {
 #[test]
 fn metadata_reports_default_toolchain_source() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
+    let value = run_metadata(&dir.path().join("cabin.toml"));
     let cxx = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(cxx["kind"].as_str(), Some("cxx"));
     assert_eq!(cxx["source"].as_str(), Some("default"));
@@ -45,21 +46,9 @@ version = "0.1.0"
 #[test]
 fn metadata_requires_a_resolvable_compiler_before_detection() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let empty_path = TempDir::new().unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", empty_path.path())
-        .assert()
-        .failure();
+    let assertion = metadata(dir.path(), empty_path.path()).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("no usable C or C++ compiler found on PATH"),
@@ -71,30 +60,11 @@ version = "0.1.0"
 #[test]
 fn cli_cxx_flag_overrides_default() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let bin = TempDir::new().unwrap();
     let cxx = fake_tool(bin.path(), "my-cxx");
     let _ar = fake_tool(bin.path(), "ar");
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--cxx"])
-        .arg(&cxx)
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(metadata(dir.path(), bin.path()).arg("--cxx").arg(&cxx));
     let entry = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(entry["source"].as_str(), Some("cli"));
     assert_eq!(entry["spec"].as_str().unwrap(), cxx.to_str().unwrap());
@@ -104,54 +74,25 @@ version = "0.1.0"
 #[test]
 fn cxx_env_var_is_respected_when_no_cli_flag() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let bin = TempDir::new().unwrap();
     let cxx = fake_tool(bin.path(), "env-cxx");
     let _ar = fake_tool(bin.path(), "ar");
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env("CXX", &cxx)
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(metadata(dir.path(), bin.path()).env("CXX", &cxx));
     let entry = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(entry["source"].as_str(), Some("env"));
+    assert_eq!(entry["spec"].as_str().unwrap(), cxx.to_str().unwrap());
 }
 
 #[cfg(unix)]
 #[test]
 fn missing_explicit_cxx_errors_clearly() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let bin = TempDir::new().unwrap();
     let _ar = fake_tool(bin.path(), "ar");
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    let assertion = metadata(dir.path(), bin.path())
         .args(["--cxx", "definitely-not-a-real-compiler-99"])
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -184,17 +125,7 @@ cxx = "clang++"
 "#,
         )
         .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(&mut metadata(dir.path(), bin.path()));
     let entry = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(entry["source"].as_str(), Some("manifest"));
     assert_eq!(entry["spec"].as_str(), Some("clang++"));
@@ -383,24 +314,19 @@ cxx = "clang++"
     );
 }
 
-/// Compilers replaced at the same paths rebuild the package though no
-/// command line changed: every edge depends on the toolchain identity.
-/// The identity names no tool's path, since each command names the tool
-/// that it runs, so a C compiler at another path rebuilds no C++.
+/// The first of `names` on `PATH`.
 #[cfg(unix)]
-#[test]
-fn compilers_replaced_at_the_same_paths_rebuild() {
-    require_c_and_cxx_build_tools();
-    let find = |names: [&'static str; 3]| names.into_iter().find(|n| command_exists(n)).unwrap();
-    let (real_cc, real_cxx) = (
-        find(["cc", "clang", "gcc"]),
-        find(["c++", "clang++", "g++"]),
-    );
-    let dir = TempDir::new().unwrap();
-    let root = assert_fs::fixture::ChildPath::new(dir.path());
-    root.child("cabin.toml")
-        .write_str(
-            r#"[package]
+fn find(names: [&'static str; 3]) -> &'static str {
+    names.into_iter().find(|n| command_exists(n)).unwrap()
+}
+
+/// A C and a C++ executable, one target each.
+#[cfg(unix)]
+fn write_two_programs(root: &Path) {
+    write(
+        root,
+        "cabin.toml",
+        r#"[package]
 name = "app"
 version = "0.1.0"
 c-standard = "c11"
@@ -414,14 +340,25 @@ sources = ["src/main.c"]
 type = "executable"
 sources = ["src/main.cc"]
 "#,
-        )
-        .unwrap();
-    root.child("src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    root.child("src/main.cc")
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+    );
+    write(root, "src/main.c", "int main(void) { return 0; }\n");
+    write(root, "src/main.cc", "int main() { return 0; }\n");
+}
+
+/// Compilers replaced at the same paths rebuild the package though no
+/// command line changed: every edge depends on the toolchain identity.
+/// The identity names no tool's path, since each command names the tool
+/// that it runs, so a C compiler at another path rebuilds no C++.
+#[cfg(unix)]
+#[test]
+fn compilers_replaced_at_the_same_paths_rebuild() {
+    require_c_and_cxx_build_tools();
+    let (real_cc, real_cxx) = (
+        find(["cc", "clang", "gcc"]),
+        find(["c++", "clang++", "g++"]),
+    );
+    let dir = TempDir::new().unwrap();
+    write_two_programs(dir.path());
     let bin = TempDir::new().unwrap();
     let (cc, cxx) = (bin.path().join("cc"), bin.path().join("cxx"));
     let install = |version: &str| {
@@ -485,32 +422,8 @@ exec {real} "$@"
 #[test]
 fn relative_compiler_paths_resolve_against_the_current_directory() {
     require_c_and_cxx_build_tools();
-    let find = |names: [&'static str; 3]| names.into_iter().find(|n| command_exists(n)).unwrap();
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-cxx-standard = "c++17"
-
-[target.capp]
-type = "executable"
-sources = ["src/main.c"]
-
-[target.cxxapp]
-type = "executable"
-sources = ["src/main.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.c")
-        .write_str("int main(void) { return 0; }\n")
-        .unwrap();
-    dir.child("src/main.cc")
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+    write_two_programs(dir.path());
     fs::create_dir(dir.path().join("bin")).unwrap();
     for (fake, real) in [
         ("cc", find(["cc", "clang", "gcc"])),
@@ -528,7 +441,8 @@ sources = ["src/main.cc"]
         .success();
 }
 
-#[cfg(unix)]
+/// A program that prints the `ENVDEP` of the `envdep.h` which its C++ and
+/// its C source find, and the oldest macOS that it supports or 0.
 fn variable_project() -> TempDir {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
@@ -684,36 +598,9 @@ fn msvc_variable_changes_rebuild() {
         eprintln!("skipping: no activated MSVC environment");
         return;
     };
-    let dir = TempDir::new().unwrap();
-    let root = assert_fs::fixture::ChildPath::new(dir.path());
-    root.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-c-standard = "c11"
-cxx-standard = "c++17"
-
-[target.app]
-type = "executable"
-sources = ["src/main.cc", "src/value.c"]
-"#,
-        )
-        .unwrap();
-    root.child("src/value.c")
-        .write_str("#include <envdep.h>\nint c_value(void) { return ENVDEP; }\n")
-        .unwrap();
-    root.child("src/main.cc")
-        .write_str(
-            r#"#include <cstdio>
-#include <envdep.h>
-extern "C" int c_value(void);
-int main() { std::printf("value=%d,%d\n", ENVDEP, c_value()); }
-"#,
-        )
-        .unwrap();
+    let dir = variable_project();
     for (name, value) in [("one", 1), ("two", 2)] {
-        root.child(format!("{name}/envdep.h"))
+        dir.child(format!("{name}/envdep.h"))
             .write_str(&format!("#define ENVDEP {value}\n"))
             .unwrap();
     }
@@ -805,10 +692,7 @@ version = "0.1.0"
             cmd.args(["metadata", "--manifest-path"])
                 .arg(project.path().join("cabin.toml"))
                 .env("CABIN_CONFIG_HOME", home.path())
-                .env("PATH", bin.path())
-                .env_remove("CXX")
-                .env_remove("CC")
-                .env_remove("AR");
+                .env("PATH", bin.path());
             cmd
         };
         // `cabin metadata` reports a wrapper it cannot resolve as a
@@ -837,7 +721,7 @@ version = "0.1.0"
         assert!(!ran.exists());
 
         home.child("config.toml")
-            .write_str(&format!("[trust]\nprojects = [{:?}]\n", project.path()))
+            .write_str(&trust_table(project.path()))
             .unwrap();
         metadata().assert().success();
         assert!(ran.exists(), "the trusted project's tool runs");
@@ -874,14 +758,13 @@ cxx = "./shim"
     recording_tool(evil.path(), "shim");
     let home = TempDir::new().unwrap();
     home.child("config.toml")
-        .write_str(&format!("[trust]\nprojects = [{:?}]\n", safe.path()))
+        .write_str(&trust_table(safe.path()))
         .unwrap();
     cabin_with_config()
         .current_dir(evil.path())
         .arg("metadata")
         .env("CABIN_CONFIG_HOME", home.path())
         .env("PATH", bin.path())
-        .env_remove("CXX")
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -896,14 +779,7 @@ cxx = "./shim"
 #[test]
 fn compiler_spawn_failures_show_the_cause_once() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let bin = TempDir::new().unwrap();
     let broken = bin.path().join("broken");
     // The interpreter resolves against the working directory, which lacks it.
@@ -935,14 +811,7 @@ version = "0.1.0"
 #[test]
 fn wrapper_spawn_failures_show_the_cause_once() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(dir.path(), "cabin.toml", DEMO);
     let bin = TempDir::new().unwrap();
     let broken = bin.path().join("broken");
     // The interpreter resolves against the working directory, which lacks it.

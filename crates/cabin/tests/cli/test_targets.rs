@@ -35,7 +35,7 @@ deps = ["demo"]
 }
 
 /// [`passing_test_project`] with an example target.
-fn project_with_dev_kinds() -> TempDir {
+pub(crate) fn project_with_dev_kinds() -> TempDir {
     let dir = passing_test_project();
     let manifest = dir.child("cabin.toml");
     let targets = fs::read_to_string(manifest.path()).unwrap();
