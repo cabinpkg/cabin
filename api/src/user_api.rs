@@ -3,6 +3,9 @@
 //! [`crate::documents`] for the read plane. Response shapes are
 //! deterministic; token hashes never appear in any of them.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use crate::quota::ClassQuotas;
@@ -178,31 +181,18 @@ pub struct SearchVersionRow {
 /// downloads over verified versions (yanked included - they stay
 /// downloadable).
 pub fn search_json(rows: &[SearchVersionRow], query: &str) -> String {
-    struct Hit<'a> {
-        rank: u8,
-        full_name: String,
-        scope: &'a str,
-        name: &'a str,
-        newest: &'a SearchVersionRow,
-        downloads: u64,
-    }
-    let mut hits: Vec<Hit<'_>> = Vec::new();
+    let mut packages: BTreeMap<(&str, &str), (&SearchVersionRow, u64)> = BTreeMap::new();
     for row in rows {
-        if let Some(hit) = hits
-            .iter_mut()
-            .find(|hit| hit.scope == row.scope && hit.name == row.name)
-        {
-            hit.downloads += row.downloads;
-            if (row.published_at.as_str(), row.version.as_str())
-                > (
-                    hit.newest.published_at.as_str(),
-                    hit.newest.version.as_str(),
-                )
-            {
-                hit.newest = row;
-            }
-        } else {
-            let full_name = format!("{}/{}", row.scope, row.name);
+        let (newest, downloads) = packages.entry((&row.scope, &row.name)).or_insert((row, 0));
+        *downloads += row.downloads;
+        if (&row.published_at, &row.version) > (&newest.published_at, &newest.version) {
+            *newest = row;
+        }
+    }
+    let mut hits: Vec<_> = packages
+        .into_iter()
+        .map(|((scope, name), (newest, downloads))| {
+            let full_name = format!("{scope}/{name}");
             let rank = if full_name == query {
                 0
             } else if full_name.starts_with(query) {
@@ -210,33 +200,20 @@ pub fn search_json(rows: &[SearchVersionRow], query: &str) -> String {
             } else {
                 2
             };
-            hits.push(Hit {
-                rank,
-                full_name,
-                scope: &row.scope,
-                name: &row.name,
-                newest: row,
-                downloads: row.downloads,
-            });
-        }
-    }
-    hits.sort_by(|a, b| {
-        (a.rank, std::cmp::Reverse(a.downloads), &a.full_name).cmp(&(
-            b.rank,
-            std::cmp::Reverse(b.downloads),
-            &b.full_name,
-        ))
-    });
+            ((rank, Reverse(downloads), full_name), newest)
+        })
+        .collect();
+    hits.sort_by(|(a, _), (b, _)| a.cmp(b));
     hits.truncate(SEARCH_LIMIT);
     let results: Vec<serde_json::Value> = hits
         .iter()
-        .map(|hit| {
+        .map(|((_, Reverse(downloads), _), newest)| {
             serde_json::json!({
-                "scope": hit.scope,
-                "name": hit.name,
-                "version": hit.newest.version,
-                "yanked": hit.newest.yanked,
-                "downloads": hit.downloads,
+                "scope": newest.scope,
+                "name": newest.name,
+                "version": newest.version,
+                "yanked": newest.yanked,
+                "downloads": downloads,
             })
         })
         .collect();
@@ -260,46 +237,24 @@ pub struct DependentVersionRow {
 /// `published_at`, version string breaking ties). Ordered by scope,
 /// then name.
 pub fn reverse_dependencies_json(rows: &[DependentVersionRow]) -> String {
-    struct Dependent<'a> {
-        scope: &'a str,
-        name: &'a str,
-        matching: u64,
-        newest: &'a DependentVersionRow,
-    }
-    let mut dependents: Vec<Dependent<'_>> = Vec::new();
+    let mut dependents: BTreeMap<(&str, &str), (&DependentVersionRow, u64)> = BTreeMap::new();
     for row in rows {
-        match dependents
-            .iter_mut()
-            .find(|dependent| dependent.scope == row.scope && dependent.name == row.name)
-        {
-            Some(dependent) => {
-                dependent.matching += 1;
-                if (row.published_at.as_str(), row.version.as_str())
-                    > (
-                        dependent.newest.published_at.as_str(),
-                        dependent.newest.version.as_str(),
-                    )
-                {
-                    dependent.newest = row;
-                }
-            }
-            None => dependents.push(Dependent {
-                scope: &row.scope,
-                name: &row.name,
-                matching: 1,
-                newest: row,
-            }),
+        let (newest, matching) = dependents
+            .entry((&row.scope, &row.name))
+            .or_insert((row, 0));
+        *matching += 1;
+        if (&row.published_at, &row.version) > (&newest.published_at, &newest.version) {
+            *newest = row;
         }
     }
-    dependents.sort_by_key(|dependent| (dependent.scope, dependent.name));
     let dependents: Vec<serde_json::Value> = dependents
-        .iter()
-        .map(|dependent| {
+        .into_iter()
+        .map(|((scope, name), (newest, matching))| {
             serde_json::json!({
-                "scope": dependent.scope,
-                "name": dependent.name,
-                "matching_versions": dependent.matching,
-                "newest_matching_version": dependent.newest.version,
+                "scope": scope,
+                "name": name,
+                "matching_versions": matching,
+                "newest_matching_version": newest.version,
             })
         })
         .collect();
@@ -341,10 +296,7 @@ pub fn package_detail_json(
     rows: &[PackageDetailRow],
 ) -> Result<String, String> {
     let mut rows: Vec<&PackageDetailRow> = rows.iter().collect();
-    rows.sort_by(|a, b| {
-        (b.published_at.as_str(), b.version.as_str())
-            .cmp(&(a.published_at.as_str(), a.version.as_str()))
-    });
+    rows.sort_by(|a, b| (&b.published_at, &b.version).cmp(&(&a.published_at, &a.version)));
     let Some(newest) = rows.first() else {
         return Err(format!("no verified rows to compose for {scope}/{name}"));
     };

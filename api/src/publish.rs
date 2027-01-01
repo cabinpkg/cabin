@@ -748,12 +748,8 @@ fn validate_links(
     // renders it name-sorted; `preserve_order` keeps the wire order
     // observable here.  After the grammar pass, so a
     // table violating both reports the grammar error first.
-    let mut previous: Option<&str> = None;
-    for target in links.keys() {
-        if previous.is_some_and(|earlier| earlier.as_bytes() >= target.as_bytes()) {
-            return Err(LINKS_NOT_SORTED);
-        }
-        previous = Some(target);
+    if !links.keys().is_sorted() {
+        return Err(LINKS_NOT_SORTED);
     }
     // Cross-table pass last, matching the client loader's ordering:
     // a table violating both reports the grammar/uniqueness error.
