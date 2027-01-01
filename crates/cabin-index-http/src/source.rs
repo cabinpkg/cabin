@@ -24,7 +24,7 @@ use crate::saved::{NOT_FOUND, SavedIndex};
 pub(crate) const PARALLEL_FETCHES: usize = 4;
 
 /// What Cabin reads of a validated `<base>/config.json`.
-/// `cabin_registry_file::RegistryConfig` has the whole shape; it is
+/// `layout.rs` of `cabin-registry-file` has the whole shape; it is
 /// stated again here so that `cabin-index-http` does not depend on
 /// that crate.
 #[derive(Debug, Clone, PartialEq, Eq)]

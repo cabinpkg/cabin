@@ -5,7 +5,7 @@ use cabin_package::{PackageMetadata, StagedPackage};
 
 use crate::atomic::atomically_write;
 use crate::error::RegistryError;
-use crate::index::{InsertDisposition, insert_version, read_optional, render};
+use crate::index::{PackageIndex, insert_version, read_optional, render};
 use crate::layout::FileRegistry;
 use crate::lock::RegistryLock;
 
@@ -82,8 +82,8 @@ pub fn publish_to_registry(
 /// (`plan_publish`): [`RegistryError::NewRevisionRequiresOptIn`],
 /// [`RegistryError::RevisionCollision`],
 /// [`RegistryError::OrphanedArtifact`],
-/// [`RegistryError::PackageIndexInvalid`] for a non-SemVer metadata
-/// version, and the existing-index read errors of [`read_optional`].
+/// [`RegistryError::PackageIndexInvalid`] for metadata without a
+/// license, and the errors of reading the existing index.
 pub fn validate_publish(
     request: &RegistryPublishRequest<'_>,
 ) -> Result<RegistryPublishOutcome, RegistryError> {
@@ -95,22 +95,23 @@ pub fn validate_publish(
 fn publish_locked(
     request: &RegistryPublishRequest<'_>,
 ) -> Result<RegistryPublishOutcome, RegistryError> {
-    // `open_or_initialize` creates the configured directories.
-    let layout = FileRegistry::inspect(request.registry_dir)?;
-    layout.refuse_symlinks_below(&layout.packages_dir())?;
-    layout.refuse_symlinks_below(&layout.archives_dir())?;
-    let registry = FileRegistry::open_or_initialize(request.registry_dir)?;
+    let registry = FileRegistry::inspect(request.registry_dir)?;
+    registry.refuse_symlinks_below(&registry.packages_dir())?;
+    registry.refuse_symlinks_below(&registry.archives_dir())?;
+    registry.initialize()?;
     let metadata = staged_metadata_for_registry(&registry, request.staged);
-    let plan = plan_publish(&registry, request, &metadata)?;
+    let PublishPlan {
+        mut outcome,
+        new_index,
+    } = plan_publish(&registry, request, &metadata)?;
 
-    if plan.disposition == InsertDisposition::NoOp {
+    let Some(new_index) = new_index else {
         // Byte-identical republication: the index already records
         // this revision.  The no-op is also the self-heal path:
         // re-place a missing artifact file, and rewrite one whose
         // bytes drifted from the staged archive (truncation or
         // corruption would fail checksum verification on every
         // fetch, and republishing is the natural repair).
-        let mut outcome = plan.outcome;
         let stored = fs::read(&outcome.artifact_path).ok();
         if stored.as_deref() != Some(request.staged.archive_bytes.as_slice()) {
             ensure_parent_dir(&outcome.artifact_path)?;
@@ -118,31 +119,31 @@ fn publish_locked(
             outcome.registry_modified = true;
         }
         return Ok(outcome);
-    }
+    };
 
-    ensure_parent_dir(&plan.outcome.artifact_path)?;
-    ensure_parent_dir(&plan.outcome.package_index_path)?;
+    ensure_parent_dir(&outcome.artifact_path)?;
+    ensure_parent_dir(&outcome.package_index_path)?;
 
     // Phase 1: place the artifact via atomic rename.
-    atomically_write(&plan.outcome.artifact_path, &request.staged.archive_bytes)?;
+    atomically_write(&outcome.artifact_path, &request.staged.archive_bytes)?;
 
     // Phase 2: update the index.  On failure, remove the phase-1
     // artifact: `plan_publish` found no file at that path and the
     // lock excludes other publishers, so the removal deletes only
     // this run's bytes.
     let write_index = || -> Result<(), RegistryError> {
-        let body = render(&plan.new_index, &plan.outcome.package_index_path)?;
-        atomically_write(&plan.outcome.package_index_path, body.as_bytes())
+        let body = render(&new_index)?;
+        atomically_write(&outcome.package_index_path, body.as_bytes())
     };
     if let Err(err) = write_index() {
         // If the rollback itself fails the registry is left with an
         // orphaned artifact; surface that now (with the remedy)
         // instead of letting the *next* publish fail with a bare
         // `OrphanedArtifact` whose cause is long gone.
-        if let Err(cleanup) = fs::remove_file(&plan.outcome.artifact_path) {
+        if let Err(cleanup) = fs::remove_file(&outcome.artifact_path) {
             return Err(RegistryError::PublishRollback {
                 index_error: Box::new(err),
-                artifact_path: plan.outcome.artifact_path.clone(),
+                artifact_path: outcome.artifact_path.clone(),
                 cleanup,
             });
         }
@@ -151,7 +152,7 @@ fn publish_locked(
 
     Ok(RegistryPublishOutcome {
         registry_modified: true,
-        ..plan.outcome
+        ..outcome
     })
 }
 
@@ -168,12 +169,11 @@ fn ensure_parent_dir(path: &Path) -> Result<(), RegistryError> {
 }
 
 /// Everything [`publish_locked`] needs decided before it writes:
-/// the reported outcome, whether the write phase runs at all, and
-/// the fully-spliced index document to render when it does.
+/// the reported outcome, and the fully-spliced index document, or
+/// `None` when the index already records the revision.
 struct PublishPlan {
     outcome: RegistryPublishOutcome,
-    disposition: InsertDisposition,
-    new_index: crate::index::PackageIndex,
+    new_index: Option<PackageIndex>,
 }
 
 /// Build a [`PublishPlan`] without writing anything.  Validates
@@ -191,15 +191,6 @@ fn plan_publish(
     // Paths derive from the *typed* staged identity; staging derives
     // the metadata from the same package, so the two agree.
     let package_index_path = registry.package_index_path(&staged.name);
-    let version = semver::Version::parse(&metadata.version).map_err(|err| {
-        RegistryError::PackageIndexInvalid {
-            path: package_index_path.clone(),
-            message: format!(
-                "metadata version {:?} is not valid SemVer: {err}",
-                metadata.version
-            ),
-        }
-    })?;
     // Index readers refuse a version entry without a license, so the
     // writer never emits one.
     if metadata.license.is_none() {
@@ -209,16 +200,22 @@ fn plan_publish(
         });
     }
     let revision = crate::index::revision_of(metadata).to_owned();
-    let artifact_path = registry.artifact_path(&staged.name, &version, &revision);
+    let artifact_path = registry.artifact_path(&staged.name, &staged.version, &revision);
 
     registry.refuse_symlinks_below(&package_index_path)?;
     registry.refuse_symlinks_below(&artifact_path)?;
 
     let existing = read_optional(&package_index_path)?;
-    let (new_index, disposition) =
-        insert_version(existing, metadata, &publish_stamp(), request.new_revision)?;
+    let new_index = insert_version(
+        existing,
+        &package_index_path,
+        &staged.version,
+        metadata,
+        &publish_stamp(),
+        request.new_revision,
+    )?;
 
-    if disposition == InsertDisposition::Inserted && artifact_path.exists() {
+    if new_index.is_some() && artifact_path.exists() {
         return Err(RegistryError::OrphanedArtifact {
             name: metadata.name.clone(),
             version: metadata.version.clone(),
@@ -233,12 +230,11 @@ fn plan_publish(
             artifact_path,
             registry_modified: false,
             registry_initialized: registry.was_initialized_now(),
-            source_path: registry.relative_source_path(&staged.name, &version, &revision),
+            source_path: registry.relative_source_path(&staged.name, &staged.version, &revision),
             checksum: metadata.checksum.clone(),
-            no_op: disposition == InsertDisposition::NoOp,
+            no_op: new_index.is_none(),
             revision,
         },
-        disposition,
         new_index,
     })
 }
@@ -665,30 +661,40 @@ mod tests {
         assert!(!outcome.no_op);
     }
 
+    /// An index whose version key is not `SemVer`, or that lists the
+    /// version to publish without `revisions`, is refused by its path and
+    /// stays as it is.
     #[test]
     fn invalid_existing_version_leaves_index_intact_and_no_new_artifact() {
-        let dir = TempDir::new().unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
-        let incoming = staged("fmtlib/fmt", "10.2.1", b"new bytes");
-        let index = registry.package_index_path(&incoming.name);
-        let artifact = registry.artifact_path(&incoming.name, &ver("10.2.1"), rev_of(&incoming));
-        // Sorting the index for publication requires SemVer keys.
-        let original = r#"{"schema":1,"name":"fmtlib/fmt","versions":{"invalid":{}}}"#;
-        dir.child("packages/fmtlib/fmt.json")
-            .write_str(original)
-            .unwrap();
+        for (versions, not_json) in [(r#"{"invalid":{}}"#, true), (r#"{"10.2.1":{}}"#, false)] {
+            let dir = TempDir::new().unwrap();
+            let registry = FileRegistry::inspect(dir.path()).unwrap();
+            let incoming = staged("fmtlib/fmt", "10.2.1", b"new bytes");
+            let index = registry.package_index_path(&incoming.name);
+            let artifact =
+                registry.artifact_path(&incoming.name, &ver("10.2.1"), rev_of(&incoming));
+            let original = format!(r#"{{"schema":1,"name":"fmtlib/fmt","versions":{versions}}}"#);
+            dir.child("packages/fmtlib/fmt.json")
+                .write_str(&original)
+                .unwrap();
 
-        let err = publish_to_registry(&RegistryPublishRequest {
-            registry_dir: dir.path(),
-            staged: &incoming,
-            new_revision: false,
-        })
-        .unwrap_err();
+            let err = publish_to_registry(&RegistryPublishRequest {
+                registry_dir: dir.path(),
+                staged: &incoming,
+                new_revision: false,
+            })
+            .unwrap_err();
 
-        assert_matches!(err, RegistryError::PackageIndexInvalid { path, .. } if path == index);
-        assert_eq!(fs::read_to_string(&index).unwrap(), original);
-        assert!(!artifact.try_exists().unwrap());
-        RegistryLock::acquire(dir.path()).unwrap();
+            if not_json {
+                assert_matches!(err, RegistryError::PackageIndexJson { path, .. } if path == index);
+            } else {
+                assert_matches!(err, RegistryError::PackageIndexInvalid { path, message }
+                    if path == index && message.contains("no `revisions` map"));
+            }
+            assert_eq!(fs::read_to_string(&index).unwrap(), original);
+            assert!(!artifact.try_exists().unwrap());
+            RegistryLock::acquire(dir.path()).unwrap();
+        }
     }
 
     #[test]
@@ -698,7 +704,10 @@ mod tests {
         // Initialize registry, then drop an artifact directly (at the
         // revision-qualified path the incoming publish will target)
         // without updating the index - that's the "orphan" state.
-        FileRegistry::open_or_initialize(registry_dir.path()).unwrap();
+        FileRegistry::inspect(registry_dir.path())
+            .unwrap()
+            .initialize()
+            .unwrap();
         let incoming = staged("fmtlib/fmt", "10.2.1", b"new bytes");
         registry_dir
             .child(format!(
@@ -757,6 +766,35 @@ mod tests {
                 rev_of(&s)
             )
         );
+    }
+
+    /// The index write fails after the archive is in place: the
+    /// registry's `archives` directory is where the index file must go.
+    #[test]
+    fn a_failed_index_write_removes_the_new_artifact() {
+        let dir = TempDir::new().unwrap();
+        dir.child("config.json")
+            .write_str(
+                r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"packages/fmtlib/fmt.json"}"#,
+            )
+            .unwrap();
+        let incoming = staged("fmtlib/fmt", "10.2.1", b"new bytes");
+        let registry = FileRegistry::inspect(dir.path()).unwrap();
+        let index = registry.package_index_path(&incoming.name);
+        let artifact = registry.artifact_path(&incoming.name, &ver("10.2.1"), rev_of(&incoming));
+        assert!(artifact.starts_with(&index));
+
+        let err = publish_to_registry(&RegistryPublishRequest {
+            registry_dir: dir.path(),
+            staged: &incoming,
+            new_revision: false,
+        })
+        .unwrap_err();
+
+        assert_matches!(err, RegistryError::Io { path, .. } if path == index);
+        assert!(artifact.parent().unwrap().is_dir());
+        assert!(!artifact.try_exists().unwrap());
+        RegistryLock::acquire(dir.path()).unwrap();
     }
 
     #[test]

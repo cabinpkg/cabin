@@ -23,11 +23,11 @@ const DEFAULT_ARCHIVES_DIR: &str = "archives";
 /// only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RegistryConfig {
-    pub schema: u32,
-    pub kind: String,
-    pub packages: String,
-    pub archives: String,
+pub(crate) struct RegistryConfig {
+    schema: u32,
+    kind: String,
+    packages: String,
+    archives: String,
     /// This and the next two tell clients of an HTTP copy of this
     /// registry where and how to ask.  Unused here: read so that
     /// publishing into such a registry works.
@@ -55,7 +55,7 @@ pub struct RegistryConfig {
 impl RegistryConfig {
     /// Default config emitted when `cabin publish --registry-dir`
     /// initializes a fresh registry.
-    pub fn fresh() -> Self {
+    fn fresh() -> Self {
         Self {
             schema: REGISTRY_CONFIG_SCHEMA,
             kind: REGISTRY_KIND.to_owned(),
@@ -103,15 +103,15 @@ impl RegistryConfig {
     }
 }
 
-/// A loaded or freshly-initialized file registry.  Keeps the on-disk
-/// root and parsed config together so the publish flow can resolve
-/// every path through it.
+/// A file registry, or the one that [`FileRegistry::initialize`]
+/// creates.  Keeps the on-disk root and parsed config together so the
+/// publish flow can resolve every path through it.
 #[derive(Debug, Clone)]
 pub struct FileRegistry {
     root: PathBuf,
     config: RegistryConfig,
-    /// `true` if the on-disk registry was missing and this invocation
-    /// initialized it (or *would* initialize it in dry-run mode).
+    /// `true` if there was no `config.json`, so this invocation creates
+    /// it (or *would* create it in dry-run mode).
     initialized_now: bool,
 }
 
@@ -152,47 +152,9 @@ impl FileRegistry {
         })
     }
 
-    /// Open the registry, first creating `config.json` and the layout
-    /// directories when `root` has no `config.json`.
-    ///
-    /// # Errors
-    /// When `config.json` already exists, propagates the errors of
-    /// [`Self::open`].  Otherwise returns [`RegistryError::Io`] if
-    /// creating the layout directories or writing `config.json` fails,
-    /// or [`RegistryError::Json`] if serializing the default config
-    /// fails.
-    pub fn open_or_initialize(root: &Path) -> Result<Self, RegistryError> {
-        let config_path = root.join(REGISTRY_CONFIG_FILENAME);
-        if config_path.is_file() {
-            return Self::open(root);
-        }
-        fs::create_dir_all(root).map_err(|source| RegistryError::Io {
-            path: root.to_path_buf(),
-            source,
-        })?;
-        let config = RegistryConfig::fresh();
-        let mut body = serde_json::to_string_pretty(&config)?;
-        body.push('\n');
-        atomically_write(&config_path, body.as_bytes())?;
-        fs::create_dir_all(root.join(&config.packages)).map_err(|source| RegistryError::Io {
-            path: root.join(&config.packages),
-            source,
-        })?;
-        fs::create_dir_all(root.join(&config.archives)).map_err(|source| RegistryError::Io {
-            path: root.join(&config.archives),
-            source,
-        })?;
-        Ok(Self {
-            root: root.to_path_buf(),
-            config,
-            initialized_now: true,
-        })
-    }
-
-    /// Inspect-only counterpart to [`Self::open_or_initialize`].  If
-    /// `config.json` is present the registry is opened and validated;
-    /// otherwise the report describes the layout that *would* be
-    /// initialized, without touching the filesystem.
+    /// Open the registry at `root` without writing anything.  If it has
+    /// no `config.json`, the result describes the layout that
+    /// [`Self::initialize`] creates.
     ///
     /// # Errors
     /// Propagates the errors of [`Self::open`] when `config.json` is
@@ -206,6 +168,37 @@ impl FileRegistry {
             config: RegistryConfig::fresh(),
             initialized_now: true,
         })
+    }
+
+    /// Create `config.json` and the layout directories if
+    /// [`Self::inspect`] found no `config.json`.
+    ///
+    /// Outside Verus: the only decision is what `Path::is_file`, which has
+    /// no specification, answered in [`Self::inspect`].  The answer must
+    /// still hold here: this replaces a `config.json` that was written in
+    /// between.  `initialize_creates_layout` and
+    /// `initialize_leaves_an_existing_registry_alone` cover both answers.
+    ///
+    /// # Errors
+    /// Returns [`RegistryError::Io`] if creating a directory or writing
+    /// `config.json` fails, or [`RegistryError::Json`] if serializing
+    /// the default config fails.
+    pub fn initialize(&self) -> Result<(), RegistryError> {
+        if !self.initialized_now {
+            return Ok(());
+        }
+        let create = |path: &Path| {
+            fs::create_dir_all(path).map_err(|source| RegistryError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        };
+        create(&self.root)?;
+        let mut body = serde_json::to_string_pretty(&self.config)?;
+        body.push('\n');
+        atomically_write(&self.root.join(REGISTRY_CONFIG_FILENAME), body.as_bytes())?;
+        create(&self.packages_dir())?;
+        create(&self.archives_dir())
     }
 
     /// Refuse a symlink at any existing component of `path` below the
@@ -225,9 +218,8 @@ impl FileRegistry {
         &self.root
     }
 
-    /// Whether the most recent open call had to create `config.json`
-    /// (or, for [`Self::inspect`], would have to).  Surfaced in the
-    /// publish report so dry-run output can say "registry would be
+    /// Whether [`Self::inspect`] found no `config.json`.  Surfaced in
+    /// the publish report so dry-run output can say "registry would be
     /// initialized".
     pub fn was_initialized_now(&self) -> bool {
         self.initialized_now
@@ -359,10 +351,17 @@ mod tests {
     use predicates::prelude::*;
     use std::assert_matches;
 
+    /// The registry at `root`, created if there is none.
+    fn initialized(root: &Path) -> FileRegistry {
+        let registry = FileRegistry::inspect(root).unwrap();
+        registry.initialize().unwrap();
+        registry
+    }
+
     #[test]
-    fn open_or_initialize_creates_layout() {
+    fn initialize_creates_layout() {
         let dir = TempDir::new().unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         assert!(registry.was_initialized_now());
         let config = dir.child(REGISTRY_CONFIG_FILENAME);
         config.assert(predicate::path::is_file());
@@ -375,9 +374,21 @@ mod tests {
     }
 
     #[test]
+    fn initialize_leaves_an_existing_registry_alone() {
+        let dir = TempDir::new().unwrap();
+        let written = r#"{"schema":2,"kind":"file-registry","packages":"meta","archives":"blobs"}"#;
+        let config = dir.child(REGISTRY_CONFIG_FILENAME);
+        config.write_str(written).unwrap();
+        assert!(!initialized(dir.path()).was_initialized_now());
+        config.assert(written);
+        dir.child("meta").assert(predicate::path::missing());
+        dir.child("blobs").assert(predicate::path::missing());
+    }
+
+    #[test]
     fn open_existing_registry_succeeds() {
         let dir = TempDir::new().unwrap();
-        FileRegistry::open_or_initialize(dir.path()).unwrap();
+        initialized(dir.path());
         let opened = FileRegistry::open(dir.path()).unwrap();
         assert!(!opened.was_initialized_now());
     }
@@ -518,7 +529,7 @@ mod tests {
     #[test]
     fn paths_are_deterministic() {
         let dir = TempDir::new().unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         let v = semver::Version::parse("10.2.1").unwrap();
         let fmt = PackageName::new("fmt").unwrap();
         assert_eq!(
@@ -544,7 +555,7 @@ mod tests {
     #[test]
     fn scoped_paths_nest_per_component() {
         let dir = TempDir::new().unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         let v = semver::Version::parse("1.0.0").unwrap();
         let name = PackageName::new("fmtlib/fmt").unwrap();
         assert_eq!(
@@ -574,7 +585,7 @@ mod tests {
                 r#"{"schema":2,"kind":"file-registry","packages":"meta/packages","archives":"blobs"}"#,
             )
             .unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         let v = semver::Version::parse("1.0.0").unwrap();
         assert_eq!(
             registry.relative_source_path(
@@ -606,7 +617,7 @@ mod tests {
                 r#"{"schema":2,"kind":"file-registry","packages":"./packages/","archives":"./blobs"}"#,
             )
             .unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         let v = semver::Version::parse("1.0.0").unwrap();
         assert_eq!(
             registry.relative_source_path(
@@ -621,7 +632,7 @@ mod tests {
         dir.child("config.json")
             .write_str(r#"{"schema":2,"kind":"file-registry","packages":".","archives":"blobs"}"#)
             .unwrap();
-        let registry = FileRegistry::open_or_initialize(dir.path()).unwrap();
+        let registry = initialized(dir.path());
         // Index docs sit at the registry root: no climb at all for a
         // bare name, one level for a scoped one.
         assert_eq!(

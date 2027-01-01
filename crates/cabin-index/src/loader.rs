@@ -984,10 +984,10 @@ struct RawSourceArtifact {
     format: String,
 }
 
-/// Parser-side mirror of `cabin-registry-file::RegistryConfig`.  We
-/// re-implement it here rather than reaching into that crate so the
-/// `cabin-index` read path stays free of registry-mutation
-/// dependencies.
+/// The whole shape of a registry's `config.json`, as `layout.rs` of
+/// `cabin-registry-file` reads it.  It is stated again here so that
+/// `cabin-index`, which only reads, does not depend on the crate that
+/// changes registries.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRegistryConfig {
