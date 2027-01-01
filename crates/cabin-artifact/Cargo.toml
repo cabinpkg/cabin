@@ -28,7 +28,7 @@ zip = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
-predicates = "3"
+predicates = { workspace = true }
 
 [package.metadata.verus]
 verify = true

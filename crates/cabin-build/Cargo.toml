@@ -28,7 +28,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
-predicates = "3"
+predicates = { workspace = true }
 semver = { workspace = true }
 
 [lints]

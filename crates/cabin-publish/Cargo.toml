@@ -26,7 +26,7 @@ vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
-predicates = "3"
+predicates = { workspace = true }
 
 [lints]
 workspace = true
