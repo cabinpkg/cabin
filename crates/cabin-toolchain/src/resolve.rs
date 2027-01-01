@@ -29,18 +29,20 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use cabin_core::{
     ConditionalToolchainDecl, ResolvedTool, ResolvedToolchain, TargetPlatform, ToolKind,
-    ToolSource, ToolSpec, ToolchainResolutionError, ToolchainSelection, ToolchainSettings,
+    ToolSource, ToolSpec, ToolchainDecl, ToolchainResolutionError, ToolchainSettings,
 };
 
 use crate::path_search::{clang_cl_suffix, find_with_exe_suffix, search_path, split_exe};
 
 /// Deterministic environment lookup the resolver consults for
 /// `CC` / `CXX` / `AR` / `PATH`.  Production callers wrap
-/// `std::env::var_os`; tests inject a hash-map-backed closure.
+/// `std::env::var_os`.  For the build machine's tools of a build with
+/// `--target` they put `HOST_CC` in place of `CC`, and so on.  Tests
+/// inject a hash-map-backed closure.
 pub type EnvLookup<'a> = Box<dyn Fn(&str) -> Option<OsString> + 'a>;
 
 /// Predicate the resolver uses to check whether a candidate path
@@ -52,14 +54,11 @@ pub type ExecutableProbe<'a> = Box<dyn Fn(&Path) -> bool + 'a>;
 /// [`Inputs::from_process`]; tests build the struct directly with a
 /// fake env and probe.
 pub struct Inputs<'a> {
-    pub selection: &'a ToolchainSelection,
-    /// Optional config-supplied layer that slots between
-    /// environment variables and the manifest.  Typically built by
-    /// `cabin` from the merged effective config; per-tool
-    /// fields each carry their own config-source label so the
-    /// resolved [`ResolvedTool`] can attribute the value
-    /// correctly.
-    pub config: Option<&'a ConfigToolchainLayer>,
+    /// The tools the CLI flags name.
+    pub selection: &'a ToolchainDecl,
+    /// The tools the config files name, between the environment
+    /// variables and the manifest.
+    pub config: ConfigToolchainLayer,
     pub manifest: &'a ToolchainSettings,
     pub platform: &'a TargetPlatform,
     pub env: EnvLookup<'a>,
@@ -76,15 +75,6 @@ pub struct ConfigToolchainLayer {
     pub ar: Option<ConfigToolEntry>,
 }
 
-impl ConfigToolchainLayer {
-    /// Whether the layer carries no fields at all.  Useful so
-    /// callers can avoid threading an entirely empty layer
-    /// through.
-    pub fn is_empty(&self) -> bool {
-        self.cc.is_none() && self.cxx.is_none() && self.ar.is_none()
-    }
-}
-
 /// One config-derived tool entry. `source` must be a config-flavor
 /// variant of [`ToolSource`] (`UserConfig` / `WorkspaceConfig` /
 /// `PackageConfig` / `ExplicitConfig`); the resolver propagates
@@ -98,28 +88,20 @@ pub struct ConfigToolEntry {
 
 impl<'a> Inputs<'a> {
     /// Inputs that read environment variables from the running
-    /// process and check executables on disk.
+    /// process and check executables on disk, without a config layer.
     pub fn from_process(
-        selection: &'a ToolchainSelection,
+        selection: &'a ToolchainDecl,
         manifest: &'a ToolchainSettings,
         platform: &'a TargetPlatform,
     ) -> Self {
         Self {
             selection,
-            config: None,
+            config: ConfigToolchainLayer::default(),
             manifest,
             platform,
             env: Box::new(|var| std::env::var_os(var)),
             probe: Box::new(Path::is_file),
         }
-    }
-
-    /// Builder-style setter for the optional config layer.  Keeps
-    /// `from_process` callers concise when no config is active.
-    #[must_use]
-    pub fn with_config(mut self, layer: &'a ConfigToolchainLayer) -> Self {
-        self.config = Some(layer);
-        self
     }
 }
 
@@ -222,13 +204,23 @@ fn resolve_explicit(
         }
     })?;
     reject_unsupported_compiler(kind, &spec)?;
-    Ok(Some(ResolvedTool {
+    resolved(kind, path, spec, source).map(Some)
+}
+
+fn resolved(
+    kind: ToolKind,
+    path: PathBuf,
+    spec: ToolSpec,
+    source: ToolSource,
+) -> Result<ResolvedTool, ToolchainResolutionError> {
+    let path = Utf8PathBuf::from_path_buf(path)
+        .map_err(|path| ToolchainResolutionError::NonUtf8Path { kind, path })?;
+    Ok(ResolvedTool {
         kind,
-        path: camino::Utf8PathBuf::from_path_buf(path)
-            .map_err(|path| ToolchainResolutionError::NonUtf8Path { kind, path })?,
+        path,
         spec,
         source,
-    }))
+    })
 }
 
 /// Resolve `kind` from the defaults: the tool beside `lead`, the
@@ -259,13 +251,7 @@ fn resolve_default(
         });
     for (search, spec) in beside.into_iter().chain(defaults) {
         if let Some(path) = locate(&search, &inputs.env, &inputs.probe) {
-            return Ok(Some(ResolvedTool {
-                kind,
-                path: camino::Utf8PathBuf::from_path_buf(path)
-                    .map_err(|path| ToolchainResolutionError::NonUtf8Path { kind, path })?,
-                spec,
-                source: ToolSource::Default,
-            }));
+            return resolved(kind, path, spec, ToolSource::Default).map(Some);
         }
     }
     Ok(None)
@@ -275,16 +261,11 @@ fn pick_explicit(
     kind: ToolKind,
     inputs: &Inputs<'_>,
 ) -> Result<Option<(ToolSpec, ToolSource)>, ToolchainResolutionError> {
-    let cli_slot = match kind {
-        ToolKind::CCompiler => &inputs.selection.cc,
-        ToolKind::CxxCompiler => &inputs.selection.cxx,
-        ToolKind::Archiver => &inputs.selection.ar,
-    };
-    if let Some(spec) = &cli_slot.cli {
+    if let Some(spec) = inputs.selection.get(kind) {
         return Ok(Some((spec.clone(), ToolSource::Cli)));
     }
 
-    if let Some(value) = (inputs.env)(env_var_for(kind))
+    if let Some(value) = (inputs.env)(kind.env_var())
         && !value.is_empty()
     {
         // The env var names a tool (a bare command or a path) and
@@ -301,15 +282,13 @@ fn pick_explicit(
         return Ok(Some((spec, ToolSource::Env)));
     }
 
-    if let Some(layer) = inputs.config {
-        let entry = match kind {
-            ToolKind::CCompiler => &layer.cc,
-            ToolKind::CxxCompiler => &layer.cxx,
-            ToolKind::Archiver => &layer.ar,
-        };
-        if let Some(entry) = entry {
-            return Ok(Some((entry.spec.clone(), entry.source)));
-        }
+    let configured = match kind {
+        ToolKind::CCompiler => &inputs.config.cc,
+        ToolKind::CxxCompiler => &inputs.config.cxx,
+        ToolKind::Archiver => &inputs.config.ar,
+    };
+    if let Some(entry) = configured {
+        return Ok(Some((entry.spec.clone(), entry.source)));
     }
 
     for cond in &inputs.manifest.conditional {
@@ -333,14 +312,6 @@ fn matches_condition(cond: &ConditionalToolchainDecl, platform: &TargetPlatform)
     // the platform-only context is correct here.
     cond.condition
         .evaluate(&cabin_core::ConditionContext::platform_only(platform))
-}
-
-fn env_var_for(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::CCompiler => "CC",
-        ToolKind::CxxCompiler => "CXX",
-        ToolKind::Archiver => "AR",
-    }
 }
 
 fn default_fallbacks(kind: ToolKind) -> &'static [&'static str] {
@@ -489,8 +460,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cabin_core::{ToolchainDecl, ToolchainSelection};
-    use camino::Utf8PathBuf;
     use std::assert_matches;
     use std::collections::HashSet;
 
@@ -501,7 +470,7 @@ mod tests {
     }
 
     fn make_inputs<'a>(
-        selection: &'a ToolchainSelection,
+        selection: &'a ToolchainDecl,
         manifest: &'a ToolchainSettings,
         platform: &'a TargetPlatform,
         env: std::collections::HashMap<&'static str, OsString>,
@@ -509,7 +478,7 @@ mod tests {
     ) -> Inputs<'a> {
         Inputs {
             selection,
-            config: None,
+            config: ConfigToolchainLayer::default(),
             manifest,
             platform,
             env: Box::new(move |k| env.get(k).cloned()),
@@ -542,7 +511,7 @@ mod tests {
 
     #[test]
     fn defaults_pick_first_existing_compiler() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -559,8 +528,10 @@ mod tests {
     fn cli_overrides_env_and_manifest() {
         let mut manifest = ToolchainSettings::default();
         manifest.general.cxx = Some(ToolSpec::Name("g++".into()));
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::Name("clang++".into()));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("clang++".into())),
+            ..Default::default()
+        };
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin"), ("CXX", "/usr/bin/g++")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
@@ -573,8 +544,10 @@ mod tests {
     #[test]
     fn relative_path_is_anchored_to_the_current_directory() {
         let manifest = ToolchainSettings::default();
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::parse("./bin/clang++"));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::parse("./bin/clang++")),
+            ..Default::default()
+        };
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["./bin/clang++", "/usr/bin/ar"]);
@@ -596,8 +569,10 @@ mod tests {
     #[test]
     fn a_path_rooted_without_a_drive_gets_the_current_drive() {
         let manifest = ToolchainSettings::default();
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::parse(r"\tools\cl.exe"));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::parse(r"\tools\cl.exe")),
+            ..Default::default()
+        };
         let host = host();
         let env = fake_env(&[("PATH", r"\tools")]);
         let existing = path_set(&[r"\tools\cl.exe", r"\tools\lib.exe"]);
@@ -615,7 +590,7 @@ mod tests {
     fn env_overrides_manifest() {
         let mut manifest = ToolchainSettings::default();
         manifest.general.cxx = Some(ToolSpec::Name("g++".into()));
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin"), ("CXX", "/usr/bin/clang++")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
@@ -629,7 +604,7 @@ mod tests {
     fn empty_env_is_treated_as_unset() {
         let mut manifest = ToolchainSettings::default();
         manifest.general.cxx = Some(ToolSpec::Name("g++".into()));
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin"), ("CXX", "")]);
         let existing = path_set(&["/usr/bin/g++", "/usr/bin/ar"]);
@@ -647,7 +622,7 @@ mod tests {
         // it must be rejected with a typed error, never lossily
         // converted into a spec that resolves to the wrong tool.
         let manifest = ToolchainSettings::default();
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let host = host();
         let mut env: std::collections::HashMap<&'static str, OsString> =
             std::collections::HashMap::new();
@@ -683,7 +658,7 @@ mod tests {
                 },
             }],
         };
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
@@ -714,7 +689,7 @@ mod tests {
                 },
             }],
         };
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
@@ -726,8 +701,10 @@ mod tests {
 
     #[test]
     fn missing_explicit_cxx_errors_clearly() {
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::Name("clang++-99".into()));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("clang++-99".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -750,8 +727,10 @@ mod tests {
 
     #[test]
     fn cl_exe_resolves_as_a_supported_compiler() {
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::Name("cl.exe".into()));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("cl.exe".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -763,8 +742,10 @@ mod tests {
 
     #[test]
     fn lib_named_as_a_compiler_is_rejected() {
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::Name("lib".into()));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("lib".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -802,10 +783,10 @@ mod tests {
 
     #[test]
     fn a_batch_file_tool_is_rejected_on_windows() {
-        let selection = ToolchainSelection::default().with_cli(
-            ToolKind::CCompiler,
-            ToolSpec::Name("/zig/zig-cc.cmd".into()),
-        );
+        let selection = ToolchainDecl {
+            cc: Some(ToolSpec::Name("/zig/zig-cc.cmd".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -828,7 +809,7 @@ mod tests {
 
     #[test]
     fn no_compiler_anywhere_returns_no_compiler() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -840,7 +821,7 @@ mod tests {
 
     #[test]
     fn a_c_compiler_alone_resolves_without_a_cxx_compiler() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -855,7 +836,7 @@ mod tests {
 
     #[test]
     fn config_layer_wins_when_no_cli_or_env_value_is_set() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let mut manifest = ToolchainSettings::default();
         manifest.general.cxx = Some(ToolSpec::Name("g++".into()));
         let host = host();
@@ -869,7 +850,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
         let mut inputs = make_inputs(&selection, &manifest, &host, env, existing);
-        inputs.config = Some(&layer);
+        inputs.config = layer;
         let resolved = resolve_toolchain(&inputs).unwrap();
         assert_eq!(resolved.cxx.as_ref().unwrap().path, abs("/usr/bin/clang++"));
         assert_eq!(
@@ -880,7 +861,7 @@ mod tests {
 
     #[test]
     fn env_overrides_config_layer() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let manifest = ToolchainSettings::default();
         let host = host();
         let layer = ConfigToolchainLayer {
@@ -893,7 +874,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin"), ("CXX", "/usr/bin/clang++")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
         let mut inputs = make_inputs(&selection, &manifest, &host, env, existing);
-        inputs.config = Some(&layer);
+        inputs.config = layer;
         let resolved = resolve_toolchain(&inputs).unwrap();
         assert_eq!(resolved.cxx.as_ref().unwrap().source, ToolSource::Env);
         assert_eq!(resolved.cxx.as_ref().unwrap().path, abs("/usr/bin/clang++"));
@@ -901,7 +882,7 @@ mod tests {
 
     #[test]
     fn config_layer_overrides_manifest() {
-        let selection = ToolchainSelection::default();
+        let selection = ToolchainDecl::default();
         let mut manifest = ToolchainSettings::default();
         manifest.general.cxx = Some(ToolSpec::Name("g++".into()));
         let host = host();
@@ -915,7 +896,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/usr/bin/clang++", "/usr/bin/g++", "/usr/bin/ar"]);
         let mut inputs = make_inputs(&selection, &manifest, &host, env, existing);
-        inputs.config = Some(&layer);
+        inputs.config = layer;
         let resolved = resolve_toolchain(&inputs).unwrap();
         assert_eq!(
             resolved.cxx.as_ref().unwrap().source,
@@ -926,8 +907,10 @@ mod tests {
 
     #[test]
     fn explicit_cc_is_resolved_when_requested() {
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CCompiler, ToolSpec::Name("clang".into()));
+        let selection = ToolchainDecl {
+            cc: Some(ToolSpec::Name("clang".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/usr/bin")]);
@@ -953,10 +936,10 @@ mod tests {
     fn defaulted_slots_take_the_chosen_compilers_siblings() {
         let manifest = ToolchainSettings::default();
         let host = host();
-        let selection = ToolchainSelection::default().with_cli(
-            ToolKind::CxxCompiler,
-            ToolSpec::Name("x86_64-w64-mingw32-g++".into()),
-        );
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("x86_64-w64-mingw32-g++".into())),
+            ..Default::default()
+        };
         let existing = path_set(&[
             "/usr/bin/x86_64-w64-mingw32-g++",
             "/usr/bin/x86_64-w64-mingw32-gcc",
@@ -974,10 +957,10 @@ mod tests {
         assert_eq!(r.ar.path, abs("/usr/bin/x86_64-w64-mingw32-ar"));
 
         // A chosen C compiler names the C++ compiler and archiver.
-        let selection = ToolchainSelection::default().with_cli(
-            ToolKind::CCompiler,
-            ToolSpec::parse("/opt/llvm/bin/clang-18"),
-        );
+        let selection = ToolchainDecl {
+            cc: Some(ToolSpec::parse("/opt/llvm/bin/clang-18")),
+            ..Default::default()
+        };
         let existing = path_set(&[
             "/opt/llvm/bin/clang-18",
             "/opt/llvm/bin/clang++-18",
@@ -999,16 +982,20 @@ mod tests {
         assert_eq!(r.ar.path, abs("/opt/llvm/bin/llvm-ar-18"));
 
         // Windows spells names in any case.
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::parse("/vc/bin/CL.EXE"));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::parse("/vc/bin/CL.EXE")),
+            ..Default::default()
+        };
         let existing = path_set(&["/vc/bin/CL.EXE", "/vc/bin/lib.exe", "/usr/bin/ar"]);
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let r =
             resolve_toolchain(&make_inputs(&selection, &manifest, &host, env, existing)).unwrap();
         assert_eq!(r.ar.path, abs("/vc/bin/lib.exe"));
 
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::parse("/llvm/clang-cl-18"));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::parse("/llvm/clang-cl-18")),
+            ..Default::default()
+        };
         let existing = path_set(&["/llvm/clang-cl-18", "/llvm/llvm-lib-18", "/usr/bin/ar"]);
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let r =
@@ -1017,10 +1004,10 @@ mod tests {
         assert_eq!(r.cc.unwrap().path, abs("/llvm/clang-cl-18"));
 
         // Not a C++ driver name, so no C sibling: not the lead itself.
-        let selection = ToolchainSelection::default().with_cli(
-            ToolKind::CxxCompiler,
-            ToolSpec::Name("afl-clang-fast++".into()),
-        );
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("afl-clang-fast++".into())),
+            ..Default::default()
+        };
         let existing = path_set(&["/usr/bin/afl-clang-fast++", "/usr/bin/gcc", "/usr/bin/ar"]);
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let r =
@@ -1032,8 +1019,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_gcc_style_choice_skips_the_msvc_defaults() {
-        let selection = ToolchainSelection::default()
-            .with_cli(ToolKind::CxxCompiler, ToolSpec::Name("clang++".into()));
+        let selection = ToolchainDecl {
+            cxx: Some(ToolSpec::Name("clang++".into())),
+            ..Default::default()
+        };
         let manifest = ToolchainSettings::default();
         let host = host();
         let env = fake_env(&[("PATH", "/bin")]);

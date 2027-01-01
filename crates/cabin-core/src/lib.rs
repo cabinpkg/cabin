@@ -122,9 +122,8 @@ pub use term_text::{
 };
 pub use term_verbosity::{InvalidVerbosityCombination, Verbosity, VerbosityEnvError};
 pub use toolchain::{
-    ConditionalToolchainDecl, ResolvedTool, ResolvedToolchain, Sysroot, ToolKind, ToolSelection,
-    ToolSource, ToolSpec, ToolchainDecl, ToolchainResolutionError, ToolchainSelection,
-    ToolchainSettings,
+    ConditionalToolchainDecl, ResolvedTool, ResolvedToolchain, Sysroot, ToolKind, ToolSource,
+    ToolSpec, ToolchainDecl, ToolchainResolutionError, ToolchainSettings,
 };
 pub use upstream::{
     MAX_COPY_STEPS, MAX_EMPTY_FILES, MAX_PATCH_BYTES, MAX_PATCH_FILES, MAX_URL_BYTES, UpstreamCopy,

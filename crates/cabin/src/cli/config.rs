@@ -78,14 +78,12 @@ pub(crate) fn load_user_config() -> Result<EffectiveConfig> {
 }
 
 /// Build the typed config layer the toolchain resolver consumes.
-/// Returns `None` when no config-file values apply.
-pub(crate) fn toolchain_layer(config: &EffectiveConfig) -> Option<ConfigToolchainLayer> {
-    let layer = ConfigToolchainLayer {
+pub(crate) fn toolchain_layer(config: &EffectiveConfig) -> ConfigToolchainLayer {
+    ConfigToolchainLayer {
         cc: tool_entry(config.toolchain.cc.as_ref()),
         cxx: tool_entry(config.toolchain.cxx.as_ref()),
         ar: tool_entry(config.toolchain.ar.as_ref()),
-    };
-    if layer.is_empty() { None } else { Some(layer) }
+    }
 }
 
 /// Build the typed config layer the wrapper resolver consumes.
