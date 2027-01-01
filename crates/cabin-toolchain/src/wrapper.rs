@@ -13,7 +13,7 @@
 //! The first layer that sets a [`cabin_core::CompilerWrapperRequest`]
 //! wins.  `Disabled` short-circuits the search and returns `None`;
 //! `Use { .. }` locates the executable (an explicit path, or a `PATH`
-//! lookup) and optionally probes `--version`.
+//! lookup).  [`detect_compiler_wrapper`] then asks it for its version.
 //!
 //! Like [`crate::resolve::resolve_toolchain`], the resolver takes
 //! its environment and filesystem access through injectable
@@ -85,7 +85,8 @@ impl<'a> WrapperInputs<'a> {
     }
 }
 
-/// Errors produced by [`resolve_compiler_wrapper`].
+/// Errors produced by [`resolve_compiler_wrapper`] and
+/// [`detect_compiler_wrapper`].
 #[derive(Debug, Error)]
 pub enum CompilerWrapperResolutionError {
     /// The user (or a manifest layer) asked for a specific wrapper
@@ -160,24 +161,17 @@ fn source_label(source: CompilerWrapperSource) -> &'static str {
     }
 }
 
-/// Resolve the compiler wrapper to apply for this build.
-///
-/// `runner` is consulted only when the resolved wrapper is
-/// `Use { .. }`; production callers pass [`crate::ProcessRunner`] and
-/// tests inject a fake.  A `None` runner skips version detection, so
-/// the result's `identity` is `None`.
+/// Locate the compiler wrapper to apply for this build, without running
+/// it: the result's `identity` is `None`.
 ///
 /// # Errors
 /// Returns [`CompilerWrapperResolutionError`]: `EnvParse` when
 /// `CABIN_COMPILER_WRAPPER` holds an invalid value, `EnvNotUtf8` when
 /// it is not UTF-8, `NotFound` when the requested wrapper cannot be
 /// located, `BatchFile` when, on Windows, it is a `.bat` / `.cmd` file,
-/// `NonUtf8Path` when the located path is not UTF-8, and
-/// `SubprocessFailed` when a non-`None` `runner` fails to probe the
-/// wrapper's version.
+/// and `NonUtf8Path` when the located path is not UTF-8.
 pub fn resolve_compiler_wrapper(
     inputs: &WrapperInputs<'_>,
-    runner: Option<&dyn ToolRunner>,
 ) -> Result<Option<ResolvedCompilerWrapper>, CompilerWrapperResolutionError> {
     let Some((request, source)) = pick_request(inputs)? else {
         return Ok(None);
@@ -199,17 +193,13 @@ pub fn resolve_compiler_wrapper(
             selected_from: source,
         });
     }
-    let identity = match runner {
-        Some(runner) => Some(detect_identity(kind.clone(), &path, runner)?),
-        None => None,
-    };
     Ok(Some(ResolvedCompilerWrapper {
         kind: kind.clone(),
         path: camino::Utf8PathBuf::from_path_buf(path)
             .map_err(|path| CompilerWrapperResolutionError::NonUtf8Path { kind, path })?,
         spec: wrapper.display(),
         source,
-        identity,
+        identity: None,
     }))
 }
 
@@ -244,21 +234,26 @@ fn pick_request(
     Ok(None)
 }
 
+/// Ask the located `wrapper` for its version, which runs it.
+///
+/// # Errors
+/// Returns [`CompilerWrapperResolutionError::SubprocessFailed`] when
+/// `runner` cannot run it to its end.
 #[tracing::instrument(
     name = "version_probe",
     level = "debug",
     skip_all,
     fields(tool = "wrapper")
 )]
-fn detect_identity(
-    kind: CompilerWrapperKind,
-    path: &Path,
+pub fn detect_compiler_wrapper(
+    wrapper: &ResolvedCompilerWrapper,
     runner: &dyn ToolRunner,
 ) -> Result<CompilerWrapperIdentity, CompilerWrapperResolutionError> {
+    let path = wrapper.path.as_std_path();
     let output = runner.run(path, &["--version"]).map_err(|source| {
         CompilerWrapperResolutionError::SubprocessFailed {
-            kind: kind.clone(),
-            path: path.to_path_buf(),
+            kind: wrapper.kind.clone(),
+            path: path.to_owned(),
             source,
         }
     })?;
@@ -267,7 +262,6 @@ fn detect_identity(
         .then(|| parse_wrapper_version(&raw_version_line))
         .flatten();
     Ok(CompilerWrapperIdentity {
-        kind,
         version,
         raw_version_line,
     })
@@ -329,6 +323,18 @@ mod tests {
         }
     }
 
+    /// What `/usr/bin/<name>` says of itself when `runner` runs it.
+    fn detect(name: &str, runner: &FakeRunner) -> CompilerWrapperIdentity {
+        let wrapper = ResolvedCompilerWrapper {
+            kind: kind(name),
+            path: format!("/usr/bin/{name}").into(),
+            spec: name.to_owned(),
+            source: CompilerWrapperSource::Cli,
+            identity: None,
+        };
+        detect_compiler_wrapper(&wrapper, runner).unwrap()
+    }
+
     /// `p` as resolution anchors it: unchanged on Unix, on the current
     /// drive on Windows.
     fn abs(p: &str) -> Utf8PathBuf {
@@ -347,7 +353,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&[]);
         let inputs = make_inputs(None, None, env, existing);
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap();
         assert!(resolved.is_none());
     }
 
@@ -359,7 +365,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/local/bin")]);
         let existing = path_set(&["/usr/local/bin/ccache"]);
         let inputs = make_inputs(Some(request("ccache")), None, env, existing);
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.path, abs("/usr/local/bin/ccache"));
         assert_eq!(resolved.source, CompilerWrapperSource::Cli);
@@ -371,7 +377,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/opt/tools/icecc"]);
         let inputs = make_inputs(Some(request("/opt/tools/icecc")), None, env, existing);
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("icecc"));
         assert_eq!(resolved.path, abs("/opt/tools/icecc"));
         assert_eq!(resolved.spec, "/opt/tools/icecc");
@@ -388,7 +394,7 @@ mod tests {
             env,
             existing,
         );
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap();
         assert!(resolved.is_none());
     }
 
@@ -398,7 +404,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "ccache")]);
         let existing = path_set(&["/usr/bin/ccache", "/usr/bin/sccache"]);
         let inputs = make_inputs(None, Some(&manifest), env, existing);
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.source, CompilerWrapperSource::Env);
     }
@@ -409,7 +415,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "")]);
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(None, Some(&manifest), env, existing);
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.source, CompilerWrapperSource::Manifest);
     }
 
@@ -418,7 +424,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin"), ("CABIN_COMPILER_WRAPPER", "   ")]);
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(None, None, env, existing);
-        let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
+        let err = resolve_compiler_wrapper(&inputs).unwrap_err();
         assert_matches!(err, CompilerWrapperResolutionError::EnvParse { .. });
     }
 
@@ -427,7 +433,7 @@ mod tests {
         let env = fake_env(&[("PATH", "/usr/bin")]);
         let existing = path_set(&["/opt/tools/cache.bat"]);
         let inputs = make_inputs(Some(request("/opt/tools/cache.bat")), None, env, existing);
-        let result = resolve_compiler_wrapper(&inputs, None);
+        let result = resolve_compiler_wrapper(&inputs);
         if cfg!(windows) {
             assert_matches!(
                 result,
@@ -450,7 +456,7 @@ mod tests {
         env.insert("CABIN_COMPILER_WRAPPER", OsString::from_vec(vec![0xff]));
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(None, None, env, existing);
-        let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
+        let err = resolve_compiler_wrapper(&inputs).unwrap_err();
         assert_matches!(err, CompilerWrapperResolutionError::EnvNotUtf8);
     }
 
@@ -464,7 +470,7 @@ mod tests {
             request: request("ccache"),
             source: CompilerWrapperSource::WorkspaceConfig,
         });
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.source, CompilerWrapperSource::WorkspaceConfig);
     }
@@ -479,7 +485,7 @@ mod tests {
             request: CompilerWrapperRequest::Disabled,
             source: CompilerWrapperSource::UserConfig,
         });
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap();
         assert!(resolved.is_none());
     }
 
@@ -492,7 +498,7 @@ mod tests {
             request: request("sccache"),
             source: CompilerWrapperSource::PackageConfig,
         });
-        let resolved = resolve_compiler_wrapper(&inputs, None).unwrap().unwrap();
+        let resolved = resolve_compiler_wrapper(&inputs).unwrap().unwrap();
         assert_eq!(resolved.kind, kind("ccache"));
         assert_eq!(resolved.source, CompilerWrapperSource::Env);
     }
@@ -507,7 +513,7 @@ mod tests {
             ("https://u:p w@h/ccache", "https://*****@h/ccache"),
         ] {
             inputs.cli = Some(request(given));
-            let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
+            let err = resolve_compiler_wrapper(&inputs).unwrap_err();
             match err {
                 CompilerWrapperResolutionError::NotFound {
                     wrapper,
@@ -522,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_identity_parses_ccache_version() {
+    fn detect_parses_ccache_version() {
         let runner = FakeRunner::new().with(
             "/usr/bin/ccache",
             &["--version"],
@@ -530,37 +536,31 @@ mod tests {
             "",
             0,
         );
-        let identity =
-            detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
-        assert_eq!(identity.kind, kind("ccache"));
-        let v = identity.version.unwrap();
+        let v = detect("ccache", &runner).version.unwrap();
         assert_eq!(v.major, 4);
         assert_eq!(v.minor, Some(10));
         assert_eq!(v.patch, Some(2));
     }
 
     #[test]
-    fn detect_identity_parses_sccache_version() {
+    fn detect_parses_sccache_version() {
         let runner =
             FakeRunner::new().with("/usr/bin/sccache", &["--version"], "sccache 0.7.7\n", "", 0);
-        let identity =
-            detect_identity(kind("sccache"), Path::new("/usr/bin/sccache"), &runner).unwrap();
-        let v = identity.version.unwrap();
+        let v = detect("sccache", &runner).version.unwrap();
         assert_eq!(v.major, 0);
         assert_eq!(v.minor, Some(7));
         assert_eq!(v.patch, Some(7));
     }
 
     #[test]
-    fn detect_identity_keeps_unknown_version_when_status_is_nonzero() {
+    fn detect_keeps_unknown_version_when_status_is_nonzero() {
         for (stdout, stderr, line) in [
             ("", "boom\n", "boom"),
             ("ccache version 4.10.2\n", "", "ccache version 4.10.2"),
         ] {
             let runner =
                 FakeRunner::new().with("/usr/bin/ccache", &["--version"], stdout, stderr, 1);
-            let identity =
-                detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
+            let identity = detect("ccache", &runner);
             assert!(identity.version.is_none(), "{line}");
             assert_eq!(identity.raw_version_line, line);
         }
@@ -588,8 +588,7 @@ mod tests {
             ("", "", None),
         ] {
             let runner = FakeRunner::new().with("/usr/bin/ccache", &["--version"], banner, "", 0);
-            let identity =
-                detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
+            let identity = detect("ccache", &runner);
             assert_eq!(identity.raw_version_line, line, "{banner:?}");
             assert_eq!(
                 identity.version.as_ref().map(|v| v.raw.as_str()),

@@ -1951,11 +1951,10 @@ pub(crate) fn resolve_compiler_wrapper_layered(
     wrapper_inputs.config = crate::cli::config::wrapper_layer(effective_config);
     // Locate the choice without running it, so a project's own wrapper
     // is refused before its `--version` probe could execute it.
-    let located = cabin_toolchain::resolve_compiler_wrapper(&wrapper_inputs, None)?;
-    let Some(located) = located else {
+    let Some(mut wrapper) = cabin_toolchain::resolve_compiler_wrapper(&wrapper_inputs)? else {
         return Ok(None);
     };
-    let from = match located.source {
+    let from = match wrapper.source {
         cabin_core::CompilerWrapperSource::Manifest => Some("the root manifest's `[build]` table"),
         cabin_core::CompilerWrapperSource::WorkspaceConfig
         | cabin_core::CompilerWrapperSource::PackageConfig => {
@@ -1970,16 +1969,15 @@ pub(crate) fn resolve_compiler_wrapper_layered(
         ensure_project_may_run(
             root,
             effective_config,
-            &format!("{from} sets `compiler-wrapper = \"{}\"`", located.spec),
-            &located.spec,
+            &format!("{from} sets `compiler-wrapper = \"{}\"`", wrapper.spec),
+            &wrapper.spec,
             "`--compiler-wrapper` or `CABIN_COMPILER_WRAPPER`",
         )?;
     }
-    cabin_toolchain::resolve_compiler_wrapper(
-        &wrapper_inputs,
-        Some(&cabin_toolchain::ProcessRunner),
-    )
-    .map_err(Into::into)
+    let identity =
+        cabin_toolchain::detect_compiler_wrapper(&wrapper, &cabin_toolchain::ProcessRunner)?;
+    wrapper.identity = Some(identity);
+    Ok(Some(wrapper))
 }
 
 /// Workspace-root manifest's compiler-wrapper settings.  Mirrors
