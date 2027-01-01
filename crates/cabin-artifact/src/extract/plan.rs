@@ -46,13 +46,16 @@ pub(super) enum Refusal {
 
 /// The kind of a zip entry, whose Unix mode is optional.  A mode without a
 /// file type says nothing, and the name alone tells a directory from a file.
+pub(super) open spec fn kind_of(mode: Option<u32>, is_dir: bool) -> Kind {
+    match mode {
+        Some(mode) if mode & 0o170_000 == 0o120_000 => Kind::Symlink,
+        Some(mode) if mode & 0o170_000 != 0 && mode & 0o170_000 != 0o100_000 && mode & 0o170_000 != 0o040_000 => Kind::Other,
+        _ => if is_dir { Kind::Directory } else { Kind::File },
+    }
+}
+
 pub(super) fn zip_kind(mode: Option<u32>, is_dir: bool) -> (kind: Kind)
-    ensures
-        kind == match mode {
-            Some(mode) if mode & 0o170_000 == 0o120_000 => Kind::Symlink,
-            Some(mode) if mode & 0o170_000 != 0 && mode & 0o170_000 != 0o100_000 && mode & 0o170_000 != 0o040_000 => Kind::Other,
-            _ => if is_dir { Kind::Directory } else { Kind::File },
-        },
+    ensures kind == kind_of(mode, is_dir),
 {
     match mode {
         Some(mode) if mode & 0o170_000 == 0o120_000 => Kind::Symlink,
@@ -98,6 +101,87 @@ pub(super) open spec fn settled(
         } else {
             result matches Ok(Some(path)) && path@ == joined(parts)
         }
+    }
+}
+
+/// `started` begins an extraction.
+pub(super) open spec fn begun(started: Extraction<'_>, options: SafeExtractOptions<'_>, limits: ExtractLimits) -> bool {
+    &&& started.holds()
+    &&& started.options() == options && started.limits() == limits
+    &&& started.entries() == 0 && started.written() == 0 && started.names().len() == 0
+    &&& started.tree().claims().len() == 0
+}
+
+/// [`Extraction::count`] goes from `before` to `after`.
+pub(super) open spec fn counted(before: Extraction<'_>, after: Extraction<'_>, more: usize, result: Result<(), Refusal>) -> bool {
+    &&& after.holds()
+    &&& match result {
+        Ok(()) => {
+            &&& before.entries() + more <= before.limits().max_entries
+            &&& after.entries() == before.entries() + more
+        },
+        Err(refusal) => refusal is TooManyEntries && before.entries() + more > before.limits().max_entries,
+    }
+    &&& after.options() == before.options() && after.limits() == before.limits()
+    &&& after.written() == before.written() && after.tree() == before.tree()
+    &&& after.names() == before.names()
+}
+
+/// [`Extraction::enter`] goes from `before` to `after`.
+#[verifier::prophetic]
+pub(super) open spec fn entered<F: Fn(&str) -> String>(
+    before: Extraction<'_>, after: Extraction<'_>, name: Seq<char>, kind: Kind, typed_first: bool, fold: F,
+    result: Result<Option<String>, Refusal>,
+) -> bool {
+    &&& after.same_counts(before)
+    &&& result is Ok ==> after.holds() && after.names() == before.names().push(name)
+    &&& match before.early(name, kind, typed_first) {
+        Some(Err(refusal)) => result == Err::<Option<String>, _>(refusal),
+        Some(Ok(())) => result == Ok::<_, Refusal>(None::<String>) && after.tree() == before.tree(),
+        None => {
+            let parts = fate(name, before.options().strip_prefix, before.options().skip_excluded_names)->At_0;
+            exists|folds: Option<Seq<Seq<char>>>| {
+                &&& #[trigger] settled(
+                    before.tree(), after.tree(), before.limits().max_entries, parts, kind, named_as(name, kind, before.options()),
+                    folds, result,
+                )
+                &&& folds is Some <==> before.compares(kind)
+                &&& folds matches Some(folds) ==> folded(fold, parts, folds)
+            }
+        },
+    }
+}
+
+/// [`Extraction::write`] goes from `before` to `after`.
+pub(super) open spec fn charged(
+    before: Extraction<'_>, after: Extraction<'_>, written: u64, declared: u64, result: Result<(), Refusal>,
+) -> bool {
+    &&& result == if written > before.limits().max_entry_bytes {
+        Err(Refusal::EntryTooLarge)
+    } else if before.written() + written > before.limits().max_total_bytes {
+        Err(Refusal::ArchiveTooLarge)
+    } else if written != declared {
+        Err(Refusal::Truncated { declared, written })
+    } else {
+        Ok(())
+    }
+    &&& result is Ok ==> {
+        &&& after.holds()
+        &&& after.written() == before.written() + written
+        &&& after.options() == before.options() && after.limits() == before.limits()
+        &&& after.entries() == before.entries() && after.tree() == before.tree()
+        &&& after.names() == before.names()
+    }
+}
+
+/// What a zip of `compressed` bytes may write, in all, is a multiple of
+/// that above a floor.
+pub(super) open spec fn for_zip(limits: ExtractLimits, compressed: int) -> Option<ExtractLimits> {
+    if compressed > limits.max_total_bytes {
+        None
+    } else {
+        let scaled = vstd::math::max(limits.ratio * compressed, limits.ratio_floor_bytes as int);
+        Some(ExtractLimits { max_total_bytes: vstd::math::min(scaled, limits.max_total_bytes as int) as u64, ..limits })
     }
 }
 
@@ -149,6 +233,14 @@ impl<'a> Extraction<'a> {
         self.names@
     }
 
+    #[cfg(verus_only)]
+    pub(super) proof fn lemma_described(self)
+        requires self.holds(),
+        ensures described(self.tree().claims(), self.tree().files(), self.tree().dirs()),
+    {
+        self.tree.lemma_consistent();
+    }
+
     /// The parts of the state that an entry's own rules leave alone.
     pub(super) open spec fn same_counts(self, before: Self) -> bool {
         &&& self.options() == before.options() && self.limits() == before.limits()
@@ -156,11 +248,7 @@ impl<'a> Extraction<'a> {
     }
 
     pub(super) fn new(options: SafeExtractOptions<'a>, limits: ExtractLimits) -> (extraction: Self)
-        ensures
-            extraction.holds(),
-            extraction.options() == options && extraction.limits() == limits,
-            extraction.entries() == 0 && extraction.written() == 0 && extraction.names().len() == 0,
-            extraction.tree().claims().len() == 0,
+        ensures begun(extraction, options, limits),
     {
         Self {
             options,
@@ -176,18 +264,7 @@ impl<'a> Extraction<'a> {
     /// Counts `more` entries.
     pub(super) fn count(&mut self, more: usize) -> (result: Result<(), Refusal>)
         requires old(self).holds(),
-        ensures
-            final(self).holds(),
-            match result {
-                Ok(()) => {
-                    &&& old(self).entries() + more <= old(self).limits().max_entries
-                    &&& final(self).entries() == old(self).entries() + more
-                },
-                Err(refusal) => refusal is TooManyEntries && old(self).entries() + more > old(self).limits().max_entries,
-            },
-            final(self).options() == old(self).options() && final(self).limits() == old(self).limits(),
-            final(self).written() == old(self).written() && final(self).tree() == old(self).tree(),
-            final(self).names() == old(self).names(),
+        ensures counted(*old(self), *final(self), more, result),
     {
         if more > self.limits.max_entries - self.entries {
             return Err(Refusal::TooManyEntries);
@@ -221,24 +298,7 @@ impl<'a> Extraction<'a> {
         requires
             old(self).holds(),
             forall|part: &str| fold.requires((part,)),
-        ensures
-            final(self).same_counts(*old(self)),
-            result is Ok ==> final(self).holds() && final(self).names() == old(self).names().push(name@),
-            match old(self).early(name@, kind, typed_first) {
-                Some(Err(refusal)) => result == Err::<Option<String>, _>(refusal),
-                Some(Ok(())) => result == Ok::<_, Refusal>(None::<String>) && final(self).tree() == old(self).tree(),
-                None => {
-                    let parts = fate(name@, old(self).options().strip_prefix, old(self).options().skip_excluded_names)->At_0;
-                    exists|folds: Option<Seq<Seq<char>>>| {
-                        &&& #[trigger] settled(
-                            old(self).tree(), final(self).tree(), old(self).limits().max_entries, parts, kind,
-                            named_as(name@, kind, old(self).options()), folds, result,
-                        )
-                        &&& folds is Some <==> old(self).compares(kind)
-                        &&& folds matches Some(folds) ==> folded(fold, parts, folds)
-                    }
-                },
-            },
+        ensures entered(*old(self), *final(self), name@, kind, typed_first, fold, result),
     {
         let bytes = name.as_bytes();
         if bytes.len() > self.limits.max_path_bytes {
@@ -352,23 +412,7 @@ impl<'a> Extraction<'a> {
     /// archive says has `declared`.
     pub(super) fn write(&mut self, written: u64, declared: u64) -> (result: Result<(), Refusal>)
         requires old(self).holds(),
-        ensures
-            result == if written > old(self).limits().max_entry_bytes {
-                Err(Refusal::EntryTooLarge)
-            } else if old(self).written() + written > old(self).limits().max_total_bytes {
-                Err(Refusal::ArchiveTooLarge)
-            } else if written != declared {
-                Err(Refusal::Truncated { declared, written })
-            } else {
-                Ok(())
-            },
-            result is Ok ==> {
-                &&& final(self).holds()
-                &&& final(self).written() == old(self).written() + written
-                &&& final(self).options() == old(self).options() && final(self).limits() == old(self).limits()
-                &&& final(self).entries() == old(self).entries() && final(self).tree() == old(self).tree()
-                &&& final(self).names() == old(self).names()
-            },
+        ensures charged(*old(self), *final(self), written, declared, result),
     {
         if written > self.limits.max_entry_bytes {
             return Err(Refusal::EntryTooLarge);

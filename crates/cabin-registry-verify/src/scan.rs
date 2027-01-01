@@ -23,6 +23,8 @@
 
 #[vstd::prelude::verus_verify]
 mod budget;
+#[cfg(verus_only)]
+mod client;
 #[vstd::prelude::verus_verify]
 mod contents;
 #[vstd::prelude::verus_verify]

@@ -474,8 +474,8 @@ proof fn lemma_first_parts(path: Seq<char>, at: int)
 }
 
 /// The parts make up the path again.
-proof fn lemma_joined(path: Seq<char>)
-    ensures joined(components(path)) == path,
+pub proof fn lemma_joined(path: Seq<char>)
+    ensures joined(components(path)) == path && components(path).len() > 0,
     decreases path.len(),
 {
     path.index_of_last_ensures('/');

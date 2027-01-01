@@ -17,6 +17,8 @@ mod budget;
 mod end_record;
 #[verus_verify]
 mod path;
+#[cfg(verus_only)]
+pub mod plain;
 #[verus_verify]
 mod plan;
 #[verus_verify]
@@ -32,29 +34,33 @@ use tree::ClaimError;
 /// any C/C++ package this tool is expected to ingest; the cap
 /// refuses an entry whose tiny compressed payload expands to a huge
 /// size (a "decompression bomb").
-const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+#[verus_verify]
+pub const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Maximum aggregate decompressed bytes Cabin will write across
 /// every entry in one archive.  Even with the per-entry cap, an
 /// attacker could ship thousands of max-size entries to fill the
 /// user's disk; the aggregate cap bounds total damage to ~1 GiB.
-const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+#[verus_verify]
+pub const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Maximum bytes the zip parser may read to locate and parse a
 /// central directory.  It builds a value per extra field, so it holds
 /// many times those bytes in memory.  A record at the path cap with
 /// its usual extra fields is under 512 bytes, about 5 MiB over the
 /// whole entry cap.
+#[verus_verify]
 const MAX_ZIP_DIRECTORY_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Maximum decompressed bytes the whole gzip stream may produce per
-/// compressed byte (see [`ExtractLimits::stream_cap`]).  Source
+/// compressed byte (see `ExtractLimits::stream_cap`).  Source
 /// archives gzip at single-digit ratios; 32x leaves wide margin for
 /// unusually compressible trees while still refusing a small
 /// download that inflates toward the absolute cap.  Deliberately
 /// looser than the hosted-registry verifier's 10x: the client cap
 /// must never reject an archive the verifier accepted.
-const MAX_DECOMPRESSION_RATIO: u64 = 32;
+#[verus_verify]
+pub const MAX_DECOMPRESSION_RATIO: u64 = 32;
 
 /// The ratio cap only engages above this floor, because small
 /// legitimate archives can exceed it.  In either format, sources can
@@ -68,7 +74,8 @@ const MAX_DECOMPRESSION_RATIO: u64 = 32;
 /// ratio cap while still bounding what a small hostile download can
 /// write.  Covers the verifier's floor (4 MiB + 2 KiB per permitted
 /// entry, about 23.5 MiB by default) with room to spare.
-const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
+#[verus_verify]
+pub const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Decompressed bytes of tar framing and metadata allowed per
 /// permitted entry.  Worst case for a *legitimate* entry is 2047
@@ -101,7 +108,28 @@ struct ExtractLimits {
     ratio_floor_bytes: u64,
 }
 
+verus! {
+
+impl ExtractLimits {
+    /// The production values.
+    pub closed spec fn shipped() -> Self {
+        ExtractLimits {
+            max_entry_bytes: MAX_ENTRY_BYTES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+            max_entries: MAX_ENTRIES,
+            max_path_bytes: MAX_PATH_BYTES,
+            max_zip_directory_bytes: MAX_ZIP_DIRECTORY_BYTES,
+            ratio: MAX_DECOMPRESSION_RATIO,
+            ratio_floor_bytes: RATIO_FLOOR_BYTES,
+        }
+    }
+}
+
+} // verus!
+
+#[verus_verify]
 impl Default for ExtractLimits {
+    #[verus_spec(limits => ensures limits == ExtractLimits::shipped())]
     fn default() -> Self {
         ExtractLimits {
             max_entry_bytes: MAX_ENTRY_BYTES,
@@ -155,6 +183,22 @@ impl ExtractLimits {
             .saturating_mul(compressed_size)
             .max(self.ratio_floor_bytes)
             .min(self.max_total_bytes.saturating_add(self.metadata_cap()))
+    }
+
+    /// The limits for a zip of `compressed_size` bytes, or `None` for one
+    /// that is itself over the aggregate cap: it is already downloaded and
+    /// its SHA-256 verified, so that ceiling is a generous bound.  It does
+    /// not bound the parser's memory; [`DirectoryReader`] does.
+    #[verus_spec(limits => ensures limits == plan::for_zip(self, compressed_size as int))]
+    fn for_zip(self, compressed_size: u64) -> Option<Self> {
+        if compressed_size > self.max_total_bytes {
+            return None;
+        }
+        let max_total_bytes = self.stream_cap(compressed_size).min(self.max_total_bytes);
+        Some(ExtractLimits {
+            max_total_bytes,
+            ..self
+        })
     }
 }
 
@@ -288,9 +332,9 @@ pub struct SafeExtractOptions<'a> {
 /// supplied options.
 ///
 /// The same fail-closed rules as [`safe_extract_tar_gz`] apply:
-/// unsafe entry paths are rejected before and after the optional
-/// prefix strip (including over-long paths and duplicate
-/// destinations), only regular files and directories are accepted
+/// an unsafe or over-long entry path is rejected before the optional
+/// prefix strip, and a second file for one destination after it;
+/// only regular files and directories are accepted
 /// (a zip entry whose recorded Unix mode is a symlink - or any
 /// other non-file, non-directory type - is refused), and the same
 /// per-entry / aggregate / entry-count decompression-bomb caps are
@@ -349,20 +393,11 @@ fn safe_extract_zip_with_limits(
             source,
         })?
         .len();
-    // Cap the archive file itself: it is already downloaded and its
-    // SHA-256 verified, so the aggregate ceiling is a generous bound.
-    // It does not bound the parser's memory; `DirectoryReader` does.
-    if compressed_size > limits.max_total_bytes {
+    let Some(limits) = limits.for_zip(compressed_size) else {
         return Err(ArtifactError::ArchiveFileTooLarge {
             size: compressed_size,
             limit: limits.max_total_bytes,
         });
-    }
-    let limits = ExtractLimits {
-        max_total_bytes: limits
-            .stream_cap(compressed_size)
-            .min(limits.max_total_bytes),
-        ..limits
     };
     check_zip_end_record(&mut f, archive, limits.max_entries)?;
     f.seek(io::SeekFrom::Start(0))
@@ -437,6 +472,11 @@ fn safe_extract_zip_with_limits(
     extraction.finish().map_err(|refusal| refuse(refusal, ""))
 }
 
+/// How many of the last bytes of a zip may hold its end record.  Wider than
+/// the parser's search, so both see the same last record.
+#[verus_verify]
+const WINDOW: u64 = 128 * 1024;
+
 /// Refuse, before the parser runs, a zip whose end record is not one
 /// it settles on at once.  The parser tries the last whole record
 /// first, and returns with it, whether or not the directory parses,
@@ -449,8 +489,6 @@ fn check_zip_end_record(
     archive: &Path,
     max_entries: usize,
 ) -> Result<(), ArtifactError> {
-    // Wider than the parser's search, so both see the same last record.
-    const WINDOW: u64 = 128 * 1024;
     let io_error = |source| ArtifactError::Io {
         path: archive.to_path_buf(),
         source,
@@ -2512,6 +2550,33 @@ version = "10.2.1"
             extract(many.path(), "many"),
             Err(ArtifactError::ArchiveDirectoryTooLarge { limit: 4096 })
         );
+    }
+
+    /// `plain::directory_cap` counts on it.
+    #[test]
+    fn zip_parser_reads_the_directory_once_and_at_most_a_window_besides() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.zip");
+        let names: Vec<String> = (0..1000).map(|i| format!("{i:0>200}")).collect();
+        let entries: Vec<RawEntry<'_>> = names
+            .iter()
+            .map(|name| RawEntry {
+                name,
+                data: b"",
+                uncompressed: 0,
+            })
+            .collect();
+        fs::write(archive.path(), raw_zip(&entries)).unwrap();
+        // More than a window, so that a second reading shows.
+        let directory = 1000 * (46 + 200);
+        let exceeded = Rc::new(Cell::new(false));
+        let parsed = zip::ZipArchive::new(DirectoryReader {
+            inner: File::open(archive.path()).unwrap(),
+            remaining: Rc::new(Cell::new(directory + WINDOW)),
+            exceeded: Rc::clone(&exceeded),
+        });
+        assert_eq!(parsed.unwrap().len(), 1000);
+        assert!(!exceeded.get());
     }
 
     #[test]

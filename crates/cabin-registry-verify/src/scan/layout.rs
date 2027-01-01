@@ -263,7 +263,7 @@ pub(super) open spec fn unread(bytes: Seq<u8>, most: int, reason: Reason) -> boo
 }
 
 /// The first files take no more room than all.
-proof fn lemma_first(files: Seq<File>, i: int)
+pub(super) proof fn lemma_first(files: Seq<File>, i: int)
     requires 0 <= i <= files.len(),
     ensures
         0 <= records(files.take(i)) <= records(files),
@@ -283,7 +283,7 @@ proof fn lemma_first(files: Seq<File>, i: int)
 }
 
 /// One more file adds its two records.
-proof fn lemma_next(files: Seq<File>, i: int)
+pub(super) proof fn lemma_next(files: Seq<File>, i: int)
     requires 0 <= i < files.len(),
     ensures
         records(files.take(i + 1)) == records(files.take(i)) + 30 + files[i].name.len() + files[i].data.len(),

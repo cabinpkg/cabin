@@ -17,8 +17,8 @@ use vstd::string::StringSliceAdditionalSpecFns;
 mod portable;
 #[cfg(verus_only)]
 pub use portable::{
-    above, components, joined, lemma_longer, lemma_no_slash, lemma_walk, portable, reported, views,
-    violates,
+    above, components, joined, lemma_joined, lemma_longer, lemma_no_slash, lemma_walk, portable,
+    reported, views, violates,
 };
 pub use portable::{
     component_portability, is_portable_file_path, leading_paths, relative_path_portability,
