@@ -14,13 +14,12 @@ use camino::Utf8Path;
 
 use anyhow::{Context, Result, bail};
 use cabin_config::{
-    ConfigDiscoveryInputs, ConfigSource, EffectiveCompilerWrapper, EffectiveConfig,
-    EffectivePathSetting, EffectiveRegistrySource, EffectiveTool, EffectiveToolchain,
-    WorkspaceLayout, discover_config_files, merge_loaded_files,
+    ConfigDiscoveryInputs, ConfigSource, EffectiveConfig, EffectivePathSetting, EffectiveToolchain,
+    SourcedValue, WorkspaceLayout, discover_config_files, merge_loaded_files,
 };
 use cabin_core::{
     CompilerWrapperSource, ConfigValueSource, ProfileName, ProfileSelection, SourceLocator,
-    ToolSource,
+    ToolSource, ToolSpec,
 };
 use cabin_toolchain::{ConfigToolEntry, ConfigToolchainLayer, ConfigWrapperLayer};
 use cabin_workspace::PackageGraph;
@@ -36,8 +35,8 @@ pub(crate) fn load_effective_config(graph: &PackageGraph) -> Result<EffectiveCon
         is_workspace_root: graph.is_workspace_root,
     };
     let inputs = ConfigDiscoveryInputs::from_process(Some(workspace));
-    let discovery = discover_config_files(&inputs).context("failed to load Cabin config")?;
-    Ok(merge_loaded_files(discovery.loaded_files))
+    let files = discover_config_files(&inputs).context("failed to load Cabin config")?;
+    Ok(merge_loaded_files(files))
 }
 
 /// Discover and merge config files keyed off a manifest path
@@ -62,8 +61,8 @@ pub(crate) fn load_effective_config_for_manifest(manifest_path: &Path) -> Result
         is_workspace_root: parsed.workspace.is_some(),
     };
     let inputs = ConfigDiscoveryInputs::from_process(Some(workspace));
-    let discovery = discover_config_files(&inputs).context("failed to load Cabin config")?;
-    Ok(merge_loaded_files(discovery.loaded_files))
+    let files = discover_config_files(&inputs).context("failed to load Cabin config")?;
+    Ok(merge_loaded_files(files))
 }
 
 /// User-level config only - no workspace or package layers.  The
@@ -73,8 +72,8 @@ pub(crate) fn load_effective_config_for_manifest(manifest_path: &Path) -> Result
 /// directory it was installed from.
 pub(crate) fn load_user_config() -> Result<EffectiveConfig> {
     let inputs = ConfigDiscoveryInputs::from_process(None);
-    let discovery = discover_config_files(&inputs).context("failed to load Cabin config")?;
-    Ok(merge_loaded_files(discovery.loaded_files))
+    let files = discover_config_files(&inputs).context("failed to load Cabin config")?;
+    Ok(merge_loaded_files(files))
 }
 
 /// Build the typed config layer the toolchain resolver consumes.
@@ -89,17 +88,17 @@ pub(crate) fn toolchain_layer(config: &EffectiveConfig) -> ConfigToolchainLayer 
 /// Build the typed config layer the wrapper resolver consumes.
 /// `None` when no wrapper choice was declared in any config file.
 pub(crate) fn wrapper_layer(config: &EffectiveConfig) -> Option<ConfigWrapperLayer> {
-    let EffectiveCompilerWrapper { request, source } = config.compiler_wrapper.as_ref()?;
+    let wrapper = config.compiler_wrapper.as_ref()?;
     Some(ConfigWrapperLayer {
-        request: request.clone(),
-        source: wrapper_source_for(*source),
+        request: wrapper.value.clone(),
+        source: wrapper_source_for(wrapper.source),
     })
 }
 
-fn tool_entry(value: Option<&EffectiveTool>) -> Option<ConfigToolEntry> {
+fn tool_entry(value: Option<&SourcedValue<ToolSpec>>) -> Option<ConfigToolEntry> {
     let entry = value?;
     Some(ConfigToolEntry {
-        spec: entry.spec.clone(),
+        spec: entry.value.clone(),
         source: tool_source_for(entry.source),
     })
 }
@@ -221,21 +220,13 @@ pub(crate) fn resolve_index_source(
             from_project: false,
         }));
     }
-    Ok(config.registry.source.as_ref().map(|src| match src {
-        EffectiveRegistrySource::Path(value) => ResolvedIndexSource {
-            locator: SourceLocator::IndexPath {
-                path: value.value.clone(),
-            },
-            user_chosen: config_is_user_chosen(value.source),
-            from_project: !config_is_user_chosen(value.source),
-        },
-        EffectiveRegistrySource::Url(value) => ResolvedIndexSource {
-            locator: SourceLocator::IndexUrl {
-                url: value.value.clone(),
-            },
-            user_chosen: config_is_user_chosen(value.source),
-            from_project: !config_is_user_chosen(value.source),
-        },
+    Ok(config.registry.as_ref().map(|registry| {
+        let user_chosen = config_is_user_chosen(registry.source);
+        ResolvedIndexSource {
+            locator: registry.value.clone(),
+            user_chosen,
+            from_project: !user_chosen,
+        }
     }))
 }
 
@@ -629,8 +620,8 @@ pub(crate) fn config_profile_selection(
     let Some(profile) = config.build.profile.as_ref() else {
         return Ok(None);
     };
-    let name = ProfileName::new(profile.name.clone())
-        .with_context(|| format!("invalid `build.profile` in config: `{}`", profile.name))?;
+    let name = ProfileName::new(profile.value.clone())
+        .with_context(|| format!("invalid `build.profile` in config: `{}`", profile.value))?;
     Ok(Some((
         ProfileSelection::from_name(name),
         config_value_source(profile.source),
@@ -658,24 +649,22 @@ pub(crate) fn config_view_json(
         })
         .collect();
 
-    let registry = match &config.registry.source {
-        Some(EffectiveRegistrySource::Path(value)) => serde_json::json!({
-            "kind": "path",
-            "value": value.value.as_str().to_owned(),
-            "value_source": config_value_source(value.source).as_key(),
-        }),
-        Some(EffectiveRegistrySource::Url(value)) => serde_json::json!({
-            "kind": "url",
-            "value": value.value,
-            "value_source": config_value_source(value.source).as_key(),
-        }),
-        None => serde_json::Value::Null,
-    };
+    let registry = config.registry.as_ref().map(|registry| {
+        let (kind, value) = match &registry.value {
+            SourceLocator::IndexPath { path } => ("path", path.as_str()),
+            SourceLocator::IndexUrl { url } => ("url", url.as_str()),
+        };
+        serde_json::json!({
+            "kind": kind,
+            "value": value,
+            "value_source": config_value_source(registry.source).as_key(),
+        })
+    });
 
     let build = serde_json::json!({
         "profile": match &config.build.profile {
             Some(profile) => serde_json::json!({
-                "name": profile.name,
+                "name": profile.value,
                 "value_source": config_value_source(profile.source).as_key(),
             }),
             None => serde_json::Value::Null,
@@ -696,7 +685,7 @@ pub(crate) fn config_view_json(
 
     let compiler_wrapper = match &config.compiler_wrapper {
         Some(wrapper) => serde_json::json!({
-            "request": wrapper.request.as_key(),
+            "request": wrapper.value.as_key(),
             "value_source": config_value_source(wrapper.source).as_key(),
         }),
         None => serde_json::Value::Null,
@@ -778,10 +767,10 @@ fn toolchain_view_json(toolchain: &EffectiveToolchain) -> serde_json::Value {
     })
 }
 
-fn tool_view(value: Option<&EffectiveTool>) -> serde_json::Value {
+fn tool_view(value: Option<&SourcedValue<ToolSpec>>) -> serde_json::Value {
     match value {
         Some(tool) => serde_json::json!({
-            "spec": tool.spec.display(),
+            "spec": tool.value.display(),
             "value_source": config_value_source(tool.source).as_key(),
         }),
         None => serde_json::Value::Null,
@@ -993,6 +982,33 @@ mod tests {
                 "source: {}",
                 source.as_key()
             );
+        }
+    }
+
+    #[test]
+    fn where_a_config_file_was_found_decides_whose_choice_its_index_is() {
+        let path = SourceLocator::IndexPath {
+            path: Utf8PathBuf::from("/index"),
+        };
+        let url = SourceLocator::IndexUrl {
+            url: "https://example.com/index".to_owned(),
+        };
+        for (source, user_chosen, from_project) in [
+            (ConfigSource::User, true, false),
+            (ConfigSource::Explicit, true, false),
+            (ConfigSource::Workspace, false, true),
+            (ConfigSource::Package, false, true),
+        ] {
+            for locator in [&path, &url] {
+                let config = EffectiveConfig {
+                    registry: Some(SourcedValue::new(locator.clone(), source)),
+                    ..EffectiveConfig::default()
+                };
+                let index = resolve_index_source(None, None, &config).unwrap().unwrap();
+                assert_eq!(index.locator, *locator, "{source}");
+                assert_eq!(index.user_chosen, user_chosen, "{source}");
+                assert_eq!(index.from_project, from_project, "{source}");
+            }
         }
     }
 

@@ -37,14 +37,10 @@ mod source;
 
 mod raw;
 
-pub use discovery::{
-    ConfigDiscovery, ConfigDiscoveryInputs, EnvLookup, WorkspaceLayout, discover_config_files,
-};
+pub use discovery::{ConfigDiscoveryInputs, EnvLookup, WorkspaceLayout, discover_config_files};
 pub use effective::{
-    EffectiveBuild, EffectiveBuildJobs, EffectiveColor, EffectiveCompilerWrapper, EffectiveConfig,
-    EffectiveGc, EffectivePatch, EffectivePathSetting, EffectivePaths, EffectiveProfile,
-    EffectiveRegistry, EffectiveRegistrySource, EffectiveResolver, EffectiveTerm, EffectiveTool,
-    EffectiveToolchain, EffectiveVerbosity, merge_loaded_files,
+    EffectiveBuild, EffectiveConfig, EffectiveGc, EffectivePatch, EffectivePathSetting,
+    EffectivePaths, EffectiveResolver, EffectiveTerm, EffectiveToolchain, merge_loaded_files,
 };
 pub use error::{ConfigError, ConfigParseError};
 pub use parse::{ParsedConfig, ParsedTerm};

@@ -100,7 +100,7 @@ where
 
     if let Some(setting) = &config.term.verbosity {
         return Ok((
-            setting.level,
+            setting.value,
             crate::cli::config::config_value_source(setting.source),
         ));
     }
@@ -610,10 +610,10 @@ mod tests {
 
     fn cfg_with_verbosity(level: Verbosity) -> EffectiveConfig {
         let mut effective = EffectiveConfig::default();
-        effective.term.verbosity = Some(cabin_config::EffectiveVerbosity {
+        effective.term.verbosity = Some(cabin_config::SourcedValue::new(
             level,
-            source: cabin_config::ConfigSource::User,
-        });
+            cabin_config::ConfigSource::User,
+        ));
         effective
     }
 

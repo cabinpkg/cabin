@@ -1038,6 +1038,38 @@ pub(super) fn package_ignoring_config(manifest: &Path) -> (String, Vec<u8>) {
     (body, archive)
 }
 
+/// Each file that can name an index, as a path and as a URL.
+#[test]
+fn metadata_reports_the_registry_of_each_kind_of_config_file() {
+    let workspace = format!("{MINIMAL_PROJECT}[workspace]\nmembers = []\n");
+    for (manifest, file, source) in [
+        (MINIMAL_PROJECT, "home/config.toml", "user-config"),
+        (MINIMAL_PROJECT, "named.toml", "explicit-config"),
+        (MINIMAL_PROJECT, ".cabin/config.toml", "package-config"),
+        (workspace.as_str(), ".cabin/config.toml", "workspace-config"),
+    ] {
+        let dir = project_dir(manifest);
+        let index = dir.path().join("index");
+        for (key, kind, value) in [
+            ("index-path", "path", index.to_str().unwrap()),
+            ("index-url", "url", "https://example.com/index"),
+        ] {
+            dir.child(file)
+                .write_str(&format!("[registry]\n{key} = '{value}'\n"))
+                .unwrap();
+            let mut command = cabin_with_config();
+            command.env("CABIN_CONFIG_HOME", dir.path().join("home"));
+            if file == "named.toml" {
+                command.env("CABIN_CONFIG", dir.path().join(file));
+            }
+            assert_eq!(
+                metadata_config(&mut command, dir.path())["registry"],
+                serde_json::json!({ "kind": kind, "value": value, "value_source": source })
+            );
+        }
+    }
+}
+
 #[test]
 fn config_does_not_appear_in_published_package_metadata() {
     let dir = TempDir::new().unwrap();
