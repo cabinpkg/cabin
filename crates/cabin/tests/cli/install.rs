@@ -118,7 +118,7 @@ fn installed_programs_run_without_their_build() {
         .child("cabin.lock")
         .write_str("the caller's\n")
         .unwrap();
-    let before = dir_listing(tools.path());
+    let before = [tools.path(), caller.path()].map(dir_listing);
     let temp = dir.child("temp");
     temp.create_dir_all().unwrap();
     let root = dir.path().join("my tools \u{e9}");
@@ -138,7 +138,7 @@ fn installed_programs_run_without_their_build() {
         .filter(|name| name.starts_with("cabin-install-"))
         .collect();
     assert_eq!(left, Vec::<String>::new(), "the build directory stayed");
-    assert_eq!(dir_listing(tools.path()), before);
+    assert_eq!([tools.path(), caller.path()].map(dir_listing), before);
     caller.child("cabin.toml").assert(VALID_MANIFEST);
     caller.child("cabin.lock").assert("the caller's\n");
     assert_eq!(output_of(&installed(&root, "one")), "one v1\n");
@@ -230,11 +230,179 @@ Then restart your shell.
         );
     }
 
+    // Each shell has a variable of its own that moves its file.
+    #[cfg(unix)]
+    for (shell, variable, moves) in [
+        ("zsh", "ZDOTDIR", true),
+        ("zsh", "XDG_CONFIG_HOME", false),
+        ("fish", "XDG_CONFIG_HOME", true),
+        ("fish", "ZDOTDIR", false),
+    ] {
+        let dots = dir.path().join("dots");
+        let file = match (shell, moves) {
+            ("zsh", true) => dots.join(".zshrc").display().to_string(),
+            ("zsh", false) => "~/.zshrc".to_owned(),
+            (_, true) => dots.join("fish/config.fish").display().to_string(),
+            (_, false) => "~/.config/fish/config.fish".to_owned(),
+        };
+        let mut cmd = install(tools.path(), &root);
+        cmd.env("HOME", home.path())
+            .env("SHELL", shell)
+            .env_remove("ZDOTDIR")
+            .env_remove("XDG_CONFIG_HOME");
+        cmd.env(variable, &dots)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(file));
+        assert!(!dots.exists(), "only the user changes these files");
+    }
+
     home.child(".zshrc").assert("# mine\n");
     home.child(".bashrc").assert("# mine\n");
     for startup_file in [".bash_profile", ".profile", ".zprofile", ".config/fish"] {
         home.child(startup_file).assert(predicate::path::missing());
     }
+}
+
+/// Both directories start where the command runs, and the record holds an
+/// absolute path of the package.
+#[test]
+fn relative_directories_start_where_the_command_runs() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let tools = dir.child("\u{fc}ber/tools");
+    write_tools(tools.path(), "tools", "0.1.0", "v1");
+    let before = dir_listing(tools.path());
+    let caller = dir.child("caller");
+    caller.create_dir_all().unwrap();
+    cabin()
+        .current_dir(caller.path())
+        .args(["install", "--path", "../\u{fc}ber/tools", "--root", "here"])
+        .assert()
+        .success();
+    let root = caller.path().join("here");
+    assert_eq!(output_of(&installed(&root, "one")), "one v1\n");
+    assert_eq!(dir_listing(tools.path()), before);
+    let packages = cabin_install::Root::new(root).packages().unwrap();
+    let cabin_install::Source::Path(source) = &packages[0].source else {
+        panic!("{packages:?}");
+    };
+    assert!(source.is_absolute(), "{source}");
+    assert_eq!(
+        cabin_fs::canonicalize(source.as_std_path()).unwrap(),
+        cabin_fs::canonicalize(tools.path()).unwrap()
+    );
+}
+
+/// The installed program says where its build script was told to write.
+#[cfg(unix)]
+#[test]
+fn an_install_removes_the_directory_that_it_builds_in() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let package = dir.child("package");
+    package
+        .child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "where"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.where]
+type = "executable"
+sources = ["main.c"]
+"#,
+        )
+        .unwrap();
+    package
+        .child("main.c")
+        .write_str(
+            r#"#include <stdio.h>
+extern const char where[];
+int main(void) {
+    puts(where);
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+    package
+        .child("build.c")
+        .write_str(
+            r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    const char *out = getenv("CABIN_OUT_DIR");
+    char path[4096];
+    FILE *file;
+    snprintf(path, sizeof path, "%s/where.c", out);
+    if (!(file = fopen(path, "w"))) return 1;
+    fputs("extern const char where[];\nconst char where[] = {", file);
+    for (const char *c = out; *c; c++) fprintf(file, "(char)%d, ", *c);
+    fputs("0};\n", file);
+    if (fclose(file) != 0) return 1;
+    if (!(file = fopen(getenv("CABIN_RESULT_FILE"), "w"))) return 1;
+    fprintf(file, "source where %s\n", path);
+    return fclose(file) != 0;
+}
+"#,
+        )
+        .unwrap();
+    let root = dir.path().join("root");
+    install(package.path(), &root).assert().success();
+    let built = output_of(&installed(&root, "where"));
+    // `<build-dir>/<profile>/packages/where/`, and there what the script
+    // writes.
+    let mut above = Path::new(built.trim_end()).ancestors();
+    let of_package = above.find(|dir| dir.ends_with("packages/where")).unwrap();
+    let build_dir = of_package.ancestors().nth(3).unwrap();
+    assert!(!build_dir.exists(), "{}", build_dir.display());
+}
+
+/// Whoever waits learns for which directory.
+#[test]
+fn an_install_says_that_it_waits_for_another_one() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let tools = dir.path().join("tools");
+    write_tools(&tools, "tools", "0.1.0", "v1");
+    let root = dir.path().join("root");
+    fs::create_dir_all(root.join(".cabin-install")).unwrap();
+    let lock = cabin_fs::open_lock_file(&root.join(".cabin-install/lock")).unwrap();
+    lock.lock().unwrap();
+
+    let mut waiting = super::build_gc::std_command(&cabin())
+        .args(["install", "--path"])
+        .arg(&tools)
+        .arg("--root")
+        .arg(&root)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = BufReader::new(waiting.stderr.take().unwrap());
+    let (line, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for said in stderr.lines().map_while(Result::ok) {
+            let _ = line.send(said);
+        }
+    });
+    let shown = root.to_string_lossy();
+    let mut said = Vec::new();
+    while !said.iter().any(|line: &String| line.contains(&*shown)) {
+        // Far more than the build takes.
+        let Ok(line) = lines.recv_timeout(std::time::Duration::from_mins(3)) else {
+            let _ = waiting.kill();
+            panic!("the command does not say what it waits for: {said:?}");
+        };
+        said.push(line);
+    }
+    assert!(!root.join("bin").exists());
+    assert_eq!(waiting.try_wait().unwrap(), None);
+
+    drop(lock);
+    assert!(waiting.wait().unwrap().success());
+    assert_eq!(output_of(&installed(&root, "one")), "one v1\n");
 }
 
 /// What the record holds is listed with its control characters escaped.
@@ -341,6 +509,46 @@ sources = ["src/library.c"]
         .assert()
         .success();
     assert_eq!(dir_listing(&root.join("bin")), Vec::<String>::new());
+}
+
+/// Without `--bin`, an executable that needs a feature which is not enabled
+/// is left out.  Where that leaves none, the error says how to get one.
+#[test]
+fn only_executables_that_the_enabled_features_allow_are_installed() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let tools = dir.child("tools");
+    write_tools(tools.path(), "tools", "0.1.0", "v1");
+    let manifest = fs::read_to_string(tools.path().join("cabin.toml")).unwrap();
+    let gate = |manifest: &str, target: &str| {
+        let table = format!("[target.{target}]\n");
+        assert!(manifest.contains(&table));
+        manifest.replace(
+            &table,
+            &format!("{table}required-features = [\"extra-{target}\"]\n"),
+        )
+    };
+    let gated = gate(&manifest, "two") + "\n[features]\nextra-one = []\nextra-two = []\n";
+    tools.child("cabin.toml").write_str(&gated).unwrap();
+    let root = dir.path().join("root");
+    install(tools.path(), &root).assert().success();
+    assert_eq!(dir_listing(&root.join("bin")), [host_exe("one")]);
+    install(tools.path(), &root)
+        .args(["--features", "extra-two"])
+        .assert()
+        .success();
+    let both = ["one", "two"].map(host_exe);
+    assert_eq!(dir_listing(&root.join("bin")), both);
+
+    tools
+        .child("cabin.toml")
+        .write_str(&gate(&gated, "one"))
+        .unwrap();
+    install(tools.path(), &root).assert().failure().stderr(
+        predicate::str::contains("--features extra-one")
+            .or(predicate::str::contains("--features extra-two")),
+    );
+    assert_eq!(dir_listing(&root.join("bin")), both);
 }
 
 /// A workspace member installs as its workspace builds it, with the C
@@ -1397,9 +1605,20 @@ fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
             "--lib `tool` is a `executable` target of package `greet`",
         ));
     install(greet.path(), &root)
+        .args(["--lib", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("missing"))
+        .stderr(predicate::str::contains("greet"));
+    // Its dependency is no package of a registry.
+    install(greet.path(), &root)
         .args(["--lib", "greet"])
         .assert()
-        .success();
+        .success()
+        .stderr(
+            predicate::str::contains("registry dependencies: 0")
+                .or(predicate::str::contains("registry dependencies").not()),
+        );
     let mut lib = [
         host_archive("base"),
         host_archive("detail"),
@@ -1434,6 +1653,41 @@ fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
     for kept in ["bin", "include", "lib"] {
         assert_eq!(dir_listing(&root.join(kept)), Vec::<String>::new());
     }
+}
+
+/// The exports of both may be written in another order.
+#[test]
+fn the_order_and_repetition_of_libraries_do_not_change_what_is_installed() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let greet = write_greet(&dir);
+    let [one, other] = [&["greet", "wrap"][..], &["wrap", "greet", "wrap"]].map(|libraries| {
+        let root = dir.path().join(format!("root{}", libraries.len()));
+        let mut cmd = install(greet.path(), &root);
+        for library in libraries {
+            cmd.args(["--lib", library]);
+        }
+        cmd.assert().success();
+        let mut files = super::registry_revisions::tree(&root);
+        files.retain(|file, _| !file.starts_with(".cabin-install"));
+        let files = files.into_iter().map(|(file, bytes)| {
+            let export = file
+                .extension()
+                .is_some_and(|ext| ext == "cmake" || ext == "pc");
+            let text = String::from_utf8_lossy(&bytes);
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            lines.sort();
+            (file, export.then_some(lines))
+        });
+        files.collect::<std::collections::BTreeMap<_, _>>()
+    });
+    for name in ["greet.h", "greet.pc", "greet-wrap.pc"] {
+        assert!(
+            one.keys().any(|file| file.ends_with(name)),
+            "{name}: {one:?}"
+        );
+    }
+    assert_eq!(one, other);
 }
 
 /// CMake takes an installed pre-release for older than the release of

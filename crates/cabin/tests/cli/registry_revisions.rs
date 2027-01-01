@@ -787,7 +787,7 @@ fn a_version_left_out_as_unreadable_is_reported() {
 }
 
 /// Every file below `root` with its bytes, keyed by relative path.
-fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
