@@ -2,8 +2,8 @@
 
 Demonstrates Cabin's `[target.'cfg(...)']` platform conditions.  The `cabin.toml` defines a
 different preprocessor macro per platform - `CABIN_ON_WINDOWS` on Windows, `CABIN_ON_UNIX` on Linux
-and macOS - and `src/main.cc` prints which one Cabin selected.  On Windows the define is passed to
-MSVC as `/DCABIN_ON_WINDOWS`; elsewhere it is passed to GCC/Clang as `-DCABIN_ON_UNIX`.
+and macOS - and `src/main.cc` prints which one Cabin selected.  The compiler's command line decides
+how the define is spelled: `cl` and `clang-cl` get it as `/D`, `gcc` and `clang` as `-D`.
 
 It also selects a C source per platform with `[target.'cfg(...)'.sources]`: Windows compiles
 `src/platform_windows.c` and Linux and macOS compile `src/platform_unix.c`.  Both files define the

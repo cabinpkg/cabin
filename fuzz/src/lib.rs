@@ -295,13 +295,14 @@ pub fn gzip(tar: &[u8]) -> Vec<u8> {
     encoder.finish().expect("gzip into memory")
 }
 
-/// Extract `archive` the way the upstream materializer does (symlinks
-/// skipped), with [`SEED_PREFIX`] stripped and without, and require
-/// that whatever the extractor decides, it leaves its archive as it
-/// was, writes nothing beside its destination, and leaves only
-/// directories and singly linked regular files in it.  An escape needs a `..` or an absolute
-/// component; this sees one that lands a single level up, which is
-/// where the shortest such input lands.
+/// Extract `archive` the way the upstream materializer does (the
+/// same entries skipped), with [`SEED_PREFIX`] stripped and without,
+/// and require that whatever the extractor decides, it leaves its
+/// archive as it was, writes nothing beside its destination, and
+/// leaves only directories and singly linked regular files in it.  An
+/// escape needs a `..` or an absolute component; this sees one that
+/// lands a single level up, which is where the shortest such input
+/// lands.
 ///
 /// # Panics
 ///
@@ -407,9 +408,7 @@ int main() {
 /// the applier decides, the tree stays directories and singly linked
 /// regular files and a file beside it stays as it was.  An accepted
 /// patch must also keep the grammar `cabin_artifact`'s patch module
-/// relies on: nothing before its first `@@` line opens a C or C++
-/// comment or raw string, splices lines, or starts a preprocessor
-/// directive, so nothing lexical hides `@@` from a compiler.
+/// relies on, which `assert_lexable_head` states and checks.
 ///
 /// # Panics
 ///

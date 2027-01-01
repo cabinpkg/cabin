@@ -8,7 +8,7 @@ of a panic.
 | Target | Input | Property |
 |---|---|---|
 | `apply_patch` | patch bytes, applied as a declared upstream patch to a fixed C and C++ tree | the tree stays directories and singly linked regular files in its root and a file beside it stays as it was; an accepted patch has a hunk, and nothing before its first `@@` line opens a C or C++ comment or raw string, splices lines, spells a trigraph, or starts a directive |
-| `extract_tar_gz` | tar bytes, gzipped by the harness | the upstream materializer's extraction (symlinks skipped, with the seeds' `pkg/` prefix stripped and without), whether it accepts or refuses, leaves its archive intact, writes nothing beside its destination, and leaves only directories and singly linked regular files in it |
+| `extract_tar_gz` | tar bytes, gzipped by the harness | the upstream materializer's extraction (with its options for what to skip, and with the seeds' `pkg/` prefix stripped and without), whether it accepts or refuses, leaves its archive intact, writes nothing beside its destination, and leaves only directories and singly linked regular files in it |
 | `extract_zip` | zip bytes | the same, for zip |
 | `inspect_zip` | archive bytes, listed with their own checksum and the metadata publish derives from their `cabin.toml` (or from the harness's fallback manifest when the client's reader finds none) | anything the registry verifier verifies opens in the client's zip reader as regular files with safe, portable, unique UTF-8 names, CRC-clean, with a root `cabin.toml` |
 | `inspect_zip_wrong_digest` | archive bytes, listed with another archive's checksum | never verifies |
@@ -40,7 +40,7 @@ the `inspect_zip` seeds and dictionary. Replay one input with
 `cargo fuzz run <target> <file>`, minimize it with
 `cargo fuzz tmin <target> <file>`, and measure coverage with
 `cargo fuzz coverage <target> corpus/<target>`. `cargo test` here runs the
-harness's own test.
+harness's own tests.
 
 `cargo fuzz-check`, from the repository root, is what CI runs: `cargo fmt`,
 `clippy`, and `test` here, and a replay of every target's seeds with its

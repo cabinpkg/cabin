@@ -134,11 +134,11 @@ fn platform_cfg_builds_and_runs() {
     require_c_and_cxx_build_tools();
     let dir = copy_example("platform-cfg");
     // The `[target.'cfg(...)']` conditions resolve against the host
-    // platform, so each OS compiles its own define and its own C
-    // source and prints both - exercising the per-platform define
-    // path (MSVC `/D` on Windows, GCC/Clang `-D` elsewhere) and source
-    // selection end to end.  The two C sources define one symbol, so
-    // compiling the other platform's too would fail the link.
+    // platform, so Windows and Unix each compile their own define and
+    // their own C source and print both - exercising the per-platform
+    // define path and source selection end to end.  The two C sources
+    // define one symbol, so compiling the other platform's too would
+    // fail the link.
     let expected = if cfg!(windows) {
         [
             "Hello from Cabin on Windows",

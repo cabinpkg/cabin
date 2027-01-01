@@ -10,17 +10,19 @@ sources = ["src/main.cc"]
 
 # Platform-conditional preprocessor defines. Each `cfg(...)` predicate
 # is evaluated against the platform being built for (the build machine,
-# or the `--target` triple), so every OS compiles with its own define,
-# passed as `/D` to MSVC and `-D` to GCC/Clang.
+# or the `--target` triple), so a build for Windows and one for a Unix
+# platform each get their own define, passed as `/D` to `cl` and
+# `clang-cl` and as `-D` to GCC and Clang.
 [target.'cfg(os = "windows")'.profile]
 defines = ["CABIN_ON_WINDOWS"]
 
 [target.'cfg(family = "unix")'.profile]
 defines = ["CABIN_ON_UNIX"]
 
-# Platform-conditional sources: each host compiles exactly one of these
-# two C files into the executable. Both define the same function, so
-# compiling the other platform's file too would fail the link.
+# Platform-conditional sources: a build for either platform compiles
+# exactly one of these two C files into the executable. Both define the
+# same function, so compiling the other platform's file too would fail
+# the link.
 [target.'cfg(os = "windows")'.sources]
 platform-cfg = ["src/platform_windows.c"]
 

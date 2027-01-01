@@ -10,8 +10,8 @@ sources = ["src/main.c"]
 defines = ["ANSWER_VALUE=42"]
 
 # GNU assembly (`.S`) goes through the GCC/Clang driver and MASM
-# (`.asm`) through MSVC's `ml64.exe`, so each host assembles the file
-# its toolchain understands.  `answer.S` covers x86_64 and aarch64
+# (`.asm`) through MSVC's `ml64.exe`, so the platform being built for
+# selects the file.  `answer.S` covers x86_64 and aarch64
 # itself; `answer.asm` is x64 code, which every `ml64` emits.
 [target.'cfg(family = "unix")'.sources]
 assembly = ["src/answer.S"]
