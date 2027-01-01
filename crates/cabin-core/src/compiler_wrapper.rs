@@ -162,12 +162,11 @@ impl fmt::Display for CompilerWrapperSource {
 }
 
 /// Identity captured from a wrapper executable's `--version`
-/// output.  Populated by `cabin-toolchain`'s `resolve_compiler_wrapper`
+/// output.  Populated by `cabin-toolchain`'s `detect_compiler_wrapper`
 /// and surfaced through metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct CompilerWrapperIdentity {
-    pub kind: CompilerWrapperKind,
     /// Parsed numeric version (`Some` when the wrapper printed a
     /// recognizable version string).
     pub version: Option<CompilerVersion>,
@@ -345,7 +344,6 @@ mod tests {
             spec: "ccache".into(),
             source: CompilerWrapperSource::Cli,
             identity: Some(CompilerWrapperIdentity {
-                kind: wrapper_kind("ccache"),
                 version: CompilerVersion::parse("4.10.2"),
                 raw_version_line: "ccache version 4.10.2".into(),
             }),

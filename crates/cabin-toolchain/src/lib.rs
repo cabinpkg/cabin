@@ -46,5 +46,6 @@ pub use target::{
     check_build_machine_compilers, check_compiler_targets, foreign_compiler_warnings,
 };
 pub use wrapper::{
-    CompilerWrapperResolutionError, ConfigWrapperLayer, WrapperInputs, resolve_compiler_wrapper,
+    CompilerWrapperResolutionError, ConfigWrapperLayer, WrapperInputs, detect_compiler_wrapper,
+    resolve_compiler_wrapper,
 };
