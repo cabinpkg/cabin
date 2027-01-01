@@ -35,7 +35,7 @@ enum Command {
     MigrationsPending,
     /// Wait for a successful main Registry deploy whose head contains
     /// `--sha`, or for one of the answers that ends the wait early
-    /// (`cargo workflow-await-deploy`). Run it in a clone of
+    /// (`cargo workflow-await-deploy`). Run it in a full clone of
     /// `--repository`.
     AwaitDeploy {
         /// `owner/name` of the repository whose Registry workflow deploys

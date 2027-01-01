@@ -113,8 +113,8 @@ impl Buckets {
     }
 }
 
-/// `key.split("/").map(encodeURIComponent).join("/")`: the separators
-/// stay separators and everything else is escaped.
+/// `key` as a URL path: every `/` stays a separator, and each segment
+/// between them is escaped.
 fn encode_key(key: &str) -> String {
     key.split('/')
         .map(encode_uri_component)
@@ -122,7 +122,8 @@ fn encode_key(key: &str) -> String {
         .join("/")
 }
 
-/// `encodeURIComponent`.
+/// Percent-encodes `value`'s UTF-8 bytes, except the characters that
+/// JavaScript's `encodeURIComponent` keeps.
 fn encode_uri_component(value: &str) -> String {
     use std::fmt::Write as _;
 

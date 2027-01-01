@@ -116,9 +116,8 @@ pub fn declared_database_id(text: &str) -> Option<String> {
 }
 
 /// The first `"<key>":` in `text` followed by exactly `width`
-/// characters of `alphabet` in quotes, as an unanchored regex found
-/// it: a candidate that does not fit the shape is skipped, not fatal,
-/// so a later occurrence still wins.
+/// characters of `alphabet` in quotes.  A candidate that does not fit
+/// the shape is skipped, so a later occurrence still wins.
 fn declared(text: &str, key: &str, width: usize, alphabet: fn(u8) -> bool) -> Option<String> {
     let needle = format!("\"{key}\":");
     text.match_indices(&needle).find_map(|(index, matched)| {
