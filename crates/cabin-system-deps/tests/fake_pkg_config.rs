@@ -16,8 +16,7 @@ use std::path::PathBuf;
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use cabin_system_deps::{
-    PkgConfigError, PkgConfigTool, SystemDependencyProbeRequest, SystemDependencyResolution,
-    probe_system_dependency,
+    PkgConfigError, PkgConfigTool, SystemDependencyFlags, probe_system_dependency,
 };
 
 fn fake_pkg_config_path() -> PathBuf {
@@ -45,12 +44,8 @@ impl Harness {
         &self,
         name: &str,
         version_requirement: &str,
-    ) -> Result<SystemDependencyResolution, PkgConfigError> {
-        probe_system_dependency(&SystemDependencyProbeRequest {
-            name,
-            version_requirement,
-            tool: &self.tool,
-        })
+    ) -> Result<SystemDependencyFlags, PkgConfigError> {
+        probe_system_dependency(&self.tool, name, version_requirement)
     }
 }
 
@@ -67,15 +62,14 @@ fn probe_finds_dep_with_no_version_requirement() {
         }"#,
     );
     let r = h.probe("zlib", "").unwrap();
-    assert_eq!(r.name, "zlib");
     assert_eq!(
-        r.flags.system_include_dirs,
+        r.system_include_dirs,
         vec![PathBuf::from("/opt/zlib/include")],
     );
-    assert!(r.flags.include_dirs.is_empty());
-    assert_eq!(r.flags.extra_compile_args, vec!["-DZLIB_CONST".to_owned()]);
+    assert!(r.include_dirs.is_empty());
+    assert_eq!(r.extra_compile_args, vec!["-DZLIB_CONST".to_owned()]);
     assert_eq!(
-        r.flags.ldflags,
+        r.ldflags,
         vec!["-L/opt/zlib/lib".to_owned(), "-lz".to_owned()],
     );
 }
@@ -93,10 +87,7 @@ fn probe_satisfies_caret_requirement() {
         }"#,
     );
     let res = h.probe("openssl", "^1.0").unwrap();
-    assert_eq!(
-        res.flags.ldflags,
-        vec!["-lssl".to_owned(), "-lcrypto".to_owned()],
-    );
+    assert_eq!(res.ldflags, ["-lssl", "-lcrypto"]);
 }
 
 #[test]
@@ -150,7 +141,7 @@ fn probe_preserves_link_order_from_libs() {
     );
     let res = h.probe("openssl", "").unwrap();
     assert_eq!(
-        res.flags.ldflags,
+        res.ldflags,
         vec![
             "-L/opt/openssl/lib".to_owned(),
             "-lssl".to_owned(),
@@ -175,10 +166,10 @@ fn probe_handles_split_dash_i_form() {
     );
     let res = h.probe("weird", "").unwrap();
     assert_eq!(
-        res.flags.system_include_dirs,
+        res.system_include_dirs,
         vec![PathBuf::from("/opt/weird/include")],
     );
-    assert!(res.flags.extra_compile_args.is_empty());
+    assert!(res.extra_compile_args.is_empty());
 }
 
 #[test]
@@ -197,12 +188,12 @@ fn probe_dedupes_include_paths_but_keeps_link_order() {
     // Include paths get deduped at probe time so the planner
     // does not emit the same search dir twice.
     assert_eq!(
-        res.flags.system_include_dirs,
+        res.system_include_dirs,
         vec![PathBuf::from("/opt/dup/include")],
     );
-    assert_eq!(res.flags.extra_compile_args, vec!["-fPIC".to_owned()]);
+    assert_eq!(res.extra_compile_args, vec!["-fPIC".to_owned()]);
     assert_eq!(
-        res.flags.ldflags,
+        res.ldflags,
         vec!["-lfoo".to_owned(), "-lbar".to_owned(), "-lfoo".to_owned()],
     );
 }
@@ -227,7 +218,7 @@ fn flags_are_asked_for_by_name_once_the_version_is_accepted() {
     write_fixture(&h.temp, "old", old);
     write_fixture(&h.temp, "unversioned", "{}");
 
-    let flags = h.probe("fmt", "^8.1").unwrap().flags;
+    let flags = h.probe("fmt", "^8.1").unwrap();
     assert_eq!(flags.extra_compile_args, ["-DFMT"]);
     assert_eq!(flags.ldflags, ["-lfmt"]);
 
@@ -280,11 +271,7 @@ fn a_requirement_that_cabin_refuses_is_quoted_as_it_is_written() {
         ">= 1:0",
         ">= 1.0/f",
     ] {
-        let refused = probe_system_dependency(&SystemDependencyProbeRequest {
-            name: "openssl",
-            version_requirement: requirement,
-            tool: &tool,
-        });
+        let refused = probe_system_dependency(&tool, "openssl", requirement);
         let refused = refused.unwrap_err();
         assert!(refused.to_string().contains(requirement), "{refused}");
         match refused {
@@ -328,12 +315,7 @@ fn probe_returns_executable_not_found_for_missing_binary() {
     let temp = TempDir::new().unwrap();
     let missing = temp.child("definitely-not-pkg-config");
     let tool = PkgConfigTool::new(missing.to_path_buf().into_os_string());
-    let err = probe_system_dependency(&SystemDependencyProbeRequest {
-        name: "anything",
-        version_requirement: "",
-        tool: &tool,
-    })
-    .unwrap_err();
+    let err = probe_system_dependency(&tool, "anything", "").unwrap_err();
     match err {
         PkgConfigError::ExecutableNotFound { .. } => {}
         other => panic!("unexpected error: {other:?}"),
