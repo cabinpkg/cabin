@@ -350,18 +350,18 @@ pub fn parse_document(text: &str) -> Result<DocumentMut, EditError> {
 /// of the same name already exists: the entry takes `dep`'s source and
 /// the fields `dep` names, and keeps its other keys and their comments.
 ///
-/// When the table's existing keys are already sorted, the table is kept
-/// sorted after the insert (matching `cargo add`); an
-/// intentionally-unsorted table is left in its original order with the
-/// new entry appended.
+/// When the keys below the table's header are sorted, the new one goes to
+/// its sorted place (matching `cargo add`), and otherwise to the end.  A
+/// `[dependencies.<name>]` table does not count and keeps its place.
 ///
 /// # Errors
 /// Returns [`EditError::NotATable`] when the target table header is
 /// present but does not hold a table, and
 /// [`EditError::DeclaredElsewhere`] when another table of the same kind
-/// has the name.  Comparing the names and places found there, and making
-/// a missing table the way those around it are written, is about the text
-/// of the `toml_edit` document, which Verus has no model of;
+/// has the name.  Comparing the names, places and order found there, and
+/// making a missing table the way those around it are written, is about
+/// the text of the `toml_edit` document, which Verus has no model of;
+/// `a_dependency_with_its_own_table_does_not_hide_the_order_of_the_others`,
 /// `upsert_refuses_a_name_that_a_conditional_table_declares`,
 /// `an_edit_goes_to_the_table_of_its_condition` and
 /// `inline_target_tables_stay_inline` cover it.
@@ -408,7 +408,9 @@ pub fn upsert_dependency(
         update_dependency(entry, dep);
         return Ok(());
     }
-    let was_sorted = tbl.iter().is_sorted_by_key(|(key, _)| key);
+    // Every part of a dotted key such as `fmt.version` counts, because
+    // `sort_values` would move those too.
+    let was_sorted = tbl.get_values().iter().map(|(key, _)| key).is_sorted();
     tbl.insert(&dep.name, Item::Value(dependency_value(dep)));
     if was_sorted {
         tbl.sort_values();
@@ -1545,6 +1547,55 @@ charlie = "^3"
             a < b && b < c,
             "expected alpha < bravo < charlie, got:\n{out}"
         );
+    }
+
+    #[test]
+    fn a_dependency_with_its_own_table_does_not_hide_the_order_of_the_others() {
+        for (before, after) in [
+            (
+                r#"[dependencies]
+alpha = "^1"
+charlie.version = "^3"
+
+[dependencies.bar]
+version = "^4"
+"#,
+                r#"[dependencies]
+alpha = "^1"
+bravo = "^2"
+charlie.version = "^3"
+
+[dependencies.bar]
+version = "^4"
+"#,
+            ),
+            // Sorting would also move `features`.
+            (
+                r#"[dependencies]
+# Waits for the next release.
+alpha.version = "^1"
+alpha.features = ["x"]
+charlie = "^3"
+
+[dependencies.bar]
+version = "^4"
+"#,
+                r#"[dependencies]
+# Waits for the next release.
+alpha.version = "^1"
+alpha.features = ["x"]
+charlie = "^3"
+bravo = "^2"
+
+[dependencies.bar]
+version = "^4"
+"#,
+            ),
+        ] {
+            let mut doc = parse_document(before).unwrap();
+            upsert_dependency(&mut doc, DepTable::Normal, &registry_dep("bravo", "^2")).unwrap();
+            assert_eq!(doc.to_string(), after);
+        }
     }
 
     #[test]
