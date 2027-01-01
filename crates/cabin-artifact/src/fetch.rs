@@ -9,7 +9,7 @@ use atomic_write_file::AtomicWriteFile;
 use cabin_core::{PackageName, UpstreamProvenance};
 use vstd::prelude::*;
 
-use crate::cache::{ArtifactCache, extraction_marker_path, upstream_archive_path};
+use crate::cache::{ArtifactCache, extraction_marker_path, lock_path, upstream_archive_path};
 use crate::error::ArtifactError;
 use crate::extract::{self, SafeExtractOptions};
 use crate::recipe::{Recipe, RecipeError};
@@ -324,7 +324,7 @@ fn fetch_one(
     let hex = entry.checksum.hex();
     let archive_path = cache.archive_path(hex);
     cache.check_links(&archive_path)?;
-    ensure_archive(entry, &archive_path, hex, options.frozen)?;
+    ensure_archive(entry, &archive_path, options.frozen)?;
     let mut upstream_archive = None;
     let (source_dir, license) = match &entry.upstream {
         None => {
@@ -395,25 +395,28 @@ fn download_error(
     }
 }
 
-/// Make sure the cache archive file exists and matches `expected_hex`.
+/// Whether the cache holds `path` with the content that hashes to `hex`.
+fn holds_digest(path: &Path, hex: &str) -> Result<bool, ArtifactError> {
+    Ok(path.is_file() && hash_file(path)? == hex)
+}
+
+/// Make sure the cache archive file exists and matches the entry's
+/// checksum.
 ///
 /// Behavior:
 /// - if the archive is already present and hashes correctly, reuse it;
 /// - otherwise (missing, wrong hash, or corrupt) and not frozen,
 ///   read the archive from [`FetchSource`] while hashing, and fail
-///   if the bytes don't match `expected_hex`;
+///   if the bytes don't match the checksum;
 /// - in frozen mode, refuse to populate; only an already-correct
 ///   cache entry is acceptable.
 #[tracing::instrument(level = "debug", skip_all, fields(hit = tracing::field::Empty))]
 fn ensure_archive(
     entry: &FetchEntry,
     archive_path: &Path,
-    expected_hex: &str,
     frozen: bool,
 ) -> Result<(), ArtifactError> {
-    let cached = || -> Result<bool, ArtifactError> {
-        Ok(archive_path.is_file() && hash_file(archive_path)? == expected_hex)
-    };
+    let cached = || holds_digest(archive_path, entry.checksum.hex());
     if cached()? {
         tracing::Span::current().record("hit", 1);
         return Ok(());
@@ -445,7 +448,7 @@ fn ensure_archive(
     }
 
     tracing::Span::current().record("hit", 0);
-    populate_archive(entry, src, archive_path, expected_hex)
+    populate_archive(entry, src, archive_path)
 }
 
 /// Open the archive a local index names, refusing every path that does
@@ -522,7 +525,6 @@ fn populate_archive(
     entry: &FetchEntry,
     mut src: impl Read,
     final_target: &Path,
-    expected_hex: &str,
 ) -> Result<(), ArtifactError> {
     let io_error = |source| ArtifactError::Io {
         path: final_target.to_path_buf(),
@@ -540,12 +542,13 @@ fn populate_archive(
             }
         })?;
 
-    if actual != expected_hex {
+    let expected = entry.checksum.hex();
+    if actual != expected {
         let _ = staged.discard();
         return Err(ArtifactError::ChecksumMismatch {
             name: entry.name.as_str().to_owned(),
             version: entry.version.to_string(),
-            expected: expected_hex.to_owned(),
+            expected: expected.to_owned(),
         });
     }
     staged.commit().map_err(io_error)
@@ -618,7 +621,7 @@ fn ensure_upstream(
 ) -> Result<PathBuf, ArtifactError> {
     let cached = cache.upstream_path(upstream);
     cache.check_links(&cached)?;
-    if upstream_cached(&cached, upstream)? {
+    if holds_digest(&cached, upstream.checksum().hex())? {
         return Ok(cached);
     }
     if frozen {
@@ -627,7 +630,7 @@ fn ensure_upstream(
     // One downloads an archive that several recipes miss at once, and
     // the others take it.
     let _turn = take_turn(&cached, &UPSTREAM_UNLOCKED)?;
-    if upstream_cached(&cached, upstream)? {
+    if holds_digest(&cached, upstream.checksum().hex())? {
         return Ok(cached);
     }
     fill_upstream(&entry.name, &entry.version, upstream, &cached, |staging| {
@@ -638,11 +641,6 @@ fn ensure_upstream(
 
 /// [`take_turn`]'s in-process turn for an upstream archive.
 static UPSTREAM_UNLOCKED: Mutex<()> = Mutex::new(());
-
-/// Whether `cached` holds the archive `upstream` pins.
-fn upstream_cached(cached: &Path, upstream: &UpstreamProvenance) -> Result<bool, ArtifactError> {
-    Ok(cached.is_file() && hash_file(cached)? == upstream.checksum().hex())
-}
 
 /// Have `stage` write the archive `upstream` pins, for the package
 /// `name` `version`, into a directory of this call alone, and move it
@@ -768,7 +766,7 @@ pub fn fetch_upstreams(
         // both are asked.  An entry with one URL is taken when a
         // process sharing the cache filled it meanwhile.
         let _turn = take_turn(&cached, &UPSTREAM_UNLOCKED)?;
-        if urls[&cached] == 1 && upstream_cached(&cached, upstream)? {
+        if urls[&cached] == 1 && holds_digest(&cached, upstream.checksum().hex())? {
             return Ok(None);
         }
         fill_upstream(name, version, upstream, &cached, |staging| {
@@ -801,7 +799,7 @@ pub fn fetch_upstreams(
             Some(cached) => Ok(cached),
             None => cache
                 .check_links(&entry)
-                .and_then(|()| upstream_cached(&entry, upstream))
+                .and_then(|()| holds_digest(&entry, upstream.checksum().hex()))
                 .inspect(|cached| {
                     held.insert(entry.clone(), *cached);
                 }),
@@ -1005,9 +1003,7 @@ fn take_turn(
 /// lock a new file at the same path.  On a file system without file
 /// locks nothing is held.
 fn lock_beside(entry: &Path) -> Result<Option<File>, ArtifactError> {
-    let mut path: OsString = entry.as_os_str().to_owned();
-    path.push(".lock");
-    let path = PathBuf::from(path);
+    let path = lock_path(entry);
     let io_error = |source| ArtifactError::Io {
         path: path.clone(),
         source,
@@ -1183,11 +1179,11 @@ version = "{version}"
             scope.spawn(|| {
                 started.wait();
                 while !done.load(Ordering::Relaxed) {
-                    let _ = ensure_archive(&hostile, &archive_path, &hex, false);
+                    let _ = ensure_archive(&hostile, &archive_path, false);
                 }
             });
             started.wait();
-            let result = ensure_archive(&honest, &archive_path, &hex, false);
+            let result = ensure_archive(&honest, &archive_path, false);
             done.store(true, Ordering::Relaxed);
             result.expect("the honest population succeeds");
         });
@@ -2064,7 +2060,7 @@ version = "{version}"
             for _ in 0..8 {
                 scope.spawn(|| {
                     started.wait();
-                    ensure_archive(&entry, &archive_path, &hex, false)
+                    ensure_archive(&entry, &archive_path, false)
                         .expect("every thread gets the archive");
                 });
             }

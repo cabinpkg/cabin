@@ -37,6 +37,4 @@ pub use fetch::{
     fetch_upstreams,
 };
 pub use materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
-pub use patch::{
-    PatchError, PatchInput, apply_unified_patches, create_would_conflict, path_is_case_exact,
-};
+pub use patch::{PatchError, PatchInput, apply_unified_patches};

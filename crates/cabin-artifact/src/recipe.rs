@@ -17,14 +17,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cabin_core::{Package, UpstreamProvenance};
-use cabin_package::archive::{BUILD_SCRIPT_NAMES, MAX_ENTRIES};
+use cabin_package::archive::{BUILD_SCRIPT_NAMES, MAX_ENTRIES, ROOT_MANIFEST_NAME as MANIFEST};
 use camino::Utf8Path;
 use thiserror::Error;
 
 use crate::materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
-use crate::patch::{create_would_conflict, path_is_case_exact};
-
-const MANIFEST: &str = "cabin.toml";
+use crate::patch::{create_would_conflict, is_exact_file, may_write, path_is_case_exact};
 
 /// Why a recipe did not become a source tree.
 #[derive(Debug, Error)]
@@ -155,7 +153,9 @@ impl Recipe {
                 path: file.clone(),
                 source,
             };
-            if !self.holds(path.as_str()).map_err(failed)? {
+            // A filesystem that ignores case or Unicode normalization
+            // would find the patch under another spelling.
+            if !is_exact_file(&self.dir, path.as_str()).map_err(failed)? {
                 return Ok(PatchFetch::Missing);
             }
             fs::read(&file).map(PatchFetch::Found).map_err(failed)
@@ -176,12 +176,7 @@ impl Recipe {
         // The manifest replaces a root `cabin.toml` upstream ships.  A
         // directory of that name, or another spelling of it, would make
         // the tree depend on whether the filesystem ignores case.
-        let replaces = path_is_case_exact(tree, MANIFEST)
-            .map_err(|source| io_error(tree, source))?
-            && tree.join(MANIFEST).is_file();
-        if !replaces
-            && create_would_conflict(tree, MANIFEST).map_err(|source| io_error(tree, source))?
-        {
+        if !may_write(tree, MANIFEST).map_err(|source| io_error(tree, source))? {
             return Err(
                 MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("file set")))
                     .into(),
@@ -199,10 +194,9 @@ impl Recipe {
             .map(|patch| patch.as_str())
             .collect();
         for script in BUILD_SCRIPT_NAMES {
-            if self
-                .holds(script)
-                .map_err(|source| io_error(&self.dir, source))?
-            {
+            // Likewise, `Build.c` would be a build script only where
+            // the filesystem ignores case.
+            if is_exact_file(&self.dir, script).map_err(|source| io_error(&self.dir, source))? {
                 placed.push(script);
             }
         }
@@ -230,14 +224,6 @@ impl Recipe {
             fs::rename(&file.abs_path, &to).map_err(|source| io_error(&to, source))?;
         }
         Ok(())
-    }
-
-    /// Whether the recipe holds a file spelled exactly `rel`.  Asking
-    /// the filesystem alone would find `Build.c` for `build.c` where
-    /// it ignores case, and the package would have a build script on
-    /// those hosts only.
-    fn holds(&self, rel: &str) -> io::Result<bool> {
-        Ok(path_is_case_exact(&self.dir, rel)? && self.dir.join(rel).is_file())
     }
 }
 

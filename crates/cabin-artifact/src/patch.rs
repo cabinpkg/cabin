@@ -258,13 +258,18 @@ fn parse_patch<'a>(name: &str, bytes: &'a [u8]) -> Result<Vec<FileEntry<'a>>, Pa
     let lines = split_lines(bytes);
     let mut entries = Vec::new();
     let mut index = 0;
-    // Track `diff --git` sections so a section that carries only mode /
-    // `index` lines and no `---`/`+++` hunk - git's shape for an
-    // empty-file add or delete or a mode-only change - is rejected as
-    // unsupported instead of silently skipped (which would half-apply
-    // a multi-file patch).
-    let mut in_git_section = false;
-    let mut section_had_entry = false;
+    // Whether a `diff --git` section is open that has had no file entry
+    // yet.  A section that carries only mode / `index` lines and no
+    // `---`/`+++` hunk - git's shape for an empty-file add or delete or
+    // a mode-only change - is rejected as unsupported instead of
+    // silently skipped (which would half-apply a multi-file patch).
+    let mut section_lacks_entry = false;
+    let no_hunks = || {
+        malformed(
+            name,
+            "git section has no hunks; empty-file or mode-only changes are unsupported",
+        )
+    };
     while index < lines.len() {
         let line = lines[index].bytes;
         let trimmed = strip_cr(line);
@@ -288,15 +293,11 @@ fn parse_patch<'a>(name: &str, bytes: &'a [u8]) -> Result<Vec<FileEntry<'a>>, Pa
             ));
         }
         if let Some(rest) = trimmed.strip_prefix(b"diff --git ") {
-            if in_git_section && !section_had_entry {
-                return Err(malformed(
-                    name,
-                    "git section has no hunks; empty-file or mode-only changes are unsupported",
-                ));
+            if section_lacks_entry {
+                return Err(no_hunks());
             }
             validate_diff_git_paths(name, rest)?;
-            in_git_section = true;
-            section_had_entry = false;
+            section_lacks_entry = true;
             index += 1;
             continue;
         }
@@ -326,17 +327,14 @@ fn parse_patch<'a>(name: &str, bytes: &'a [u8]) -> Result<Vec<FileEntry<'a>>, Pa
             index += 1;
             continue;
         }
-        section_had_entry = true;
+        section_lacks_entry = false;
         let (entry, next) = parse_file_entry(name, &lines, index)?;
         index = next;
         entries.push(entry);
     }
     // The final git section must also have produced a file entry.
-    if in_git_section && !section_had_entry {
-        return Err(malformed(
-            name,
-            "git section has no hunks; empty-file or mode-only changes are unsupported",
-        ));
+    if section_lacks_entry {
+        return Err(no_hunks());
     }
     if entries.is_empty() {
         return Err(malformed(name, "no file entries"));
@@ -425,18 +423,21 @@ fn parse_file_entry<'a>(
     Ok((FileEntry { path, op, hunks }, index))
 }
 
+/// The git preamble lines that are a file mode and nothing else.
+const GIT_MODE_PREFIXES: [&[u8]; 4] = [
+    b"old mode ",
+    b"new mode ",
+    b"new file mode ",
+    b"deleted file mode ",
+];
+
 /// The file mode a git preamble line declares, if any: the trailing
 /// octal on `new file mode` / `deleted file mode` / `old mode` /
 /// `new mode`, or on an `index <a>..<b> <mode>` line.  A regular file
 /// is `100644` / `100755`; anything else (`120000` symlink, `160000`
 /// submodule, `040000` directory) has no text-hunk representation.
 fn git_file_mode(line: &[u8]) -> Option<&[u8]> {
-    for prefix in [
-        b"new file mode ".as_slice(),
-        b"deleted file mode ",
-        b"old mode ",
-        b"new mode ",
-    ] {
+    for prefix in GIT_MODE_PREFIXES {
         if let Some(mode) = line.strip_prefix(prefix) {
             return Some(mode);
         }
@@ -460,12 +461,7 @@ fn validate_git_preamble_line(patch: &str, line: &[u8]) -> Result<(), PatchError
     if let Some(rest) = line.strip_prefix(b"index ") {
         return validate_index_line(patch, rest);
     }
-    for prefix in [
-        b"old mode ".as_slice(),
-        b"new mode ",
-        b"new file mode ",
-        b"deleted file mode ",
-    ] {
+    for prefix in GIT_MODE_PREFIXES {
         if let Some(mode) = line.strip_prefix(prefix) {
             return if is_octal_mode(mode) {
                 Ok(())
@@ -845,20 +841,7 @@ fn apply_file_entry(
                 path: target.clone(),
                 source,
             })?;
-            // A plain scan, not the `bytecount` crate: this runs once
-            // per patched file over an already-capped (≤16 MiB) buffer,
-            // not worth a dependency.
-            #[allow(clippy::naive_bytecount)]
-            let line_count = old_bytes.iter().filter(|byte| **byte == b'\n').count() + 1;
-            if line_count > MAX_PATCH_TARGET_LINES {
-                return Err(PatchError::TargetTooLarge {
-                    patch: patch.to_owned(),
-                    file: entry.path.clone(),
-                    size: line_count as u64,
-                    limit: MAX_PATCH_TARGET_LINES as u64,
-                    unit: "lines",
-                });
-            }
+            check_line_cap(patch, entry, &old_bytes)?;
             let old_lines = split_lines(&old_bytes);
             let content = new_content(patch, entry, &old_lines)?;
             if entry.op == FileOp::Delete {
@@ -927,10 +910,15 @@ fn check_output_size(
             unit: "bytes",
         });
     }
-    // The same plain scan as the read side: once per patched file
-    // over an already-bounded buffer.
+    check_line_cap(patch, entry, content)
+}
+
+fn check_line_cap(patch: &str, entry: &FileEntry<'_>, bytes: &[u8]) -> Result<(), PatchError> {
+    // A plain scan, not the `bytecount` crate: this runs at most twice
+    // for each file entry of a patch, over an already-capped (≤16 MiB)
+    // buffer, not worth a dependency.
     #[allow(clippy::naive_bytecount)]
-    let line_count = content.iter().filter(|byte| **byte == b'\n').count() + 1;
+    let line_count = bytes.iter().filter(|byte| **byte == b'\n').count() + 1;
     if line_count > MAX_PATCH_TARGET_LINES {
         return Err(PatchError::TargetTooLarge {
             patch: patch.to_owned(),
@@ -956,8 +944,27 @@ fn check_output_size(
 /// The underlying `read_dir` failure when a directory on the path
 /// cannot be scanned - a filesystem fault the caller must treat as
 /// operational (leave pending), never as an absent component.
-pub fn path_is_case_exact(root: &Path, rel: &str) -> io::Result<bool> {
+pub(crate) fn path_is_case_exact(root: &Path, rel: &str) -> io::Result<bool> {
     is_case_exact(root, rel, &mut Listings::default())
+}
+
+/// Whether `root` holds a regular file spelled exactly `rel`.
+///
+/// # Errors
+/// As for [`path_is_case_exact`].
+pub(crate) fn is_exact_file(root: &Path, rel: &str) -> io::Result<bool> {
+    Ok(path_is_case_exact(root, rel)? && root.join(rel).is_file())
+}
+
+/// Whether a file may be written at `rel` under `root` so that every
+/// filesystem gets the same tree: it replaces a regular file of that
+/// exact spelling, or it is a new path that [`create_would_conflict`]
+/// allows.
+///
+/// # Errors
+/// As for the two checks.
+pub(crate) fn may_write(root: &Path, rel: &str) -> io::Result<bool> {
+    Ok(is_exact_file(root, rel)? || !create_would_conflict(root, rel)?)
 }
 
 fn is_case_exact(root: &Path, rel: &str, listings: &mut Listings) -> io::Result<bool> {
@@ -1086,7 +1093,7 @@ fn fold_for_collision(name: &str) -> String {
 /// The underlying `read_dir` or ancestor `metadata` failure when the
 /// path cannot be inspected - an operational fault, never a "no
 /// conflict" and never a deterministic conflict.
-pub fn create_would_conflict(root: &Path, rel: &str) -> io::Result<bool> {
+pub(crate) fn create_would_conflict(root: &Path, rel: &str) -> io::Result<bool> {
     create_conflicts(root, rel, &mut Listings::default())
 }
 
