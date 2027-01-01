@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 
 use cabin_core::{Package, PackageName, PatchProvenance, PatchSource, PatchValidationError};
 use cabin_manifest::ManifestError;
-use camino::Utf8PathBuf;
 use miette::Diagnostic;
 use thiserror::Error;
 
@@ -35,17 +34,14 @@ use crate::loader::PatchedPackageSource;
 #[derive(Debug, Clone)]
 pub struct ActivePatch {
     pub name: PackageName,
+    /// Holds the path as the declaring file writes it, not resolved and
+    /// without outer whitespace.  Metadata and the lockfile show it.
     pub source: PatchSource,
     pub provenance: PatchProvenance,
     /// Absolute path of the patched package's `cabin.toml`.
     pub manifest_path: PathBuf,
     /// Absolute path of the patched package's directory.
     pub manifest_dir: PathBuf,
-    /// The path *as written* in the declaring file.  Useful for
-    /// metadata / lockfile output where we prefer to show the
-    /// user-visible relative form rather than the absolute
-    /// canonical path.  Cabin-owned model data, so kept UTF-8.
-    pub declared_path: Utf8PathBuf,
     /// Parsed patched [`Package`].
     pub package: Package,
 }
@@ -103,13 +99,17 @@ impl ActivePatchSet {
         if self.is_empty() {
             return Ok(());
         }
-        let requirements = collect_version_requirements(packages, self);
+        let packages: Vec<&Package> = packages.into_iter().collect();
         for patch in self {
-            let Some(reqs) = requirements.get(&patch.name) else {
-                continue;
-            };
-            for req in reqs {
-                check_patch_version(&patch.package, req).map_err(|source| {
+            let mut requirements: Vec<&semver::VersionReq> = packages
+                .iter()
+                .flat_map(|package| &package.dependencies)
+                .filter(|dep| dep.name == patch.name)
+                .filter_map(active_versioned_req)
+                .collect();
+            requirements.sort_by_cached_key(ToString::to_string);
+            for requirement in requirements {
+                check_patch_version(&patch.package, requirement).map_err(|source| {
                     PatchResolutionError::Validation {
                         package: patch.name.as_str().to_owned(),
                         source,
@@ -316,29 +316,6 @@ struct MergedEntry {
     base_dir: PathBuf,
 }
 
-fn collect_version_requirements<'a>(
-    packages: impl IntoIterator<Item = &'a Package>,
-    patches: &ActivePatchSet,
-) -> BTreeMap<PackageName, Vec<semver::VersionReq>> {
-    let mut out: BTreeMap<PackageName, Vec<semver::VersionReq>> = BTreeMap::new();
-    for package in packages {
-        for dep in &package.dependencies {
-            if patches.get(&dep.name).is_none() {
-                continue;
-            }
-            let Some(req) = active_versioned_req(dep) else {
-                continue;
-            };
-            out.entry(dep.name.clone()).or_default().push(req.clone());
-        }
-    }
-    for reqs in out.values_mut() {
-        reqs.sort_by_cached_key(std::string::ToString::to_string);
-        reqs.dedup_by(|a, b| a.to_string() == b.to_string());
-    }
-    out
-}
-
 pub(crate) fn check_patch_version(
     package: &Package,
     requirement: &semver::VersionReq,
@@ -362,91 +339,68 @@ fn resolve_one_patch(
         provenance,
         base_dir,
     } = entry;
-    match source {
-        PatchSource::Path {
-            path: declared_path,
-        } => {
-            // `declared_path` is the Cabin-owned UTF-8 path as
-            // written in the declaration.  Patch resolution from here
-            // is a filesystem operation, so `absolute_dir` (used to
-            // locate `cabin.toml` on disk) is a `std::path` value.
-            let absolute_dir = if declared_path.is_absolute() {
-                declared_path.as_std_path().to_path_buf()
-            } else {
-                base_dir.join(declared_path.as_std_path())
-            };
-            let manifest_path = absolute_dir.join("cabin.toml");
-            if !manifest_path.is_file() {
-                return Err(PatchResolutionError::Validation {
-                    package: name.as_str().to_owned(),
-                    source: PatchValidationError::MissingManifest {
-                        package: name.as_str().to_owned(),
-                        path: declared_path.as_str().to_owned(),
-                    },
-                });
-            }
-            let parsed = cabin_manifest::load_manifest(&manifest_path).map_err(|err| {
-                PatchResolutionError::ManifestParse {
-                    package: name.as_str().to_owned(),
-                    source: PatchManifestLoadError::Parse(Box::new(err)),
-                }
-            })?;
-            let package = parsed
-                .package
-                .ok_or_else(|| PatchResolutionError::Validation {
-                    package: name.as_str().to_owned(),
-                    source: PatchValidationError::ManifestHasNoPackage {
-                        package: name.as_str().to_owned(),
-                        path: declared_path.as_str().to_owned(),
-                    },
-                })?;
-            if &package.name != name {
-                return Err(PatchResolutionError::Validation {
-                    package: name.as_str().to_owned(),
-                    source: PatchValidationError::PackageNameMismatch {
-                        package: name.as_str().to_owned(),
-                        actual: package.name.as_str().to_owned(),
-                    },
-                });
-            }
-            if package.inherited.version {
-                return Err(PatchResolutionError::Validation {
-                    package: name.as_str().to_owned(),
-                    source: PatchValidationError::InheritedVersion {
-                        package: name.as_str().to_owned(),
-                    },
-                });
-            }
-            // Canonicalize the manifest path so the workspace
-            // loader's dedup-by-canonical-path machinery sees a
-            // consistent value - via the project's single canonicalize
-            // boundary, so the two never disagree on Windows (where
-            // `\\?\` would otherwise leak in only on this path).
-            let canonical_manifest = cabin_fs::canonicalize(&manifest_path).map_err(|err| {
-                PatchResolutionError::ManifestParse {
-                    package: name.as_str().to_owned(),
-                    source: PatchManifestLoadError::Canonicalize {
-                        path: manifest_path.clone(),
-                        source: err,
-                    },
-                }
-            })?;
-            let canonical_dir = canonical_manifest
-                .parent()
-                .map_or(absolute_dir, Path::to_path_buf);
-            Ok(ActivePatch {
-                name: name.clone(),
-                source: PatchSource::Path {
-                    path: declared_path.clone(),
-                },
-                provenance,
-                manifest_path: canonical_manifest,
-                manifest_dir: canonical_dir,
-                declared_path,
-                package,
-            })
-        }
+    let invalid = |source| PatchResolutionError::Validation {
+        package: name.as_str().to_owned(),
+        source,
+    };
+    let PatchSource::Path {
+        path: declared_path,
+    } = &source;
+    // An absolute `declared_path` replaces `base_dir`.
+    let dir = base_dir.join(declared_path);
+    let manifest_path = dir.join("cabin.toml");
+    if !manifest_path.is_file() {
+        return Err(invalid(PatchValidationError::MissingManifest {
+            package: name.as_str().to_owned(),
+            path: declared_path.as_str().to_owned(),
+        }));
     }
+    let parsed = cabin_manifest::load_manifest(&manifest_path).map_err(|err| {
+        PatchResolutionError::ManifestParse {
+            package: name.as_str().to_owned(),
+            source: PatchManifestLoadError::Parse(Box::new(err)),
+        }
+    })?;
+    let package = parsed.package.ok_or_else(|| {
+        invalid(PatchValidationError::ManifestHasNoPackage {
+            package: name.as_str().to_owned(),
+            path: declared_path.as_str().to_owned(),
+        })
+    })?;
+    if &package.name != name {
+        return Err(invalid(PatchValidationError::PackageNameMismatch {
+            package: name.as_str().to_owned(),
+            actual: package.name.as_str().to_owned(),
+        }));
+    }
+    if package.inherited.version {
+        return Err(invalid(PatchValidationError::InheritedVersion {
+            package: name.as_str().to_owned(),
+        }));
+    }
+    // Canonicalize the manifest path so the workspace
+    // loader's dedup-by-canonical-path machinery sees a
+    // consistent value - via the project's single canonicalize
+    // boundary, so the two never disagree on Windows (where
+    // `\\?\` would otherwise leak in only on this path).
+    let canonical_manifest = cabin_fs::canonicalize(&manifest_path).map_err(|err| {
+        PatchResolutionError::ManifestParse {
+            package: name.as_str().to_owned(),
+            source: PatchManifestLoadError::Canonicalize {
+                path: manifest_path.clone(),
+                source: err,
+            },
+        }
+    })?;
+    let canonical_dir = canonical_manifest.parent().map_or(dir, Path::to_path_buf);
+    Ok(ActivePatch {
+        name: name.clone(),
+        source,
+        provenance,
+        manifest_path: canonical_manifest,
+        manifest_dir: canonical_dir,
+        package,
+    })
 }
 
 /// Errors loading patches or checking their versions.

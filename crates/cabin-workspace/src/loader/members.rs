@@ -333,13 +333,6 @@ fn validate_workspace_pattern(
     field: &'static str,
     pattern: &str,
 ) -> Result<(), WorkspaceError> {
-    if pattern.is_empty() {
-        return Err(WorkspaceError::UnsupportedWorkspacePattern {
-            field,
-            pattern: pattern.to_owned(),
-            root: root.to_path_buf(),
-        });
-    }
     // Each component is pushed on its own, and on Windows one such as
     // `C:` would then replace the path, wherever it stands.
     let escapes = |component: Component| {
@@ -451,6 +444,9 @@ pub(super) fn expand_pattern(
         pattern: pattern.to_owned(),
         root: workspace_dir.to_path_buf(),
     };
+    if pattern.is_empty() {
+        return Err(unsupported());
+    }
 
     let mut paths = vec![workspace_dir.to_path_buf()];
     for component in Path::new(pattern).components() {

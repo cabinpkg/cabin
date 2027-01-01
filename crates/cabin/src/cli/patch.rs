@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use anyhow::{Result, anyhow, bail};
 use cabin_config::EffectiveConfig;
 use cabin_core::{
-    ConfigValueSource, PackageName, PatchProvenance, SourceLocator, SourceReplacementEntry,
-    SourceReplacementResolution, SourceReplacementSettings,
+    ConfigValueSource, PackageName, PatchProvenance, PatchSource, SourceLocator,
+    SourceReplacementEntry, SourceReplacementResolution, SourceReplacementSettings,
 };
 use cabin_lockfile::{LockedPatch, LockedSourceLocatorKind, LockedSourceReplacement};
 use cabin_workspace::patch::load_patch_manifests;
@@ -244,11 +244,14 @@ fn without_private_parts(locator: &SourceLocator) -> Option<String> {
 pub(crate) fn lockfile_patches(set: &ActivePatchSet) -> Vec<LockedPatch> {
     let mut out: Vec<LockedPatch> = set
         .iter()
-        .map(|entry| LockedPatch {
-            package: entry.name.clone(),
-            version: entry.package.version.clone(),
-            provenance: entry.provenance.as_key(),
-            path: entry.declared_path.clone(),
+        .map(|entry| {
+            let PatchSource::Path { path } = &entry.source;
+            LockedPatch {
+                package: entry.name.clone(),
+                version: entry.package.version.clone(),
+                provenance: entry.provenance.as_key(),
+                path: path.clone(),
+            }
         })
         .collect();
     out.sort_by(|a, b| {
@@ -295,11 +298,12 @@ pub(crate) fn patch_view_json(set: &ActivePatchSet) -> serde_json::Value {
     let entries: Vec<serde_json::Value> = set
         .iter()
         .map(|entry| {
+            let PatchSource::Path { path } = &entry.source;
             serde_json::json!({
                 "package": entry.name.as_str(),
                 "version": entry.package.version.to_string(),
                 "kind": entry.source.kind_key(),
-                "path": entry.declared_path.as_str(),
+                "path": path.as_str(),
                 "provenance": entry.provenance.as_key(),
             })
         })

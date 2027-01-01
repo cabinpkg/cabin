@@ -90,7 +90,7 @@ pub enum WorkspaceError {
         second: PathBuf,
     },
 
-    #[error("package dependency cycle detected: {}", format_cycle(.0))]
+    #[error("package dependency cycle detected: {}", .0.join(" -> "))]
     PackageDependencyCycle(Vec<String>),
 
     #[error(
@@ -339,10 +339,6 @@ pub enum WorkspaceError {
         consumer: String,
         source: cabin_core::PatchValidationError,
     },
-}
-
-fn format_cycle(cycle: &[String]) -> String {
-    cycle.join(" -> ")
 }
 
 /// Why a package that inherits has no workspace.

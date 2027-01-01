@@ -12,10 +12,10 @@
 
 use std::path::{Path, PathBuf};
 
-use cabin_manifest::{ParsedManifest, WorkspaceTable};
+use cabin_manifest::WorkspaceTable;
 
 use crate::error::WorkspaceError;
-use crate::loader::{canonicalize, expand_workspace_members};
+use crate::loader::{canonicalize, expand_workspace_members, parse_manifest};
 
 /// Result of [`discover_manifest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,14 +77,6 @@ pub struct DiscoveredManifest {
 /// [`WorkspaceError::UnclaimedPackage`] when it does not list the
 /// nearest package as a member, and propagates [`WorkspaceError::Manifest`] from
 /// `parse_manifest` when an encountered `cabin.toml` fails to parse.
-///
-/// # Panics
-/// Panics only if the slice-pattern invariant were violated: the
-/// `.unwrap()`/`.first()`/`.last()` calls run inside match arms that
-/// have already proved `found` holds exactly one element (the
-/// `[_only]` arm) or two-or-more elements (the `_` arm), so the
-/// `Option`s are always `Some`, and `nearest` is set whenever `found`
-/// is non-empty.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn discover_manifest(start: &Path) -> Result<Option<DiscoveredManifest>, WorkspaceError> {
     let mut current = start.to_path_buf();
@@ -144,17 +136,24 @@ pub fn discover_manifest(start: &Path) -> Result<Option<DiscoveredManifest>, Wor
             _ => break,
         }
     }
-    match found.as_slice() {
-        [] => match refused {
+    // The walk goes upward, so the first root is the nearest one.
+    let mut found = found.into_iter();
+    let Some((root, workspace)) = found.next() else {
+        return match refused {
             Some(refused) => Err(refused),
             None => Ok(nearest.map(lone_package)),
-        },
-        [_only] => {
-            let (root, workspace) = found.into_iter().next().unwrap();
-            let nearest = nearest.unwrap();
-            if nearest == root.manifest_path {
-                Ok(Some(root))
-            } else if root_claims_package(&root, &workspace, &nearest)? {
+        };
+    };
+    // Refuse to pick among stacked roots.
+    if let Some((outer, _)) = found.last() {
+        return Err(WorkspaceError::NestedWorkspaceDiscovery {
+            nearest: root.manifest_path,
+            outer: outer.manifest_path,
+        });
+    }
+    match nearest {
+        Some(nearest) if nearest != root.manifest_path => {
+            if root_claims_package(&root, &workspace, &nearest)? {
                 Ok(Some(DiscoveredManifest {
                     member: Some(nearest),
                     ..root
@@ -163,17 +162,7 @@ pub fn discover_manifest(start: &Path) -> Result<Option<DiscoveredManifest>, Wor
                 Ok(Some(lone_package(nearest)))
             }
         }
-        _ => {
-            // Refuse to pick among stacked roots.  `found` is
-            // ordered nearest-first because the walk goes upward from
-            // `start`.
-            let nearest = &found.first().unwrap().0;
-            let outer = &found.last().unwrap().0;
-            Err(WorkspaceError::NestedWorkspaceDiscovery {
-                nearest: nearest.manifest_path.clone(),
-                outer: outer.manifest_path.clone(),
-            })
-        }
+        _ => Ok(Some(root)),
     }
 }
 
@@ -382,13 +371,6 @@ fn owners_trusted(anchor_owner: &[u8], entries: &[(OwnerEntry, bool)]) -> bool {
             Some((symlink, owner)) => !symlink && owner == anchor_owner,
             None => !required,
         })
-}
-
-fn parse_manifest(path: &Path) -> Result<ParsedManifest, WorkspaceError> {
-    cabin_manifest::load_manifest(path).map_err(|source| WorkspaceError::Manifest {
-        path: path.to_path_buf(),
-        source: Box::new(source),
-    })
 }
 
 #[cfg(test)]

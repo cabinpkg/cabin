@@ -1902,12 +1902,8 @@ mod tests {
     #[test]
     fn skips_disabled_optional_registry_dependencies() {
         // Optional registry deps stay out of resolution until a
-        // feature enables them - matching the documented model
-        // and the conservative pattern in
-        // cabin-workspace::patch::collect_version_requirements.
-        // If the resolver greedily queued them, the missing
-        // `forbidden` package below would surface as
-        // UnknownPackage instead of resolving cleanly.
+        // feature enables them.  If the resolver asked for them, the
+        // missing `forbidden` package would leave no solution.
         let parent = entry_with_kinded("parent", "1.0.0", vec![("forbidden", ">=1", true)]);
         let index = build_index(vec![parent]);
         let out = resolve(&make_input(vec![("parent", "*")]), &index).unwrap();
