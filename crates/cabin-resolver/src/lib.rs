@@ -695,55 +695,15 @@ mod tests {
     type VersionSpec<'a> = (&'a str, Vec<(&'a str, &'a str)>, bool);
 
     fn entry(name: &str, versions: Vec<VersionSpec<'_>>) -> IndexEntry {
-        use cabin_index::IndexPackageDependency;
-        let mut vmap = BTreeMap::new();
-        for (ver, deps, yanked) in versions {
-            let mut depmap = BTreeMap::new();
-            for (dep, dep_req) in deps {
-                depmap.insert(
-                    pkg_name(dep),
-                    IndexPackageDependency {
-                        req: req(dep_req),
-                        optional: false,
-                        features: Vec::new(),
-                        default_features: true,
-                        condition: None,
-                    },
-                );
-            }
-            vmap.insert(
-                version(ver),
-                VersionMetadata {
-                    dependencies: depmap,
-                    build_dependencies: BTreeMap::new(),
-                    dev_dependencies: BTreeMap::new(),
-                    system_dependencies: Vec::new(),
-                    yanked,
-                    revision: None,
-                    revisions: BTreeMap::new(),
-                    unreadable_revisions: BTreeMap::new(),
-                    checksum: None,
-                    source: None,
-                    features: cabin_core::Features::default(),
-                    profiles: None,
-                    toolchain: None,
-                    build: None,
-                    compiler_wrapper: None,
-                    language: None,
-                    standards: cabin_index::StandardsMetadata::default(),
-                    links: BTreeMap::new(),
-                    upstream: None,
-                    license: "MIT".to_owned(),
-                    build_script: None,
-                },
-            );
-        }
-        IndexEntry {
-            name: pkg_name(name),
-            versions: vmap,
-            unreadable: BTreeMap::new(),
-            document: None,
-        }
+        let versions = versions.into_iter().map(|(ver, deps, yanked)| {
+            let deps = deps.into_iter().map(|(dep, dep_req)| (dep, edge(dep_req)));
+            let meta = VersionMetadata {
+                yanked,
+                ..featured_version(deps.collect(), &[], &[])
+            };
+            (ver, meta)
+        });
+        featured(name, versions.collect())
     }
 
     fn make_input(root_deps: Vec<(&str, &str)>) -> ResolveInput {
@@ -1412,12 +1372,7 @@ mod tests {
         let out = resolve(&make_input(vec![("spdlog", "^1.13.0")]), &index).unwrap();
         let names: Vec<&str> = out.packages.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["app", "fmt", "spdlog"]);
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.2.1"));
+        assert_eq!(selected(&out, "fmt").version, version("10.2.1"));
     }
 
     #[test]
@@ -1432,12 +1387,7 @@ mod tests {
             ],
         )]);
         let out = resolve(&make_input(vec![("fmt", ">=10, <11")]), &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.2.1"));
+        assert_eq!(selected(&out, "fmt").version, version("10.2.1"));
     }
 
     #[test]
@@ -1450,12 +1400,7 @@ mod tests {
             ],
         )]);
         let out = resolve(&make_input(vec![("fmt", ">=10, <11")]), &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.1.0"));
+        assert_eq!(selected(&out, "fmt").version, version("10.1.0"));
     }
 
     #[test]
@@ -1578,18 +1523,8 @@ mod tests {
             ),
         ]);
         let out = resolve(&make_input(vec![("fmt", "^10"), ("spdlog", "<2")]), &index).unwrap();
-        let spdlog = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "spdlog")
-            .unwrap();
-        assert_eq!(spdlog.version, version("0.9.0"));
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.2.1"));
+        assert_eq!(selected(&out, "spdlog").version, version("0.9.0"));
+        assert_eq!(selected(&out, "fmt").version, version("10.2.1"));
     }
 
     // -----------------------------------------------------------------
@@ -1610,12 +1545,7 @@ mod tests {
             ResolveMode::PreferLocked,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.1.0"));
+        assert_eq!(selected(&out, "fmt").version, version("10.1.0"));
     }
 
     #[test]
@@ -1632,12 +1562,7 @@ mod tests {
             ResolveMode::PreferLocked,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.2.0"));
+        assert_eq!(selected(&out, "fmt").version, version("10.2.0"));
     }
 
     #[test]
@@ -1652,12 +1577,7 @@ mod tests {
             ResolveMode::Locked,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.1.0"));
+        assert_eq!(selected(&out, "fmt").version, version("10.1.0"));
     }
 
     #[test]
@@ -1799,12 +1719,7 @@ mod tests {
             ResolveMode::UpdateAll,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("10.2.1"));
+        assert_eq!(selected(&out, "fmt").version, version("10.2.1"));
     }
 
     #[test]
@@ -1829,74 +1744,10 @@ mod tests {
             ResolveMode::UpdatePackage(pkg_name("spdlog")),
         );
         let out = resolve(&input, &index).unwrap();
-        let spdlog = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "spdlog")
-            .unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
+        let spdlog = selected(&out, "spdlog");
+        let fmt = selected(&out, "fmt");
         assert_eq!(spdlog.version, version("1.13.0"));
         assert_eq!(fmt.version, version("10.1.0"));
-    }
-
-    /// Build an [`IndexEntry`] with a single version whose normal
-    /// dependencies are `(name, req, optional)` tuples, without
-    /// `cfg(...)` conditions.
-    fn entry_with_kinded(name: &str, ver_str: &str, normal: Vec<(&str, &str, bool)>) -> IndexEntry {
-        use cabin_index::IndexPackageDependency;
-        let to_deps = |list: Vec<(&str, &str, bool)>| -> BTreeMap<_, _> {
-            list.into_iter()
-                .map(|(dep, dep_req, optional)| {
-                    (
-                        pkg_name(dep),
-                        IndexPackageDependency {
-                            req: req(dep_req),
-                            optional,
-                            features: Vec::new(),
-                            default_features: true,
-                            condition: None,
-                        },
-                    )
-                })
-                .collect()
-        };
-        let mut vmap = BTreeMap::new();
-        vmap.insert(
-            version(ver_str),
-            VersionMetadata {
-                dependencies: to_deps(normal),
-                build_dependencies: BTreeMap::new(),
-                dev_dependencies: BTreeMap::new(),
-                system_dependencies: Vec::new(),
-                yanked: false,
-                revision: None,
-                revisions: BTreeMap::new(),
-                unreadable_revisions: BTreeMap::new(),
-                checksum: None,
-                source: None,
-                features: cabin_core::Features::default(),
-                profiles: None,
-                toolchain: None,
-                build: None,
-                compiler_wrapper: None,
-                language: None,
-                standards: cabin_index::StandardsMetadata::default(),
-                links: BTreeMap::new(),
-                upstream: None,
-                license: "MIT".to_owned(),
-                build_script: None,
-            },
-        );
-        IndexEntry {
-            name: pkg_name(name),
-            versions: vmap,
-            unreadable: BTreeMap::new(),
-            document: None,
-        }
     }
 
     #[test]
@@ -1904,7 +1755,13 @@ mod tests {
         // Optional registry deps stay out of resolution until a
         // feature enables them.  If the resolver asked for them, the
         // missing `forbidden` package would leave no solution.
-        let parent = entry_with_kinded("parent", "1.0.0", vec![("forbidden", ">=1", true)]);
+        let parent = featured(
+            "parent",
+            vec![(
+                "1.0.0",
+                featured_version(vec![("forbidden", optional(">=1"))], &[], &[]),
+            )],
+        );
         let index = build_index(vec![parent]);
         let out = resolve(&make_input(vec![("parent", "*")]), &index).unwrap();
         assert!(!out.packages.iter().any(|p| p.name.as_str() == "forbidden"));
@@ -2062,12 +1919,7 @@ mod tests {
             let expected = version(candidate);
             if semver::VersionReq::parse(req).unwrap().matches(&expected) {
                 let out = out.unwrap_or_else(|err| panic!("{req} should admit {candidate}: {err}"));
-                let fmt = out
-                    .packages
-                    .iter()
-                    .find(|p| p.name.as_str() == "fmt")
-                    .unwrap();
-                assert_eq!(fmt.version, expected, "{req}");
+                assert_eq!(selected(&out, "fmt").version, expected, "{req}");
             } else {
                 assert!(out.is_err(), "{req} should reject {candidate}");
             }
@@ -2087,12 +1939,7 @@ mod tests {
                 vec![("1.2.4", vec![], false), (pin, vec![], false)],
             )]);
             let out = resolve(&input, &index).unwrap();
-            let fmt = out
-                .packages
-                .iter()
-                .find(|p| p.name.as_str() == "fmt")
-                .unwrap();
-            assert_eq!(fmt.version, version(pin));
+            assert_eq!(selected(&out, "fmt").version, version(pin));
         }
     }
 
@@ -2136,12 +1983,7 @@ mod tests {
             ResolveMode::PreferLocked,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("1.5.0"));
+        assert_eq!(selected(&out, "fmt").version, version("1.5.0"));
     }
 
     /// A pre-release version that was already pinned by the
@@ -2162,12 +2004,7 @@ mod tests {
             ResolveMode::PreferLocked,
         );
         let out = resolve(&input, &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("1.0.0-alpha"));
+        assert_eq!(selected(&out, "fmt").version, version("1.0.0-alpha"));
     }
 
     #[test]
@@ -2177,12 +2014,7 @@ mod tests {
             vec![("1.0.0-alpha", vec![], false), ("1.0.0", vec![], false)],
         )]);
         let out = resolve(&make_input(vec![("fmt", "=1.0.0-alpha")]), &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
-        assert_eq!(fmt.version, version("1.0.0-alpha"));
+        assert_eq!(selected(&out, "fmt").version, version("1.0.0-alpha"));
     }
 
     /// A non-singleton requirement that explicitly opts in to
@@ -2201,13 +2033,8 @@ mod tests {
             ],
         )]);
         let out = resolve(&make_input(vec![("fmt", ">=1.0.0-alpha, <1.0.0")]), &index).unwrap();
-        let fmt = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap();
         // The newest pre-release strictly less than `1.0.0`.
-        assert_eq!(fmt.version, version("1.0.0-beta"));
+        assert_eq!(selected(&out, "fmt").version, version("1.0.0-beta"));
     }
 
     /// An unknown transitive dependency must be a backtrackable
@@ -2228,12 +2055,7 @@ mod tests {
             ],
         )]);
         let out = resolve(&make_input(vec![("spdlog", "^1")]), &index).unwrap();
-        let spdlog = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "spdlog")
-            .unwrap();
-        assert_eq!(spdlog.version, version("1.0.0"));
+        assert_eq!(selected(&out, "spdlog").version, version("1.0.0"));
         assert!(
             !out.packages.iter().any(|p| p.name.as_str() == "vanished"),
             "missing transitive dep must not appear in output"
@@ -2465,9 +2287,8 @@ mod tests {
             let index =
                 split_edges_index(direct, nested, &["1.0.0", "1.2.0-beta.3", "1.3.0-beta.1"]);
             let out = resolve(&make_input(vec![("aaa", "*"), ("bbb", "*")]), &index).unwrap();
-            let fmt = out.packages.iter().find(|p| p.name.as_str() == "fmt");
             assert_eq!(
-                fmt.unwrap().version,
+                fmt_version(&out),
                 version("1.2.0-beta.3"),
                 "{direct} / {nested}"
             );
@@ -2489,12 +2310,11 @@ mod tests {
                     );
                 } else {
                     let out = out.unwrap();
-                    let fmt = out
-                        .packages
-                        .iter()
-                        .find(|p| p.name.as_str() == "fmt")
-                        .unwrap();
-                    assert_eq!(fmt.version, version("1.2.4-alpha"), "{direct} / {nested}");
+                    assert_eq!(
+                        selected(&out, "fmt").version,
+                        version("1.2.4-alpha"),
+                        "{direct} / {nested}"
+                    );
                 }
             }
         }
@@ -2588,60 +2408,6 @@ mod tests {
     // serves every platform, and builds filter per platform.
     // -----------------------------------------------------------------
 
-    fn entry_with_conditional(
-        name: &str,
-        ver_str: &str,
-        normal: Vec<(&str, &str, Option<cabin_core::Condition>)>,
-    ) -> IndexEntry {
-        use cabin_index::IndexPackageDependency;
-        let mut depmap = BTreeMap::new();
-        for (dep, dep_req, cond) in normal {
-            depmap.insert(
-                pkg_name(dep),
-                IndexPackageDependency {
-                    req: req(dep_req),
-                    optional: false,
-                    features: Vec::new(),
-                    default_features: true,
-                    condition: cond,
-                },
-            );
-        }
-        let mut vmap = BTreeMap::new();
-        vmap.insert(
-            version(ver_str),
-            VersionMetadata {
-                dependencies: depmap,
-                build_dependencies: BTreeMap::new(),
-                dev_dependencies: BTreeMap::new(),
-                system_dependencies: Vec::new(),
-                yanked: false,
-                revision: None,
-                revisions: BTreeMap::new(),
-                unreadable_revisions: BTreeMap::new(),
-                checksum: None,
-                source: None,
-                features: cabin_core::Features::default(),
-                profiles: None,
-                toolchain: None,
-                build: None,
-                compiler_wrapper: None,
-                language: None,
-                standards: cabin_index::StandardsMetadata::default(),
-                links: BTreeMap::new(),
-                upstream: None,
-                license: "MIT".to_owned(),
-                build_script: None,
-            },
-        );
-        IndexEntry {
-            name: pkg_name(name),
-            versions: vmap,
-            unreadable: BTreeMap::new(),
-            document: None,
-        }
-    }
-
     /// Both sides of a platform split resolve and stay listed as the
     /// parent's dependencies, so the lockfile is the same wherever it
     /// is written.
@@ -2649,14 +2415,12 @@ mod tests {
     fn conditional_registry_dependencies_resolve_for_every_platform() {
         let linux = cabin_core::Condition::parse_cfg(r#"cfg(os = "linux")"#).unwrap();
         let not_linux = cabin_core::Condition::parse_cfg(r#"cfg(not(os = "linux"))"#).unwrap();
-        let parent = entry_with_conditional(
-            "parent",
-            "1.0.0",
-            vec![
-                ("epoll", ">=1", Some(linux)),
-                ("kqueue", ">=1", Some(not_linux)),
-            ],
-        );
+        let only_on = |condition| cabin_index::IndexPackageDependency {
+            condition: Some(condition),
+            ..edge(">=1")
+        };
+        let deps = vec![("epoll", only_on(linux)), ("kqueue", only_on(not_linux))];
+        let parent = featured("parent", vec![("1.0.0", featured_version(deps, &[], &[]))]);
         let epoll = entry("epoll", vec![("1.0.0", vec![], false)]);
         let kqueue = entry("kqueue", vec![("1.0.0", vec![], false)]);
         let index = build_index(vec![parent, epoll, kqueue]);
@@ -2700,6 +2464,7 @@ mod tests {
             rendered.contains("fmt"),
             "expected package name in: {rendered}"
         );
+        assert!(!rendered.contains('\x1b'), "{rendered:?}");
     }
 
     #[test]
@@ -2782,16 +2547,6 @@ mod tests {
         assert!(!rendered.contains("cannot read"), "{rendered}");
     }
 
-    #[test]
-    fn rendered_diagnostic_is_color_free() {
-        let err = ResolveError::UnknownPackage("fmt".into());
-        let rendered = render_diagnostic(&err);
-        assert!(
-            !rendered.contains('\x1b'),
-            "expected no ANSI escape, got: {rendered:?}"
-        );
-    }
-
     /// Pins the user-facing rendering of the fail-closed
     /// conversion path: the diagnostic carries the stable
     /// resolver code, names the package and the offending
@@ -2869,26 +2624,21 @@ mod tests {
         StandardsMetadata { targets }
     }
 
+    fn metadata_mut<'a>(
+        index: &'a mut PackageIndex,
+        pkg: &str,
+        ver: &str,
+    ) -> &'a mut VersionMetadata {
+        let entry = index.packages.get_mut(&pkg_name(pkg)).unwrap();
+        entry.versions.get_mut(&version(ver)).unwrap()
+    }
+
     fn set_standards(index: &mut PackageIndex, pkg: &str, ver: &str, standards: StandardsMetadata) {
-        index
-            .packages
-            .get_mut(&pkg_name(pkg))
-            .unwrap()
-            .versions
-            .get_mut(&version(ver))
-            .unwrap()
-            .standards = standards;
+        metadata_mut(index, pkg, ver).standards = standards;
     }
 
     fn set_links(index: &mut PackageIndex, pkg: &str, ver: &str, links: &[(&str, &str)]) {
-        index
-            .packages
-            .get_mut(&pkg_name(pkg))
-            .unwrap()
-            .versions
-            .get_mut(&version(ver))
-            .unwrap()
-            .links = links
+        metadata_mut(index, pkg, ver).links = links
             .iter()
             .map(|(target, id)| ((*target).to_owned(), (*id).to_owned()))
             .collect();
@@ -3399,12 +3149,7 @@ mod tests {
     }
 
     fn fmt_version(out: &ResolveOutput) -> Version {
-        out.packages
-            .iter()
-            .find(|p| p.name.as_str() == "fmt")
-            .unwrap()
-            .version
-            .clone()
+        selected(out, "fmt").version.clone()
     }
 
     /// Fallback (the default) prefers a declared-compatible older
@@ -3604,28 +3349,6 @@ mod tests {
                 .incompatible_standards,
             IncompatibleStandards::Fallback
         );
-        let mut index = build_index(vec![entry(
-            "fmt",
-            vec![("2.0.0", vec![], false), ("1.4.0", vec![], false)],
-        )]);
-        set_standards(
-            &mut index,
-            "fmt",
-            "2.0.0",
-            cxx_table(Requirement::Min(CxxStandard::Cxx20)),
-        );
-        set_standards(
-            &mut index,
-            "fmt",
-            "1.4.0",
-            cxx_table(Requirement::Min(CxxStandard::Cxx17)),
-        );
-        let out = resolve(
-            &cxx_consumer_input(vec![("fmt", "*")], CxxStandard::Cxx17),
-            &index,
-        )
-        .unwrap();
-        assert_eq!(fmt_version(&out), version("1.4.0"));
     }
 
     /// Tier ordering over a mixed set: declared-compatible (tier 1)
@@ -4031,12 +3754,7 @@ mod tests {
             cxx: None,
         };
         let out = resolve(&input, &index).unwrap();
-        let clib = out
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == "clib")
-            .unwrap();
-        assert_eq!(clib.version, version("1.4.0"));
+        assert_eq!(selected(&out, "clib").version, version("1.4.0"));
         assert_eq!(
             out.held_back[0].message(),
             "clib v1.4.0 (available: v2.0.0, requires interface c17 or newer)"
