@@ -13,20 +13,18 @@
 //!   [`SourceDiscoveryRequest::respect_vcs_ignore`];
 //! - excludes a fixed set of well-known build / cache / tooling
 //!   directories (see `BUILTIN_EXCLUDED_DIR_NAMES`);
-//! - accepts caller-supplied extra excluded directories (the
-//!   resolved build directory, vendor directory, and the manifest
-//!   directories of *other* Cabin packages on the workspace so a
-//!   walk from package A does not pick up package B's sources);
-//! - accepts caller-supplied per-path excludes (the `--exclude`
-//!   CLI flag);
-//! - returns absolute paths, sorted, so output is byte-stable
-//!   across platforms and walks.
+//! - accepts caller-supplied files and directories to leave out,
+//!   such as the arguments of the `--exclude` CLI flag, the resolved
+//!   build directory, and the manifest directories of packages that
+//!   are not selected, so a walk from package A does not pick up the
+//!   sources of an unselected package B below it;
+//! - returns absolute paths, sorted, so their order depends on
+//!   neither the platform nor the walk.
 //!
 //! Only files whose extension matches the recognized C/C++
 //! source or header set (`RECOGNIZED_EXTENSIONS`) are returned.
 
 #![deny(missing_docs)]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
@@ -34,37 +32,17 @@ use miette::Diagnostic;
 use thiserror::Error;
 
 /// Input shape for [`discover_sources`].
-///
-/// The request mirrors the shared CLI surface for `cabin fmt`
-/// and `cabin tidy`, but is agnostic to any one command's
-/// semantics.  Callers translate their domain-specific selection
-/// into a list of `roots`, resolve their own build / vendor / cache
-/// directories into
-/// [`SourceDiscoveryRequest::excluded_directories`], and pass
-/// any per-path `--exclude` flags through [`resolve_excludes`].
 #[derive(Debug, Clone)]
 pub struct SourceDiscoveryRequest {
-    /// Absolute directories to walk.  Each root is walked
-    /// independently and their results are merged and
-    /// deduplicated by absolute path.  Empty `roots` returns
-    /// an empty result without error.
-    pub roots: Vec<PathBuf>,
+    /// Absolute directory to walk.
+    pub root: PathBuf,
 
-    /// Absolute paths the caller explicitly asked to exclude.
-    /// A directory entry excludes every descendant; a file
-    /// entry excludes only that file.  Each entry must be
-    /// absolute; a relative entry yields
+    /// Absolute paths to leave out.  A directory leaves out every
+    /// descendant too; a file, only itself.  A relative entry yields
     /// [`SourceDiscoveryError::ExcludeNotAbsolute`].
-    pub excluded_paths: Vec<PathBuf>,
+    pub excluded: Vec<PathBuf>,
 
-    /// Absolute directories that should be skipped wholesale
-    /// (resolved build directory, vendor directory, the
-    /// manifest directories of *other* selected packages, …).
-    /// Same absolute-path rule as
-    /// [`SourceDiscoveryRequest::excluded_paths`].
-    pub excluded_directories: Vec<PathBuf>,
-
-    /// When `true` (the default for `cabin fmt`) the walker
+    /// When `true` (the default of the commands) the walker
     /// honors `.gitignore`, `.ignore`, parent-directory
     /// ignore files, and global git excludes.  When `false`
     /// (the `--no-ignore-vcs` flag) every VCS ignore rule is
@@ -77,12 +55,12 @@ pub struct SourceDiscoveryRequest {
 /// Errors surfaced by the walker.
 ///
 /// The walker bails on the first hard error - e.g. an invalid
-/// `excluded_paths` entry - so the orchestration layer can
+/// `excluded` entry - so the orchestration layer can
 /// render a single actionable diagnostic instead of a noisy
 /// per-entry list.
 #[derive(Debug, Error, Diagnostic)]
 pub enum SourceDiscoveryError {
-    /// `excluded_paths` / `excluded_directories` contained a
+    /// [`SourceDiscoveryRequest::excluded`] contained a
     /// relative path.  The caller is expected to absolutize
     /// excludes before invoking the walker; this error catches a
     /// bypass of that rule.
@@ -103,7 +81,8 @@ pub enum SourceDiscoveryError {
         help("`--exclude` takes a file or a directory here, not a package name")
     )]
     ExcludeNotFound {
-        /// The offending argument, taken against the current directory.
+        /// The offending argument, taken against the `base` of
+        /// [`resolve_excludes`].
         path: String,
     },
 
@@ -116,7 +95,7 @@ pub enum SourceDiscoveryError {
 }
 
 /// `paths`, the `--exclude` arguments of a command, as
-/// [`SourceDiscoveryRequest::excluded_paths`]: relative ones are taken
+/// [`SourceDiscoveryRequest::excluded`]: relative ones are taken
 /// against `base`.
 ///
 /// Whether a path is there is up to the filesystem, which Verus has no
@@ -145,152 +124,112 @@ pub fn resolve_excludes(
 }
 
 /// Discover every recognized C/C++ source or header file
-/// under each root, applying ignore / build / cache / vendor /
-/// exclusion rules and returning the result sorted by absolute
-/// path.
+/// under the root, applying the ignore rules, the built-in
+/// exclusions and the caller's, and returning the result sorted by
+/// absolute path.
 ///
-/// The walker never traverses symbolic links and never crosses
-/// directories named in `BUILTIN_EXCLUDED_DIR_NAMES` (cache,
-/// build-system, and `.git` state directories that no
-/// developer-tool consumer ever wants to walk).
+/// Below the root, nothing is found through a symbolic link, nor in a
+/// directory named in `BUILTIN_EXCLUDED_DIR_NAMES`.
+///
+/// Outside Verus, which has no model of the file system or of the
+/// `ignore` walk.  Assumed is that, below the root, the walk visits
+/// nothing through a link, leaves out what the ignore rules name and
+/// every hidden entry that no `!` pattern of theirs brings back, asks
+/// the filter about every other entry that it reaches, and visits the
+/// entries of a directory by name, each with everything below it before
+/// the next.  The tests of this module cover each of these, but of the
+/// ignore rules only those of a `.gitignore` and a `.ignore` file in
+/// the root.
 ///
 /// # Errors
-/// Returns [`SourceDiscoveryError::ExcludeNotAbsolute`] if any
-/// `excluded_paths` or `excluded_directories` entry is relative,
-/// and propagates [`SourceDiscoveryError::Walk`] (wrapping an
-/// [`ignore::Error`]) from the underlying tree walk.
+/// Returns [`SourceDiscoveryError::ExcludeNotAbsolute`] if an
+/// `excluded` entry is relative, and propagates
+/// [`SourceDiscoveryError::Walk`] (wrapping an [`ignore::Error`])
+/// from the underlying tree walk.
 pub fn discover_sources(
     request: &SourceDiscoveryRequest,
 ) -> Result<Vec<PathBuf>, SourceDiscoveryError> {
-    for path in request
-        .excluded_paths
-        .iter()
-        .chain(request.excluded_directories.iter())
-    {
-        if !path.is_absolute() {
-            return Err(SourceDiscoveryError::ExcludeNotAbsolute {
-                path: path.display().to_string(),
-            });
-        }
+    if let Some(path) = request.excluded.iter().find(|path| !path.is_absolute()) {
+        return Err(SourceDiscoveryError::ExcludeNotAbsolute {
+            path: path.display().to_string(),
+        });
     }
 
-    // Both fields exclude a file or a whole directory alike.  Compare
-    // them against a canonical spelling of every path.
-    // The walker yields entries under the (already canonical) roots,
-    // but caller-supplied excludes are absolutized against the process
-    // working directory, which on Windows can carry an 8.3 short name
+    // The walker yields entries under the root as the caller spells it,
+    // but excludes are absolutized against the process working
+    // directory, which on Windows can carry an 8.3 short name
     // (`RUNNER~1`), a `\\?\` verbatim prefix, or `/` separators that
     // the walked path does not.  Canonicalizing both sides collapses
-    // those spellings so a `PathBuf` identity / prefix test matches.
-    let excluded: BTreeSet<PathBuf> = request
-        .excluded_paths
+    // those spellings so that a prefix test matches.
+    let excluded: Vec<PathBuf> = request
+        .excluded
         .iter()
-        .chain(&request.excluded_directories)
         .map(cabin_fs::canonicalize_or_input)
         .collect();
+    let is_excluded = move |path: &Path| {
+        let canonical = cabin_fs::canonicalize_or_input(path);
+        excluded.iter().any(|out| canonical.starts_with(out))
+    };
 
-    let mut found: BTreeSet<PathBuf> = BTreeSet::new();
-    for root in &request.roots {
-        walk_root(root, request.respect_vcs_ignore, &excluded, &mut found)?;
+    // The walker does not ask the filter below about the root itself
+    // (`ignore` exempts depth 0).  Without this check it would read an
+    // excluded root, and fail on one that it cannot read.
+    if is_excluded(&request.root) {
+        return Ok(Vec::new());
     }
 
-    Ok(found.into_iter().collect())
-}
-
-fn walk_root(
-    root: &Path,
-    respect_vcs_ignore: bool,
-    excluded: &BTreeSet<PathBuf>,
-    found: &mut BTreeSet<PathBuf>,
-) -> Result<(), SourceDiscoveryError> {
-    if !root.exists() {
-        // A non-existent root yields no files; checking that roots
-        // exist belongs to the caller, which can give a clearer
-        // diagnostic.
-        return Ok(());
-    }
-
-    // The walker's `filter_entry` below is never consulted for the
-    // root itself (`ignore` exempts depth 0), so an exclusion that
-    // names the root or an ancestor of it must be resolved here or
-    // the root's direct-child files would leak into the result.
-    let canonical_root = cabin_fs::canonicalize_or_input(root);
-    if path_under_any(&canonical_root, excluded) {
-        return Ok(());
-    }
-
-    let mut builder = WalkBuilder::new(root);
+    let vcs = request.respect_vcs_ignore;
+    let mut builder = WalkBuilder::new(&request.root);
     builder
         .standard_filters(false)
-        // Respect hidden-file rules unconditionally - hidden
-        // directories like `.git` and `.cache` never carry
-        // developer-edited C/C++ source we want to format.
+        // Skip hidden entries with and without the VCS rules:
+        // directories like `.cache` hold the state of tools, not
+        // developer-edited source.  While the rules apply, an ignore
+        // file can bring one back with a `!` pattern.
         .hidden(true)
         // Wire in VCS ignore handling only when the caller
         // asked for it.  When disabled, the walker still
         // skips the builtin directory name list below.
-        .git_ignore(respect_vcs_ignore)
-        .git_exclude(respect_vcs_ignore)
-        .git_global(respect_vcs_ignore)
-        .ignore(respect_vcs_ignore)
-        .parents(respect_vcs_ignore)
-        // `found` sorts the result regardless; a stable walk order
-        // makes the first reported walk error deterministic.
+        .git_ignore(vcs)
+        .git_exclude(vcs)
+        .git_global(vcs)
+        .ignore(vcs)
+        .parents(vcs)
+        // Visiting each directory's entries by name gives the paths
+        // in their sorted order.
         .sort_by_file_name(std::ffi::OsStr::cmp);
 
     // Prune excluded directories instead of walking them and
     // filtering their files afterwards: descending into `build/`,
     // `node_modules/`, or an excluded vendor tree can be arbitrarily
     // expensive, and an unreadable entry inside one would fail the
-    // whole walk for files the caller never asked about.  Exclusions
-    // are matched against the canonical spelling (see the set
-    // construction in `discover_sources`).
-    let excluded_filter = excluded.clone();
+    // whole walk for files the caller never asked about.  The walker
+    // still lists the entries of such a directory itself.
     builder.filter_entry(move |entry| {
-        if !entry.file_type().is_some_and(|t| t.is_dir()) {
-            return true;
-        }
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| BUILTIN_EXCLUDED_DIR_NAMES.contains(&name))
-        {
-            return false;
-        }
-        if excluded_filter.is_empty() {
-            return true;
-        }
-        let canonical = cabin_fs::canonicalize_or_input(entry.path());
-        !path_under_any(&canonical, &excluded_filter)
+        // `is_excluded` resolves the path, so a symbolic link has to be
+        // left out before: it may lead into an excluded tree.
+        let wanted = entry.file_type().is_some_and(|kind| {
+            if kind.is_dir() {
+                !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| BUILTIN_EXCLUDED_DIR_NAMES.contains(&name))
+            } else {
+                kind.is_file() && has_recognized_extension(entry.path())
+            }
+        });
+        wanted && !is_excluded(entry.path())
     });
 
+    let mut found = Vec::new();
     for entry in builder.build() {
         let entry = entry?;
-        let path = entry.path();
-        // `ignore` yields no file type only for a `-` (stdin) root.
-        let Some(file_type) = entry.file_type() else {
-            continue;
-        };
-
-        if !file_type.is_file() || !has_recognized_extension(path) {
-            continue;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            // The walker's spelling, not the canonical one.
+            found.push(entry.into_path());
         }
-        // Directory exclusions were pruned above; only per-file
-        // excludes remain.  Store the raw walked path so returned
-        // paths keep the walker's spelling, not the canonical one.
-        let canonical = cabin_fs::canonicalize_or_input(path);
-        if excluded.contains(&canonical) {
-            continue;
-        }
-
-        found.insert(path.to_path_buf());
     }
-    Ok(())
-}
-
-fn path_under_any(path: &Path, dirs: &BTreeSet<PathBuf>) -> bool {
-    dirs.iter()
-        .any(|dir| path == dir.as_path() || path.starts_with(dir))
+    Ok(found)
 }
 
 /// Recognized C/C++ source and header extensions.
@@ -318,9 +257,10 @@ fn has_recognized_extension(path: &Path) -> bool {
 }
 
 /// Directory names whose contents are *always* excluded from
-/// source discovery.  The names are well-known build / cache /
-/// VCS state and have no developer-edited C/C++ source we want
-/// to format.
+/// source discovery, at any depth below the root.  The names are
+/// those of well-known build / cache / VCS state.  The name alone
+/// decides, so sources kept in a directory with one of these names
+/// are skipped too.
 ///
 /// Three groups, all flattened into a single list:
 /// - VCS state: `.git`, `.hg`, `.svn`, `.jj`, `.pijul`
@@ -328,7 +268,7 @@ fn has_recognized_extension(path: &Path) -> bool {
 /// - Third-party caches: `node_modules`, `.venv`, `__pycache__`
 ///
 /// Callers do not need to repeat these names in
-/// [`SourceDiscoveryRequest::excluded_directories`]; the walker
+/// [`SourceDiscoveryRequest::excluded`]; the walker
 /// applies them unconditionally.
 pub(crate) const BUILTIN_EXCLUDED_DIR_NAMES: &[&str] = &[
     ".git",
@@ -368,9 +308,8 @@ mod tests {
 
     fn request(root: &Path) -> SourceDiscoveryRequest {
         SourceDiscoveryRequest {
-            roots: vec![root.to_path_buf()],
-            excluded_paths: Vec::new(),
-            excluded_directories: Vec::new(),
+            root: root.to_path_buf(),
+            excluded: Vec::new(),
             respect_vcs_ignore: true,
         }
     }
@@ -449,25 +388,8 @@ mod tests {
         dir.child("third_party/lib/main.cc").touch().unwrap();
 
         let mut req = request(dir.path());
-        req.excluded_directories.push(dir.path().join("vendor"));
-        req.excluded_directories
-            .push(dir.path().join("third_party"));
-
-        let found = discover_sources(&req).unwrap();
-        let names = relative(dir.path(), &found);
-        assert_eq!(names, vec!["src/main.cc"]);
-    }
-
-    #[test]
-    fn excluded_paths_directory_excludes_descendants() {
-        // The documented `--exclude <dir>` contract: a directory
-        // entry skips every descendant.
-        let dir = TempDir::new().unwrap();
-        dir.child("src/main.cc").touch().unwrap();
-        dir.child("vendored/dep.cc").touch().unwrap();
-
-        let mut req = request(dir.path());
-        req.excluded_paths.push(dir.path().join("vendored"));
+        req.excluded.push(dir.path().join("vendor"));
+        req.excluded.push(dir.path().join("third_party"));
 
         let found = discover_sources(&req).unwrap();
         let names = relative(dir.path(), &found);
@@ -481,24 +403,27 @@ mod tests {
         dir.child("sub/other.cc").touch().unwrap();
 
         let mut req = request(dir.path());
-        req.excluded_directories.push(dir.path().to_path_buf());
+        req.excluded.push(dir.path().to_path_buf());
         assert!(discover_sources(&req).unwrap().is_empty());
     }
 
     #[test]
-    fn root_inside_excluded_paths_directory_yields_nothing() {
-        // Same boundary through the `--exclude <dir>` channel, with
-        // the root strictly below the excluded directory.
+    fn root_inside_excluded_directory_yields_nothing() {
         let dir = TempDir::new().unwrap();
         dir.child("vendored/pkg/main.cc").touch().unwrap();
 
-        let root = dir.path().join("vendored").join("pkg");
-        let req = SourceDiscoveryRequest {
-            roots: vec![root],
-            excluded_paths: vec![dir.path().join("vendored")],
-            excluded_directories: Vec::new(),
-            respect_vcs_ignore: true,
-        };
+        let mut req = request(&dir.path().join("vendored/pkg"));
+        req.excluded.push(dir.path().join("vendored"));
+        assert!(discover_sources(&req).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_excluded_root_is_not_read() {
+        let dir = TempDir::new().unwrap();
+        let mut req = request(&dir.path().join("missing"));
+        assert_matches!(discover_sources(&req), Err(SourceDiscoveryError::Walk(_)));
+
+        req.excluded.push(req.root.clone());
         assert!(discover_sources(&req).unwrap().is_empty());
     }
 
@@ -512,13 +437,7 @@ mod tests {
         dir.child("out/proj/src/main.cc").touch().unwrap();
 
         let root = dir.path().join("out").join("proj");
-        let req = SourceDiscoveryRequest {
-            roots: vec![root.clone()],
-            excluded_paths: Vec::new(),
-            excluded_directories: Vec::new(),
-            respect_vcs_ignore: true,
-        };
-        let found = discover_sources(&req).unwrap();
+        let found = discover_sources(&request(&root)).unwrap();
         let names = relative(&root, &found);
         assert_eq!(names, vec!["src/main.cc"]);
     }
@@ -530,22 +449,70 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         dir.child("src/main.cc").touch().unwrap();
-        dir.child("build/unreadable/trap.cc").touch().unwrap();
-        let unreadable = dir.path().join("build").join("unreadable");
-        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let restore =
-            || std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755));
+        // One below a built-in exclusion, one below the caller's.
+        let unreadable = ["build", "vendor"].map(|name| dir.path().join(name).join("unreadable"));
+        let set_mode = |mode| {
+            for path in &unreadable {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        for path in &unreadable {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        set_mode(0o000);
         // Root reads through 0o000; the assertion is only
-        // meaningful when the directory really is unreadable.
-        if std::fs::read_dir(&unreadable).is_ok() {
-            restore().unwrap();
+        // meaningful when the directories really are unreadable.
+        if std::fs::read_dir(&unreadable[0]).is_ok() {
+            set_mode(0o755);
             return;
         }
 
-        let found = discover_sources(&request(dir.path()));
-        restore().unwrap();
+        let mut req = request(dir.path());
+        req.excluded.push(dir.path().join("vendor"));
+        let found = discover_sources(&req);
+        set_mode(0o755);
         let names = relative(dir.path(), &found.unwrap());
         assert_eq!(names, vec!["src/main.cc"]);
+    }
+
+    #[test]
+    fn hidden_entries_and_those_of_an_ignore_file_are_left_out() {
+        let dir = TempDir::new().unwrap();
+        dir.child(".ignore")
+            .write_str("skipped.cc\n!.kept.cc\n")
+            .unwrap();
+        for f in [
+            "main.cc",
+            "skipped.cc",
+            ".hidden.cc",
+            ".kept.cc",
+            ".cache/state.cc",
+        ] {
+            dir.child(f).touch().unwrap();
+        }
+
+        let mut req = request(dir.path());
+        let found = discover_sources(&req).unwrap();
+        assert_eq!(relative(dir.path(), &found), vec![".kept.cc", "main.cc"]);
+
+        // Without the ignore rules, every hidden entry stays out.
+        req.respect_vcs_ignore = false;
+        let found = discover_sources(&req).unwrap();
+        assert_eq!(relative(dir.path(), &found), vec!["main.cc", "skipped.cc"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_links_are_not_sources() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().unwrap();
+        dir.child("src/main.cc").touch().unwrap();
+        symlink("main.cc", dir.path().join("src/link.cc")).unwrap();
+        symlink("src", dir.path().join("linked")).unwrap();
+
+        let found = discover_sources(&request(dir.path())).unwrap();
+        assert_eq!(relative(dir.path(), &found), vec!["src/main.cc"]);
     }
 
     #[test]
@@ -555,7 +522,7 @@ mod tests {
         dir.child("src/skip.cc").touch().unwrap();
 
         let mut req = request(dir.path());
-        req.excluded_paths.push(dir.path().join("src/skip.cc"));
+        req.excluded.push(dir.path().join("src/skip.cc"));
 
         let found = discover_sources(&req).unwrap();
         let names = relative(dir.path(), &found);
@@ -603,53 +570,26 @@ mod tests {
     #[test]
     fn output_is_deterministically_sorted() {
         let dir = TempDir::new().unwrap();
-        for f in ["z/last.cc", "a/first.cc", "m/middle.cc"] {
+        // Neither this order nor its reverse is the sorted one, since a
+        // file system may list either.
+        for f in ["a.cc", "z/last.cc", "a/first.cc", "a-b/second.cc"] {
             dir.child(f).touch().unwrap();
         }
         let found = discover_sources(&request(dir.path())).unwrap();
         let names = relative(dir.path(), &found);
-        assert_eq!(names, vec!["a/first.cc", "m/middle.cc", "z/last.cc"]);
+        assert_eq!(
+            names,
+            vec!["a/first.cc", "a-b/second.cc", "a.cc", "z/last.cc"]
+        );
+        assert!(found.is_sorted());
     }
 
     #[test]
     fn relative_exclude_path_is_rejected() {
         let dir = TempDir::new().unwrap();
         let mut req = request(dir.path());
-        req.excluded_paths.push(PathBuf::from("src/main.cc"));
+        req.excluded.push(PathBuf::from("src/main.cc"));
         let err = discover_sources(&req).unwrap_err();
         assert_matches!(err, SourceDiscoveryError::ExcludeNotAbsolute { .. });
-    }
-
-    #[test]
-    fn missing_root_is_not_an_error() {
-        let dir = TempDir::new().unwrap();
-        let req = SourceDiscoveryRequest {
-            roots: vec![dir.path().join("does-not-exist")],
-            excluded_paths: Vec::new(),
-            excluded_directories: Vec::new(),
-            respect_vcs_ignore: true,
-        };
-        let found = discover_sources(&req).unwrap();
-        assert!(found.is_empty());
-    }
-
-    #[test]
-    fn multiple_roots_merge_and_dedup() {
-        let dir = TempDir::new().unwrap();
-        dir.child("a/main.cc").touch().unwrap();
-        dir.child("b/main.cc").touch().unwrap();
-        let req = SourceDiscoveryRequest {
-            roots: vec![
-                dir.path().join("a"),
-                dir.path().join("b"),
-                dir.path().join("a"),
-            ],
-            excluded_paths: Vec::new(),
-            excluded_directories: Vec::new(),
-            respect_vcs_ignore: true,
-        };
-        let found = discover_sources(&req).unwrap();
-        let names = relative(dir.path(), &found);
-        assert_eq!(names, vec!["a/main.cc", "b/main.cc"]);
     }
 }

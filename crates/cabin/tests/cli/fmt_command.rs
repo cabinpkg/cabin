@@ -679,6 +679,21 @@ version = "0.1.0"
         .success();
     assert!(read(&dir.path().join("outer/nested/src/main.cc")).contains(MARKER));
     assert!(!read(&dir.path().join("outer/src/main.cc")).contains(MARKER));
+
+    // With both selected, the walks of both find the nested file, which
+    // is listed once, and the files of both are in one order.
+    dir.child("outer/a.c")
+        .write_str("int a(void) { return 0; }\n")
+        .unwrap();
+    let files = host_path("  outer/a.c\n  outer/nested/src/main.cc\n  outer/src/main.cc\n");
+    cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "-vv", "-p", "outer", "-p", "nested"])
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("formatting 3 files").and(predicate::str::contains(files)),
+        );
 }
 
 #[test]

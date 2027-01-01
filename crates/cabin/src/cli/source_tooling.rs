@@ -68,21 +68,19 @@ pub(crate) fn discover_selected_sources(
         .collect();
     let mut files = BTreeSet::new();
     for &root in selected {
-        let mut excluded_directories: Vec<PathBuf> = dirs
-            .iter()
-            .enumerate()
-            .filter(|&(idx, dir)| !selected.contains(&idx) && dir.starts_with(&dirs[root]))
-            .map(|(_, dir)| dir.clone())
-            .collect();
-        excluded_directories.push(build_dir.to_path_buf());
-        let request = SourceDiscoveryRequest {
-            roots: vec![graph.packages[root].manifest_dir.clone()],
-            excluded_paths: excluded_paths.to_vec(),
-            excluded_directories,
+        let mut excluded = excluded_paths.to_vec();
+        excluded.push(build_dir.to_path_buf());
+        excluded.extend(
+            dirs.iter()
+                .enumerate()
+                .filter(|&(idx, dir)| !selected.contains(&idx) && dir.starts_with(&dirs[root]))
+                .map(|(_, dir)| dir.clone()),
+        );
+        files.extend(discover_sources(&SourceDiscoveryRequest {
+            root: graph.packages[root].manifest_dir.clone(),
+            excluded,
             respect_vcs_ignore,
-        };
-        let discovered = discover_sources(&request)?;
-        files.extend(discovered);
+        })?);
     }
     Ok(files.into_iter().collect())
 }
