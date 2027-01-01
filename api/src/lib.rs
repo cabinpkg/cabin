@@ -41,6 +41,8 @@ pub mod verify;
 
 #[cfg(test)]
 mod test_db;
+#[cfg(test)]
+mod test_executor;
 
 #[cfg(target_arch = "wasm32")]
 mod glue;

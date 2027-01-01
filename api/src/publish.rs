@@ -866,15 +866,34 @@ mod tests {
         )
     }
 
+    /// Validates the canonical document of this version at its own URL.
+    fn admit_canonical(
+        scope: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<VersionMetadata, &'static str> {
+        let body = metadata_json(scope, name, version);
+        validate_metadata(scope, name, version, REV, body.as_bytes())
+    }
+
+    /// Validates `body` at the URL of this version of `fmtlib/fmt`.
+    fn admit_fmt(version: &str, body: &str) -> Result<VersionMetadata, &'static str> {
+        validate_metadata("fmtlib", "fmt", version, REV, body.as_bytes())
+    }
+
+    /// [`admit_fmt`] of the canonical document with `member` added after
+    /// its empty `dependencies`.
+    fn admit_fmt_with(version: &str, member: &str) -> Result<VersionMetadata, &'static str> {
+        let body = metadata_json("fmtlib", "fmt", version).replace(
+            "\"dependencies\": {},",
+            &format!("\"dependencies\": {{}},\n  {member},"),
+        );
+        admit_fmt(version, &body)
+    }
+
     #[test]
     fn validate_metadata_bounds_depth_and_dependency_count() {
-        let check = |member: &str| {
-            let body = metadata_json("fmtlib", "fmt", "10.2.1").replace(
-                "\"dependencies\": {},",
-                &format!("\"dependencies\": {{}},\n  {member},"),
-            );
-            validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).map(|_| ())
-        };
+        let check = |member: &str| admit_fmt_with("10.2.1", member).map(|_| ());
         // The document's own object is the first level.
         let nested = |depth: usize| {
             format!(
@@ -932,7 +951,7 @@ mod tests {
         let body = format!("{}\"source\": {source}\n}}", &document[..start]);
         serde_json::from_str::<VersionMetadata>(&body).expect("the array spelling decodes");
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).map(|_| ()),
+            admit_fmt("10.2.1", &body).map(|_| ()),
             Err(METADATA_NOT_CANONICAL)
         );
     }
@@ -992,8 +1011,7 @@ mod tests {
 
     #[test]
     fn validate_metadata_accepts_the_canonical_document() {
-        let body = metadata_json("fmtlib", "fmt", "10.2.1");
-        let parsed = validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).unwrap();
+        let parsed = admit_canonical("fmtlib", "fmt", "10.2.1").unwrap();
         assert_eq!(parsed.name, "fmtlib/fmt");
         assert_eq!(parsed.checksum, "sha256:aa");
         assert!(parsed.dependencies.is_empty());
@@ -1029,7 +1047,7 @@ mod tests {
   "checksum": "sha256:bb",
   "source": {"type": "archive", "path": "../../archives/fmtlib/fmt/fmtlib-fmt-1.0.0-0011223344556677.zip", "format": "zip"}
 }"#;
-        let parsed = validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed = admit_fmt("1.0.0", body).unwrap();
         assert!(parsed.standards.is_some());
         assert!(parsed.features.is_some());
         assert_eq!(parsed.links["fmt"], "fmt");
@@ -1057,7 +1075,7 @@ mod tests {
             let altered = body.replace(r#""license": "MIT","#, replacement);
             assert_ne!(altered, body);
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "10.2.1", REV, altered.as_bytes()).unwrap_err(),
+                admit_fmt("10.2.1", &altered).unwrap_err(),
                 METADATA_NOT_CANONICAL,
                 "{replacement:?}"
             );
@@ -1176,26 +1194,15 @@ mod tests {
                 LINKS_NOT_SORTED,
             ),
         ] {
-            let err = validate_metadata(
-                "fmtlib",
-                "fmt",
-                "1.0.0",
-                REV,
-                body_with(standards, links).as_bytes(),
-            )
-            .unwrap_err();
+            let err = admit_fmt("1.0.0", &body_with(standards, links)).unwrap_err();
             assert_eq!(err, expected, "case: {label}");
         }
-        let ok = validate_metadata(
-            "fmtlib",
-            "fmt",
+        let ok = admit_fmt(
             "1.0.0",
-            REV,
-            body_with(
+            &body_with(
                 r#"{"targets": {"z": {}, "png": {}}}"#,
                 r#"{"png": "png", "z": "z"}"#,
-            )
-            .as_bytes(),
+            ),
         );
         assert!(ok.is_ok(), "distinct valid claims must pass: {ok:?}");
     }
@@ -1691,8 +1698,7 @@ mod tests {
             METADATA_NOT_CANONICAL
         );
 
-        // The pre-rename `sha256` key is one of those unknown fields,
-        // not a special case.
+        // So does `sha256`: the key of the digest is `checksum`.
         assert_eq!(
             admit_zip_upstream(&format!(r#""sha256": "{UPSTREAM_SHA}""#)).unwrap_err(),
             METADATA_NOT_CANONICAL
@@ -1707,7 +1713,7 @@ mod tests {
             let body = metadata_json("fmtlib", "fmt", "10.2.1")
                 .replace("\"schema\": 1,", &format!("\"schema\": {schema},"));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).unwrap_err(),
+                admit_fmt("10.2.1", &body).unwrap_err(),
                 UNSUPPORTED_SCHEMA,
                 "schema: {schema}"
             );
@@ -1717,59 +1723,49 @@ mod tests {
     #[test]
     fn validate_metadata_rejects_unknown_fields_and_non_json() {
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, b"not json").unwrap_err(),
-            METADATA_NOT_JSON,
+            admit_fmt("1.0.0", "not json").unwrap_err(),
+            METADATA_NOT_JSON
         );
-        let with_extra = metadata_json("fmtlib", "fmt", "1.0.0")
-            .replace("\"schema\": 1,", "\"schema\": 1,\n  \"extra-key\": true,");
-        assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_extra.as_bytes()).unwrap_err(),
-            METADATA_NOT_CANONICAL,
-        );
-        for invalid in [
-            r#""descriptions":"typo""#,
-            r#""keywords":[1]"#,
-            r#""readme":true"#,
+        for (text, altered) in [
+            ("\"schema\": 1,", "\"schema\": 1,\n  \"extra-key\": true,"),
+            ("{", r#"{"descriptions":"typo","#),
+            ("{", r#"{"keywords":[1],"#),
+            ("{", r#"{"readme":true,"#),
+            // Unknown fields inside `source` are rejected too.
+            (
+                "\"type\": \"archive\",",
+                "\"type\": \"archive\",\n    \"mirror\": \"x\",",
+            ),
         ] {
-            let body =
-                metadata_json("fmtlib", "fmt", "1.0.0").replacen('{', &format!("{{{invalid},"), 1);
+            let body = metadata_json("fmtlib", "fmt", "1.0.0").replacen(text, altered, 1);
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
-                METADATA_NOT_CANONICAL,
+                admit_fmt("1.0.0", &body).map(|_| ()),
+                Err(METADATA_NOT_CANONICAL),
+                "{altered}"
             );
         }
-        // Unknown fields inside `source` are rejected too.
-        let with_extra = metadata_json("fmtlib", "fmt", "1.0.0").replace(
-            "\"type\": \"archive\",",
-            "\"type\": \"archive\",\n    \"mirror\": \"x\",",
-        );
-        assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_extra.as_bytes()).unwrap_err(),
-            METADATA_NOT_CANONICAL,
-        );
     }
 
     #[test]
     fn validate_metadata_requires_url_and_source_identity() {
         let body = metadata_json("fmtlib", "fmt", "10.2.1");
         // URL scope / name / version disagree with the document.
-        assert_eq!(
-            validate_metadata("other", "fmt", "10.2.1", REV, body.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
-        );
-        assert_eq!(
-            validate_metadata("fmtlib", "other", "10.2.1", REV, body.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
-        );
-        assert_eq!(
-            validate_metadata("fmtlib", "fmt", "9.0.0", REV, body.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
-        );
+        for (scope, name, version) in [
+            ("other", "fmt", "10.2.1"),
+            ("fmtlib", "other", "10.2.1"),
+            ("fmtlib", "fmt", "9.0.0"),
+        ] {
+            assert_eq!(
+                validate_metadata(scope, name, version, REV, body.as_bytes()).map(|_| ()),
+                Err(IDENTITY_MISMATCH),
+                "{scope}/{name} {version}"
+            );
+        }
         // A bare (unscoped) document name never matches the URL pair.
         let bare = body.replace("\"name\": \"fmtlib/fmt\"", "\"name\": \"fmt\"");
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "10.2.1", REV, bare.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
+            admit_fmt("10.2.1", &bare).map(|_| ()),
+            Err(IDENTITY_MISMATCH),
         );
         // A source path pointing at some other artifact.
         let moved = body.replace(
@@ -1777,8 +1773,8 @@ mod tests {
             "../elsewhere.zip",
         );
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "10.2.1", REV, moved.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
+            admit_fmt("10.2.1", &moved).map(|_| ()),
+            Err(IDENTITY_MISMATCH),
         );
         // The pre-scopes source path shape (bare directory, bare
         // filename) is not the canonical path any more.
@@ -1787,8 +1783,8 @@ mod tests {
             &format!("../archives/fmt/fmt-10.2.1-{REV}.zip"),
         );
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "10.2.1", REV, unscoped.as_bytes()).unwrap_err(),
-            IDENTITY_MISMATCH,
+            admit_fmt("10.2.1", &unscoped).map(|_| ()),
+            Err(IDENTITY_MISMATCH),
         );
     }
 
@@ -1806,27 +1802,21 @@ mod tests {
         ] {
             // The document carries the same name / version as the URL,
             // so identity passes and the charset / SemVer checks fire.
-            let body = metadata_json(scope, name, version);
             assert_eq!(
-                validate_metadata(scope, name, version, REV, body.as_bytes()).unwrap_err(),
+                admit_canonical(scope, name, version).unwrap_err(),
                 detail,
                 "scope: {scope}, name: {name}, version: {version}"
             );
         }
         let yanked = metadata_json("fmtlib", "fmt", "1.0.0")
             .replace("\"yanked\": false", "\"yanked\": true");
-        assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, yanked.as_bytes()).unwrap_err(),
-            YANKED_AT_PUBLISH,
-        );
+        assert_eq!(admit_fmt("1.0.0", &yanked).unwrap_err(), YANKED_AT_PUBLISH);
     }
 
     #[test]
     fn validate_metadata_refuses_an_identity_whose_archive_no_client_stores() {
-        let check = |name: &str, version: &str| {
-            let body = metadata_json("fmtlib", name, version);
-            validate_metadata("fmtlib", name, version, REV, body.as_bytes()).map(|_| ())
-        };
+        let check =
+            |name: &str, version: &str| admit_canonical("fmtlib", name, version).map(|_| ());
         let fits = "a".repeat(212);
         assert_eq!(
             crate::publication::archive_file_name("fmtlib", &fits, "1.0.10", REV).len(),
@@ -1843,9 +1833,8 @@ mod tests {
     #[test]
     fn validate_metadata_rejects_reserved_package_names() {
         for name in ["con", "nul", "com1", "lpt9", "cabin", "std", "core"] {
-            let body = metadata_json("fmtlib", name, "1.0.0");
             assert_eq!(
-                validate_metadata("fmtlib", name, "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                admit_canonical("fmtlib", name, "1.0.0").unwrap_err(),
                 RESERVED_NAME,
                 "name: {name:?}"
             );
@@ -1853,11 +1842,9 @@ mod tests {
         // Only the package part: a reserved scope cannot be claimed, so
         // no membership can exist there and publish never sees it - the
         // name check must not shadow that refusal path.
-        let body = metadata_json("con", "fmt", "1.0.0");
-        assert!(validate_metadata("con", "fmt", "1.0.0", REV, body.as_bytes()).is_ok());
+        assert!(admit_canonical("con", "fmt", "1.0.0").is_ok());
         // Reserved stems match whole names, never prefixes.
-        let body = metadata_json("fmtlib", "console", "1.0.0");
-        assert!(validate_metadata("fmtlib", "console", "1.0.0", REV, body.as_bytes()).is_ok());
+        assert!(admit_canonical("fmtlib", "console", "1.0.0").is_ok());
     }
 
     #[test]
@@ -1880,32 +1867,18 @@ mod tests {
                 &format!("\"dependencies\": {{\"{key}\": \"^1\"}}"),
             );
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_dep.as_bytes()).unwrap_err(),
-                INVALID_DEPENDENCY_NAME,
+                admit_fmt("1.0.0", &with_dep).map(|_| ()),
+                Err(INVALID_DEPENDENCY_NAME),
                 "dependencies key: {key:?}"
             );
-            let with_dev_dep = metadata_json("fmtlib", "fmt", "1.0.0").replace(
-                "\"dependencies\": {}",
-                &format!("\"dependencies\": {{}},\n  \"dev-dependencies\": {{\"{key}\": \"^1\"}}"),
-            );
-            assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_dev_dep.as_bytes())
-                    .unwrap_err(),
-                INVALID_DEPENDENCY_NAME,
-                "dev-dependencies key: {key:?}"
-            );
-            let with_build_dep = metadata_json("fmtlib", "fmt", "1.0.0").replace(
-                "\"dependencies\": {}",
-                &format!(
-                    "\"dependencies\": {{}},\n  \"build-dependencies\": {{\"{key}\": \"^1\"}}"
-                ),
-            );
-            assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_build_dep.as_bytes())
-                    .unwrap_err(),
-                INVALID_DEPENDENCY_NAME,
-                "build-dependencies key: {key:?}"
-            );
+            for table in ["dev-dependencies", "build-dependencies"] {
+                assert_eq!(
+                    admit_fmt_with("1.0.0", &format!(r#""{table}": {{"{key}": "^1"}}"#))
+                        .map(|_| ()),
+                    Err(INVALID_DEPENDENCY_NAME),
+                    "{table} key: {key:?}"
+                );
+            }
         }
         // Canonical scoped keys pass in both maps (the optional-blocks
         // test covers the rich-value shapes).
@@ -1914,7 +1887,7 @@ mod tests {
             r#""dependencies": {"madler/zlib": "^1"},
   "dev-dependencies": {"catchorg/catch2": "^3"}"#,
         );
-        assert!(validate_metadata("fmtlib", "fmt", "1.0.0", REV, scoped.as_bytes()).is_ok());
+        assert!(admit_fmt("1.0.0", &scoped).is_ok());
         // The key of the removed system dependencies, which an older
         // Cabin still writes, is refused like any unknown one.
         let system = scoped.replace(
@@ -1922,7 +1895,7 @@ mod tests {
             r#""system-dependencies": {"openssl": {"version": ">=3"}}"#,
         );
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, system.as_bytes()).unwrap_err(),
+            admit_fmt("1.0.0", &system).unwrap_err(),
             METADATA_NOT_CANONICAL
         );
         // The dev- and build-dependencies maps are typed for the key
@@ -1930,13 +1903,8 @@ mod tests {
         // explicit `null` must not alias the omitted-when-empty form.
         for key in ["dev-dependencies", "build-dependencies"] {
             for value in ["[\"catch2\"]", "null"] {
-                let non_object = metadata_json("fmtlib", "fmt", "1.0.0").replace(
-                    "\"dependencies\": {}",
-                    &format!("\"dependencies\": {{}},\n  \"{key}\": {value}"),
-                );
                 assert_eq!(
-                    validate_metadata("fmtlib", "fmt", "1.0.0", REV, non_object.as_bytes())
-                        .unwrap_err(),
+                    admit_fmt_with("1.0.0", &format!(r#""{key}": {value}"#)).unwrap_err(),
                     METADATA_NOT_CANONICAL,
                     "{key}: {value}"
                 );
@@ -1946,25 +1914,12 @@ mod tests {
 
     #[test]
     fn validate_metadata_accepts_only_the_two_build_script_names() {
-        let with = |value: &str| {
-            metadata_json("fmtlib", "fmt", "1.0.0").replace(
-                "\"dependencies\": {}",
-                &format!("\"dependencies\": {{}},\n  \"build-script\": {value}"),
-            )
-        };
-        let parsed = validate_metadata(
-            "fmtlib",
-            "fmt",
-            "1.0.0",
-            REV,
-            with("\"build.c\"").as_bytes(),
-        )
-        .unwrap();
+        let admit = |value: &str| admit_fmt_with("1.0.0", &format!(r#""build-script": {value}"#));
+        let parsed = admit("\"build.c\"").unwrap();
         assert_eq!(parsed.build_script.as_deref(), Some("build.c"));
         for value in ["\"build.sh\"", "\"src/build.c\"", "true", "[\"build.c\"]"] {
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, with(value).as_bytes())
-                    .unwrap_err(),
+                admit(value).unwrap_err(),
                 METADATA_NOT_CANONICAL,
                 "value: {value}"
             );
@@ -1974,7 +1929,7 @@ mod tests {
     #[test]
     fn verify_checksum_requires_the_exact_sha256_claim() {
         let body = metadata_json("fmtlib", "fmt", "1.0.0").replace("sha256:aa", "sha256:0011");
-        let parsed = validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed = admit_fmt("1.0.0", &body).unwrap();
         assert_eq!(verify_checksum(&parsed, "sha256:0011"), Ok(()));
         assert_eq!(
             verify_checksum(&parsed, "sha256:0012"),
@@ -1983,7 +1938,7 @@ mod tests {
         // A claim without the scheme prefix never matches the
         // canonical computed value.
         let body = metadata_json("fmtlib", "fmt", "1.0.0").replace("sha256:aa", "0011");
-        let parsed = validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed = admit_fmt("1.0.0", &body).unwrap();
         assert_eq!(
             verify_checksum(&parsed, "sha256:0011"),
             Err(CHECKSUM_MISMATCH)

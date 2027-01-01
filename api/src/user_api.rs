@@ -632,20 +632,14 @@ mod tests {
         assert!(parse_search_query(Some(&"ü".repeat(65))).is_err());
     }
 
-    fn search_row(
-        scope: &str,
-        name: &str,
-        version: &str,
-        yanked: bool,
-        published_at: &str,
-        downloads: u64,
-    ) -> SearchVersionRow {
+    /// A version published on 2026-07-01 and not yanked.
+    fn search_row(scope: &str, name: &str, version: &str, downloads: u64) -> SearchVersionRow {
         SearchVersionRow {
             scope: scope.to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),
-            yanked,
-            published_at: published_at.to_owned(),
+            yanked: false,
+            published_at: "2026-07-01T00:00:00.000Z".to_owned(),
             downloads,
         }
     }
@@ -656,30 +650,9 @@ mod tests {
         // bare substrings regardless of download counts, which only
         // break ties within a rank.
         let rows = [
-            search_row(
-                "lib",
-                "afmt",
-                "1.0.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                999,
-            ),
-            search_row(
-                "fmt",
-                "extra",
-                "1.0.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                500,
-            ),
-            search_row(
-                "fmtlib",
-                "zzz",
-                "9.0.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                700,
-            ),
+            search_row("lib", "afmt", "1.0.0", 999),
+            search_row("fmt", "extra", "1.0.0", 500),
+            search_row("fmtlib", "zzz", "9.0.0", 700),
         ];
         assert_eq!(
             search_json(&rows, "fmt"),
@@ -690,22 +663,8 @@ mod tests {
     #[test]
     fn search_json_exact_match_beats_everything() {
         let rows = [
-            search_row(
-                "fmtlib",
-                "fmt",
-                "10.2.1",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                1,
-            ),
-            search_row(
-                "fmtlib",
-                "fmt-extras",
-                "1.0.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                999,
-            ),
+            search_row("fmtlib", "fmt", "10.2.1", 1),
+            search_row("fmtlib", "fmt-extras", "1.0.0", 999),
         ];
         let body = search_json(&rows, "fmtlib/fmt");
         assert_eq!(
@@ -719,22 +678,12 @@ mod tests {
         // Two versions of one package: downloads sum, the hit carries
         // the newest version (later published_at) and its yanked flag.
         let rows = [
-            search_row(
-                "fmtlib",
-                "fmt",
-                "10.2.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                30,
-            ),
-            search_row(
-                "fmtlib",
-                "fmt",
-                "10.2.1",
-                true,
-                "2026-07-02T00:00:00.000Z",
-                12,
-            ),
+            search_row("fmtlib", "fmt", "10.2.0", 30),
+            SearchVersionRow {
+                yanked: true,
+                published_at: "2026-07-02T00:00:00.000Z".to_owned(),
+                ..search_row("fmtlib", "fmt", "10.2.1", 12)
+            },
         ];
         assert_eq!(
             search_json(&rows, "fmt"),
@@ -742,22 +691,8 @@ mod tests {
         );
         // Equal published_at: the version string breaks the tie.
         let rows = [
-            search_row(
-                "fmtlib",
-                "fmt",
-                "10.2.0",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                0,
-            ),
-            search_row(
-                "fmtlib",
-                "fmt",
-                "10.2.1",
-                false,
-                "2026-07-01T00:00:00.000Z",
-                0,
-            ),
+            search_row("fmtlib", "fmt", "10.2.0", 0),
+            search_row("fmtlib", "fmt", "10.2.1", 0),
         ];
         assert!(search_json(&rows, "fmt").contains(r#""version":"10.2.1""#));
     }
@@ -765,9 +700,9 @@ mod tests {
     #[test]
     fn search_json_breaks_rank_ties_by_downloads_then_name() {
         let rows = [
-            search_row("b", "pkg", "1.0.0", false, "2026-07-01T00:00:00.000Z", 5),
-            search_row("a", "pkg", "1.0.0", false, "2026-07-01T00:00:00.000Z", 5),
-            search_row("c", "pkg", "1.0.0", false, "2026-07-01T00:00:00.000Z", 9),
+            search_row("b", "pkg", "1.0.0", 5),
+            search_row("a", "pkg", "1.0.0", 5),
+            search_row("c", "pkg", "1.0.0", 9),
         ];
         let body = search_json(&rows, "pkg");
         let order: Vec<usize> = ["c", "a", "b"]
@@ -781,35 +716,16 @@ mod tests {
     fn search_json_truncates_to_the_limit() {
         let mut rows: Vec<SearchVersionRow> = (0..30)
             .rev()
-            .map(|i| {
-                search_row(
-                    "scope",
-                    &format!("pkg-{i:02}"),
-                    "1.0.0",
-                    false,
-                    "2026-07-01T00:00:00.000Z",
-                    1,
-                )
-            })
+            .map(|i| search_row("scope", &format!("pkg-{i:02}"), "1.0.0", 1))
             .collect();
         // The oldest, yanked version breaks the tie on total downloads.
-        rows.push(search_row(
-            "scope",
-            "pkg-29",
-            "0.9.0",
-            true,
-            "2026-06-01T00:00:00.000Z",
-            1,
-        ));
+        rows.push(SearchVersionRow {
+            yanked: true,
+            published_at: "2026-06-01T00:00:00.000Z".to_owned(),
+            ..search_row("scope", "pkg-29", "0.9.0", 1)
+        });
         // This prefix match comes last and has fewer downloads than every substring match.
-        rows.push(search_row(
-            "pkg",
-            "other",
-            "1.0.0",
-            false,
-            "2026-07-01T00:00:00.000Z",
-            0,
-        ));
+        rows.push(search_row("pkg", "other", "1.0.0", 0));
         let body: serde_json::Value = serde_json::from_str(&search_json(&rows, "pkg")).unwrap();
         let hits = body["results"].as_array().unwrap();
         assert_eq!(hits.len(), 20);
