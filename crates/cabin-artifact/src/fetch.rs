@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -9,7 +8,9 @@ use atomic_write_file::AtomicWriteFile;
 use cabin_core::{PackageName, UpstreamProvenance};
 use vstd::prelude::*;
 
-use crate::cache::{ArtifactCache, extraction_marker_path, lock_path, upstream_archive_path};
+use crate::cache::{
+    ArtifactCache, beside, extraction_marker_path, lock_path, upstream_archive_path,
+};
 use crate::error::ArtifactError;
 use crate::extract::{self, SafeExtractOptions};
 use crate::recipe::{Recipe, RecipeError};
@@ -441,10 +442,7 @@ fn ensure_archive(
     };
 
     if let Some(parent) = archive_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| ArtifactError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+        fs::create_dir_all(parent).map_err(ArtifactError::io(parent))?;
     }
 
     tracing::Span::current().record("hit", 0);
@@ -526,10 +524,7 @@ fn populate_archive(
     mut src: impl Read,
     final_target: &Path,
 ) -> Result<(), ArtifactError> {
-    let io_error = |source| ArtifactError::Io {
-        path: final_target.to_path_buf(),
-        source,
-    };
+    let io_error = ArtifactError::io(final_target);
     let mut staged = AtomicWriteFile::open(final_target).map_err(io_error)?;
     // A mid-stream failure is blamed on the likelier side: the network
     // for a download, and for an opened local source the cache target
@@ -564,9 +559,7 @@ fn rebuild_recipe(
     archive_path: &Path,
     dest: &Path,
 ) -> Result<(), ArtifactError> {
-    let mut recipe_dir: OsString = dest.as_os_str().to_owned();
-    recipe_dir.push(".recipe");
-    let recipe_dir = PathBuf::from(recipe_dir);
+    let recipe_dir = beside(dest, ".recipe");
     // Verus has no model of these errors;
     // `fetch_names_the_package_whose_manifest_does_not_load` covers both.
     let failed = |source| match source {
@@ -580,10 +573,7 @@ fn rebuild_recipe(
         },
     };
     let rebuilt = fs::create_dir_all(&recipe_dir)
-        .map_err(|source| ArtifactError::Io {
-            path: recipe_dir.clone(),
-            source,
-        })
+        .map_err(ArtifactError::io(&recipe_dir))
         .and_then(|()| {
             // As for the upstream archive: the recipe's files are the
             // same on a filesystem that ignores case.
@@ -633,8 +623,13 @@ fn ensure_upstream(
     if holds_digest(&cached, upstream.checksum().hex())? {
         return Ok(cached);
     }
-    fill_upstream(&entry.name, &entry.version, upstream, &cached, |staging| {
-        stage_upstream(entry, fetch, upstream, staging)
+    let pinned = PinnedUpstream {
+        name: &entry.name,
+        version: &entry.version,
+        upstream,
+    };
+    fill_upstream(pinned, &cached, |staging| {
+        stage_upstream(entry, fetch, pinned, staging)
     })?;
     Ok(cached)
 }
@@ -642,20 +637,15 @@ fn ensure_upstream(
 /// [`take_turn`]'s in-process turn for an upstream archive.
 static UPSTREAM_UNLOCKED: Mutex<()> = Mutex::new(());
 
-/// Have `stage` write the archive `upstream` pins, for the package
-/// `name` `version`, into a directory of this call alone, and move it
-/// to `cached` only once it hashes to the pin.
+/// Have `stage` write the archive `pinned` names into a directory of
+/// this call alone, and move it to `cached` only once it hashes to the
+/// pin.  The caller holds the turn of `cached`.
 fn fill_upstream(
-    name: &PackageName,
-    version: &semver::Version,
-    upstream: &UpstreamProvenance,
+    pinned: PinnedUpstream<'_>,
     cached: &Path,
     stage: impl FnOnce(&Path) -> Result<(), ArtifactError>,
 ) -> Result<(), ArtifactError> {
-    let io_error = |source| ArtifactError::Io {
-        path: cached.to_path_buf(),
-        source,
-    };
+    let io_error = ArtifactError::io(cached);
     let parent = cached.parent().unwrap_or(cached);
     fs::create_dir_all(parent).map_err(io_error)?;
     // Created exclusively and removed when dropped: processes that
@@ -664,12 +654,12 @@ fn fill_upstream(
     let scratch = tempfile::tempdir_in(parent).map_err(io_error)?;
     let staging = scratch.path().join("archive");
     stage(&staging)?;
-    let hex = upstream.checksum().hex();
+    let hex = pinned.upstream.checksum().hex();
     if hash_file(&staging)? != hex {
         return Err(ArtifactError::UpstreamChecksumMismatch {
-            name: name.as_str().to_owned(),
-            version: version.to_string(),
-            url: upstream.url().as_str().to_owned(),
+            name: pinned.name.as_str().to_owned(),
+            version: pinned.version.to_string(),
+            url: pinned.upstream.url().as_str().to_owned(),
             expected: hex.to_owned(),
         });
     }
@@ -693,6 +683,29 @@ pub struct PinnedUpstream<'a> {
     pub name: &'a PackageName,
     pub version: &'a semver::Version,
     pub upstream: &'a UpstreamProvenance,
+}
+
+impl PinnedUpstream<'_> {
+    /// Write the archive to `staging` with `download`.
+    fn download(self, download: &DownloadUpstream, staging: &Path) -> Result<(), ArtifactError> {
+        download(self.upstream, staging).map_err(|source| ArtifactError::UpstreamDownload {
+            name: self.name.as_str().to_owned(),
+            version: self.version.to_string(),
+            source,
+        })
+    }
+
+    /// `download`, without which the run may not use the network.
+    fn downloader(
+        self,
+        download: Option<&DownloadUpstream>,
+    ) -> Result<&DownloadUpstream, ArtifactError> {
+        download.ok_or_else(|| ArtifactError::UpstreamUnavailable {
+            name: self.name.as_str().to_owned(),
+            version: self.version.to_string(),
+            url: self.upstream.url().as_str().to_owned(),
+        })
+    }
 }
 
 /// What became of one upstream archive [`fetch_upstreams`] was asked
@@ -749,37 +762,22 @@ pub fn fetch_upstreams(
     }
     let first = |request: usize| &packages[requests[request][0]];
     let fill = |request: usize| -> Result<Option<u64>, ArtifactError> {
-        let PinnedUpstream {
-            name,
-            version,
-            upstream,
-        } = *first(request);
-        let Some(download) = download else {
-            return Err(ArtifactError::UpstreamUnavailable {
-                name: name.as_str().to_owned(),
-                version: version.to_string(),
-                url: upstream.url().as_str().to_owned(),
-            });
-        };
-        let cached = cache.upstream_path(upstream);
+        let pinned = *first(request);
+        // Asked before the turn: without a download this run cannot fill
+        // the entry, so it does not wait for it.
+        let download = pinned.downloader(download)?;
+        let cached = cache.upstream_path(pinned.upstream);
         // Two URLs that pin the same bytes fill one entry in turn, and
         // both are asked.  An entry with one URL is taken when a
         // process sharing the cache filled it meanwhile.
         let _turn = take_turn(&cached, &UPSTREAM_UNLOCKED)?;
-        if urls[&cached] == 1 && holds_digest(&cached, upstream.checksum().hex())? {
+        if urls[&cached] == 1 && holds_digest(&cached, pinned.upstream.checksum().hex())? {
             return Ok(None);
         }
-        fill_upstream(name, version, upstream, &cached, |staging| {
-            download(upstream, staging).map_err(|source| ArtifactError::UpstreamDownload {
-                name: name.as_str().to_owned(),
-                version: version.to_string(),
-                source,
-            })
+        fill_upstream(pinned, &cached, |staging| {
+            pinned.download(download, staging)
         })?;
-        let size = fs::metadata(&cached).map_err(|source| ArtifactError::Io {
-            path: cached.clone(),
-            source,
-        })?;
+        let size = fs::metadata(&cached).map_err(ArtifactError::io(&cached))?;
         Ok(Some(size.len()))
     };
 
@@ -855,33 +853,21 @@ fn run_lanes<T: Send>(lanes: Vec<Vec<usize>>, fill: impl Fn(usize) -> T + Sync) 
 fn stage_upstream(
     entry: &FetchEntry,
     fetch: &UpstreamFetch,
-    upstream: &UpstreamProvenance,
+    pinned: PinnedUpstream<'_>,
     staging: &Path,
 ) -> Result<(), ArtifactError> {
     let carried = fetch.registry.as_ref().and_then(|root| {
-        open_local_archive(entry, root, &root.join(upstream_archive_path(upstream))).ok()
+        let path = root.join(upstream_archive_path(pinned.upstream));
+        open_local_archive(entry, root, &path).ok()
     });
     if let Some(mut carried) = carried {
         return File::create(staging)
             .and_then(|mut staged| std::io::copy(&mut carried, &mut staged))
             .map(drop)
-            .map_err(|source| ArtifactError::Io {
-                path: staging.to_path_buf(),
-                source,
-            });
+            .map_err(ArtifactError::io(staging));
     }
-    let Some(download) = &fetch.download else {
-        return Err(ArtifactError::UpstreamUnavailable {
-            name: entry.name.as_str().to_owned(),
-            version: entry.version.to_string(),
-            url: upstream.url().as_str().to_owned(),
-        });
-    };
-    download(upstream, staging).map_err(|source| ArtifactError::UpstreamDownload {
-        name: entry.name.as_str().to_owned(),
-        version: entry.version.to_string(),
-        source,
-    })
+    let download = pinned.downloader(fetch.download.as_deref())?;
+    pinned.download(download, staging)
 }
 
 /// Make sure `source_dir` holds the entry's source tree: reused when
@@ -932,10 +918,7 @@ fn ensure_source(
     let scratch = tempfile::Builder::new()
         .prefix(&prefix)
         .tempdir_in(parent)
-        .map_err(|source| ArtifactError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+        .map_err(ArtifactError::io(parent))?;
     let package = build(scratch.path())
         .and_then(|()| extract::validate_extracted(scratch.path(), &entry.name, &entry.version))?;
     // Without file locks, another process may have completed the entry
@@ -948,15 +931,9 @@ fn ensure_source(
         // written can never leave the previous run's "complete" flag
         // pointing at a freshly re-extracted (or in-progress) tree.
         if marker.exists() {
-            fs::remove_file(&marker).map_err(|source| ArtifactError::Io {
-                path: marker.clone(),
-                source,
-            })?;
+            fs::remove_file(&marker).map_err(ArtifactError::io(&marker))?;
         }
-        fs::remove_dir_all(source_dir).map_err(|source| ArtifactError::Io {
-            path: source_dir.to_path_buf(),
-            source,
-        })?;
+        fs::remove_dir_all(source_dir).map_err(ArtifactError::io(source_dir))?;
     }
     // A failure - including a build on a file system without file locks
     // having populated `source_dir` first, which makes the rename onto
@@ -964,19 +941,13 @@ fn ensure_source(
     // error rather than adopting a tree this call did not build.  The
     // cache is content-addressed, so a re-run finds the winner's
     // now-valid entry on its cache-hit check.
-    fs::rename(scratch.path(), source_dir).map_err(|source| ArtifactError::Io {
-        path: source_dir.to_path_buf(),
-        source,
-    })?;
+    fs::rename(scratch.path(), source_dir).map_err(ArtifactError::io(source_dir))?;
     let _ = scratch.keep();
     // Write the marker only after the validated tree is renamed
     // into place.  A crash before this write leaves the marker
     // absent, so the next run treats the directory as interrupted
     // and re-extracts.
-    File::create(&marker).map_err(|source| ArtifactError::Io {
-        path: marker.clone(),
-        source,
-    })?;
+    File::create(&marker).map_err(ArtifactError::io(&marker))?;
     Ok(package)
 }
 
@@ -1004,10 +975,7 @@ fn take_turn(
 /// locks nothing is held.
 fn lock_beside(entry: &Path) -> Result<Option<File>, ArtifactError> {
     let path = lock_path(entry);
-    let io_error = |source| ArtifactError::Io {
-        path: path.clone(),
-        source,
-    };
+    let io_error = ArtifactError::io(&path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(io_error)?;
     }
@@ -1020,14 +988,8 @@ fn lock_beside(entry: &Path) -> Result<Option<File>, ArtifactError> {
 }
 
 fn hash_file(path: &Path) -> Result<String, ArtifactError> {
-    let f = File::open(path).map_err(|source| ArtifactError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    cabin_core::hash::hash_reader(f).map_err(|source| ArtifactError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    let f = File::open(path).map_err(ArtifactError::io(path))?;
+    cabin_core::hash::hash_reader(f).map_err(ArtifactError::io(path))
 }
 
 #[cfg(test)]

@@ -36,5 +36,5 @@ pub use fetch::{
     FetchedPackage, PinnedUpstream, UpstreamArchive, UpstreamFetch, UpstreamOutcome, fetch,
     fetch_upstreams,
 };
-pub use materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
+pub use materialize::{MaterializeDefect, MaterializeError, materialize_upstream};
 pub use patch::{PatchError, PatchInput, apply_unified_patches};

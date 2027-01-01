@@ -160,6 +160,16 @@ pub enum PatchError {
     },
 }
 
+impl PatchError {
+    /// The failure of a file operation on `path`, for `map_err`.
+    fn io(path: &Path) -> impl Fn(io::Error) -> Self + Copy {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
 /// Apply `patches` to the tree rooted at `root`, in slice order.
 ///
 /// Files created or modified by an earlier patch are visible to later
@@ -762,10 +772,7 @@ fn apply_file_entry(
             // The tree holds no symlinks (extraction skips them), so
             // `create_would_conflict`'s per-component scan is sufficient.
             let conflict =
-                create_conflicts(root, &entry.path, listings).map_err(|source| PatchError::Io {
-                    path: target.clone(),
-                    source,
-                })?;
+                create_conflicts(root, &entry.path, listings).map_err(PatchError::io(&target))?;
             if conflict {
                 return Err(PatchError::TargetConflict {
                     patch: patch.to_owned(),
@@ -775,15 +782,9 @@ fn apply_file_entry(
             let content = new_content(patch, entry, &[])?;
             check_output_size(patch, entry, &content, work)?;
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|source| PatchError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+                fs::create_dir_all(parent).map_err(PatchError::io(parent))?;
             }
-            fs::write(&target, content).map_err(|source| PatchError::Io {
-                path: target,
-                source,
-            })?;
+            fs::write(&target, content).map_err(PatchError::io(&target))?;
             listings.created(root, &entry.path);
             Ok(())
         }
@@ -795,10 +796,7 @@ fn apply_file_entry(
             // preparation succeeds locally for a package the verifier
             // rejects.
             let exists =
-                is_case_exact(root, &entry.path, listings).map_err(|source| PatchError::Io {
-                    path: target.clone(),
-                    source,
-                })?;
+                is_case_exact(root, &entry.path, listings).map_err(PatchError::io(&target))?;
             if !exists {
                 return Err(PatchError::MissingTarget {
                     patch: patch.to_owned(),
@@ -809,10 +807,7 @@ fn apply_file_entry(
             // lookup must stay an operational `Io` (the verifier
             // leaves the version pending), never collapse into the
             // deterministic `TargetConflict` rejection.
-            let metadata = target.metadata().map_err(|source| PatchError::Io {
-                path: target.clone(),
-                source,
-            })?;
+            let metadata = target.metadata().map_err(PatchError::io(&target))?;
             if !metadata.is_file() {
                 return Err(PatchError::TargetConflict {
                     patch: patch.to_owned(),
@@ -824,23 +819,12 @@ fn apply_file_entry(
             // file within the extraction caps would amplify into
             // gigabytes of metadata.
             let size = metadata.len();
-            if size > MAX_PATCH_TARGET_BYTES {
-                return Err(PatchError::TargetTooLarge {
-                    patch: patch.to_owned(),
-                    file: entry.path.clone(),
-                    size,
-                    limit: MAX_PATCH_TARGET_BYTES,
-                    unit: "bytes",
-                });
-            }
+            check_byte_cap(patch, entry, size)?;
             // Charge the read before performing it: re-reading a
             // near-cap target once per declared patch is the other half
             // of the amplification the budget bounds.
             charge_work(work, size)?;
-            let old_bytes = fs::read(&target).map_err(|source| PatchError::Io {
-                path: target.clone(),
-                source,
-            })?;
+            let old_bytes = fs::read(&target).map_err(PatchError::io(&target))?;
             check_line_cap(patch, entry, &old_bytes)?;
             let old_lines = split_lines(&old_bytes);
             let content = new_content(patch, entry, &old_lines)?;
@@ -854,10 +838,7 @@ fn apply_file_entry(
                         file: entry.path.clone(),
                     });
                 }
-                fs::remove_file(&target).map_err(|source| PatchError::Io {
-                    path: target,
-                    source,
-                })?;
+                fs::remove_file(&target).map_err(PatchError::io(&target))?;
                 listings.deleted(root, &entry.path);
                 return Ok(());
             }
@@ -866,10 +847,7 @@ fn apply_file_entry(
             // adding to the same file) would otherwise materialize a
             // file the next patch cannot even read.
             check_output_size(patch, entry, &content, work)?;
-            fs::write(&target, content).map_err(|source| PatchError::Io {
-                path: target,
-                source,
-            })
+            fs::write(&target, content).map_err(PatchError::io(&target))
         }
     }
 }
@@ -900,17 +878,23 @@ fn check_output_size(
     content: &[u8],
     work: &mut u64,
 ) -> Result<(), PatchError> {
-    charge_work(work, content.len() as u64)?;
-    if content.len() as u64 > MAX_PATCH_TARGET_BYTES {
+    let size = content.len() as u64;
+    charge_work(work, size)?;
+    check_byte_cap(patch, entry, size)?;
+    check_line_cap(patch, entry, content)
+}
+
+fn check_byte_cap(patch: &str, entry: &FileEntry<'_>, size: u64) -> Result<(), PatchError> {
+    if size > MAX_PATCH_TARGET_BYTES {
         return Err(PatchError::TargetTooLarge {
             patch: patch.to_owned(),
             file: entry.path.clone(),
-            size: content.len() as u64,
+            size,
             limit: MAX_PATCH_TARGET_BYTES,
             unit: "bytes",
         });
     }
-    check_line_cap(patch, entry, content)
+    Ok(())
 }
 
 fn check_line_cap(patch: &str, entry: &FileEntry<'_>, bytes: &[u8]) -> Result<(), PatchError> {

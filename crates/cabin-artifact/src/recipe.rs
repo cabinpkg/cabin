@@ -11,7 +11,6 @@
 //! Everything that needs a recipe's tree rebuilds it here, so the tree
 //! a publisher tested is the tree a user builds.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +20,8 @@ use cabin_package::archive::{BUILD_SCRIPT_NAMES, MAX_ENTRIES, ROOT_MANIFEST_NAME
 use camino::Utf8Path;
 use thiserror::Error;
 
-use crate::materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
+use crate::cache::beside;
+use crate::materialize::{MaterializeDefect, MaterializeError, materialize_upstream};
 use crate::patch::{create_would_conflict, is_exact_file, may_write, path_is_case_exact};
 
 /// Why a recipe did not become a source tree.
@@ -83,19 +83,18 @@ impl Recipe {
         let path = dir.join(MANIFEST);
         // `Cabin.toml` is not the manifest, where the filesystem
         // ignores case either.
-        let parsed =
-            if path_is_case_exact(dir, MANIFEST).map_err(|source| io_error(dir, source))? {
-                cabin_manifest::load_manifest(&path)
-            } else {
-                Err(cabin_manifest::ManifestError::Io {
-                    path: path.clone(),
-                    source: io::ErrorKind::NotFound.into(),
-                })
-            }
-            .map_err(|source| RecipeError::Manifest {
+        let parsed = if path_is_case_exact(dir, MANIFEST).map_err(RecipeError::io(dir))? {
+            cabin_manifest::load_manifest(&path)
+        } else {
+            Err(cabin_manifest::ManifestError::Io {
                 path: path.clone(),
-                source: Box::new(source),
-            })?;
+                source: io::ErrorKind::NotFound.into(),
+            })
+        }
+        .map_err(|source| RecipeError::Manifest {
+            path: path.clone(),
+            source: Box::new(source),
+        })?;
         let Some(package) = parsed.package else {
             return Err(RecipeError::NoUpstream);
         };
@@ -133,9 +132,7 @@ impl Recipe {
     /// # Errors
     /// See [`RecipeError`].  A failure may leave `dest` partly written.
     pub fn rebuild(&self, upstream_archive: &Path, dest: &Path) -> Result<(), RecipeError> {
-        let mut tree: OsString = dest.as_os_str().to_owned();
-        tree.push(".upstream");
-        let tree = PathBuf::from(tree);
+        let tree = beside(dest, ".upstream");
         let result = fresh_dir(&tree).and_then(|()| self.assemble(upstream_archive, &tree, dest));
         let _ = fs::remove_dir_all(&tree);
         result
@@ -149,16 +146,13 @@ impl Recipe {
     ) -> Result<(), RecipeError> {
         let mut fetch_patch = |path: &Utf8Path| {
             let file = self.dir.join(path.as_std_path());
-            let failed = |source| MaterializeError::Io {
-                path: file.clone(),
-                source,
-            };
+            let failed = MaterializeError::io(&file);
             // A filesystem that ignores case or Unicode normalization
             // would find the patch under another spelling.
             if !is_exact_file(&self.dir, path.as_str()).map_err(failed)? {
-                return Ok(PatchFetch::Missing);
+                return Ok(None);
             }
-            fs::read(&file).map(PatchFetch::Found).map_err(failed)
+            fs::read(&file).map(Some).map_err(failed)
         };
         materialize_upstream(&self.upstream, upstream_archive, tree, &mut fetch_patch)?;
 
@@ -168,7 +162,7 @@ impl Recipe {
         // under the collision fold, since a case-insensitive filesystem
         // would let the recipe's script replace an upstream `Build.c`.
         for script in BUILD_SCRIPT_NAMES {
-            if create_would_conflict(tree, script).map_err(|source| io_error(tree, source))? {
+            if create_would_conflict(tree, script).map_err(RecipeError::io(tree))? {
                 return Err(RecipeError::UpstreamBuildScript(script));
             }
         }
@@ -176,7 +170,7 @@ impl Recipe {
         // The manifest replaces a root `cabin.toml` upstream ships.  A
         // directory of that name, or another spelling of it, would make
         // the tree depend on whether the filesystem ignores case.
-        if !may_write(tree, MANIFEST).map_err(|source| io_error(tree, source))? {
+        if !may_write(tree, MANIFEST).map_err(RecipeError::io(tree))? {
             return Err(
                 MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("file set")))
                     .into(),
@@ -196,7 +190,7 @@ impl Recipe {
         for script in BUILD_SCRIPT_NAMES {
             // Likewise, `Build.c` would be a build script only where
             // the filesystem ignores case.
-            if is_exact_file(&self.dir, script).map_err(|source| io_error(&self.dir, source))? {
+            if is_exact_file(&self.dir, script).map_err(RecipeError::io(&self.dir))? {
                 placed.push(script);
             }
         }
@@ -204,7 +198,7 @@ impl Recipe {
         for path in placed {
             let to = tree.join(path);
             create_parent(&to)?;
-            fs::copy(self.dir.join(path), &to).map_err(|source| io_error(&to, source))?;
+            fs::copy(self.dir.join(path), &to).map_err(RecipeError::io(&to))?;
         }
 
         // Extraction capped the upstream directories; the copy steps,
@@ -212,16 +206,16 @@ impl Recipe {
         // them: the caps on declared files and on patch entries (1,024
         // of at most 256 bytes each) bound what those steps create, and
         // [`Self::rebuild`] removes a refused tree.
-        if directories(tree).map_err(|source| io_error(tree, source))? > MAX_ENTRIES {
+        if directories(tree).map_err(RecipeError::io(tree))? > MAX_ENTRIES {
             return Err(RecipeError::TooManyDirectories);
         }
 
         let files = cabin_package::package_files(&self.package, tree, None)?;
-        fs::create_dir_all(dest).map_err(|source| io_error(dest, source))?;
+        fs::create_dir_all(dest).map_err(RecipeError::io(dest))?;
         for file in files {
             let to = dest.join(&file.rel_path);
             create_parent(&to)?;
-            fs::rename(&file.abs_path, &to).map_err(|source| io_error(&to, source))?;
+            fs::rename(&file.abs_path, &to).map_err(RecipeError::io(&to))?;
         }
         Ok(())
     }
@@ -233,10 +227,13 @@ fn is_own(upstream: &UpstreamProvenance, file: &str) -> bool {
         || upstream.patches().iter().any(|patch| patch == file)
 }
 
-fn io_error(path: &Path, source: io::Error) -> RecipeError {
-    RecipeError::Io {
-        path: path.to_path_buf(),
-        source,
+impl RecipeError {
+    /// The failure of a file operation on `path`, for `map_err`.
+    fn io(path: &Path) -> impl Fn(io::Error) -> Self + Copy {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
     }
 }
 
@@ -258,17 +255,17 @@ fn directories(root: &Path) -> io::Result<usize> {
 
 fn create_parent(path: &Path) -> Result<(), RecipeError> {
     match path.parent() {
-        Some(parent) => fs::create_dir_all(parent).map_err(|source| io_error(parent, source)),
+        Some(parent) => fs::create_dir_all(parent).map_err(RecipeError::io(parent)),
         None => Ok(()),
     }
 }
 
 fn fresh_dir(dir: &Path) -> Result<(), RecipeError> {
     match fs::remove_dir_all(dir) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(io_error(dir, err)),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(RecipeError::io(dir)(err)),
         _ => {}
     }
-    fs::create_dir_all(dir).map_err(|source| io_error(dir, source))
+    fs::create_dir_all(dir).map_err(RecipeError::io(dir))
 }
 
 #[cfg(test)]
