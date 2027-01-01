@@ -1,32 +1,5 @@
+use super::workspace_semantics::write_three_member_workspace;
 use super::*;
-
-fn write_three_member_workspace_no_default(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(
-            r#"[workspace]
-members = ["packages/*"]
-"#,
-        )
-        .unwrap();
-    for name in ["alpha", "beta", "gamma"] {
-        assert_fs::fixture::ChildPath::new(root.join(format!("packages/{name}/cabin.toml")))
-            .write_str(&format!(
-                r#"[package]
-name = "{name}"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.{name}]
-type = "executable"
-sources = ["src/main.cc"]
-"#
-            ))
-            .unwrap();
-        assert_fs::fixture::ChildPath::new(root.join(format!("packages/{name}/src/main.cc")))
-            .write_str(HELLO_MAIN_CC)
-            .unwrap();
-    }
-}
 
 #[test]
 fn member_with_parent_dir_rejected_at_cli() {
@@ -155,22 +128,6 @@ sources = ["src/main.cc"]
     );
 }
 
-/// `cabin fetch -p missing` must fail at the selection-validation
-/// step even when the workspace has no versioned dependencies (and
-/// thus no fetch happens).
-#[test]
-fn fetch_unknown_package_errors_without_versioned_deps() {
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
-    cabin()
-        .args(["fetch", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "missing"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("not a member"));
-}
-
 /// A pure workspace resolves under the synthetic `cabin/workspace`
 /// root, so a dependency on that name - direct or from an index
 /// package - is refused rather than resolved to an index package
@@ -198,29 +155,14 @@ version = "0.1.0"
 "#
             ))
             .unwrap();
-        dir.child(format!("index/{indexed}.json"))
-            .write_str(&format!(
-                r#"{{
-                    "schema": 1,
-                    "name": "{indexed}",
-                    "versions": {{
-                        "1.0.0": {{
-                            "license": "MIT",
-                            "dependencies": {indexed_deps},
-                            "yanked": false,
-                            "revision": "0000000000000000",
-                            "revisions": {{
-                                "0000000000000000": {{
-                                    "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                                    "published-at": "2026-01-01T00:00:00Z",
-                                    "source": {{ "type": "archive", "path": "unfetched.zip", "format": "zip" }}
-                                }}
-                            }}
-                        }}
-                    }}
-                }}"#
-            ))
-            .unwrap();
+        write_index_entry(
+            &dir.path().join("index"),
+            indexed,
+            "1.0.0",
+            indexed_deps,
+            &"0".repeat(64),
+            "unfetched.zip",
+        );
         cabin()
             .args(["resolve", "--manifest-path"])
             .arg(dir.path().join("cabin.toml"))
@@ -259,29 +201,7 @@ fmt = ">=10.0.0 <11.0.0"
         .unwrap();
     // A minimal local index with a single fmt version that
     // satisfies the requirement.
-    dir.child("index/fmt.json")
-
-            .write_str(r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "dependencies": {},
-                        "yanked": false,
-                        "revision": "0000000000000000",
-                        "revisions": {
-                            "0000000000000000": {
-                                "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" }
-                            }
-                        }
-                    }
-                }
-            }"#)
-
-            .unwrap();
+    write_index_entry_no_source(&dir.path().join("index"), "fmt", "10.2.1", &"0".repeat(64));
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -333,29 +253,7 @@ unknown = ">=1"
 "#,
         )
         .unwrap();
-    dir.child("index/fmt.json")
-
-            .write_str(r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": {
-                        "license": "MIT",
-                        "dependencies": {},
-                        "yanked": false,
-                        "revision": "0000000000000000",
-                        "revisions": {
-                            "0000000000000000": {
-                                "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                                "published-at": "2026-01-01T00:00:00Z",
-                                "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" }
-                            }
-                        }
-                    }
-                }
-            }"#)
-
-            .unwrap();
+    write_index_entry_no_source(&dir.path().join("index"), "fmt", "10.2.1", &"0".repeat(64));
     for flag in ["-p", "--package"] {
         cabin()
             .args(["resolve", "--manifest-path"])
@@ -382,7 +280,7 @@ fn update_package_flag_takes_a_dependency_not_a_member() {
     // `--package` value is rejected as "not a direct versioned
     // dependency" rather than "not a member".
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
+    write_three_member_workspace(dir.path());
     cabin()
         .args(["update", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -391,6 +289,58 @@ fn update_package_flag_takes_a_dependency_not_a_member() {
         .failure()
         .stderr(predicate::str::contains(
             "not a direct versioned dependency",
+        ));
+}
+
+/// `cabin update --package <name>` only refreshes direct
+/// versioned deps.  Even though `spdlog` is locked as `fmt`'s
+/// transitive dependency, the CLI rejects it explicitly.
+#[test]
+fn update_package_rejects_transitive() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+fmt = ">=10.0.0 <11.0.0"
+"#,
+        )
+        .unwrap();
+    let index = dir.path().join("index");
+    write_index_entry(
+        &index,
+        "fmt",
+        "10.2.1",
+        r#"{ "spdlog": "^1" }"#,
+        &"0".repeat(64),
+        "unfetched.zip",
+    );
+    dir.child("index/spdlog.json")
+        .write_str(
+            r#"{ "schema": 1, "name": "spdlog", "versions": { "1.0.0": { "license": "MIT", "dependencies": {} } } }"#,
+        )
+        .unwrap();
+    cabin()
+        .args(["resolve", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(dir.path().join("index"))
+        .assert()
+        .success();
+    dir.child("cabin.lock")
+        .assert(predicate::str::contains("name = \"spdlog\""));
+    cabin()
+        .args(["update", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .args(["--package", "spdlog", "--index-path"])
+        .arg(dir.path().join("index"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "only refreshes direct dependencies",
         ));
 }
 
@@ -412,7 +362,7 @@ fn shown_members(root: &Path, cwd: &str, args: &[&str]) -> Vec<&'static str> {
 #[test]
 fn a_command_inside_a_member_acts_on_that_member() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
+    write_three_member_workspace(dir.path());
     dir.child("docs").create_dir_all().unwrap();
     let all = ["alpha", "beta", "gamma"];
     for (cwd, args, members) in [
@@ -501,7 +451,7 @@ members = ["packages/*"]
     package()
         .failure()
         .stderr(predicate::str::contains("--package <name>"));
-    write_three_member_workspace_no_default(dir.path());
+    write_three_member_workspace(dir.path());
 
     // The description of the workspace does not depend on where it is
     // asked for.
@@ -529,7 +479,7 @@ members = ["packages/*"]
 #[test]
 fn a_named_member_reports_what_is_wrong_with_its_workspace() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
+    write_three_member_workspace(dir.path());
     for (root, problem) in [
         (
             "[workspace]\nmembers = [\"packages/*\"]\nmembrs = 1\n",
@@ -555,7 +505,7 @@ fn a_named_member_reports_what_is_wrong_with_its_workspace() {
 #[test]
 fn a_named_package_loads_alone_below_a_root_that_does_not_list_it() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace_no_default(dir.path());
+    write_three_member_workspace(dir.path());
     dir.child("cabin.toml")
         .write_str("[workspace]\nmembers = [\"packages/alpha\"]\n")
         .unwrap();

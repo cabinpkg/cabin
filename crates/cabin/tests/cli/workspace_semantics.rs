@@ -1,29 +1,20 @@
+use serde_json::json;
+
 use super::*;
 
-/// Workspace with three members named `alpha`, `beta`, `gamma`,
-/// each with one executable.  The caller can request that
-/// `default-members` and an `exclude` pattern be added.
-fn write_three_member_workspace(
-    root: &Path,
-    default_members: Option<&[&str]>,
-    exclude: Option<&[&str]>,
-) {
-    use std::fmt::Write as _;
-    let mut manifest = String::from("[workspace]\nmembers = [\"packages/*\"]\n");
-    if let Some(dm) = default_members {
-        let entries: Vec<String> = dm.iter().map(|n| format!("\"packages/{n}\"")).collect();
-        writeln!(manifest, "default-members = [{}]", entries.join(", ")).unwrap();
-    }
-    if let Some(ex) = exclude {
-        let entries: Vec<String> = ex.iter().map(|n| format!("\"packages/{n}\"")).collect();
-        writeln!(manifest, "exclude = [{}]", entries.join(", ")).unwrap();
-    }
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(&manifest)
-        .unwrap();
+/// A workspace with the members `alpha`, `beta` and `gamma`, each with one
+/// executable.
+pub(crate) fn write_three_member_workspace(root: &Path) {
+    write(
+        root,
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
     for name in ["alpha", "beta", "gamma"] {
-        assert_fs::fixture::ChildPath::new(root.join(format!("packages/{name}/cabin.toml")))
-            .write_str(&format!(
+        write(
+            root,
+            &format!("packages/{name}/cabin.toml"),
+            &format!(
                 r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -33,58 +24,49 @@ cxx-standard = "c++17"
 type = "executable"
 sources = ["src/main.cc"]
 "#
-            ))
-            .unwrap();
-        assert_fs::fixture::ChildPath::new(root.join(format!("packages/{name}/src/main.cc")))
-            .write_str(HELLO_MAIN_CC)
-            .unwrap();
+            ),
+        );
+        write(root, &format!("packages/{name}/src/main.cc"), HELLO_MAIN_CC);
     }
+}
+
+/// `cabin <args>` on the root manifest in `dir`.
+pub(crate) fn cabin_on_root(dir: &TempDir, args: &[&str]) -> Command {
+    let mut command = cabin();
+    command
+        .args(args)
+        .arg("--manifest-path")
+        .arg(dir.path().join("cabin.toml"));
+    command
 }
 
 #[test]
 fn metadata_reports_workspace_members_default_excluded_selected() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), Some(&["alpha"]), Some(&["gamma"]));
+    write_three_member_workspace(dir.path());
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
+members = ["packages/*"]
+default-members = ["packages/alpha"]
+exclude = ["packages/gamma"]
+"#,
+    );
     let value = run_metadata(&dir.path().join("cabin.toml"));
     let ws = &value["workspace"];
-    assert!(!ws.is_null());
-    let members: Vec<&str> = ws["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(members, vec!["alpha", "beta"]);
-    let default_members: Vec<&str> = ws["default_members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(default_members, vec!["alpha"]);
-    let excluded: Vec<&str> = ws["excluded_members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    let expected_excluded = host_path("packages/gamma");
-    assert_eq!(excluded, vec![expected_excluded.as_str()]);
-    let selected: Vec<&str> = ws["selected_packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
+    assert_eq!(ws["members"], json!(["alpha", "beta"]));
+    assert_eq!(ws["default_members"], json!(["alpha"]));
+    assert_eq!(ws["excluded_members"], json!([host_path("packages/gamma")]));
     // No CLI selection flags + default-members declared = the
     // current-package fallback selects default-members.
-    assert_eq!(selected, vec!["alpha"]);
+    assert_eq!(ws["selected_packages"], json!(["alpha"]));
 }
 
 #[test]
 fn metadata_inside_member_directory_finds_root() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
+    write_three_member_workspace(dir.path());
     let json = run_json(
         cabin()
             .current_dir(dir.path().join("packages/beta"))
@@ -107,58 +89,43 @@ fn metadata_inside_member_directory_finds_root() {
 #[test]
 fn metadata_workspace_flag_selects_all_members_minus_exclude() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    let out = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--workspace", "--exclude", "beta"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let selected: Vec<&str> = json["workspace"]["selected_packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(selected, vec!["alpha", "gamma"]);
+    write_three_member_workspace(dir.path());
+    let json = run_json(&mut cabin_on_root(
+        &dir,
+        &["metadata", "--workspace", "--exclude", "beta"],
+    ));
+    assert_eq!(
+        json["workspace"]["selected_packages"],
+        json!(["alpha", "gamma"])
+    );
 }
 
 #[test]
 fn metadata_explicit_packages_selects_named_members() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    let out = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "alpha", "-p", "gamma"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let selected: Vec<&str> = json["workspace"]["selected_packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(selected, vec!["alpha", "gamma"]);
+    write_three_member_workspace(dir.path());
+    let json = run_json(&mut cabin_on_root(
+        &dir,
+        &["metadata", "-p", "alpha", "-p", "gamma"],
+    ));
+    assert_eq!(
+        json["workspace"]["selected_packages"],
+        json!(["alpha", "gamma"])
+    );
 }
 
+/// `cabin fetch` refuses the name too, although no member here has a
+/// versioned dependency and there is nothing to fetch.
 #[test]
-fn metadata_unknown_package_fails_clearly() {
+fn an_unknown_package_is_refused() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "nope"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("not a member"));
+    write_three_member_workspace(dir.path());
+    for command in ["metadata", "build", "fetch"] {
+        cabin_on_root(&dir, &[command, "-p", "nope"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("not a member"));
+    }
 }
 
 /// Selection matches names exactly, so a spelling outside the package
@@ -167,11 +134,9 @@ fn metadata_unknown_package_fails_clearly() {
 #[test]
 fn metadata_mixed_case_package_selection_is_refused() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
+    write_three_member_workspace(dir.path());
     for selection in [&["-p", "Alpha"][..], &["--workspace", "--exclude", "Alpha"]] {
-        cabin()
-            .args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
+        cabin_on_root(&dir, &["metadata"])
             .args(selection)
             .assert()
             .failure()
@@ -182,11 +147,8 @@ fn metadata_mixed_case_package_selection_is_refused() {
 #[test]
 fn metadata_default_members_mode_errors_when_undeclared() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--default-members"])
+    write_three_member_workspace(dir.path());
+    cabin_on_root(&dir, &["metadata", "--default-members"])
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -195,18 +157,21 @@ fn metadata_default_members_mode_errors_when_undeclared() {
 }
 
 #[test]
-fn metadata_exclude_with_explicit_package_errors() {
+fn exclude_needs_workspace_or_default_members() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "alpha", "--exclude", "beta"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "--exclude requires --workspace or --default-members",
-        ));
+    write_three_member_workspace(dir.path());
+    for selection in [
+        &["-p", "alpha", "--exclude", "beta"][..],
+        &["--exclude", "beta"],
+    ] {
+        cabin_on_root(&dir, &["metadata"])
+            .args(selection)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--exclude requires --workspace or --default-members",
+            ));
+    }
 }
 
 #[test]
@@ -286,6 +251,38 @@ members = ["nested"]
         .stderr(predicate::str::contains("nested workspace"));
 }
 
+/// Discovery from inside a `[workspace]` root nested in another
+/// errors, whether or not the outer root lists the nested
+/// directory as a member.  The error names both roots so the user
+/// can pick one with `--manifest-path`.
+#[test]
+fn metadata_inside_nested_workspace_errors() {
+    for outer_members in ["", r#""nested""#] {
+        let dir = TempDir::new().unwrap();
+        dir.child("outer/cabin.toml")
+            .write_str(&format!("[workspace]\nmembers = [{outer_members}]\n"))
+            .unwrap();
+        dir.child("outer/nested/cabin.toml")
+            .write_str("[workspace]\nmembers = []\n")
+            .unwrap();
+        let assertion = cabin()
+            .current_dir(dir.path().join("outer/nested"))
+            .args(["metadata"])
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        let nearest = host_path("outer/nested/cabin.toml");
+        let (before, outer) = stderr
+            .split_once(&format!("{nearest}butouterworkspaceis"))
+            .unwrap_or_else(|| panic!("members = [{outer_members}]: {stderr}"));
+        assert!(
+            before.contains("nestedworkspacedetected:nearestworkspaceis")
+                && outer.contains(&host_path("/outer/cabin.toml")),
+            "members = [{outer_members}]: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn workspace_dependency_inheritance_resolves_in_metadata() {
     let dir = TempDir::new().unwrap();
@@ -311,13 +308,7 @@ fmt = { workspace = true }
         )
         .unwrap();
     let json = run_metadata(&dir.path().join("cabin.toml"));
-    let app = json["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "app")
-        .unwrap();
-    let deps = app["dependencies"].as_array().unwrap();
+    let deps = package_in(&json, "app")["dependencies"].as_array().unwrap();
     assert_eq!(deps.len(), 1);
     // The Workspace marker has been resolved into a Version
     // source by the workspace loader.
@@ -356,120 +347,51 @@ fmt = { workspace = true }
         ));
 }
 
-#[test]
-fn build_workspace_flag_builds_every_member() {
+/// Which of the three members `cabin build <args>` builds.
+fn built_members(args: &[&str]) -> Vec<&'static str> {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
+    write_three_member_workspace(dir.path());
     let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--workspace", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    cabin_on_root(&dir, &["build"])
+        .args(args)
         .arg("--build-dir")
         .arg(&build_dir)
         .assert()
         .success();
-    for name in ["alpha", "beta", "gamma"] {
-        let exe = build_dir
-            .join("dev")
-            .join("packages")
-            .join(name)
-            .join(host_exe(name));
-        assert!(exe.is_file(), "missing built binary {}", exe.display());
-    }
+    let packages = build_dir.join("dev/packages");
+    ["alpha", "beta", "gamma"]
+        .into_iter()
+        .filter(|name| {
+            let program = packages.join(name).join(host_exe(name));
+            assert_eq!(program.exists(), program.is_file(), "{name}");
+            program.exists()
+        })
+        .collect()
+}
+
+#[test]
+fn build_workspace_flag_builds_every_member() {
+    assert_eq!(built_members(&["--workspace"]), ["alpha", "beta", "gamma"]);
 }
 
 #[test]
 fn build_with_explicit_packages_builds_only_those() {
-    require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "beta"])
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    assert!(
-        build_dir
-            .join("dev/packages/beta")
-            .join(host_exe("beta"))
-            .is_file()
-    );
-    assert!(
-        !build_dir
-            .join("dev/packages/alpha")
-            .join(host_exe("alpha"))
-            .exists()
-    );
-    assert!(
-        !build_dir
-            .join("dev/packages/gamma")
-            .join(host_exe("gamma"))
-            .exists()
-    );
+    assert_eq!(built_members(&["-p", "beta"]), ["beta"]);
 }
 
 #[test]
 fn build_workspace_with_exclude_skips_member() {
-    require_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    let build_dir = dir.path().join("build");
-    cabin()
-        .args([
-            "build",
-            "--workspace",
-            "--exclude",
-            "gamma",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--build-dir")
-        .arg(&build_dir)
-        .assert()
-        .success();
-    assert!(
-        build_dir
-            .join("dev/packages/alpha")
-            .join(host_exe("alpha"))
-            .is_file()
+    assert_eq!(
+        built_members(&["--workspace", "--exclude", "gamma"]),
+        ["alpha", "beta"]
     );
-    assert!(
-        build_dir
-            .join("dev/packages/beta")
-            .join(host_exe("beta"))
-            .is_file()
-    );
-    assert!(
-        !build_dir
-            .join("dev/packages/gamma")
-            .join(host_exe("gamma"))
-            .exists()
-    );
-}
-
-#[test]
-fn build_unknown_package_fails_clearly() {
-    let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["-p", "nope", "--build-dir"])
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("not a member"));
 }
 
 #[test]
 fn publish_in_workspace_requires_explicit_selection() {
     let dir = TempDir::new().unwrap();
-    write_three_member_workspace(dir.path(), None, None);
+    write_three_member_workspace(dir.path());
     // The registry rejects bare names, so the published member must be
     // scoped; its bare siblings stay local-only.
     assert_fs::fixture::ChildPath::new(dir.path().join("packages/alpha/cabin.toml"))

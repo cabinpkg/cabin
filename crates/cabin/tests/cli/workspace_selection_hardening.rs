@@ -107,17 +107,7 @@ fmt = ">=10.0.0 <11.0.0"
 "#,
         )
         .unwrap();
-    dir.child("index/fmt.json")
-
-            .write_str(r#"{
-                "schema": 1,
-                "name": "fmt",
-                "versions": {
-                    "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "0000000000000000", "revisions": { "0000000000000000": { "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
-                }
-            }"#)
-
-            .unwrap();
+    write_index_entry_no_source(&dir.path().join("index"), "fmt", "10.2.1", &"0".repeat(64));
     cabin()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -362,46 +352,6 @@ version = "0.1.0"
     assert!(!registry.exists(), "the registry must not be created");
 }
 
-/// `--exclude` requires `--workspace` or
-/// `--default-members`.  Using it with the no-flag default
-/// errors clearly.
-#[test]
-fn exclude_without_workspace_errors() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
-members = ["packages/*"]
-"#,
-        )
-        .unwrap();
-    dir.child("packages/a/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "a"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    dir.child("packages/b/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "b"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--exclude", "b"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "--exclude requires --workspace or --default-members",
-        ));
-}
-
 /// `cabin update` has no `-p`; its other selection flags pick the
 /// members whose dependencies are locked.
 #[test]
@@ -422,17 +372,12 @@ default-members = ["a"]
                  [dependencies]\ndep-{name} = \"^1\"\n"
             ))
             .unwrap();
-        dir.child(format!("index/dep-{name}.json"))
-            .write_str(&format!(
-                r#"{{
-  "schema": 1,
-  "name": "dep-{name}",
-  "versions": {{
-    "1.0.0": {{ "license": "MIT", "dependencies": {{}}, "yanked": false, "revision": "0000000000000000", "revisions": {{ "0000000000000000": {{ "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "published-at": "2026-01-01T00:00:00Z", "source": {{ "type": "archive", "path": "unfetched.zip", "format": "zip" }} }} }} }}
-  }}
-}}"#
-            ))
-            .unwrap();
+        write_index_entry_no_source(
+            &dir.path().join("index"),
+            &format!("dep-{name}"),
+            "1.0.0",
+            &"0".repeat(64),
+        );
     }
 
     for (flags, locked) in [
