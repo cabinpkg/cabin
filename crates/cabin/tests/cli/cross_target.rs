@@ -2,25 +2,39 @@
 
 use super::*;
 
+/// `cabin <subcommand> --target <triple>` in `project`, with `compiler`
+/// for C and C++ and with the archiver `ar`.
+fn cabin_for_target(
+    project: &Path,
+    subcommand: &str,
+    triple: &str,
+    compiler: &Path,
+    ar: &Path,
+) -> Command {
+    let mut command = cabin();
+    command
+        .current_dir(project)
+        .args([subcommand, "--target", triple, "--cc"])
+        .arg(compiler)
+        .arg("--cxx")
+        .arg(compiler)
+        .arg("--ar")
+        .arg(ar);
+    command
+}
+
 #[test]
 fn build_target_rejects_a_gcc_that_builds_for_another_machine() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let bin = TempDir::new().unwrap();
-    let gcc = bin.path().join("fake-g++");
-    write_executable(
-        &gcc,
-        "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo x86_64-linux-gnu; else echo 'g++ (GCC) 13.2.0'; fi\n",
+    let gcc = fake_gcc(
+        bin.path().join("fake-g++"),
+        "x86_64-linux-gnu",
+        "g++ (GCC) 13.2.0",
     );
     let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
-    cabin()
-        .current_dir(dir.path())
-        .args(["build", "--target", "aarch64-unknown-linux-gnu", "--cc"])
-        .arg(&gcc)
-        .arg("--cxx")
-        .arg(&gcc)
-        .arg("--ar")
-        .arg(&ar)
+    cabin_for_target(dir.path(), "build", "aarch64-unknown-linux-gnu", &gcc, &ar)
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -36,10 +50,8 @@ fn a_mingw_build_takes_the_drivers_siblings_and_names_executables_exe() {
     crate::c_language::write_mixed_library(dir.path());
     let bin = TempDir::new().unwrap();
     for driver in ["g++", "gcc"] {
-        write_executable(
-            &bin.path().join(format!("x86_64-w64-mingw32-{driver}")),
-            "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo x86_64-w64-mingw32; else echo 'g++ (GCC) 13.2.0'; fi\n",
-        );
+        let path = bin.path().join(format!("x86_64-w64-mingw32-{driver}"));
+        fake_gcc(path, "x86_64-w64-mingw32", "g++ (GCC) 13.2.0");
     }
     fake_tool_with_output(
         bin.path(),
@@ -80,16 +92,6 @@ fn a_mingw_build_takes_the_drivers_siblings_and_names_executables_exe() {
 /// Fake GCCs in `bin` that compile nothing: a GCC 13 building for
 /// `riscv64-linux-gnu`, a GCC 12 for the build machine, and an `ar`.
 fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let fake_gcc = |name: &str, machine: &str, version: &str| {
-        let path = bin.join(name);
-        write_executable(
-            &path,
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo 'g++ (GCC) {version}'; fi\n"
-            ),
-        );
-        path
-    };
     // Rust's ARCH combines byte orders that GCC's -dumpmachine distinguishes.
     let arch = match (std::env::consts::ARCH, cfg!(target_endian = "big")) {
         ("powerpc64", false) => "powerpc64le",
@@ -106,8 +108,16 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
         "linux-gnu"
     };
     (
-        fake_gcc("fake-g++", "riscv64-linux-gnu", "13.2.0"),
-        fake_gcc("host-g++", &format!("{arch}-{os}"), "12.2.0"),
+        fake_gcc(
+            bin.join("fake-g++"),
+            "riscv64-linux-gnu",
+            "g++ (GCC) 13.2.0",
+        ),
+        fake_gcc(
+            bin.join("host-g++"),
+            &format!("{arch}-{os}"),
+            "g++ (GCC) 12.2.0",
+        ),
         fake_tool_with_output(bin, "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0),
     )
 }
@@ -122,14 +132,7 @@ fn a_cross_build_checks_the_script_against_the_host_compiler() {
     let bin = TempDir::new().unwrap();
     let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
     let unknown = fake_tool_with_output(bin.path(), "cc", "Example compiler 99.0\n", "", 0);
-    cabin()
-        .current_dir(dir.path())
-        .args(["build", "--target", "riscv64-unknown-linux-gnu", "--cc"])
-        .arg(&gcc)
-        .arg("--cxx")
-        .arg(&gcc)
-        .arg("--ar")
-        .arg(&ar)
+    cabin_for_target(dir.path(), "build", "riscv64-unknown-linux-gnu", &gcc, &ar)
         .env("HOST_CC", unknown)
         .env("HOST_CXX", host)
         .env("HOST_AR", &ar)
@@ -152,16 +155,11 @@ fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
     crate::build_dependencies::write_generator_project(dir.path());
     let bin = TempDir::new().unwrap();
     let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
+    let app = dir.path().join("app");
     let command = |subcommand: &str, host: &Path| {
-        let mut command = cabin();
+        let mut command =
+            cabin_for_target(&app, subcommand, "riscv64-unknown-linux-gnu", &gcc, &ar);
         command
-            .current_dir(dir.path().join("app"))
-            .args([subcommand, "--target", "riscv64-unknown-linux-gnu", "--cc"])
-            .arg(&gcc)
-            .arg("--cxx")
-            .arg(&gcc)
-            .arg("--ar")
-            .arg(&ar)
             .env("HOST_CC", host)
             .env("HOST_CXX", host)
             .env("HOST_AR", &ar);
@@ -246,14 +244,7 @@ fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
         "",
         0,
     );
-    cabin()
-        .current_dir(dir.path().join("app"))
-        .args(["build", "--target", "aarch64-pc-windows-msvc", "--cc"])
-        .arg(&arm64_cl)
-        .arg("--cxx")
-        .arg(&arm64_cl)
-        .arg("--ar")
-        .arg(&lib)
+    cabin_for_target(&app, "build", "aarch64-pc-windows-msvc", &arm64_cl, &lib)
         .assert()
         .failure()
         .stderr(predicate::str::contains("the one `LIB` environment"));
@@ -271,14 +262,7 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
     let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
     let app = dir.path().join("app");
     // The fakes compile nothing, so only the plan is checked.
-    cabin()
-        .current_dir(&app)
-        .args(["build", "--target", "riscv64-unknown-linux-gnu", "--cc"])
-        .arg(&gcc)
-        .arg("--cxx")
-        .arg(&gcc)
-        .arg("--ar")
-        .arg(&ar)
+    cabin_for_target(&app, "build", "riscv64-unknown-linux-gnu", &gcc, &ar)
         .env("HOST_CC", &host)
         .env("HOST_CXX", &host)
         .env("HOST_AR", &ar)
@@ -700,32 +684,15 @@ cxx = {shim:?}
     )
     .unwrap();
     let bin = TempDir::new().unwrap();
-    let fake_gcc = |name: &str, machine: &str| {
-        let path = bin.path().join(name);
-        write_executable(
-            &path,
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo 'g++ (GCC) 13.2.0'; fi\n"
-            ),
-        );
-        path
-    };
-    let gcc = fake_gcc("fake-g++", "riscv64-linux-gnu");
+    let gcc = fake_gcc(
+        bin.path().join("fake-g++"),
+        "riscv64-linux-gnu",
+        "g++ (GCC) 13.2.0",
+    );
     let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
-    let mut command = cabin();
-    command
-        .current_dir(dir.path().join("app"))
+    let app = dir.path().join("app");
+    cabin_for_target(&app, "build", "riscv64-unknown-linux-gnu", &gcc, &ar)
         .env("CABIN_CONFIG_HOME", bin.path())
-        .args(["build", "--target", "riscv64-unknown-linux-gnu", "--cc"])
-        .arg(&gcc)
-        .arg("--cxx")
-        .arg(&gcc)
-        .arg("--ar")
-        .arg(&ar)
-        .env_remove("HOST_CC")
-        .env_remove("HOST_CXX")
-        .env_remove("HOST_AR");
-    command
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -1212,12 +1179,10 @@ int main(void) {
         fs::create_dir(&tools).unwrap();
         let runner = tools.join("runner.sh");
         write_executable(&runner, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.log\"\n");
-        fs::create_dir(dir.path().join(".cabin")).unwrap();
-        fs::write(
-            dir.path().join(".cabin/config.toml"),
-            format!("[runner]\n\"{triple}\" = [\"./runner.sh\", \"--emulate\"]\n"),
-        )
-        .unwrap();
+        write_workspace_config(
+            dir.path(),
+            &format!("[runner]\n\"{triple}\" = [\"./runner.sh\", \"--emulate\"]\n"),
+        );
 
         cabin_with_config()
             .current_dir(&tools)
@@ -1266,12 +1231,10 @@ int main(void) {
         write_project(dir.path());
         let (triple, ..) = cross();
         write_executable(&dir.path().join("runner.sh"), "#!/bin/sh\nkill -TERM $$\n");
-        fs::create_dir(dir.path().join(".cabin")).unwrap();
-        fs::write(
-            dir.path().join(".cabin/config.toml"),
-            format!("[runner]\n\"{triple}\" = [\"./runner.sh\"]\n"),
-        )
-        .unwrap();
+        write_workspace_config(
+            dir.path(),
+            &format!("[runner]\n\"{triple}\" = [\"./runner.sh\"]\n"),
+        );
 
         // Cabin waited on the runner, so that is the process it names.
         cabin_with_config()

@@ -37,13 +37,9 @@ deps = ["stale"]
     )
 }
 
-#[test]
-fn removing_a_library_source_drops_its_member() {
-    require_c_and_cxx_build_tools();
-    let tmp = TempDir::new().unwrap();
-    // Ninja shell-quotes `$out` into the archive runner's argv, so a path
-    // with shell metacharacters must still name the archive to remove.
-    let dir = &tmp.path().join("a b&c$d(e)");
+/// An executable that calls one function of each of its library's two
+/// sources.
+fn write_stale_project(dir: &Path) {
     write(
         dir,
         "cabin.toml",
@@ -59,6 +55,16 @@ int gone_fn(void);
 int main(void) { return keep_fn() + gone_fn() == 3 ? 0 : 1; }
 ",
     );
+}
+
+#[test]
+fn removing_a_library_source_drops_its_member() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    // Ninja shell-quotes `$out` into the archive runner's argv, so a path
+    // with shell metacharacters must still name the archive to remove.
+    let dir = &tmp.path().join("a b&c$d(e)");
+    write_stale_project(dir);
     cabin_in(dir, "build", &["build"]).success();
 
     // `main.c` still calls `gone_fn`, which only the dropped source
@@ -86,21 +92,7 @@ fn a_build_dir_through_a_symlink_and_dot_dot_keeps_one_identity() {
     fs::create_dir_all(scratch.join("real/inner")).unwrap();
     std::os::unix::fs::symlink("real/inner", scratch.join("link")).unwrap();
     let dir = &scratch.join("proj");
-    write(
-        dir,
-        "cabin.toml",
-        &stale_manifest(r#""src/keep.c", "src/gone.c""#),
-    );
-    write(dir, "src/keep.c", "int keep_fn(void) { return 1; }\n");
-    write(dir, "src/gone.c", "int gone_fn(void) { return 2; }\n");
-    write(
-        dir,
-        "src/main.c",
-        r"int keep_fn(void);
-int gone_fn(void);
-int main(void) { return keep_fn() + gone_fn() == 3 ? 0 : 1; }
-",
-    );
+    write_stale_project(dir);
     let build_dir = "../link/missing/../../build";
     cabin_in(dir, build_dir, &["build"]).success();
     assert!(

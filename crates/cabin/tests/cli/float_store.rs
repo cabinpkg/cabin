@@ -99,13 +99,7 @@ deps = ["acme/geo"]
     let bin = TempDir::new().unwrap();
     let gcc = |machine: &str| {
         let path = bin.path().join(format!("{machine}-gcc"));
-        write_executable(
-            &path,
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo 'gcc (GCC) 13.2.0'; fi\n"
-            ),
-        );
-        path
+        fake_gcc(path, machine, "gcc (GCC) 13.2.0")
     };
     let clang = fake_tool_with_output(bin.path(), "clang", "clang version 17.0.6\n", "", 0);
     let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
