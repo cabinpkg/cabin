@@ -11,6 +11,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
 /// Walk the `PATH` entries returned by `env`, returning the first
 /// `name` candidate that `probe` accepts (trying the bare name first,
 /// then the platform `EXE_SUFFIX`).  Empty `PATH` entries are skipped.
@@ -63,12 +67,27 @@ pub(crate) fn split_exe(file: &str) -> (&str, &str) {
         .map_or((file, ""), |stem| (stem, ".exe"))
 }
 
-/// What follows `clang-cl` in the name, without `.exe`, of LLVM's
-/// `cl.exe`-compatible driver: nothing, or a suffix such as `-18`.  `None`
-/// for any other program.
+verus! {
+
+/// The names, without `.exe`, of LLVM's `cl.exe`-compatible driver:
+/// `clang-cl`, alone or with a suffix such as `-18`.
+pub(crate) open spec fn clang_cl_name(stem: Seq<u8>) -> bool {
+    stem =~= b"clang-cl"@ || b"clang-cl-"@.is_prefix_of(stem)
+}
+
+pub(crate) fn is_clang_cl(stem: &str) -> (yes: bool)
+    ensures yes == clang_cl_name(stem.spec_bytes()),
+{
+    let stem = stem.as_bytes();
+    stem == b"clang-cl" || stem.starts_with(b"clang-cl-")
+}
+
+} // verus!
+
+/// What follows `clang-cl` in a name that [`is_clang_cl`] accepts:
+/// nothing, or a suffix such as `-18`.  `None` for any other program.
 pub(crate) fn clang_cl_suffix(stem: &str) -> Option<&str> {
-    stem.strip_prefix("clang-cl")
-        .filter(|rest| rest.is_empty() || rest.starts_with('-'))
+    stem.strip_prefix("clang-cl").filter(|_| is_clang_cl(stem))
 }
 
 /// Whether resolution looks `spec` up on `PATH`, which the user
