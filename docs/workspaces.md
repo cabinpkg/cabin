@@ -100,7 +100,7 @@ Only these values come from the package's own workspace.  Its root's other setti
 
 ### Workspace standard defaults
 
-The `[workspace]` table also accepts the four language-standard fields as shared defaults:
+The `[workspace]` table also accepts the language-standard fields as shared defaults:
 
 ```toml
 [workspace]
@@ -241,7 +241,7 @@ Commands that work on the packages of a workspace, such as `cabin build`, `cabin
 - **`cabin add`** and **`cabin remove`** edit one manifest.  Without `--package` that is the current
   package's.  At a workspace root without a `[package]` table, `--package` is required.
 - **`cabin metadata`** reports `workspace.members`, `workspace.default_members`,
-  `workspace.excluded_members`, and `workspace.selected_packages`.  All four lists are sorted by
+  `workspace.excluded_members`, and `workspace.selected_packages`.  Each list is sorted by
   package name (or path, for `excluded_members`) so the JSON shape is deterministic.  An empty
   `default_members` or `excluded_members` list is left out, and `workspace` is `null` for a
   standalone package.

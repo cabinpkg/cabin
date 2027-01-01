@@ -1,8 +1,9 @@
 # Toolchains and conditional build flags
 
-Cabin builds with a C compiler, a C++ compiler and a static-library archiver that are installed on
-your machine.  This page says how it finds and chooses them, how to build for another platform,
-which flags it passes, and what is special on Windows.
+Cabin builds with tools that are installed on your machine: a static-library archiver, and a C
+compiler, a C++ compiler or both, as the languages of your sources require.  This page says how
+Cabin finds and chooses them, how to build for another platform, which flags it passes, and what is
+special on Windows.
 
 ## Tool kinds
 
@@ -90,8 +91,9 @@ Cabin does not see every new header that matters to a compile.  For example, it 
 - if something older takes the place of a header that was read, as behind a link that now leads
   elsewhere;
 - in a subdirectory of a directory that has a `.cabin-workspace` file, as build directories do;
-- for an include whose path has `..` in it, other letter case than the file, as macOS and Windows
-  allow, or another Unicode form, as macOS allows;
+- for an include whose path has `..` in it, or differs from the path of the file in letter case or
+  Unicode form where the file system ignores that, as macOS and, for letter case, Windows do by
+  default;
 - in place of a link in a [system include directory](#system-include-directories): GCC can report
   the file that the link led to, so Cabin can also miss that the link is gone;
 - that a source only asks for with `__has_include`, or a file with `__has_embed`.  Cabin can also
@@ -108,9 +110,9 @@ first](#changes-that-a-build-misses).
 
 A compiler searches the include directories of dependencies before its own standard headers.  A file
 named `stdint.h` or `version` directly inside such a directory is therefore what `#include
-<stdint.h>` or `#include <version>` opens, in your sources and inside other standard headers.  On
-macOS and Windows, whose file systems normally ignore letter case, an upstream file named `VERSION`
-is enough.
+<stdint.h>` or `#include <version>` opens, in your sources and inside other standard headers.  On a
+file system that ignores letter case, as those of macOS and Windows do by default, an upstream file
+named `VERSION` is enough.
 
 So a build refuses a registry package when an include directory of a library that another target
 uses, or one that its [build script](build-scripts.md) reports, directly holds a file with the name
@@ -358,9 +360,9 @@ cxxflags = ["-stdlib=libc++"]
 
 The family names are those [below](#recognized-compiler-families), and [target
 dependencies](target-dependencies.md) describes the keys.  For a build dependency they test [the
-build machine's compiler](target-dependencies.md#evaluation-context).  Where `cabin metadata`,
-`cabin tidy` and `cabin explain build-config` cannot tell the compiler, the family is `unknown` and
-there is no version.
+build machine's compiler](target-dependencies.md#evaluation-context).  Where a command
+[goes on without detecting the compiler](target-dependencies.md#compiler-conditions), the family is
+`unknown` and there is no version.
 
 ## Compiler / tool capability detection
 
@@ -568,7 +570,7 @@ every build because it cannot track one of its headers for Ninja:
   object, the compiler, or a directory or file that a flag names, also a header whose path contains
   `program files` or `microsoft visual studio`, in any letter case, as the headers of Visual Studio
   and the Windows SDK normally do, or on Windows one whose path is longer than 260 bytes;
-- on Linux and macOS, a path with `..` after a symbolic link that leads elsewhere;
+- on Unix, a path with `..` after a symbolic link that leads elsewhere;
 - a GCC or Clang compile for which a compiler wrapper wrote no dependency file, or an empty one;
 - a command whose output path contains a tab.
 

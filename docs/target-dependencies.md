@@ -20,8 +20,8 @@ gtest = "^1.14"
 gen = { path = "tools/gen" }
 ```
 
-Each dependency entry inside a conditional table accepts the same fields as the top-level kind table
-(per-edge `features`, `optional`, `default-features`).
+Each dependency entry inside a conditional table accepts the same fields as an entry of the
+unconditional table of its [kind](dependency-kinds.md#manifest-syntax).
 
 A package declares a dependency name once per kind (`dependencies`, `dev-dependencies`,
 `build-dependencies`), counting the unconditional table and every conditional one.  A second
@@ -98,22 +98,22 @@ The supported keys are fixed:
 | `arch`   | the processor architecture                                     | `"x86_64"`, `"aarch64"`               |
 | `family` | the operating system's family                                  | `"unix"`, `"windows"`                 |
 | `env`    | mapped from the host OS (`"unknown"` for an unsupported OS)    | `"gnu"`, `"apple"`, `"msvc"`, `"unknown"` |
-| `abi`    | `"unknown"`: Cabin does not detect the build machine's ABI today | `"unknown"`                         |
+| `abi`    | `"unknown"`: Cabin does not detect the build machine's ABI     | `"unknown"`                           |
 | `endian` | the byte order Cabin itself runs with                          | `"big"`, `"little"`                   |
 | `target` | constructed as `arch-family-os` (not a standard target triple) | `"x86_64-unix-linux"`, `"aarch64-unix-macos"` |
 
 `os`, `arch` and `family` are spelled as in Rust's
 [`std::env::consts`](https://doc.rust-lang.org/std/env/consts/), such as `freebsd`, `x86`, `arm` and
-`riscv64`.  Cabin compares the values of all seven keys as written and does not know every platform,
-so a misspelled one is not an error and usually matches nothing.  When a value looks like a slip,
+`riscv64`.  Cabin compares the values of these keys as written and does not know every platform, so
+a misspelled one is not an error and usually matches nothing.  When a value looks like a slip,
 such as `os = "windosw"`, `os = "darwin"` or `arch = "x86-64"`, the commands that resolve, build or
 inspect your project warn and suggest the usual spelling.  They look at the manifests that they read
 of your workspace, its path dependencies and its forks, not at registry packages.  `cabin package`
 and `cabin publish` do the same for the packages that they pack.  The warning changes nothing else.
 `cabin metadata --target <triple>` shows the values for a platform, under `target_platform`.
 
-The table describes the build machine.  Under `--target <triple>` the seven values come from the
-triple instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as
+The table describes the build machine.  Under `--target <triple>` the values come from the triple
+instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as
 `"macos"`), `env` and `abi` from its environment component (`env` is `"gnu"` for a Linux triple
 without one), `endian` from its architecture component, and `target` is the triple as given.
 
@@ -133,7 +133,8 @@ Linux and little-endian to Clang (write `armv7eb`, which is `"big"` to both).  N
 `endian = "big"` nor `endian = "little"` then holds, so test for the order a setting needs, not for
 the absence of the other one.
 
-Those seven are the **platform** keys.  Five additional keys are recognized for flag tables only:
+The keys in the table above are the **platform** keys.  The keys below are recognized for flag
+tables only:
 
 | Key           | Source                                              | Examples            |
 | ------------- | --------------------------------------------------- | ------------------- |
@@ -152,10 +153,10 @@ own build-flag layers (`defines`, `cflags`, `link-libs`, ...), so define the lib
 the feature, e.g.
 `[target.'cfg(feature = "single-threaded")'.profile] defines = ["SQLITE_THREADSAFE=0"]`.
 
-**`feature` is accepted on flag tables only** - i.e. inside `[target.'cfg(...)'.profile]`.  A
-`cfg(...)` that references `feature` is **rejected** when it gates a `dependencies`,
-`dev-dependencies`, `toolchain`, `sources`, or `interface-defines` table. Use `[features]` with
-`dep:<name>` / `<dep>/<feature>` entries to gate optional dependencies on features instead.
+**`feature` is accepted on flag tables only**: `[target.'cfg(...)'.profile]` and
+`[target.'cfg(...)'.profile.<name>]`.  A `cfg(...)` that references `feature` is **rejected** when
+it gates any other table, such as `dependencies` or `sources`.  Use `[features]` with `dep:<name>` /
+`<dep>/<feature>` entries to gate optional dependencies on features instead.
 
 ### Compiler conditions
 
@@ -187,11 +188,10 @@ versions are `19.x`), so a `cxx_version` condition alone is allowed but almost a
 `all(...)` with the matching family check.
 
 **Compiler conditions are accepted on flag tables only** - the same placement rule as `feature`.
-They are **rejected** when they gate `dependencies`, `dev-dependencies`, `toolchain`, `sources`, or
-`interface-defines`: dependency resolution and toolchain selection run before any compiler has been
-detected, the toolchain case would be circular, and a target's sources and interface defines must
-not depend on the detected compiler.  A [compiler wrapper](compiler-cache.md) cannot have a
-condition at all.
+They are **rejected** when they gate any other table: dependency resolution and toolchain selection
+run before any compiler has been detected, the toolchain case would be circular, and a target's
+sources and interface defines must not depend on the detected compiler.  A [compiler
+wrapper](compiler-cache.md) cannot have a condition at all.
 
 `profile` is not a `cfg(...)` key: dependencies and the choice of tools do not depend on the
 profile.  For flags, `[target.'cfg(...)'.profile.<name>]` combines a condition with a selected
@@ -202,16 +202,16 @@ profile.
 Cabin evaluates predicates against the platform a command builds for: the build machine, or the
 platform `--target <triple>` names (see [Building for another
 platform](toolchains.md#building-for-another-platform)).  The platform is the same for a given
-machine and flags, and `cabin metadata` shows it under `target_platform`.  The keys for flag tables
-read two more things.  `feature` reads the features enabled in the owning package.  The compiler
-keys read what Cabin detected about the compilers, which `cabin metadata` shows under
-`toolchain.detected`.  In a build dependency under `--target`, they read what Cabin
-detected about the build machine's compilers, which `cabin metadata` does not show.
+machine and flags, and `cabin metadata` shows it under `target_platform`.  Of the keys for flag
+tables, `feature` reads the features enabled in the owning package, and the compiler keys read what
+Cabin detected about the compilers, which `cabin metadata` shows under `toolchain.detected`.  In a
+build dependency under `--target`, they read what Cabin detected about the build machine's
+compilers, which `cabin metadata` does not show.
 
 A package built as a [build dependency](dependency-kinds.md#build-dependencies) runs on the build
-machine, so its own predicates - dependencies, sources, interface defines, and flag tables -
-evaluate for the build machine even under `--target`.  The `[target.'cfg(...)'.build-dependencies]`
-predicate itself belongs to the declaring package and evaluates for that package's platform.
+machine, so its own predicates evaluate for the build machine even under `--target`.  The
+`[target.'cfg(...)'.build-dependencies]` predicate itself belongs to the declaring package and
+evaluates for that package's platform.
 
 `cabin metadata` reports one answer for each package: each declaration's `active` flag and, where it
 prints them, the package's `configuration` and its entry under `toolchain.build_flags_per_package`.
@@ -282,9 +282,8 @@ see [`lockfile.md`](lockfile.md#format).
 
 ## Errors
 
-`cabin metadata`, `cabin resolve`, and `cabin build` stop while reading the manifest for the errors
-below. These messages omit line numbers. Use the `cfg(...)` expression in the message to find the
-conditional table in `cabin.toml`.
+Cabin stops while it reads the manifest for the errors below. These messages omit line numbers. Use
+the `cfg(...)` expression in the message to find the conditional table in `cabin.toml`.
 
 - For an unknown key such as `host_endian`, Cabin lists the supported keys.
 - For an unquoted value such as `cfg(os = linux)`, put the value in double quotes, as in

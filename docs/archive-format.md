@@ -256,8 +256,8 @@ that limit ([Publish](remote-registry.md#publish), [Status codes](remote-registr
   metadata, which can add the consistency and upstream codes (`manifest_invalid`,
   `name_mismatch`, `checksum_mismatch`, ...) listed in
   [The verifier's checks](remote-registry.md#the-verifiers-checks).
-- `cabin package` refuses a package whose files would break a name or collision rule, or exceed
-  10000 entries, 10000 directories, or 256-byte names (the verifier's default limits).  It does not check the
+- `cabin package` refuses a package whose files would break a name or collision rule, or exceed the
+  default [limits](#size-limits) on entries, directories, or name length.  It does not check the
   decompression budget, so a pathological source tree can still produce an archive a verifier
   rejects for size.
 - Cabin's extractor checks every archive it extracts with its own rules, whatever a registry

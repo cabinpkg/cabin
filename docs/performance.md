@@ -40,8 +40,8 @@ directives:
 
 | Filter | Records |
 | --- | --- |
-| `info` (default) | Command phases: workspace load, feature resolution, index loading, solving, artifact fetching, toolchain detection, build planning, writing `build.ninja` and `compile_commands.json`, the Ninja run, and test planning and running |
-| `debug` | Also each manifest, index document, lockfile read and write, HTTP request, cache lookup, archive extraction, tool `--version` probe, rendering and comparing each generated build file, and each target's usage requirements and link closure |
+| `info` (default) | Command phases, such as workspace load, feature resolution, index loading, solving, artifact fetching, toolchain detection, build planning, writing `build.ninja` and `compile_commands.json`, the Ninja run, and test planning and running |
+| `debug` | Also smaller steps, such as each manifest, index document, lockfile read and write, HTTP request, cache lookup, archive extraction, tool `--version` probe, rendering and comparing each generated build file, and each target's usage requirements and link closure |
 | `trace` | Also each build action's lowering to a command line |
 | `cabin_resolver=debug,info` | `debug` for one crate, `info` elsewhere |
 
@@ -74,7 +74,7 @@ separate rows:
 
 `<stem>.timings.json` is a versioned summary meant for comparing runs.  Its fields keep their
 names, units, and meanings for a given `format_version`; which phases appear and their field
-names follow the code and can change between commits.
+names can change between versions of Cabin.
 
 | Field | Meaning |
 | --- | --- |
@@ -104,9 +104,9 @@ A trace records span names, counts, sizes, HTTP status codes, the outputs Ninja 
 the profile's build directory, so they name packages, targets, and source files), the tests run,
 and, at `debug`, the names of the packages being loaded or fetched.  It records no absolute paths,
 URLs, command lines, environment variables, headers, credentials, or response bodies.  The file
-names contain only the subcommand, a timestamp, and a process id.  Package, target, and source file
-names can still be private: check a trace of a private project before attaching it to a public
-issue.
+names contain only the subcommand, a timestamp, a process id, and a sequence number.  Package,
+target, and source file names can still be private: check a trace of a private project before
+attaching it to a public issue.
 
 ## Profiling
 

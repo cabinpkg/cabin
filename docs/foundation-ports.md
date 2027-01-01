@@ -164,7 +164,8 @@ beside others can get [a second one](artifacts.md#cabin-fetch-workflow).
 
 The hosted registry's [verifier](remote-registry.md#the-verifiers-checks) asks no mirrors and gives
 each download two minutes at most.  If that fails, a later pass tries again, unless another check
-rejects the revision.  One still pending after fourteen days is rejected.
+rejects the revision.  One that is still pending after the limit of the
+[verification lifecycle](remote-registry.md#verification-lifecycle) is rejected.
 
 The first line of Cabin's own error is its code alone:
 

@@ -47,7 +47,7 @@ updates:
       prefix: "ci"
       include: "scope"
 
-  # One entry, so that a grouped update moves all three lockfiles at once.
+  # One entry, so that a grouped update moves every lockfile at once.
   - package-ecosystem: "cargo"
     directories:
       - "/"

@@ -104,7 +104,7 @@ These flags apply only when both conditions hold:
 The table does not define a profile.  A package can add flags for a profile that only a workspace
 using it defines, so an undeclared name is not an error.
 
-It accepts the same eight arrays as the general table above, and rejects `inherits`, `debug`,
+It accepts the same arrays as the general table above, and rejects `inherits`, `debug`,
 `opt-level`, `assertions`, `toolchain`, and unknown fields.  Of those settings, only the toolchain
 can depend on a condition, in [a table of its own](toolchains.md#manifest-syntax).
 
@@ -169,7 +169,7 @@ ldflags = ["-static"]
 ```
 
 On Linux, `--profile release` and `--profile static` both get `-static`, because `static` inherits
-from `release`.  A `dev` build does not, and neither does any build for macOS or Windows.
+from `release`.  A `dev` build does not, and neither does a build for another platform.
 
 Cabin passes `ldflags` as they are to the compiler that links.  The build succeeds only if that
 compiler supports `-static` and static versions of every required library are available.
@@ -245,11 +245,12 @@ changing one.
 `link-libs` is an array of **bare system-library names** - e.g.  `["pthread", "dl", "m"]` - that the
 declaring package's objects require at link time.  It differs from `ldflags` in two ways:
 
-- **It propagates.** A package's `link-libs` are added to the final link command of every executable
-  whose link reaches any of the package's targets, through private edges too, as `-l<name>`
-  (`<name>.lib` with MSVC) *after* every archive, where GNU `ld` needs it.  `ldflags` apply only to
-  the declaring package's own link.  So a static library (such as sqlite3, which needs `-lpthread
-  -ldl -lm` on Linux) brings its system libraries along, and its consumers need not name them.
+- **It propagates.** A package's `link-libs` are added to the link command of every program, shared
+  library and plugin whose link reaches any of the package's targets, through private edges too, as
+  `-l<name>` (`<name>.lib` with MSVC) *after* every archive, where GNU `ld` needs it.  `ldflags`
+  apply only to the declaring package's own link.  So a static library (such as sqlite3, which needs
+  `-lpthread -ldl -lm` on Linux) brings its system libraries along, and its consumers need not name
+  them.
 - **It also works in registry packages.** Cabin drops the `cflags`, `cxxflags`, and `ldflags` of a
   dependency from a registry, but keeps its `link-libs`, because an entry can only be a library
   name: an ASCII letter, a digit or `_`, then ASCII letters, digits and `_ . + -`, with no spaces.
@@ -434,21 +435,21 @@ case-sensitive: `--profile Release` does not select `release`.
 ### Build directory ownership
 
 A build directory belongs to the workspace that first builds into it, because two workspaces would
-overwrite and clean each other's outputs.  `build`, `check`, `run`, `test`, and `tidy` record their
-workspace in `.cabin-workspace` when the directory is missing or holds no subdirectory, only files
-such as a `.gitignore`, and every command that writes or removes outputs, `cabin clean` and `cabin
-clean --gc` included, refuses a build directory another workspace owns before doing so.  So an
-absolute `[paths] build-dir` in the user-level configuration works for one workspace only.  Symlinks
-and `..` in the path of either directory make no difference.
+overwrite and clean each other's outputs.  A command that writes outputs there, such as `cabin
+build` or `cabin tidy`, records its workspace in `.cabin-workspace` when the directory is missing or
+holds no subdirectory, only files such as a `.gitignore`, and every command that writes or removes
+outputs, `cabin clean` and `cabin clean --gc` included, refuses a build directory another workspace
+owns before doing so.  So an absolute `[paths] build-dir` in the user-level configuration works for
+one workspace only.  Symlinks and `..` in the path of either directory make no difference.
 
 You can move a workspace together with a build directory inside it.  A build directory outside still
 belongs to the old location.  `cabin clean` keeps the record, so to give a build directory to
 another workspace, or to a workspace that moved away from it, remove the directory.
 
 `cabin clean` never removes a regular file directly in the build directory, such as a `.gitignore`.
-Every command, `cabin clean` included, refuses a directory that holds subdirectories but no record,
-since it may not be a build directory at all.  Cabin releases before 0.18.0 wrote no record.  If it
-holds only build outputs, remove it yourself; the next build starts it over.
+Every command that writes or removes outputs refuses a directory that holds subdirectories but no
+record, since it may not be a build directory at all.  Cabin releases before 0.18.0 wrote no record.
+If it holds only build outputs, remove it yourself; the next build starts it over.
 
 ## Unused build outputs
 

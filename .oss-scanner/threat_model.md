@@ -53,7 +53,9 @@ one boundary is enforced: unless the user config's `[trust] projects` lists
 it, a project's `.cabin/config.toml` and root manifest can neither name a
 compiler, archiver, or compiler wrapper by path nor choose a registry or
 source replacement outside the project, and this holds for `cabin metadata`,
-which an editor may run on opening a folder. (`[runner]` is not gated: only
+which an editor may run on opening a folder. A `cache-dir` of that config which
+lies outside the project, or under a name that is not portable, needs the same
+trust (`docs/config.md`, `[paths]`). (`[runner]` is not gated: only
 `cabin run` and `cabin test` use it, and they run the project's own programs
 anyway.) Hostile: every byte from an index, a registry, a `dl` host,
 or an upstream host (`crates/cabin-index-http`, `crates/cabin-registry-api`);
@@ -91,11 +93,11 @@ fetch filters no destination address; that is documented in its module docs.
 and `install`, and `cabin publish` when it verifies a package, build and run
 the build scripts of the packages they reach, a registry package's when its
 index entry declares one, without asking. Only the script and the programs it
-starts are confined (`crates/cabin-sandbox`, whose one caller is
-`crates/cabin-build-script`): Landlock (ABI 3 or newer) and a seccomp filter on
-64-bit x86 and Arm Linux, `sandbox-exec` on macOS, an AppContainer in a job
-object on Windows; where the mechanism is unavailable the build fails rather
-than running the script unconfined. The script's environment is an allowlist
+starts are confined (`crates/cabin-sandbox`, which `crates/cabin-build-script`
+calls): Landlock (ABI 3 or newer) and a seccomp filter on 64-bit x86 and Arm
+Linux, `sandbox-exec` on macOS, an AppContainer in a job object on Windows;
+where the mechanism is unavailable the build fails rather than running the
+script unconfined. The script's environment is an allowlist
 (`crates/cabin-env/src/build_script.rs`), and what it reports is a closed
 grammar that carries no raw flags and whose paths must lie under a directory
 the script was given, which ones per directive (`docs/build-scripts.md`;
@@ -155,8 +157,8 @@ archive bytes through the source viewer) reaches the DOM as markup or a
 navigation target. The site is not built in this image, so review it
 statically; the session API itself runs under `wrangler dev` (below).
 
-**Cross-component.** `crates/cabin-package` (used by `crates/cabin-publish`
-and the verifier) owns canonical metadata and the archive rules;
+**Cross-component.** `crates/cabin-package`, which client and verifier share,
+owns canonical metadata and the archive rules;
 `api/src/publish.rs` re-implements the metadata checks independently and never
 parses archive contents, kept in step by frozen fixtures plus `cargo
 gen-fixtures` and the `publish_validation` conformance test. A disagreement

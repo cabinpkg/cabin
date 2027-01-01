@@ -104,6 +104,6 @@ discovery](toolchains.md#toolchain-discovery)).  `cabin fmt` and `cabin tidy` ne
 `clang-format` and `run-clang-tidy`, as on other systems.  Windows cannot start `run-clang-tidy` by
 its name, because it is a Python script: set `CABIN_TIDY` to an executable that starts it.
 
-`cabin resolve`, `cabin update`, `cabin tree`, and `cabin explain` for a `package`, `target`,
-`source`, or `feature` need no compiler, archiver, or Ninja.  See [Toolchains](toolchains.md) for
-how Cabin chooses the compiler.
+Commands that the table does not name, such as `cabin resolve` and `cabin tree`, need none of these
+tools, and neither does `cabin explain` for a `package`, `target`, `source`, or `feature`.  See
+[Toolchains](toolchains.md) for how Cabin chooses the compiler.

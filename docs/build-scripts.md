@@ -25,7 +25,7 @@ int main(void) {
 }
 ```
 
-With this file in its root, the package's `hello` target can `#include "build_info.h"`.  Four
+With this file in its root, the package's `hello` target can `#include "build_info.h"`.  These
 runnable examples are under `examples/`: `build-script-header` (a C script that generates a
 header), `build-script-helper-lib` (a C++ script that links a helper library),
 `build-script-generator` (a script that runs a code generator the package declares), and

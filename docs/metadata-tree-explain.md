@@ -4,10 +4,10 @@ Three commands show what Cabin knows about a workspace:
 
 - `cabin metadata` - a JSON document with everything: workspace, packages, lockfile, patches, source
   replacements, profile, toolchain, config, and the resolved build configuration of each local
-  package that declares features or language standards.  A path package that only
-  `[dev-dependencies]` name, and that is no workspace member, appears only as a dependency.  Each
-  other local package reports its declared [license](manifest.md#license) and [catalog
-  fields](manifest.md#catalog-fields) in `packages`.  File references are package-relative
+  package that declares features or certain [language settings](language-standards.md#metadata).  A
+  path package that only `[dev-dependencies]` name, and that is no workspace member, appears only as
+  a dependency.  Each other local package reports its declared [license](manifest.md#license) and
+  [catalog fields](manifest.md#catalog-fields) in `packages`.  File references are package-relative
   declarations.  Packaging checks inclusion.
 - `cabin tree` shows dependencies of the selected packages as a Unicode tree (`--format human`, the
   default) or a JSON document. Add `--resolved` to follow registry dependencies too.
@@ -141,10 +141,10 @@ build script.
 
 ## `cabin explain`
 
-Give workspace selection (`--package`, `--workspace`, `--exclude`) and feature selection
-(`--features`, `--all-features`, `--no-default-features`) before the subcommand, as in `cabin
-explain -p app source fmt`.  `--no-patches` and `--format` can also follow it.  `--format human`
-(the default) prints a concise summary; `--format json` prints a document for tools.
+Give the options that select packages, features, or a build configuration, such as `--package`,
+`--features`, or `--cxx`, before the subcommand, as in `cabin explain -p app source fmt`.
+`--profile`, `--no-patches` and `--format` can also follow it.  `--format human` (the default)
+prints a concise summary; `--format json` prints a document for tools.
 
 ### `cabin explain package <name>`
 
