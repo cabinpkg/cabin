@@ -254,19 +254,27 @@ fn round_spread(
     Stats::of(&rounds).map(|stats| stats.q3 - stats.q1)
 }
 
-/// The median of each block of `values`, which `blocks` splits in
-/// order; `None` unless the blocks hold exactly `values`.
-fn block_medians(values: &[f64], blocks: &[u32]) -> Option<Vec<f64>> {
+/// The blocks of `values`, which `blocks` splits in order; `None` unless
+/// they hold exactly `values`.
+pub fn split<'a>(values: &'a [f64], blocks: &[u32]) -> Option<Vec<&'a [f64]>> {
     let mut rest = values;
-    let medians = blocks
+    let split = blocks
         .iter()
         .map(|&runs| {
             let (block, tail) = rest.split_at_checked(usize::try_from(runs).ok()?)?;
             rest = tail;
-            Stats::of(block).map(|stats| stats.median)
+            Some(block)
         })
         .collect::<Option<Vec<_>>>()?;
-    rest.is_empty().then_some(medians)
+    rest.is_empty().then_some(split)
+}
+
+/// The median of each block of `values`.
+fn block_medians(values: &[f64], blocks: &[u32]) -> Option<Vec<f64>> {
+    split(values, blocks)?
+        .into_iter()
+        .map(|block| Stats::of(block).map(|stats| stats.median))
+        .collect()
 }
 
 /// The ranks of `values`, ties sharing their mean rank, doubled so that
@@ -726,12 +734,12 @@ fn format_metric(metric: &str, value: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
 
-    fn results(label: &str, scenarios: Vec<(&str, Vec<f64>, bool)>) -> Results {
+    pub fn results(label: &str, scenarios: Vec<(&str, Vec<f64>, bool)>) -> Results {
         Results {
             format_version: RESULTS_FORMAT_VERSION,
             label: label.to_owned(),

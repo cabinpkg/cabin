@@ -20,6 +20,9 @@
 //! on power, and trust retired instructions before wall time; on macOS
 //! they count Cabin's own process only.
 //!
+//! `cargo perf evaluate` chooses how the release binaries are built
+//! (`RELEASING.md`).
+//!
 //! To profile, build line tables with `cargo build --profile profiling
 //! -p cabinpkg` and wrap `cargo perf exec build/noop-cxx --cabin
 //! target/profiling/cabin --repeat 200` in samply or `perf record -g
@@ -28,11 +31,15 @@
 //! itself, from the directory `exec` prints and in your own
 //! environment.
 
+mod behavior;
+mod evaluate;
 mod ports;
 mod report;
 mod run;
 mod scenario;
+mod score;
 mod serve;
+mod training;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -86,6 +93,20 @@ enum Command {
         /// scenario.
         #[arg(long, value_name = "DIR")]
         ports: Option<PathBuf>,
+    },
+    /// Choose how a release target's binary is built.
+    Evaluate {
+        #[command(subcommand)]
+        command: evaluate::Evaluate,
+    },
+    /// Run the recipe of a profile-guided build with an instrumented
+    /// binary (`cargo dist-build`).
+    Train {
+        #[arg(long)]
+        cabin: PathBuf,
+        /// The directory for the counts.
+        #[arg(long)]
+        profiles: PathBuf,
     },
     /// Per-iteration state reset; hyperfine's `--prepare` runs it.
     #[command(hide = true)]
@@ -196,6 +217,14 @@ fn run_cli(cli: Cli) -> Result<ExitCode> {
             repeat,
             ports,
         } => exec(&scenario, cabin, repeat, ports.as_deref()),
+        Command::Evaluate { command } => {
+            evaluate::run(&repo_root(), command)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Train { cabin, profiles } => {
+            training::run(&repo_root(), &cabin, &profiles)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Mutate { action, path } => {
             let mutation = match action.as_str() {
                 "touch" => Mutation::Touch(path),
@@ -419,7 +448,7 @@ fn exec(name: &str, cabin: PathBuf, repeat: usize, ports: Option<&Path>) -> Resu
         }
         let status = run::cabin(&ctx, &binary, &prepared, &prepared.args).status()?;
         ensure!(
-            status.success(),
+            status.code() == Some(scenario.expect.exit_code()),
             "`cabin {}` exited with {status}",
             prepared.args.join(" ")
         );

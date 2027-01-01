@@ -12,10 +12,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::report::{self, Build, Checkout, Host, Results, Samples, ScenarioResult};
-use crate::scenario::{Expect, Scenario};
+use crate::scenario::Scenario;
 use crate::{ports, serve};
-use xtask_bench::Seen;
 use xtask_bench::fixture::{self, FIXTURE_VERSION};
+use xtask_bench::{Expect, Seen};
 
 pub struct Binary {
     pub label: String,
@@ -53,12 +53,12 @@ impl Harness {
         }
         let registry = scenarios
             .iter()
-            .any(|s| s.fixture.needs_registry())
-            .then(|| {
+            .find_map(|s| s.fixture.registry())
+            .map(|families| {
                 eprintln!(
                     "perf: generating the synthetic registry (cached until the harness changes)"
                 );
-                fixture::registry(&fixtures)
+                fixture::registry(&fixtures, families)
             })
             .transpose()?;
         let ports = scenarios
@@ -331,7 +331,7 @@ fn paced(
     let started = Instant::now();
     let output = cabin(ctx, binary, prepared, &prepared.args).output()?;
     let pace = started.elapsed();
-    ensure_success(&output, &prepared.args)
+    ensure_ended(&output, &scenario.expect, &prepared.args)
         .context("running the scenario again after its check")?;
     Ok(pace)
 }
@@ -360,24 +360,28 @@ fn time_block(
         line.extend(mutation.args());
         cmd.args(["--prepare", &shell_line(&line)]);
     }
+    let expected = scenario.expect.exit_code();
+    if expected != 0 {
+        cmd.arg(format!("--ignore-failure={expected}"));
+    }
     let mut line = vec![binary.path.display().to_string()];
     line.extend(prepared.args.iter().cloned());
     // `-N` splits the command with POSIX word rules on every platform.
     cmd.arg(posix_line(&line));
     let status = cmd.status().context("running hyperfine")?;
     ensure!(status.success(), "hyperfine exited with {status}");
-    read_hyperfine(json)
+    read_hyperfine(json, expected)
 }
 
-/// Run the scenario once, untimed and traced, and confirm it did what
-/// the scenario claims to measure.  Returns the trace's timings
-/// summary, or `Null` from a revision without trace capture.
-pub fn check(
+/// Run the scenario once, untimed, and confirm it did what the scenario
+/// claims to measure.  With `traces` it writes its trace there.
+pub fn run_checked(
     ctx: &Harness,
     scenario: &Scenario,
     binary: &Binary,
     prepared: &Prepared,
-) -> Result<serde_json::Value> {
+    traces: Option<&Path>,
+) -> Result<Output> {
     if let Some(mutation) = &scenario.prepare {
         mutation.apply(&prepared.dir)?;
     }
@@ -386,11 +390,10 @@ pub fn check(
     let before = fs::read(&log).unwrap_or_default();
     let keeps = scenario.keeps.map(|file| prepared.dir.join(file));
     let kept = keeps.as_deref().map(written).transpose()?;
-    let check_traces = prepared.traces.join("check");
     let output = cabin(ctx, binary, prepared, &prepared.args)
-        .env(cabin_env::CABIN_TRACE_DIR, &check_traces)
+        .envs(traces.map(|dir| (cabin_env::CABIN_TRACE_DIR, dir)))
         .output()?;
-    ensure_success(&output, &prepared.args)?;
+    ensure_ended(&output, &scenario.expect, &prepared.args)?;
 
     verify(&scenario.expect, &prepared.dir, &output.stdout, || {
         let after = fs::read(&log).with_context(|| format!("reading {}", log.display()))?;
@@ -403,6 +406,19 @@ pub fn check(
             file.display()
         );
     }
+    Ok(output)
+}
+
+/// [`run_checked`] with a trace.  Returns the trace's timings summary, or
+/// `Null` from a revision without trace capture.
+pub fn check(
+    ctx: &Harness,
+    scenario: &Scenario,
+    binary: &Binary,
+    prepared: &Prepared,
+) -> Result<serde_json::Value> {
+    let check_traces = prepared.traces.join("check");
+    run_checked(ctx, scenario, binary, prepared, Some(&check_traces))?;
 
     // A revision older than trace capture writes no summary; it is
     // still checked and timed, only without phases.
@@ -495,7 +511,8 @@ fn verify(
         Ok(())
     };
     match expect {
-        Expect::Success => {}
+        // `ensure_ended` has checked these.
+        Expect::Success | Expect::Fails(_) => {}
         Expect::NoActions => no_actions()?,
         Expect::Work(work) => {
             let seen = look(dir, &actions()?)?;
@@ -557,13 +574,18 @@ fn ninja_actions(before: &[u8], after: &[u8]) -> Result<Vec<String>> {
         .collect())
 }
 
-fn ensure_success(output: &Output, args: &[String]) -> Result<()> {
+/// Whether the command of `args` succeeded, or failed as `expect` says.
+fn ensure_ended(output: &Output, expect: &Expect, args: &[String]) -> Result<()> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let explained = match expect {
+        Expect::Fails(message) => stderr.contains(message),
+        _ => true,
+    };
     ensure!(
-        output.status.success(),
-        "`cabin {}` exited with {}:\n{}",
+        explained && output.status.code() == Some(expect.exit_code()),
+        "`cabin {}` exited with {}:\n{stderr}",
         args.join(" "),
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
     Ok(())
 }
@@ -581,6 +603,7 @@ struct HyperfineResult {
 
 #[derive(Deserialize)]
 struct Measurement {
+    exit_code: Option<i32>,
     time_wall_clock: Quantity,
     time_user: Quantity,
     time_system: Quantity,
@@ -593,7 +616,9 @@ struct Quantity {
     value: f64,
 }
 
-fn read_hyperfine(path: &Path) -> Result<Vec<Measurement>> {
+/// The timed runs, which must all have exited with `expected`. Verus has
+/// no specification of `serde_json`, which reads the codes.
+fn read_hyperfine(path: &Path, expected: i32) -> Result<Vec<Measurement>> {
     let export: HyperfineExport = serde_json::from_slice(&fs::read(path)?)
         .with_context(|| format!("parsing {}", path.display()))?;
     ensure!(
@@ -601,12 +626,17 @@ fn read_hyperfine(path: &Path) -> Result<Vec<Measurement>> {
         "hyperfine export schema {} (this harness reads hyperfine 2's schema 2)",
         export.schema_version
     );
-    Ok(export
+    let runs = export
         .results
         .into_iter()
         .next()
         .context("hyperfine exported no result")?
-        .measurements)
+        .measurements;
+    ensure!(
+        runs.iter().all(|run| run.exit_code == Some(expected)),
+        "a timed run did not exit with {expected}"
+    );
+    Ok(runs)
 }
 
 fn samples(runs: &[Measurement]) -> Samples {
@@ -823,8 +853,10 @@ pub fn binary(label: &str, path: PathBuf, out: &Path) -> Result<Binary> {
         .with_context(|| format!("running {}", path.display()))?;
     ensure!(
         output.status.success(),
-        "{} --version failed",
-        path.display()
+        "{} --version failed, {}: {}",
+        path.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(Binary {
         label: label.to_owned(),
@@ -1101,10 +1133,34 @@ mod tests {
         assert_eq!(at_least(30), [5; 20]);
     }
 
+    fn exported(runs: &[serde_json::Value], expected: i32) -> Result<Vec<Measurement>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hyperfine.json");
+        let json = serde_json::json!({"schema_version": 2, "results": [{"measurements": runs}]});
+        fs::write(&path, json.to_string()).unwrap();
+        read_hyperfine(&path, expected)
+    }
+
+    #[test]
+    fn every_timed_run_must_end_as_expected() {
+        let run = |code: i32| {
+            serde_json::json!({
+                "exit_code": code,
+                "time_wall_clock": {"value": 0.1},
+                "time_user": {"value": 0.1},
+                "time_system": {"value": 0.0},
+            })
+        };
+        assert!(exported(&[run(1), run(1)], 1).is_ok());
+        assert!(exported(&[run(1), run(0)], 1).is_err());
+        assert!(exported(&[run(0), run(1)], 0).is_err());
+    }
+
     #[test]
     fn a_zero_instruction_count_is_missing_not_measured() {
         let run = |user: f64, instructions: f64| {
             serde_json::json!({
+                "exit_code": 0,
                 "time_wall_clock": {"value": 0.1},
                 "time_user": {"value": user},
                 "time_system": {"value": 0.0},
@@ -1112,21 +1168,14 @@ mod tests {
                 "instructions": {"value": instructions},
             })
         };
-        let export = |runs: Vec<serde_json::Value>| {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("hyperfine.json");
-            let json =
-                serde_json::json!({"schema_version": 2, "results": [{"measurements": runs}]});
-            fs::write(&path, json.to_string()).unwrap();
-            samples(&read_hyperfine(&path).unwrap())
-        };
+        let export = |runs: &[serde_json::Value]| samples(&exported(runs, 0).unwrap());
 
-        let measured = export(vec![run(0.0, 5e7), run(0.03, 6e7)]);
+        let measured = export(&[run(0.0, 5e7), run(0.03, 6e7)]);
         // Zero CPU time can be real: Windows charges it in clock ticks.
         assert_eq!(measured.user_s, [0.0, 0.03]);
         assert_eq!(measured.instructions, [5e7, 6e7]);
 
-        let failed = export(vec![run(0.02, 0.0), run(0.03, 6e7)]);
+        let failed = export(&[run(0.02, 0.0), run(0.03, 6e7)]);
         assert_eq!(failed.user_s, [0.02, 0.03]);
         assert!(failed.instructions.is_empty());
     }

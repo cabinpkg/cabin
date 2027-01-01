@@ -1,0 +1,67 @@
+name: Release builds
+
+# Measures ways to build each target's release binary and names the one
+# to ship (RELEASING.md). Nothing here reaches a release: a choice
+# takes effect through a pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target to measure"
+        type: choice
+        options:
+          - all
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+          - aarch64-apple-darwin
+        default: all
+      smoke:
+        description: "Only check the setup, with few runs that decide nothing"
+        type: boolean
+        default: false
+
+permissions: {}
+
+# A second run for the same choice of targets waits for the first.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target != 'all' && format('["{0}"]', inputs.target) || '["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-darwin"]') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build-target.yml
+    with:
+      target: ${{ matrix.target }}
+      smoke: ${{ inputs.smoke }}
+
+  report:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-build-{decision,replay}-*
+          path: decisions
+      - name: Report the decisions
+        run: |
+          cargo perf evaluate report decisions > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"

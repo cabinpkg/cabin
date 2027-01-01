@@ -20,10 +20,12 @@ cabin-env = { workspace = true }
 cabin-publish = { workspace = true }
 camino = { workspace = true }
 clap = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = { workspace = true }
 vstd = { workspace = true }
+xtask-dist = { path = "../xtask-dist" }
 
 [dev-dependencies]
 assert_fs = { workspace = true }

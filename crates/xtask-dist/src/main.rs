@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use xtask_dist::{check, notices, package};
+use xtask_dist::{build, check, notices, package};
 
 /// Release packaging steps for .github/workflows/dist.yml, run from a
 /// workflow step through its Cargo alias.
@@ -17,6 +17,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Build the release binary in one of the configurations that `cargo
+    /// perf evaluate` compares (`cargo dist-build`).
+    Build(BuildArgs),
     /// Generate the third-party notices, archive them with the binary,
     /// README and license, and print the archive's path (`cargo dist-package`).
     Package(PackageArgs),
@@ -31,6 +34,19 @@ enum Command {
         #[arg(long)]
         accept_origins: bool,
     },
+}
+
+#[derive(clap::Parser)]
+struct BuildArgs {
+    /// The target triple, which this host must be able to run.
+    #[arg(long)]
+    target: String,
+    /// `a` to `f` (crates/xtask-dist/src/build.rs).
+    #[arg(long)]
+    config: build::Config,
+    /// Optimize with this merged profile instead of training a new one.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<std::path::PathBuf>,
 }
 
 /// The archive `package` printed and the run's ref, as the workflow
@@ -95,6 +111,15 @@ fn main() -> ExitCode {
 
 fn run(command: &Command) -> Result<()> {
     match command {
+        Command::Build(args) => {
+            let record = build::run(&build::Arguments {
+                target: args.target.clone(),
+                config: args.config,
+                profile: args.profile.clone(),
+            })?;
+            println!("{}", serde_json::to_string_pretty(&record)?);
+            Ok(())
+        }
         Command::Package(args) => package::run(&args.into()),
         Command::Check(args) => {
             check::run(&args.archive, &args.target, &args.ref_name, &args.ref_type)

@@ -8,8 +8,10 @@ use std::time::SystemTime;
 
 use cabin_build::gc;
 use camino::Utf8PathBuf;
-use xtask_bench::fixture::{self, Lang, ProjectShape};
-use xtask_bench::{Groups, Work};
+
+use crate::training;
+use xtask_bench::fixture::{self, Lang, ProjectShape, RegistryFamily};
+use xtask_bench::{Expect, Groups, Work};
 
 /// Where [`Mutation::Stale`] plants its outputs.
 const STALE_DIR: &str = "build/stale";
@@ -22,9 +24,13 @@ const SCRIPT_STAMP: &str = "build/dev/packages/app/.build-script/stamp";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fixture {
     Empty,
-    Project(Lang),
-    Workspace,
+    Project(ProjectShape),
+    /// A workspace: its members' prefix and their number.
+    Workspace(&'static str, usize),
     Consumer(&'static str),
+    /// As [`Fixture::Consumer`], of the registry that only the training
+    /// uses.
+    TrainingConsumer(&'static str),
     PortsConsumer,
     /// A program that includes what its build script generates.
     BuildScript,
@@ -40,9 +46,10 @@ impl Fixture {
     pub fn dir_name(self) -> String {
         match self {
             Fixture::Empty => "empty".to_owned(),
-            Fixture::Project(lang) => format!("project-{}", lang.suffix()),
-            Fixture::Workspace => "workspace".to_owned(),
+            Fixture::Project(shape) => format!("project-{}-{}", shape.name, shape.lang.suffix()),
+            Fixture::Workspace(prefix, _) => format!("workspace-{prefix}"),
             Fixture::Consumer(name) => format!("consumer-{name}"),
+            Fixture::TrainingConsumer(name) => format!("training-{name}"),
             Fixture::PortsConsumer => "consumer-ports".to_owned(),
             Fixture::BuildScript => "build-script".to_owned(),
             Fixture::Modules(count) => format!("modules-{count}"),
@@ -50,8 +57,13 @@ impl Fixture {
         }
     }
 
-    pub fn needs_registry(self) -> bool {
-        matches!(self, Fixture::Consumer(_))
+    /// The families of the registry it depends on.
+    pub fn registry(self) -> Option<&'static [RegistryFamily]> {
+        match self {
+            Fixture::Consumer(_) => Some(&fixture::FAMILIES),
+            Fixture::TrainingConsumer(_) => Some(&training::FAMILIES),
+            _ => None,
+        }
     }
 }
 
@@ -139,35 +151,6 @@ fn record_stale(build: &Path, outputs: &[Utf8PathBuf]) -> Result<(), gc::GcError
     Ok(())
 }
 
-/// What a correct run of the scenario does, checked once on an
-/// untimed run so a fast-but-wrong result is never reported.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expect {
-    /// Exit status 0.
-    Success,
-    /// Exit status 0 and Ninja ran no action.
-    NoActions,
-    /// Exit status 0 and exactly this work.
-    Work(Work),
-    /// Exit status 0 and Ninja compiled exactly this many objects.
-    Compiles(usize),
-    /// Exit status 0 and Ninja compiled at least one object.
-    Builds,
-    /// Exit status 0 and `cabin.lock` lists exactly this many packages.
-    Locks(usize),
-    /// Exit status 0 and the command printed exactly this many resolved
-    /// packages, each on an indented line.
-    Prints(usize),
-    /// Exit status 0 and this directory holds exactly this many entries,
-    /// the lock files of a cache (a directory under `cache/`) aside.
-    Entries(String, usize),
-    /// Exit status 0, Ninja ran no action, and the `JUnit` report at
-    /// this path lists exactly this many test cases.
-    TestCases(String, usize),
-    /// Exit status 0, `removed` no longer exists, and `kept` still does.
-    Collects { removed: String, kept: String },
-}
-
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub name: String,
@@ -187,7 +170,7 @@ pub struct Scenario {
 }
 
 impl Scenario {
-    fn new(name: impl Into<String>, fixture: Fixture, args: &[&str]) -> Self {
+    pub fn new(name: impl Into<String>, fixture: Fixture, args: &[&str]) -> Self {
         Self {
             name: name.into(),
             groups: Groups::default(),
@@ -216,12 +199,12 @@ impl Scenario {
         self
     }
 
-    fn setup(mut self, args: &[&str]) -> Self {
+    pub fn setup(mut self, args: &[&str]) -> Self {
         self.setup.push(strings(args));
         self
     }
 
-    fn prepare(mut self, mutation: Mutation) -> Self {
+    pub fn prepare(mut self, mutation: Mutation) -> Self {
         self.prepare = Some(mutation);
         self
     }
@@ -231,7 +214,7 @@ impl Scenario {
         self
     }
 
-    fn expect(mut self, expect: Expect) -> Self {
+    pub fn expect(mut self, expect: Expect) -> Self {
         self.expect = expect;
         self
     }
@@ -247,7 +230,7 @@ impl Scenario {
 }
 
 /// One verified archive per dependency in the `--cache-dir cache`.
-fn archives(count: usize) -> Expect {
+pub fn archives(count: usize) -> Expect {
     Expect::Entries("cache/archives/sha256".to_owned(), count)
 }
 
@@ -260,7 +243,7 @@ fn collects(kept: &str) -> Expect {
     }
 }
 
-fn unlock() -> Mutation {
+pub fn unlock() -> Mutation {
     Mutation::Remove("cabin.lock".to_owned())
 }
 
@@ -282,17 +265,17 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|&arg| arg.to_owned()).collect()
 }
 
-const BUILD: &[&str] = &["build", "--no-compiler-wrapper"];
+pub const BUILD: &[&str] = &["build", "--no-compiler-wrapper"];
 const BUILD_FIRST: &[&str] = &["build", "-p", "m000", "--no-compiler-wrapper"];
-const CHECK: &[&str] = &["check", "--no-compiler-wrapper"];
+pub const CHECK: &[&str] = &["check", "--no-compiler-wrapper"];
 const RUN: &[&str] = &["run", "--no-compiler-wrapper"];
 const CLEAN: &[&str] = &["clean"];
-const TEST: &[&str] = &["test", "--no-compiler-wrapper", "--junit", "junit.xml"];
-const RESOLVE: &[&str] = &["resolve", "--index-path", "{registry}"];
-const RESOLVE_LOCKED: &[&str] = &["resolve", "--locked", "--index-path", "{registry}"];
-const RESOLVE_HTTP: &[&str] = &["resolve", "--index-url", "{http}"];
+pub const TEST: &[&str] = &["test", "--no-compiler-wrapper", "--junit", "junit.xml"];
+pub const RESOLVE: &[&str] = &["resolve", "--index-path", "{registry}"];
+pub const RESOLVE_LOCKED: &[&str] = &["resolve", "--locked", "--index-path", "{registry}"];
+pub const RESOLVE_HTTP: &[&str] = &["resolve", "--index-url", "{http}"];
 const RESOLVE_HTTP_RTT: &[&str] = &["resolve", "--index-url", "{http-rtt}"];
-const FETCH: &[&str] = &[
+pub const FETCH: &[&str] = &[
     "fetch",
     "--index-path",
     "{registry}",
@@ -313,11 +296,16 @@ pub fn catalog() -> Vec<Scenario> {
     all
 }
 
+/// The project of `lang` that the scenarios measure.
+fn project(lang: Lang) -> Fixture {
+    Fixture::Project(fixture::project(lang))
+}
+
 /// The single-package scenarios, once per language.
 fn project_scenarios(shape: ProjectShape) -> [Scenario; 9] {
     let lang = shape.lang;
     let s = lang.suffix();
-    let project = Fixture::Project(lang);
+    let project = Fixture::Project(shape);
     let cxx = lang == Lang::Cxx;
     [
         Scenario::new(format!("inspect/metadata-{s}"), project, &["metadata"]).smoke(),
@@ -395,11 +383,12 @@ fn module_scenarios() -> [Scenario; 3] {
 
 /// The scenarios of a workspace, a build script, and a collection.
 fn workspace_scenarios() -> Vec<Scenario> {
+    let workspace = Fixture::Workspace("m", fixture::WORKSPACE_MEMBERS);
     let whole_workspace = fixture::WORKSPACE_MEMBERS * fixture::MEMBER_SOURCES;
     vec![
-        Scenario::new("workspace/metadata", Fixture::Workspace, &["metadata"]),
-        Scenario::new("workspace/tree", Fixture::Workspace, &["tree"]),
-        Scenario::new("workspace/build-noop", Fixture::Workspace, BUILD)
+        Scenario::new("workspace/metadata", workspace, &["metadata"]),
+        Scenario::new("workspace/tree", workspace, &["tree"]),
+        Scenario::new("workspace/build-noop", workspace, BUILD)
             .setup(BUILD)
             .expect(Expect::Work(Work::Idle(whole_workspace))),
         // `run` fails unless the program saw what the script generates.
@@ -412,16 +401,12 @@ fn workspace_scenarios() -> Vec<Scenario> {
             .expect(Expect::Work(Work::Idle(2)))
             .keeps(SCRIPT_STAMP),
         // The first member depends on no other one.
-        Scenario::new(
-            "workspace/build-noop-selected",
-            Fixture::Workspace,
-            BUILD_FIRST,
-        )
-        .setup(BUILD_FIRST)
-        .expect(Expect::Work(Work::Idle(fixture::MEMBER_SOURCES))),
+        Scenario::new("workspace/build-noop-selected", workspace, BUILD_FIRST)
+            .setup(BUILD_FIRST)
+            .expect(Expect::Work(Work::Idle(fixture::MEMBER_SOURCES))),
         // Only the second member includes a header of the first.  Both are
         // archived again.
-        Scenario::new("workspace/touch-public-header", Fixture::Workspace, BUILD)
+        Scenario::new("workspace/touch-public-header", workspace, BUILD)
             .setup(BUILD)
             .prepare(Mutation::Touch(
                 "packages/m000/include/m000/api.h".to_owned(),
@@ -431,15 +416,11 @@ fn workspace_scenarios() -> Vec<Scenario> {
                 compiles: 2 * fixture::MEMBER_SOURCES,
                 others: 2,
             })),
-        Scenario::new(
-            "gc/clean-10k",
-            Fixture::Project(Lang::Cxx),
-            &["clean", "--gc"],
-        )
-        // `cabin clean` refuses a build directory with no owner record.
-        .setup(BUILD)
-        .prepare(Mutation::Stale(10_000))
-        .expect(collects(&format!("build/{}", gc::CATALOG_DIR))),
+        Scenario::new("gc/clean-10k", project(Lang::Cxx), &["clean", "--gc"])
+            // `cabin clean` refuses a build directory with no owner record.
+            .setup(BUILD)
+            .prepare(Mutation::Stale(10_000))
+            .expect(collects(&format!("build/{}", gc::CATALOG_DIR))),
     ]
 }
 
@@ -456,6 +437,9 @@ fn shared_scenarios() -> Vec<Scenario> {
         .expect(Expect::Prints(fixture::WIDE.packages))
         .keeps("cabin.lock"),
         relock("resolve/deep", "deep", RESOLVE, fixture::DEEP),
+        // Its newest version needs a release that does not exist.
+        Scenario::new("resolve/conflict", Fixture::Consumer("conflict"), RESOLVE)
+            .expect(Expect::Fails("bench/w000")),
         relock(
             "resolve/update-wide",
             "wide",
@@ -474,6 +458,8 @@ fn shared_scenarios() -> Vec<Scenario> {
             fixture::LAZY,
         ),
         Scenario::new("artifact/fetch-cold", Fixture::Consumer("blobs"), FETCH)
+            // Leaves the lockfile that every timed run finds.
+            .setup(FETCH)
             .prepare(Mutation::Remove("cache".to_owned()))
             .expect(archives(fixture::BLOBS.packages)),
         Scenario::new(
@@ -481,7 +467,6 @@ fn shared_scenarios() -> Vec<Scenario> {
             Fixture::Consumer("blobs"),
             FETCH_HTTP_RTT,
         )
-        // Leaves the lockfile that every timed run finds.
         .setup(FETCH_HTTP_RTT)
         .prepare(Mutation::Remove("cache".to_owned()))
         .expect(archives(fixture::BLOBS.packages)),
@@ -507,12 +492,12 @@ fn shared_scenarios() -> Vec<Scenario> {
             fixture::BLOBS.packages,
         )),
         // Capture overhead: compare with build/noop-cxx.
-        Scenario::new("trace/noop-cxx-info", Fixture::Project(Lang::Cxx), BUILD)
+        Scenario::new("trace/noop-cxx-info", project(Lang::Cxx), BUILD)
             .setup(BUILD)
             .env("CABIN_TRACE_DIR", "{traces}")
             .expect(Expect::NoActions)
             .smoke(),
-        Scenario::new("trace/noop-cxx-debug", Fixture::Project(Lang::Cxx), BUILD)
+        Scenario::new("trace/noop-cxx-debug", project(Lang::Cxx), BUILD)
             .setup(BUILD)
             .env("CABIN_TRACE_DIR", "{traces}")
             .env("CABIN_TRACE_FILTER", "debug")
@@ -566,14 +551,16 @@ pub fn write_fixture(kind: Fixture, dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
     match kind {
         Fixture::Empty => Ok(()),
-        Fixture::Project(lang) => fixture::write_project(dir, "bench", fixture::project(lang)),
-        Fixture::Workspace => fixture::write_workspace(dir, fixture::WORKSPACE_MEMBERS),
+        Fixture::Project(shape) => fixture::write_project(dir, shape),
+        Fixture::Workspace(prefix, members) => fixture::write_workspace(dir, prefix, members),
+        Fixture::TrainingConsumer(which) => training::write_consumer(dir, which),
         Fixture::Consumer(which) => {
             let deps: Vec<(String, &str, &[&str])> = match which {
                 "wide" => (0..fixture::WIDE.packages)
                     .map(|i| (fixture::WIDE.name(i), "^1", &[][..]))
                     .collect(),
                 "deep" => vec![(fixture::DEEP.name(0), "^1", &[][..])],
+                "conflict" => vec![(fixture::WIDE.name(0), "^1.4", &[][..])],
                 "lazy" => vec![(fixture::LAZY.name(0), "^1", &["next"][..])],
                 // Two halves of the chain, each needing its own rounds.
                 "lazy-pair" => [0, fixture::LAZY.packages / 2]

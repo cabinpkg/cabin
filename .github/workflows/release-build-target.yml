@@ -1,0 +1,166 @@
+name: Release build of a target
+
+# What release-builds.yml does for each target. A failed job can run
+# again by itself: it reads what the earlier ones uploaded.
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      smoke:
+        type: boolean
+        required: true
+
+permissions: {}
+
+env:
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  screen:
+    # The runners of dist.yml.
+    runs-on: &runner ${{ fromJSON('{"x86_64-unknown-linux-gnu":"ubuntu-24.04", "aarch64-unknown-linux-gnu":"ubuntu-24.04-arm", "x86_64-pc-windows-msvc":"windows-2025-vs2026", "aarch64-pc-windows-msvc":"windows-11-vs2026-arm", "aarch64-apple-darwin":"macos-26"}')[inputs.target] }}
+    timeout-minutes: 350
+    permissions: &read
+      contents: read
+    env:
+      CONFIGS: a b c d e f
+    outputs:
+      finalists: ${{ steps.finalists.outputs.labels }}
+    steps: &measure
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # No caches, as in dist.yml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          target: ${{ inputs.target }}
+          cache: false
+          rustflags: ""
+      - name: Install the profile tools and hyperfine
+        run: |
+          rustup component add llvm-tools
+          cargo install -q "hyperfine@=2.0.0" --locked
+      - name: Build, package and check
+        shell: bash
+        run: cargo perf evaluate build --target "$TARGET" --configs "$CONFIGS" --out target/release-builds
+      # After the builds: dist.yml builds without it.
+      - name: Set up MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      # The default shell: Git Bash's `link.exe` would shadow MSVC's.
+      - name: Compare and time
+        run: cargo perf evaluate time --out target/release-builds ${{ inputs.smoke && '--smoke' || '' }}
+      - name: Name the builds to measure again
+        id: finalists
+        shell: bash
+        run: |
+          cat target/release-builds/summary.md >> "$GITHUB_STEP_SUMMARY"
+          labels="$(cargo perf evaluate finalists target/release-builds)"
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-build-evidence-${{ github.job }}-${{ inputs.target }}
+          path: |
+            target/release-builds
+            !target/release-builds/bin/**
+            !target/release-builds/profiles/**
+            !target/release-builds/runs/**
+          retention-days: 90
+          overwrite: true
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-build-binaries-${{ github.job }}-${{ inputs.target }}
+          path: |
+            target/release-builds/builds.json
+            target/release-builds/bin
+            target/release-builds/profiles
+          retention-days: 30
+          overwrite: true
+
+  confirm:
+    needs: screen
+    if: needs.screen.outputs.finalists != ''
+    runs-on: *runner
+    timeout-minutes: 350
+    permissions: *read
+    env:
+      CONFIGS: ${{ needs.screen.outputs.finalists }}
+    steps: *measure
+
+  select:
+    needs: [screen, confirm]
+    if: ${{ !cancelled() && needs.screen.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.confirm.result) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions: *read
+    outputs:
+      config: ${{ steps.select.outputs.config }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-build-evidence-screen-${{ inputs.target }}
+          path: screen
+      - if: needs.confirm.result == 'success'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-build-evidence-confirm-${{ inputs.target }}
+          path: confirm
+      - name: Select a build
+        id: select
+        run: |
+          config="$(cargo perf evaluate select screen confirm --out decision)"
+          echo "config=$config" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-build-decision-${{ inputs.target }}
+          path: decision
+          retention-days: 90
+          overwrite: true
+
+  # Whether the saved profile gives the same binary again.
+  replay:
+    needs: select
+    if: contains(fromJSON('["d", "e", "f"]'), needs.select.outputs.config)
+    runs-on: *runner
+    timeout-minutes: 120
+    permissions: *read
+    env:
+      CONFIG: ${{ needs.select.outputs.config }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          target: ${{ inputs.target }}
+          cache: false
+          rustflags: ""
+      - name: Install the profile tools
+        run: rustup component add llvm-tools
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-build-binaries-screen-${{ inputs.target }}
+          path: screen
+      - name: Build from the saved profile
+        shell: bash
+        run: cargo perf evaluate replay screen --config "$CONFIG" --out replay
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-build-replay-${{ inputs.target }}
+          path: replay
+          retention-days: 30
+          overwrite: true

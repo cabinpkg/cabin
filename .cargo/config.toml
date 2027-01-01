@@ -10,7 +10,7 @@
 # Every alias names a ROOT-workspace package, so it resolves anywhere
 # inside the root workspace but not from `api/`, which cargo
 # resolves against its own manifest. Run the aliases from the repository
-# root: `demo-check`, `demo-record`, `dist-package`, `registry-verify`,
+# root: `demo-check`, `demo-record`, `dist-build`, `dist-package`, `registry-verify`,
 # `workflow-superseded`, `workflow-filter-coverage`, and
 # `workflow-migrations-pending` resolve repository paths against the
 # working directory.
@@ -30,6 +30,7 @@ check-tlc-witnesses = "run --quiet --locked -p xtask-registry-guard -- check-tlc
 ci = "run --quiet --locked -p xtask-ci --"
 demo-check = "run --quiet --locked -p xtask-demo -- check"
 demo-record = "run --quiet --locked -p xtask-demo -- record"
+dist-build = "run --quiet --locked -p xtask-dist -- build"
 dist-check = "run --quiet --locked -p xtask-dist -- check"
 dist-notices = "run --quiet --locked -p xtask-dist -- notices"
 dist-package = "run --quiet --locked -p xtask-dist -- package"
