@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use assert_fs::prelude::*;
+use xtask_dist::build::{Config, Record, digest};
 
 /// The host, whose dependencies this workspace build has already fetched.
 const TARGET: &str = if cfg!(target_os = "macos") {
@@ -154,9 +155,30 @@ fn package(root: &assert_fs::TempDir, binary: &str) -> String {
     String::from_utf8(package.stdout).unwrap()
 }
 
+/// Write `record.json` of a build that made `binary`.
+fn record(root: &assert_fs::TempDir, binary: &[u8]) {
+    let record = Record {
+        config: Config::A,
+        target: TARGET.to_owned(),
+        source: String::new(),
+        rustc: String::new(),
+        link: String::new(),
+        sha256: digest(binary),
+        bytes: binary.len() as u64,
+        profile: None,
+        compile_seconds: 1.0,
+        total_seconds: 1.0,
+        disk_bytes: 1,
+        peak_rss_bytes: None,
+    };
+    let record = serde_json::to_string(&record).unwrap();
+    root.child("record.json").write_str(&record).unwrap();
+}
+
 /// `check` unpacks what `package` made and runs the binary inside it:
 /// one that reports the workspace version passes, any other fails. So
-/// does an archive whose documents differ from the checkout's.
+/// does an archive whose documents differ from the checkout's, or whose
+/// binary is not the one that the build recorded.
 #[test]
 fn check_runs_the_packaged_binary_and_compares_its_version() {
     let version = env!("CARGO_PKG_VERSION");
@@ -194,6 +216,32 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
         let stderr = String::from_utf8_lossy(&check.stderr);
         assert_eq!(check.status.success(), passes, "{prints}: {stderr}");
         assert_eq!(passes, !stderr.contains("not \"cabin "), "{stderr}");
+
+        // The record is of the binary with the right version.
+        if passes {
+            let binary = fs::read(root.path().join(format!("target/{TARGET}/release/cabin")));
+            record(&root, &binary.unwrap());
+        }
+        let check = tool(
+            root.path(),
+            &[
+                "check",
+                archive.trim_end(),
+                "--target",
+                TARGET,
+                "--record",
+                "record.json",
+                "--ref-name",
+                "main",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert_eq!(check.status.success(), passes, "{prints}: {stderr}");
+        assert_eq!(
+            passes,
+            !stderr.contains("which is not in the build's record"),
+            "{stderr}"
+        );
 
         root.child("LICENSE").write_str("changed").unwrap();
         let check = tool(

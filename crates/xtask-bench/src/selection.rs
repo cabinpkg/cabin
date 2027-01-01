@@ -1,7 +1,7 @@
 //! Which release build a target gets, from what two runs showed.
 //!
 //! Candidates are the configurations of `xtask_dist::build::Config` in
-//! their order, the simplest first: 0 is the present build, 1 and 2 have
+//! their order, the simplest first: 0 is the baseline, 1 and 2 have
 //! no profile, and 3 to 5 are 0 to 2 with one.
 
 use vstd::prelude::*;
@@ -16,8 +16,7 @@ pub const PLAIN: usize = 3;
 /// What one run of all its candidates showed.
 #[derive(Debug)]
 pub struct Evidence {
-    /// The candidate passed every check and gains enough on the present
-    /// build.
+    /// The candidate passed every check and gains enough on the baseline.
     pub qualifies: [bool; CANDIDATES],
     /// `beats[x][y]`: `x` is faster than `y` by enough to be worth more
     /// cost.
@@ -75,12 +74,12 @@ proof fn lemma_holds_push(names: Seq<String>, last: String)
 pub struct Checks {
     /// The run sampled enough to decide, unlike a smoke run.
     pub is_full_run: bool,
-    /// It saves enough of the present build's time, and more than noise.
+    /// It saves enough of the baseline's time, and more than noise.
     pub is_faster: bool,
     pub is_affordable: bool,
-    /// It passes each scenario that the present build passes.
+    /// It passes each scenario that the baseline passes.
     pub is_complete: bool,
-    /// It does what the present build does.
+    /// It does what the baseline does.
     pub is_equivalent: bool,
 }
 
@@ -96,12 +95,12 @@ impl Checks {
 }
 
 /// Whether a release can afford a candidate: an archive at most a quarter
-/// larger than the present one, made in at most 45 minutes.
-pub fn is_affordable(archive_bytes: u64, present_bytes: u64, build_seconds: u64) -> (affordable: bool)
+/// larger than the baseline's, made in at most 45 minutes.
+pub fn is_affordable(archive_bytes: u64, baseline_bytes: u64, build_seconds: u64) -> (affordable: bool)
     ensures
-        affordable == (archive_bytes * 4 <= present_bytes * 5 && build_seconds <= 45 * 60),
+        affordable == (archive_bytes * 4 <= baseline_bytes * 5 && build_seconds <= 45 * 60),
 {
-    u128::from(archive_bytes) * 4 <= u128::from(present_bytes) * 5 && build_seconds <= 45 * 60
+    u128::from(archive_bytes) * 4 <= u128::from(baseline_bytes) * 5 && build_seconds <= 45 * 60
 }
 
 impl Evidence {
@@ -115,7 +114,7 @@ impl Evidence {
     }
 
     /// Whether `x` is the last candidate that earns its cost, or the
-    /// present build when none does.
+    /// baseline when none does.
     pub open spec fn selects(self, x: int) -> bool {
         &&& 0 <= x < CANDIDATES
         &&& x > 0 ==> self.earns(x)

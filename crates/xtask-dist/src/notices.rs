@@ -32,14 +32,6 @@ const ACCEPTED: [&str; 8] = [
     "MPL-2.0",
 ];
 
-const TARGETS: [&str; 5] = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-];
-
 /// Crates that compile or link a native library. Each one's sources were
 /// read for terms, which [`BUNDLED`] holds.
 const NATIVE: [&str; 1] = ["ring"];
@@ -74,7 +66,7 @@ address of its unmodified source code.
 /// (`crate::origins`); `accept_origins` records those as read.
 pub fn check(accept_origins: bool) -> Result<()> {
     let mut crates = BTreeMap::new();
-    for target in TARGETS {
+    for (target, _) in crate::build::SHIPPED {
         let linked = linked_packages(target)?;
         render(&linked).with_context(|| format!("the notices for {target}"))?;
         crates.extend(linked.into_iter().map(|package| (id(&package), package)));

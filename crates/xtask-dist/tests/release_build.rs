@@ -46,6 +46,12 @@ case "$1" in
 esac
 "#;
 
+const RUSTUP: &str = r#"#!/bin/sh
+test "$*" = 'component add llvm-tools' || exit 1
+mkdir -p "$SYSROOT/lib/rustlib/triple/bin"
+cp "$SYSROOT/component" "$SYSROOT/lib/rustlib/triple/bin/llvm-profdata"
+"#;
+
 const PROFDATA: &str = r#"#!/bin/sh
 if test "$1" = merge; then
     cat "$(cat "$4")" > "$6"
@@ -71,7 +77,8 @@ fn build(config: &str, fault: &str) -> (TempDir, Assert) {
     script("bin/cargo", CARGO);
     script("bin/rustc", RUSTC);
     script("bin/git", "#!/bin/sh\necho 0123abc\n");
-    script("lib/rustlib/triple/bin/llvm-profdata", PROFDATA);
+    script("bin/rustup", RUSTUP);
+    script("component", PROFDATA);
     // An earlier plain build, whose binary Cargo linked from its own.
     if fault.is_empty() {
         let release = root.child("target/triple/release/cabin");
@@ -110,7 +117,9 @@ fn built(config: &str) -> (TempDir, String, Record) {
 #[test]
 fn the_release_directory_gets_the_binary_of_the_configuration() {
     for (config, settings) in [("a", "||"), ("b", "||1"), ("c", "|fat|1")] {
-        let (_root, binary, record) = built(config);
+        let (root, binary, record) = built(config);
+        // No failure to install the profile tools can stop these.
+        root.child("lib").assert(predicate::path::missing());
         assert_eq!(binary, format!("{settings}\n"), "{config}");
         assert!(record.profile.is_none());
         assert_eq!(record.sha256, xtask_dist::build::digest(binary.as_bytes()));
@@ -125,6 +134,15 @@ fn the_release_directory_gets_the_binary_of_the_configuration() {
         let merged = fs::read_to_string(root.child("target/dist-build/merged.profdata").path());
         assert_eq!(merged.unwrap(), "counts\n");
     }
+}
+
+#[test]
+fn a_target_without_a_release_archive_needs_a_configuration() {
+    Command::new(env!("CARGO_BIN_EXE_xtask-dist"))
+        .args(["build", "--target", "triple"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no release archive is for triple"));
 }
 
 #[test]

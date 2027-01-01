@@ -68,9 +68,9 @@ is for, and publishes nothing:
 | c | fat | 1 | no |
 | d, e, f | as a, b, c | as a, b, c | yes |
 
-Archives ship `a`, the workspace's release profile. Measure again after a new major LLVM in the Rust
-toolchain, or after a change to what Cabin spends its time on. The run takes a few hours and does not
-hold up a release:
+`a` is the workspace's release profile. Measure again after a new major LLVM in the Rust toolchain, or
+after a change to what Cabin spends its time on. The run takes a few hours and does not hold up a
+release:
 
 ```sh
 gh workflow run release-builds.yml --ref main                 # every target
@@ -84,14 +84,31 @@ a profile too. The rest of the rules are at the top of `crates/xtask-bench/src/e
 summary names the selected build of each target, why the others lost, and whether the saved profile
 gave the same binary again.
 
-`cargo dist-build` makes one of the builds on its own target and leaves it where `cargo dist-package`
-takes it from. `target/dist-build/record.json` then names the source, the flags and the digests. Such
-a build is for trying one out: it also follows your own Cargo configuration, which the workflow's
-runners do not have. The workflow keeps its profiles as artifacts for 30 days; `--profile` builds from
-one of them instead of training, which needs the same source and toolchain:
+`SHIPPED` in `crates/xtask-dist/src/build.rs` holds the build that each target's archive ships. A
+measurement changes nothing by itself: put its selection there in a pull request. To take a target back
+to the release profile, set its line to `Config::A`, which needs no measurement. Pull requests and the
+merge queue compile the release profile only, so check a changed line with the dist workflow, which
+builds, trains and checks every archive and publishes nothing:
 
 ```sh
-rustup component add llvm-tools  # for d, e and f
+gh workflow run dist.yml --ref BRANCH
+```
+
+A release trains each profile anew, in the job that builds the archive. If the training or the build
+fails, so does the job, and nothing is published. Run the failed jobs again with
+`gh run rerun RUN --failed`. If that does not help, take the target back to `Config::A`. A tag that is
+already pushed still builds its own commit, so the change then needs a new version and tag.
+
+`cargo dist-build` makes one of the builds on its own target, without `--config` the shipped one, and
+leaves it where `cargo dist-package` takes it from. `target/dist-build/record.json` then names the
+source, the flags and the digests. Such a build is for trying one out: it also follows your own Cargo
+configuration, which the workflows' runners do not have. `--profile` builds from a merged profile
+instead of training, which needs the same source and toolchain. "Release builds" keeps its profiles for
+30 days, in the artifacts `release-build-binaries-*`. The dist workflow keeps an archive's record and
+profile for 90 days, in `release-build-record-TARGET-ATTEMPT`. If a job ran more than once, the record
+of an archive is the one whose `sha256` is the digest of the archive's `cabin`:
+
+```sh
 cargo dist-build --target x86_64-unknown-linux-gnu --config e
 cargo dist-build --target x86_64-unknown-linux-gnu --config e \
   --profile target/dist-build/merged.profdata

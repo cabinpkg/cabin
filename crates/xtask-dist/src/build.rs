@@ -1,5 +1,6 @@
 //! The release binary's build (`cargo dist-build`) in one of the
-//! configurations that `cargo perf evaluate` compares.
+//! configurations that `cargo perf evaluate` compares. [`SHIPPED`] names
+//! the one of each release archive.
 //!
 //! A configuration with a profile compiles Cabin twice. The first binary
 //! counts what runs while `cargo perf train` uses it. `llvm-profdata` of
@@ -106,6 +107,47 @@ impl Config {
     {
         (matches!(self, Config::C | Config::F), !matches!(self, Config::A | Config::D))
     }
+}
+
+/// The targets of the release archives, each with the build that its
+/// archive ships. The "Release builds" workflow measures which one a
+/// target earns; `Config::A` needs no measurement (RELEASING.md).
+pub const SHIPPED: [(&str, Config); 5] = [
+    ("x86_64-unknown-linux-gnu", Config::D),
+    ("aarch64-unknown-linux-gnu", Config::D),
+    ("aarch64-apple-darwin", Config::A),
+    ("x86_64-pc-windows-msvc", Config::A),
+    ("aarch64-pc-windows-msvc", Config::A),
+];
+
+/// The build to make for `target`: the one asked for, or what [`SHIPPED`]
+/// says of the target.
+pub fn choose(asked: Option<Config>, target: &str) -> (config: Option<Config>)
+    ensures
+        asked is Some ==> config == asked,
+        asked is None ==> match config {
+            Some(config) => exists|i: int| 0 <= i < SHIPPED@.len()
+                && (#[trigger] SHIPPED@[i]).0@ == target@ && SHIPPED@[i].1 == config,
+            None => forall|i: int| 0 <= i < SHIPPED@.len() ==>
+                (#[trigger] SHIPPED@[i]).0@ != target@,
+        },
+{
+    if asked.is_some() {
+        return asked;
+    }
+    let shipped = SHIPPED;
+    for entry in seen: shipped.as_slice()
+        invariant
+            asked is None,
+            shipped@ == SHIPPED@,
+            forall|i: int| 0 <= i < seen.index() ==> (#[trigger] SHIPPED@[i]).0@ != target@,
+    {
+        assert(SHIPPED@[seen.index() as int] == *entry);
+        if entry.0 == target {
+            return Some(entry.1);
+        }
+    }
+    None
 }
 
 } // verus!
@@ -509,8 +551,9 @@ fn compile(arguments: &Arguments, directory: &Path, flags: &[String]) -> Result<
     })
 }
 
-/// The `llvm-profdata` of the toolchain that compiles Cabin. Another
-/// LLVM's can write a format that this one cannot read.
+/// The `llvm-profdata` of the toolchain that compiles Cabin, installed if
+/// it is missing. Another LLVM's can write a format that this one cannot
+/// read.
 fn profdata() -> Result<PathBuf> {
     let sysroot = output("rustc", &["--print", "sysroot"])?;
     let version = rustc()?;
@@ -523,11 +566,9 @@ fn profdata() -> Result<PathBuf> {
         .join(host)
         .join("bin")
         .join(format!("llvm-profdata{}", std::env::consts::EXE_SUFFIX));
-    ensure!(
-        tool.exists(),
-        "{} is missing; run `rustup component add llvm-tools`",
-        tool.display()
-    );
+    if !tool.exists() {
+        output("rustup", &["component", "add", "llvm-tools"])?;
+    }
     Ok(tool)
 }
 

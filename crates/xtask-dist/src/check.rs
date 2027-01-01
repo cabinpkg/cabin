@@ -11,18 +11,28 @@ use anyhow::{Context, Result, bail, ensure};
 use regex::bytes::Regex;
 use vstd::prelude::*;
 
+use crate::build::{Record, digest};
+
 /// The workspace version this tool was built from - the one `cabin` was
 /// built from in the same run.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Unpack `archive` beside itself and run the `cabin` inside it.
+/// Unpack `archive` beside itself and run the `cabin` inside it, which
+/// must be the binary that `record` is of.
 ///
 /// # Errors
 ///
 /// A tag that is not the workspace version, an archive that fails to
-/// unpack or match the release documents, or a binary that names a crate
-/// its notices lack or does not run and print `cabin <version>`.
-pub fn run(archive: &Path, target: &str, ref_name: &str, ref_type: &str) -> Result<()> {
+/// unpack or match the release documents, or a binary that is not the
+/// recorded one, names a crate its notices lack, or does not run and print
+/// `cabin <version>`.
+pub fn run(
+    archive: &Path,
+    target: &str,
+    record: Option<&Path>,
+    ref_name: &str,
+    ref_type: &str,
+) -> Result<()> {
     if ref_type == "tag" {
         ensure!(
             ref_name == VERSION,
@@ -56,6 +66,22 @@ pub fn run(archive: &Path, target: &str, ref_name: &str, ref_type: &str) -> Resu
     check_documents(&directory, &crate::package::documents(target)?)?;
     let binary = directory.join(if windows { "cabin.exe" } else { "cabin" });
     let program = fs::read(&binary).with_context(|| format!("reading {}", binary.display()))?;
+    let record: Option<Record> = record
+        .map(|path| anyhow::Ok(serde_json::from_slice(&fs::read(path)?)?))
+        .transpose()
+        .context("reading the build's record")?;
+    let digest = digest(&program);
+    ensure!(
+        is_recorded(
+            record.as_ref().map(|record| record.sha256.as_str()),
+            &digest
+        ),
+        "{} has SHA-256 {digest}, which is not in the build's record",
+        binary.display()
+    );
+    if let Some(record) = record {
+        println!("build {} with SHA-256 {digest}", record.config);
+    }
     let notices = fs::read_to_string(directory.join(crate::package::NOTICES))?;
     check_crates(&program, &notices)?;
     let output = Command::new(&binary)
@@ -108,6 +134,18 @@ fn check_documents(directory: &Path, sources: &[PathBuf]) -> Result<()> {
 )]
 fn document_matches(expected: &[u8], actual: &[u8]) -> bool {
     !expected.is_empty() && actual == expected
+}
+
+/// Whether the packaged binary is the recorded one, by their digests.
+/// Without a record there is none to differ from.
+#[verus_spec(ok =>
+    ensures ok == (recorded is Some ==> recorded->0@ == packaged@),
+)]
+fn is_recorded(recorded: Option<&str>, packaged: &str) -> bool {
+    match recorded {
+        Some(recorded) => recorded == packaged,
+        None => true,
+    }
 }
 
 /// Compare the notices' crates, which `cargo tree` lists, with those the
@@ -236,7 +274,14 @@ mod tests {
 
     #[test]
     fn a_tag_other_than_the_workspace_version_is_refused_before_unpacking() {
-        let err = run(Path::new("missing.tar.xz"), "", "0.0.0-not-this", "tag").unwrap_err();
+        let err = run(
+            Path::new("missing.tar.xz"),
+            "",
+            None,
+            "0.0.0-not-this",
+            "tag",
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("is not the workspace version"),
             "{err}"
