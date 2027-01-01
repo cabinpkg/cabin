@@ -443,9 +443,9 @@ enum Command {
     Test(crate::cli::test::TestArgs),
     /// Resolve versioned dependencies.
     ///
-    /// Resolves the manifest's versioned dependencies against
-    /// a local JSON package index and prints the result.
-    /// Most users prefer `cabin metadata` or `cabin update`.
+    /// Resolves the versioned dependencies of the selected
+    /// packages against a package index, records what it selected
+    /// there in `cabin.lock`, and prints the result.
     #[command(hide = true)]
     Resolve(ResolveArgs),
     /// Update dependencies as recorded in `cabin.lock`.
@@ -460,11 +460,11 @@ enum Command {
     Fetch(FetchArgs),
     /// Vendor external versioned dependencies locally.
     ///
-    /// Materializes the selected external registry dependency
-    /// closure into a deterministic local file-registry directory
-    /// for offline use.  Local path dependencies stay local.
-    /// Combine with `--offline --index-path <vendor-dir>` on
-    /// subsequent commands.
+    /// Copies the registry packages that the selected packages
+    /// need into a directory laid out as a local file registry,
+    /// for offline use.  Local path dependencies are not copied.
+    /// Pass `--offline --index-path <vendor-dir>` to later
+    /// commands to use it.
     #[command(hide = true)]
     Vendor(crate::cli::vendor::VendorArgs),
     /// Display the dependency tree of the selected packages.
@@ -476,44 +476,44 @@ enum Command {
     Tree(crate::cli::tree::TreeArgs),
     /// Explain a loaded package, target, source, or feature.
     ///
-    /// Package, target, source, and feature subcommands map to
-    /// the typed explanation model in `cabin-explain`.
-    /// `build-config` reuses the same resolved configuration
-    /// shape as `cabin metadata`.
+    /// With `--format json`, `build-config` shows the package's
+    /// resolved configuration in the form that `cabin metadata`
+    /// uses.
     #[command(hide = true)]
     Explain(crate::cli::explain::ExplainArgs),
     /// Assemble the local package into a distributable archive.
     ///
     /// Builds a deterministic source archive plus canonical
-    /// metadata for the package at `--manifest-path`.
-    /// Typically driven by `cabin publish`.
+    /// metadata for the package at `--manifest-path`, as
+    /// `cabin publish` does before it publishes.
     #[command(hide = true)]
     Package(PackageArgs),
     /// Publish a package to a registry.
     ///
-    /// With `--registry-dir <PATH>`, writes the archive plus
-    /// canonical metadata into a local Cabin file registry.  With
-    /// `--dry-run` alone, stages the same artifacts under
-    /// `--output-dir` without publishing them.  Behind
-    /// `-Z remote-registry`, an HTTP index source (`--index-url` or
-    /// the `[registry] index-url` config setting) uploads the same
-    /// staged bytes to the registry's API origin.
+    /// With `--registry-dir <PATH>`, writes the archive and an index
+    /// entry into a local Cabin file registry.  With `--dry-run`
+    /// alone, stages the archive and its canonical metadata under
+    /// `--output-dir` without publishing them.  With
+    /// `-Z remote-registry` and an HTTP index (`--index-url` or the
+    /// `[registry] index-url` config setting), uploads both to the
+    /// registry's API origin.
     Publish(PublishArgs),
     /// Log in to a registry through GitHub.
     ///
     /// Resolves the registry from `--index-url` (or the
     /// `[registry] index-url` config setting, defaulting to Cabin's
     /// hosted registry), runs GitHub's device flow (a code to enter
-    /// at github.com), and stores the minted short-lived session in
-    /// the platform keychain (or the user-level `credentials.toml`
-    /// when no keychain is available).
+    /// at github.com), and stores the short-lived session that it
+    /// receives in the platform keychain (or the user-level
+    /// `credentials.toml` when no keychain is available or
+    /// `CABIN_CONFIG_HOME` is set and not empty).
     #[command(hide = true)]
     Login(crate::cli::login::LoginArgs),
     /// Log out of a registry.
     ///
-    /// The counterpart of `cabin login`: revokes the stored session
-    /// on the registry (best-effort) and removes it from local
-    /// storage.
+    /// Removes the session that `cabin login` stored and, unless
+    /// Cabin is offline, asks the registry to revoke it.  The local
+    /// copy is removed even if the registry cannot be reached.
     #[command(hide = true)]
     Logout(crate::cli::login::LogoutArgs),
     /// Yank or un-yank a published version on a remote registry.
@@ -523,15 +523,15 @@ enum Command {
     /// alone does not block downloads.  `--undo` clears the flag.
     #[command(hide = true)]
     Yank(crate::cli::yank::YankArgs),
-    /// Format codes using clang-format.
+    /// Format C/C++ sources with clang-format.
     ///
-    /// Walks the selected packages' C/C++ sources and rewrites
-    /// them in place using the user's `clang-format`.
+    /// Rewrites the selected packages' C/C++ sources in place with
+    /// the user's `clang-format`.
     Fmt(crate::cli::fmt::FmtArgs),
     /// Run clang-tidy.
     ///
-    /// Drives `run-clang-tidy` over the selected packages' C/C++
-    /// sources using the generated `compile_commands.json`.
+    /// Runs `run-clang-tidy` on the selected packages' C/C++
+    /// sources with the generated `compile_commands.json`.
     Tidy(crate::cli::tidy::TidyArgs),
     /// Generate shell completion scripts for the `cabin` CLI.
     #[command(hide = true)]
@@ -620,13 +620,13 @@ pub(crate) struct CleanArgs {
     #[arg(long, value_name = "PATH")]
     pub build_dir: Option<PathBuf>,
 
-    /// Compatibility alias for `--profile release`.  Cannot be
-    /// used together with `--profile`.
+    /// Short for `--profile release`.  Cannot be used together
+    /// with `--profile`.
     #[arg(short = 'r', long, conflicts_with = "profile")]
     pub release: bool,
 
-    /// Limit the clean to the named build profile.  Without this
-    /// flag every known profile sub-tree is in scope.
+    /// Remove only the outputs of the named build profile.  Without
+    /// this flag, those of every known profile are removed.
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
 
@@ -635,9 +635,8 @@ pub(crate) struct CleanArgs {
     #[arg(long, value_name = "TRIPLE", value_parser = cabin_core::TargetPlatform::from_triple)]
     pub target: Option<cabin_core::TargetPlatform>,
 
-    /// Print the deletion plan without removing anything.  Output
-    /// lists the paths that would be removed in deterministic
-    /// order.
+    /// Print the paths that would be removed, in a fixed order,
+    /// without removing anything.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
@@ -729,9 +728,10 @@ pub(crate) struct BuildArgs {
 
     /// Build with optimizations.
     ///
-    /// Use release flags (-O3 -DNDEBUG) instead of debug flags
-    /// (-g -O0).  Compatibility alias for `--profile release`;
-    /// cannot be used together with `--profile`.
+    /// Use the `release` profile, by default -O3 -DNDEBUG, instead
+    /// of `dev`, by default -g -O0.  MSVC gets its own spellings of
+    /// these flags.  Short for `--profile release`; cannot be used
+    /// together with `--profile`.
     #[arg(short = 'r', long, conflicts_with = "profile")]
     pub release: bool,
 
@@ -749,10 +749,11 @@ pub(crate) struct BuildArgs {
     pub index_path: Option<PathBuf>,
 
     /// Sparse HTTP index URL to read package metadata from.
-    /// Mutually exclusive with `--index-path`.  Static sparse HTTP
-    /// serving of the file-registry layout is supported
-    /// (`<url>/config.json`, `<url>/packages/<scope>/<name>.json`;
-    /// a bare local name reads `<url>/packages/<name>.json`).
+    /// Mutually exclusive with `--index-path`.  Any static HTTPS
+    /// server of a file registry's files will do:
+    /// `<url>/config.json` and, below the `packages` path that it
+    /// names, `<scope>/<name>.json`, or `<name>.json` for a bare
+    /// local name.
     #[arg(long, value_name = "URL")]
     pub index_url: Option<String>,
 
@@ -774,18 +775,18 @@ pub(crate) struct BuildArgs {
 
     /// Enable named features.  May be passed multiple times; values
     /// may also be comma-separated (`--features simd,ssl`).  The
-    /// selection applies to the root package being built.
+    /// flag applies to the selected packages.
     #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
-    /// Enable every feature declared by the root package.  Combines
-    /// with `--features` (the union is the same as `--all-features`)
-    /// and overrides `--no-default-features`.
+    /// Enable every feature that the selected packages declare, with
+    /// or without `--features` and `--no-default-features`.
     #[arg(long)]
     pub all_features: bool,
 
-    /// Disable the package's default features.  Without this flag, the
-    /// names listed under `[features].default` are enabled.
+    /// Disable the selected packages' default features.  Without this
+    /// flag, the names listed under `[features].default` are enabled.
+    /// A dependency on a selected package can still enable them.
     #[arg(long)]
     pub no_default_features: bool,
 
@@ -895,10 +896,9 @@ pub(crate) struct ToolchainSelectionArgs {
     #[arg(long, value_name = "WRAPPER", conflicts_with = "no_compiler_wrapper")]
     pub compiler_wrapper: Option<String>,
 
-    /// Disable the compiler wrapper for this invocation,
-    /// regardless of any environment variable or manifest
-    /// declaration.  Equivalent to `--compiler-wrapper none` but
-    /// shorter to type.  Mutually exclusive with
+    /// Disable the compiler wrapper for this invocation, whatever
+    /// the environment, config, or manifest names.  Short for
+    /// `--compiler-wrapper none`.  Mutually exclusive with
     /// `--compiler-wrapper`.
     #[arg(long)]
     pub no_compiler_wrapper: bool,
@@ -953,13 +953,8 @@ pub(crate) struct ConfigSelectionArgs {
 
 /// Workspace selection flags for `cabin update`.
 ///
-/// `cabin update` reserves `--package <name>` for its
-/// "refresh this direct registry dep" semantic, so this
-/// bundle deliberately omits `-p / --package`.  Members can still
-/// be scoped by `--workspace`, `--default-members`, and
-/// `--exclude`.  Adding a separate long flag (e.g.
-/// `--scope-package`) for member-name selection is a deferred
-/// improvement.
+/// They leave out `-p / --package`, because `cabin update --package
+/// <name>` names a dependency to refresh.
 #[derive(Debug, Args, Default)]
 pub(crate) struct WorkspaceSelectionArgsForUpdate {
     /// Operate on every workspace member, then apply `--exclude`.
@@ -967,7 +962,7 @@ pub(crate) struct WorkspaceSelectionArgsForUpdate {
     pub workspace: bool,
 
     /// Operate on `[workspace.default-members]`.  Errors when the
-    /// Workspace declares no default-members.
+    /// workspace declares no default-members.
     #[arg(long, conflicts_with = "workspace")]
     pub default_members: bool,
 
@@ -1068,9 +1063,9 @@ pub(crate) struct FetchArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct PackageArgs {
-    /// Path to the cabin.toml manifest.  Must point at a single
-    /// package; pure-workspace roots are rejected unless the
-    /// Workspace selects exactly one member with `--package`.
+    /// Path to the cabin.toml manifest of the package.  A workspace
+    /// root without a `[package]`, with a nonempty `default-members`,
+    /// or inside another workspace also needs `--package`.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
@@ -1093,21 +1088,22 @@ pub(crate) struct PackageArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct PublishArgs {
-    /// Path to the cabin.toml manifest.  Each must point at a single
-    /// package, or at a workspace root with `--package`.  Repeat the
-    /// flag to publish several packages in one invocation, in exactly
-    /// the order given.  A remote batch stages and lint-checks everything
-    /// before its first upload and authenticates once - which is what
-    /// lets a trusted-publishing run exchange one OIDC token for its
-    /// whole batch; the local `--registry-dir` flow writes each
-    /// package in order.  Repeated paths are incompatible with
-    /// `--package`.
+    /// Path to the cabin.toml manifest of the package.  A workspace
+    /// root without a `[package]`, with a nonempty `default-members`,
+    /// or inside another workspace also needs `--package`.  Repeat the
+    /// flag, without `--package`, to publish several packages in the
+    /// order given.  For a remote registry, all of them are staged and
+    /// lint-checked before the first upload, and all uploads share one
+    /// authentication.  In a trusted-publishing run that is one exchange
+    /// of an OIDC token, repeated if the batch outlasts the token it
+    /// got.  With `--registry-dir`, each is written in turn.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Vec<PathBuf>,
 
     /// Read the manifest paths from this file, one a line, as if each
-    /// were given with `--manifest-path` in that order: a batch no
-    /// command line has room for.  Empty lines are ignored.
+    /// were given with `--manifest-path` in that order.  Use it for
+    /// more packages than a command line has room for.  Empty lines are
+    /// ignored.
     #[arg(long, value_name = "PATH", conflicts_with = "manifest_path")]
     pub manifest_path_file: Option<PathBuf>,
 
@@ -1142,17 +1138,18 @@ pub(crate) struct PublishArgs {
 
     /// Publish changed bytes for an already-published version as a
     /// new packaging revision of that version.  Without this flag,
-    /// republishing a version with different bytes fails - published
-    /// revisions are immutable, and an accidental respin usually
-    /// means a forgotten version bump.
+    /// republishing a version with different bytes fails: published
+    /// revisions are immutable, and different bytes usually mean that
+    /// the version was not raised.
     #[arg(long)]
     pub new_revision: bool,
 
-    /// Publish only the versions the registry holds no revision of, and
-    /// skip the rest: a batch rerun after an interruption or a lost
-    /// response uploads what is missing and never revives a rejected
-    /// version the registry holds or adds a packaging revision.  Bytes
-    /// the registry already holds are the usual no-op.
+    /// Publish only the versions of which the registry holds no
+    /// revision.  A version that it holds is skipped; if it holds the
+    /// same bytes and has not rejected them, publishing them again is a
+    /// no-op.  Rerun an interrupted batch with this flag to upload what
+    /// is missing: it adds no packaging revision and does not revive a
+    /// rejected version.
     #[arg(long, conflicts_with_all = ["new_revision", "registry_dir"])]
     pub skip_existing: bool,
 
@@ -1193,9 +1190,9 @@ pub(crate) struct PublishArgs {
     pub keep_going: bool,
 
     /// With `--dry-run`, put the upstream archive of every port in the
-    /// cache before any package is verified, so that one that cannot
-    /// be had fails the run before the first build.  Every archive
-    /// that failed is listed.
+    /// cache before any package is verified, so that a missing archive
+    /// fails the run before the first build.  Every archive that failed
+    /// is listed.
     #[arg(long, requires = "dry_run", conflicts_with_all = ["no_verify", "verified"])]
     pub fetch_first: bool,
 
@@ -1211,13 +1208,11 @@ pub(crate) struct PublishArgs {
     )]
     pub verified: Option<PathBuf>,
 
-    /// Wait out registry rate limits (`429`) instead of failing fast:
-    /// retry after the advertised delay, a few attempts, capped.
-    /// Multi-package batches always pace (a serial batch charges the
-    /// publish bucket per attempt); this flag extends the same pacing
-    /// to a single-package publish - automation reruns hit the same
-    /// drained bucket, where an interactive publish wants the
-    /// immediate error.
+    /// When the registry limits the rate of uploads (`429`), wait a
+    /// second longer than it asks and retry, up to a limit, instead of
+    /// failing at once.  A publish of several packages always does so.
+    /// Use the flag for an automated publish of one package.  A spent
+    /// upload allowance fails at once either way.
     #[arg(long)]
     pub retry_rate_limits: bool,
 
@@ -1317,12 +1312,9 @@ pub(crate) struct UpdateArgs {
     /// constraints).  Without this flag every dependency that
     /// the run selects is resolved again.
     ///
-    /// `--package` here means "refresh this direct versioned
-    /// dependency", *not* "scope to this workspace member".
-    /// Workspace members can still be scoped through
-    /// `--workspace`, `--default-members`, and `--exclude`; the
-    /// workspace-selection bundle on `cabin update` deliberately
-    /// omits `-p` / `--package` to avoid the name collision.
+    /// The name is that of a direct versioned dependency, not of a
+    /// workspace member.  To select members, use `--workspace`,
+    /// `--default-members`, and `--exclude`.
     #[arg(long, value_name = "NAME")]
     pub package: Option<String>,
 
