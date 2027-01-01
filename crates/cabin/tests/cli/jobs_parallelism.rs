@@ -1,16 +1,6 @@
 use super::*;
 use std::path::PathBuf;
 
-const VALID_C_MANIFEST: &str = r#"[package]
-name = "hello"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.hello]
-type = "executable"
-sources = ["src/main.cc"]
-"#;
-
 fn fake_ninja_path() -> PathBuf {
     workspace_test_bin("cabin-ninja-fake-ninja")
 }
@@ -36,19 +26,27 @@ fn read_ninja_argvs(record: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn write_minimal_project(root: &Path) {
-    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
-        .write_str(VALID_C_MANIFEST)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(root.join("src/main.cc"))
-        .write_str(HELLO_MAIN_CC)
-        .unwrap();
+/// Ninja ran once. `expected` is its only `-j` argument, which comes
+/// first, or `None` if it must get none. `case` names the run in a
+/// failure.
+fn assert_ninja_jobs(record: &Path, expected: Option<&str>, case: &str) {
+    let invocations = read_ninja_argvs(record);
+    assert_eq!(invocations.len(), 1, "{case}: {invocations:?}");
+    let argv = &invocations[0];
+    let jobs: Vec<_> = argv
+        .iter()
+        .map(String::as_str)
+        .enumerate()
+        .filter(|(_, arg)| arg.starts_with("-j"))
+        .collect();
+    let expected: Vec<_> = expected.map(|arg| (0, arg)).into_iter().collect();
+    assert_eq!(jobs, expected, "{case}: {argv:?}");
 }
 
 #[test]
 fn jobs_zero_is_rejected_at_cli() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
+    write_hello_project(dir.path());
     let assertion = cabin()
         .current_dir(dir.path())
         .args(["build", "--jobs", "0"])
@@ -68,7 +66,7 @@ fn jobs_zero_is_rejected_at_cli() {
 #[test]
 fn jobs_non_numeric_is_rejected_at_cli() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
+    write_hello_project(dir.path());
     let assertion = cabin()
         .current_dir(dir.path())
         .args(["build", "--jobs", "many"])
@@ -82,52 +80,36 @@ fn jobs_non_numeric_is_rejected_at_cli() {
 }
 
 #[test]
-fn build_with_jobs_forwards_dash_j_to_ninja() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .args(["build", "--jobs", "1"])
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1, "expected one ninja invocation");
-    assert_eq!(invocations[0][0], "-j1");
-}
-
-#[test]
-fn build_with_short_j_forwards_to_ninja() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .args(["build", "-j", "2"])
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0][0], "-j2");
-}
-
-#[test]
-fn build_without_jobs_does_not_pass_dash_j() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .arg("build")
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    for arg in &invocations[0] {
-        assert!(
-            !arg.starts_with("-j"),
-            "expected no -j argument when --jobs is omitted, got: {arg}"
-        );
+fn build_jobs_come_from_the_flag_then_the_environment_then_the_config() {
+    for (args, env, config, expected) in [
+        (&["build", "--jobs", "1"][..], None, None, Some("-j1")),
+        (&["build", "-j", "2"], None, None, Some("-j2")),
+        (&["build"], None, None, None),
+        (&["build"], Some("3"), None, Some("-j3")),
+        (&["build", "--jobs", "2"], Some("8"), None, Some("-j2")),
+        (&["build"], None, Some("5"), Some("-j5")),
+        (&["build", "--jobs", "2"], None, Some("5"), Some("-j2")),
+        (&["build"], Some("9"), Some("5"), Some("-j9")),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let record = dir.path().join("ninja.log");
+        write_hello_project(dir.path());
+        let mut cmd = cabin_with_fake_ninja(&record);
+        if let Some(jobs) = env {
+            cmd.env("CABIN_BUILD_JOBS", jobs);
+        }
+        if let Some(jobs) = config {
+            let body = format!("[build]\njobs = {jobs}\n");
+            cmd.env_remove("CABIN_NO_CONFIG")
+                .env("CABIN_CONFIG", write_workspace_config(dir.path(), &body));
+        }
+        let case = format!("{args:?}, environment {env:?}, config {config:?}");
+        cmd.current_dir(dir.path())
+            .args(args)
+            .assert()
+            .append_context("case", case.clone())
+            .success();
+        assert_ninja_jobs(&record, expected, &case);
     }
 }
 
@@ -164,48 +146,14 @@ sources = ["tests/hello_test.cc"]
             .args(args)
             .assert()
             .failure();
-        let invocations = read_ninja_argvs(&record);
-        assert_eq!(invocations.len(), 1, "{args:?}");
-        let jobs = invocations[0].iter().find(|arg| arg.starts_with("-j"));
-        assert_eq!(jobs.map(String::as_str), expected, "{args:?}");
+        assert_ninja_jobs(&record, expected, &format!("{args:?}"));
     }
-}
-
-#[test]
-fn cabin_build_jobs_env_var_is_honored() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .env("CABIN_BUILD_JOBS", "3")
-        .arg("build")
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0][0], "-j3");
-}
-
-#[test]
-fn cli_jobs_overrides_env() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .env("CABIN_BUILD_JOBS", "8")
-        .args(["build", "--jobs", "2"])
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations[0][0], "-j2");
 }
 
 #[test]
 fn invalid_env_value_produces_actionable_error() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
+    write_hello_project(dir.path());
     let assertion = cabin()
         .current_dir(dir.path())
         .env("NINJA", fake_ninja_path())
@@ -227,7 +175,7 @@ fn invalid_env_value_produces_actionable_error() {
 #[test]
 fn env_zero_is_rejected() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
+    write_hello_project(dir.path());
     let assertion = cabin()
         .current_dir(dir.path())
         .env("NINJA", fake_ninja_path())
@@ -247,60 +195,15 @@ fn env_zero_is_rejected() {
 }
 
 #[test]
-fn build_jobs_config_setting_is_honored() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    let config_dir = dir.path().join(".cabin");
-    assert_fs::fixture::ChildPath::new(config_dir.join("config.toml"))
-        .write_str("[build]\njobs = 5\n")
-        .unwrap();
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .env_remove("CABIN_NO_CONFIG")
-        .env("CABIN_CONFIG", config_dir.join("config.toml"))
-        .arg("build")
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0][0], "-j5");
-}
-
-#[test]
-fn env_overrides_config() {
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    let config_dir = dir.path().join(".cabin");
-    assert_fs::fixture::ChildPath::new(config_dir.join("config.toml"))
-        .write_str("[build]\njobs = 5\n")
-        .unwrap();
-    cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .env_remove("CABIN_NO_CONFIG")
-        .env("CABIN_CONFIG", config_dir.join("config.toml"))
-        .env("CABIN_BUILD_JOBS", "9")
-        .arg("build")
-        .assert()
-        .success();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations[0][0], "-j9");
-}
-
-#[test]
 fn config_zero_is_rejected_with_actionable_error() {
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
-    let config_dir = dir.path().join(".cabin");
-    assert_fs::fixture::ChildPath::new(config_dir.join("config.toml"))
-        .write_str("[build]\njobs = 0\n")
-        .unwrap();
+    write_hello_project(dir.path());
+    let config = write_workspace_config(dir.path(), "[build]\njobs = 0\n");
     let assertion = cabin()
         .current_dir(dir.path())
         .env("NINJA", fake_ninja_path())
         .env_remove("CABIN_NO_CONFIG")
-        .env("CABIN_CONFIG", config_dir.join("config.toml"))
+        .env("CABIN_CONFIG", config)
         .arg("build")
         .assert()
         .failure();
@@ -320,42 +223,23 @@ fn config_zero_is_rejected_with_actionable_error() {
 }
 
 #[test]
-fn run_jobs_before_doubledash_is_consumed_by_cabin() {
-    // The fake ninja produces no executable, so `run` fails after
-    // the ninja step; only the ninja argv is checked.
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    let _ = cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .args(["run", "--jobs", "4", "--", "--help"])
-        .assert()
-        .failure();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0][0], "-j4");
-}
-
-#[test]
-fn run_jobs_after_doubledash_does_not_reach_ninja() {
+fn run_passes_ninja_only_the_jobs_before_the_separator() {
     // `--jobs 4` after `--` belongs to the program, not Cabin. The
-    // program never runs (the fake ninja produces no executable);
-    // the test pins Cabin's argument parsing only.
-    let dir = TempDir::new().unwrap();
-    let record = dir.path().join("ninja.log");
-    write_minimal_project(dir.path());
-    let _ = cabin_with_fake_ninja(&record)
-        .current_dir(dir.path())
-        .args(["run", "--", "--jobs", "4"])
-        .assert()
-        .failure();
-    let invocations = read_ninja_argvs(&record);
-    assert_eq!(invocations.len(), 1);
-    for arg in &invocations[0] {
-        assert!(
-            !arg.starts_with("-j"),
-            "ninja must not receive jobs when --jobs is after `--`: {arg}"
-        );
+    // fake ninja produces no executable, so `run` fails after the
+    // ninja step; only the ninja argv is checked.
+    for (args, expected) in [
+        (&["run", "--jobs", "4", "--", "--help"][..], Some("-j4")),
+        (&["run", "--", "--jobs", "4"], None),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let record = dir.path().join("ninja.log");
+        write_hello_project(dir.path());
+        let _ = cabin_with_fake_ninja(&record)
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure();
+        assert_ninja_jobs(&record, expected, &format!("{args:?}"));
     }
 }
 
@@ -365,7 +249,7 @@ fn jobs_env_reaches_metadata_only_as_config_build_jobs() {
     // reach build configurations or fingerprints: apart from the
     // `config.build.jobs` report, the JSON stays the same.
     let dir = TempDir::new().unwrap();
-    write_minimal_project(dir.path());
+    write_hello_project(dir.path());
     let metadata = |jobs: Option<&str>| {
         let mut cmd = cabin();
         if let Some(jobs) = jobs {
