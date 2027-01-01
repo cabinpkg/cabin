@@ -879,7 +879,7 @@ fn build_and_run(
     let mut plan = cabin_test::plan_tests(
         &prepared.graph,
         &plan_graph,
-        Some(&prepared.resolved_selection.packages),
+        &prepared.resolved_selection.packages,
     );
     super::test::populate_test_env_overlay(
         &mut plan,
