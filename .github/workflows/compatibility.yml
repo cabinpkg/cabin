@@ -117,8 +117,8 @@ jobs:
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y g++-i686-linux-gnu g++-s390x-linux-gnu qemu-user
       - name: Run the tests
         run: cargo test -p cabinpkg --test foreign_targets --locked --verbose -- --show-output --ignored --skip ndk_programs
-      # Independent of GetMac. The two schedules are nominally 13h26
-      # apart, but GitHub can create either run hours late. macos.yml
+      # Independent of GetMac. This schedule and macos.yml's are about half
+      # a day apart, but GitHub can create either run hours late. macos.yml
       # reports test failures itself, so check only for a missing result.
       - name: Check that the daily macOS test ran
         if: ${{ !cancelled() && github.event_name == 'schedule' && github.repository == 'cabinpkg/cabin' }}

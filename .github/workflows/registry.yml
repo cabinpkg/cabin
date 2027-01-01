@@ -114,8 +114,8 @@ jobs:
       - name: Install wrangler
         run: npm ci --ignore-scripts
 
-      # The one check that executes the glue: the publish, verify,
-      # session, and governor paths against a local wrangler dev.
+      # The host tests cannot run the glue: this runs it in a local wrangler
+      # dev.
       - name: Local smoke
         run: cargo registry-smoke
         working-directory: .

@@ -431,8 +431,8 @@ jobs:
           # Warm the preinstalled compilers right before the tests:
           # the first-ever exec of a cold compiler demand-pages a
           # huge binary from disk, and with several test threads probing
-          # `$CXX --version` at once that can exceed cabin's 10s
-          # detection deadline, flaking the pass with `detected: null`.
+          # `$CXX --version` at once that can exceed cabin's detection
+          # deadline, flaking the pass with `detected: null`.
           "$CC" --version
           "$CXX" --version
           cargo test -p cabinpkg --test cli --locked --verbose -- --show-output compiler_conditions compiler_detection
