@@ -2118,7 +2118,7 @@ mod tests {
         CompileMode, LinkAction,
     };
     use cabin_core::OptLevel;
-    use cabin_driver::Dialect;
+    use cabin_driver::{AssembleAction, Dialect};
     use std::assert_matches;
     use std::collections::BTreeSet;
 
@@ -2211,49 +2211,28 @@ mod tests {
     }
 
     fn syntax_check_action() -> BuildAction {
-        BuildAction::Compile(CompileAction {
-            standard: cabin_core::LanguageStandard::Cxx(cabin_core::CxxStandard::Cxx17),
-            gnu_extensions: false,
-            source: Utf8PathBuf::from("/abs/src/main.cc"),
-            object: Utf8PathBuf::from("/abs/build/main.o"),
-            mode: CompileMode::SyntaxOnly {
+        compile_with(|c| {
+            c.mode = CompileMode::SyntaxOnly {
                 stamp: Utf8PathBuf::from("/abs/build/main.o.check"),
-            },
-            depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
-            clang_depfile: false,
-            module_response: None,
-            clang_cl: false,
-            compiler: Utf8PathBuf::from("/usr/bin/g++"),
+            };
+            c.description = "CHECK /abs/build/main.o".into();
+        })
+    }
+
+    /// The assembly of `/abs/src/<name>.S`, with a depfile.
+    fn assemble_action(name: &str) -> AssembleAction {
+        AssembleAction {
+            assembler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
             sysroot: None,
-            compiler_wrapper: None,
-            arguments: CompileArguments {
-                opt_level: OptLevel::O0,
-                debug_info: false,
-                define_ndebug: false,
-                include_dirs: vec![],
-                system_include_dirs: vec![],
-                defines: vec![],
-                instruction_sets: vec![],
-                fp_contract: None,
-                float_store: false,
-                strict_aliasing: true,
-                wrapv: false,
-                objc_arc: false,
-                pic: false,
-                dynamic_runtime: false,
-                zc_cplusplus: false,
-                enable_cxx_modules: false,
-                provider_flags: vec![],
-                extra_flags: vec![],
-            },
-            modules: None,
-            header_units: Vec::new(),
-            header_map: None,
-            pch: None,
-            flag_files: Vec::new(),
-            description: "CHECK /abs/build/main.o".into(),
-        })
+            source: format!("/abs/src/{name}.S").into(),
+            object: format!("/abs/build/{name}.o").into(),
+            depfile: Some(format!("/abs/build/{name}.o.d").into()),
+            include_dirs: vec![],
+            defines: vec![],
+            pic: false,
+            description: format!("AS /abs/build/{name}.o"),
+        }
     }
 
     fn graph_with(actions: Vec<BuildAction>, defaults: Vec<Utf8PathBuf>) -> BuildGraph {
@@ -2321,18 +2300,7 @@ mod tests {
     /// `ml64`.
     #[test]
     fn assemble_rule_tracks_headers_on_gnu_only() {
-        let assemble = BuildAction::Assemble(cabin_driver::AssembleAction {
-            assembler: Utf8PathBuf::from("/usr/bin/g++"),
-            target: None,
-            sysroot: None,
-            source: Utf8PathBuf::from("/abs/src/jump.S"),
-            object: Utf8PathBuf::from("/abs/build/jump.o"),
-            depfile: Some(Utf8PathBuf::from("/abs/build/jump.o.d")),
-            include_dirs: vec![],
-            defines: vec![],
-            pic: false,
-            description: "AS /abs/build/jump.o".into(),
-        });
+        let assemble = BuildAction::Assemble(assemble_action("jump"));
         let graph = graph_with(vec![assemble.clone()], vec![]);
         let gnu = render(&graph).unwrap();
         assert_eq!(
@@ -3179,17 +3147,9 @@ build lib: cxx_archive
             c.source = Utf8PathBuf::from("/abs/src/util.c");
             c.object = Utf8PathBuf::from("/abs/build/util.o");
         });
-        let assemble = BuildAction::Assemble(cabin_driver::AssembleAction {
-            assembler: Utf8PathBuf::from("/usr/bin/g++"),
-            target: None,
-            sysroot: None,
-            source: Utf8PathBuf::from("/abs/src/jump.S"),
-            object: Utf8PathBuf::from("/abs/build/jump.o"),
+        let assemble = BuildAction::Assemble(AssembleAction {
             depfile: None,
-            include_dirs: vec![],
-            defines: vec![],
-            pic: false,
-            description: "AS /abs/build/jump.o".into(),
+            ..assemble_action("jump")
         });
         let graph = graph_with(
             vec![
@@ -3343,20 +3303,12 @@ build lib: cxx_archive
                     apple: false,
                 });
             }),
-            BuildAction::Assemble(cabin_driver::AssembleAction {
-                assembler: Utf8PathBuf::from("/usr/bin/g++"),
-                target: None,
+            BuildAction::Assemble(AssembleAction {
                 sysroot: Some(cabin_core::Sysroot {
                     path: "/abs/a;b/sdk".into(),
                     apple: false,
                 }),
-                source: Utf8PathBuf::from("/abs/src/main.S"),
-                object: Utf8PathBuf::from("/abs/build/main.o"),
-                depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
-                include_dirs: vec![],
-                defines: vec![],
-                pic: false,
-                description: "AS /abs/build/main.o".into(),
+                ..assemble_action("main")
             }),
         ];
         for edge in edges {
