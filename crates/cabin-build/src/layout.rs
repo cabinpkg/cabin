@@ -205,11 +205,10 @@ pub fn script_step_manifest(step: usize) -> String {
     format!(".cabin-build-scripts/{step}/build.ninja")
 }
 
-/// A directory below `profile_dir` holding a `build.ninja` of its own,
-/// when there is one: `profile_dir` is then not a profile's tree but a
-/// `--target` triple's from before `.targets`, when a cross build wrote
-/// `<build-dir>/<triple>/<profile>/`.  Nothing Cabin writes now puts a
-/// `build.ninja` one level into a profile directory.
+/// A directory directly below `profile_dir` holding a `build.ninja`,
+/// when there is one: `profile_dir` may then be a build directory
+/// itself, which a command was given.  A build of the profile puts no
+/// `build.ninja` one level into its directory.
 pub fn previous_target_tree(profile_dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(profile_dir)
         .ok()?
@@ -240,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_tree_is_told_from_a_previous_target_tree() {
+    fn a_build_tree_directly_below_a_profile_directory_is_found() {
         let dir = assert_fs::TempDir::new().unwrap();
         let profile = dir.path().join("x86_64-unknown-linux-gnu");
         std::fs::create_dir_all(profile.join("packages/app")).unwrap();

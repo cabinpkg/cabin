@@ -397,6 +397,12 @@ include directory.
 it and something it would remove is a symlink, since a link could point the removal outside the build
 directory.
 
+When you limit `cabin clean` to a profile or to packages, it also refuses a profile directory that
+looks like a separate build directory, because a directory directly below it holds a `build.ninja`.
+For example, another workspace can have `<build-dir>/<profile>` as its build directory.  Without
+such a limit, `cabin clean` makes no such check: it removes every profile directory with the rest,
+or with `--target <triple>` everything under `.targets/<triple>/`.
+
 To remove only selected members' outputs, use `cabin clean -p <name>`,
 `cabin clean --default-members`, or `cabin clean --workspace`.  The last two accept
 `--exclude <name>`.  These commands remove the selected package directories across known

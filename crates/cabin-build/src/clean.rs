@@ -124,15 +124,14 @@ pub enum CleanError {
     SymlinkBuildDir(PathBuf),
 
     #[error(
-        "refusing to clean {} as profile `{profile}`: {} is a `--target` build Cabin wrote there \
-         before it kept those under `{}`; remove {} yourself, or run `cabin clean` without \
-         profile, package selection or target flags to empty the whole build directory",
-        dir.display(),
+        "refusing to clean {dir} as profile `{profile}`: {} holds a `build.ninja`, so \
+         {dir} looks like a separate build directory, perhaps of another workspace; if nothing \
+         needs it, remove it yourself, or run `cabin clean` without profile, package selection or \
+         target flags, which removes it with the rest of the build directory",
         nested.display(),
-        crate::layout::TARGETS_DIR,
-        dir.display()
+        dir = dir.display()
     )]
-    PreviousTargetLayout {
+    SeparateBuildDir {
         profile: ProfileName,
         dir: PathBuf,
         nested: PathBuf,
@@ -165,8 +164,8 @@ pub enum CleanError {
 /// [`CleanError::SourcePathBuildDir`], or
 /// [`CleanError::SymlinkBuildDir`] (also for a symlinked directory
 /// between `build_dir` and a removal).  Also returns
-/// [`CleanError::PreviousTargetLayout`] when a profile directory in
-/// scope holds a `--target` build from before `.targets`,
+/// [`CleanError::SeparateBuildDir`] when a profile directory in
+/// scope looks like a build directory itself,
 /// [`CleanError::PathEscapesBuildDir`] if a computed deletion
 /// candidate would fall outside `build_dir`, and [`CleanError::Io`]
 /// if listing the build directory fails.
@@ -180,13 +179,13 @@ pub fn plan_clean(req: &CleanRequest<'_>) -> Result<CleanPlan, CleanError> {
 
     let root = crate::layout::platform_dir(req.build_dir, req.target);
     reject_linked_dirs(req.build_dir, &root)?;
-    // A profile named like a triple shares its directory name with the
-    // tree a `--target` build wrote before `.targets`; never remove that
-    // tree as the profile's.
+    // `--build-dir` can name a profile directory of this one, so the
+    // outputs there may be another workspace's.  Refuse a directory that
+    // looks like that.
     let profile_dir = |profile: &ProfileName| {
         let dir = crate::layout::profile_dir(&root, profile);
         match crate::layout::previous_target_tree(&dir) {
-            Some(nested) => Err(CleanError::PreviousTargetLayout {
+            Some(nested) => Err(CleanError::SeparateBuildDir {
                 profile: profile.clone(),
                 dir,
                 nested,
@@ -1022,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn a_target_tree_from_before_targets_is_not_cleaned_as_a_profile() {
+    fn a_profile_directory_with_a_build_tree_directly_below_is_not_cleaned() {
         let tmp = TempDir::new().unwrap();
         let build = tmp.child("build");
         let triple = "aarch64-unknown-linux-gnu";
@@ -1044,7 +1043,7 @@ mod tests {
             let err = plan_clean(&req(build.path(), tmp.path(), scope)).unwrap_err();
             assert_matches!(
                 &err,
-                CleanError::PreviousTargetLayout { dir, nested, .. }
+                CleanError::SeparateBuildDir { dir, nested, .. }
                     if *dir == build.child(triple).path() && *nested == build.child(format!("{triple}/dev")).path(),
                 "{err}"
             );
