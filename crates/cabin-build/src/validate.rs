@@ -323,10 +323,10 @@ pub fn validate_toolchain_standards(
         validate_standards(&cxx_spec, &cxx.identity, standards)?;
     }
     // The C compiler is only validated when a C compile was
-    // planned.  The resolver fills the optional `cc` slot from the
-    // host default fallback (`cl` on Windows) even for a C++-only
-    // build, so checking it unconditionally would reject e.g.
-    // `CXX=clang++` against a never-used default `cc=cl`.
+    // planned.  The resolver can fill the optional `cc` slot even for a
+    // C++-only build, from the user's choice or a default, so checking
+    // it unconditionally would reject a build over a compiler that
+    // compiles nothing in it, such as `CC=cl` beside `CXX=clang++`.
     if requested.has_c_sources()
         && let (Some(cc_tool), Some(cc_detection)) = (toolchain.cc.as_ref(), report.cc.as_ref())
     {
@@ -790,7 +790,7 @@ mod tests {
     #[test]
     fn defers_cc_dialect_check_until_c_compiles_are_planned() {
         // A C++-only build that selects GNU `clang++` but whose
-        // optional `cc` slot defaulted to MSVC `cl` must not be
+        // optional `cc` slot holds MSVC `cl` must not be
         // rejected: with no planned C compile the planner never
         // invokes that `cc`.  Once a C compile is planned, the mixed
         // C/C++ dialect is a real problem and the check fires.

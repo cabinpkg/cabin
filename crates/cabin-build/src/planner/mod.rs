@@ -344,12 +344,12 @@ pub struct PlanRequest<'a> {
     /// them; a `package:target` selector resolves against the whole
     /// graph.
     pub selected_packages: Option<&'a [usize]>,
-    /// Optional compiler wrapper applied to every C and C++
-    /// compile command.  The Ninja `command` field is prefixed with
-    /// the wrapper executable; the matching `compile_commands.json`
-    /// entry stays *unwrapped* so clangd / IDE tooling
-    /// keeps seeing the underlying compiler.  Link and archive
-    /// commands are never wrapped.
+    /// Optional wrapper for C and C++ compile commands.
+    /// `docs/compiler-cache.md` says which of them go without it.
+    /// In the Ninja `command` field, the wrapper executable stands
+    /// before the compiler; the matching `compile_commands.json` entry
+    /// stays *unwrapped* so clangd / IDE tooling keeps seeing the
+    /// underlying compiler.  No other command is wrapped.
     pub compiler_wrapper: Option<&'a ResolvedCompilerWrapper>,
     /// Compiler command-line dialect for this build.  Selected from
     /// the detected C++ compiler (MSVC drives the `cl.exe` dialect).
@@ -410,9 +410,8 @@ pub struct PlanRequest<'a> {
     pub enabled_optional_deps: Option<&'a HashMap<usize, BTreeSet<String>>>,
     /// Whether the post-resolution standard-compatibility check runs
     /// over the resolved target graph ([`crate::standard_compat`]).
-    /// The build / check / run / test commands set it; `cabin tidy`
-    /// leaves it `false`, and then the graph's
-    /// `standard_compat_violations` stay empty.
+    /// When `false`, the graph's `standard_compat_violations` stay
+    /// empty.
     pub standard_compat: bool,
     /// Build each selected target for an installation, which holds
     /// programs in `bin` and what they link or load in `lib`: a
@@ -503,32 +502,10 @@ struct PreparedAssembly {
 /// Plan a build for the requested package graph.
 ///
 /// # Errors
-/// Returns a [`BuildError`] when the request cannot be turned into
-/// a valid graph: [`BuildError::NonUtf8Path`] when the build directory
-/// or a package's manifest directory is not valid UTF-8 and so cannot
-/// anchor the UTF-8 build model; [`BuildError::EmptySelectedPackages`]
-/// when the default selection yields no C/C++ targets and the request
-/// holds no build script; selection
-/// and dependency-resolution errors ([`BuildError::UnknownTargetReference`],
-/// [`BuildError::AmbiguousTarget`], [`BuildError::UnknownPackageInTargetSelector`],
-/// [`BuildError::UnknownTargetInPackage`],
-/// [`BuildError::AmbiguousLibraryTargetInDependency`],
-/// [`BuildError::NoLibraryTargetInDependency`],
-/// [`BuildError::DevDependencyNotActive`]); required-feature gating
-/// errors ([`BuildError::TargetRequiresFeatures`],
-/// [`BuildError::TargetDepRequiresFeatures`],
-/// [`BuildError::AllDefaultTargetsRequireFeatures`]);
-/// [`BuildError::PackageNameCollidesWithScope`] when one planned
-/// package's bare name is another planned package's scope;
-/// [`BuildError::DependencyCycle`]
-/// when the target dependency graph contains a cycle;
-/// [`BuildError::StandardHeaderShadowing`] when a registry dependency's
-/// include dir holds a file named like a standard header;
-/// [`BuildError::NonAsciiNamesForGnuTools`]; and per-target
-/// source errors ([`BuildError::UnrecognizedSourceExtension`],
-/// [`BuildError::InvalidSourcePath`], [`BuildError::EmptyTargetSources`],
-/// [`BuildError::MissingLanguageStandard`], [`BuildError::MissingCCompiler`],
-/// [`BuildError::MissingCxxCompiler`]).
+/// Returns the [`BuildError`] of the first problem that keeps the request
+/// from becoming a valid graph.  Each variant says what it refuses.  Where
+/// the `cabin check` rewrite may drop a [`PlannedStandardError`], the graph
+/// records it in [`BuildGraph::standard_violations`] instead.
 pub fn plan(req: &PlanRequest<'_>) -> Result<BuildGraph, BuildError> {
     plan_for(req, None)
 }
@@ -839,8 +816,7 @@ fn resolve_dependencies(
 }
 
 /// Phase three: lower every reachable target in topological order
-/// into compile / assemble / archive / link actions and assemble the
-/// [`BuildGraph`].
+/// into its actions and assemble the [`BuildGraph`].
 fn emit_actions(
     selected: &[TargetId],
     resolved: ResolvedTargets,
@@ -1011,7 +987,7 @@ fn emit_actions(
         // and `collect_interface` already walk dep targets by their
         // declared interfaces, so consumers still pick up the
         // headers and link the archives behind them, whose languages
-        // the manifest passes on.
+        // `linked_through` holds.
         if target.kind.is_header_only() {
             target_languages.insert(tid.clone(), linked_through);
             planned.pass();
@@ -1261,8 +1237,8 @@ fn emit_actions(
             } else {
                 None
             };
-            // A skipped import has no PCM. Don't advertise a command
-            // missing its required arguments to editor tools.
+            // A skipped header unit has no compiled form. Don't advertise
+            // a command missing its required arguments to editor tools.
             let refused = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
             let recorded = !refused && !skip_units;
             places[ps.index] = planned
@@ -1390,7 +1366,7 @@ fn emit_actions(
                 };
                 let lib_paths = collect_link_libs(tid, &resolved_deps, req, &output_for_target);
 
-                // System libraries required by this executable's
+                // System libraries required by this link's
                 // dependency closure (e.g. a static library
                 // dependency's `link-libs`).  Carried as bare names on the LinkAction
                 // so the dialect lowering spells them (`-l<name>` for
@@ -1819,12 +1795,15 @@ fn enforce_interface_standards(
             .get(&dep_tid.0)
             .copied()
             .unwrap_or_default();
-        // A `None` requirement or consumer standard cannot happen
-        // for manifest-derived packages: `imposes_requirement` is
-        // true only when some declaration (or a source file, whose
-        // standard manifest loading guarantees) backs the language,
-        // and the consumer compiles the language, so manifest
-        // loading demanded its own standard too.
+        // A `None` requirement cannot happen for a manifest-derived
+        // package whose standards the request holds:
+        // `imposes_requirement` is true only when some declaration
+        // (or a source file, whose standard manifest loading
+        // guarantees) backs the language.  A consumer that
+        // compiles the language can still lack a standard for it, when
+        // only sources that its build script generated are in that
+        // language or the request leaves out the package's standards;
+        // `emit_actions` refuses that target.
         if let Some(object) = object_of(SourceLanguage::C)
             && seen_by(SourceLanguage::C, dep_tid)
             && cabin_core::imposes_requirement(dep_target, &dep_pkg.language, SourceLanguage::C)
@@ -2081,8 +2060,7 @@ pub fn select_all_targets(
 
 /// Package-qualified selectors for every target of `kind` in the
 /// selected packages (the primary set when `None`), in package
-/// order, then each package's target order.  `cabin test`
-/// enumerates its test targets with it.
+/// order, then each package's target order.
 pub fn select_targets_of_kind(
     graph: &PackageGraph,
     selected_packages: Option<&[usize]>,

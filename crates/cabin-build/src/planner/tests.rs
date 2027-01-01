@@ -562,8 +562,8 @@ fn clang_target_and_sysroot_reach_every_compile_assemble_and_link() {
     );
 }
 
-/// An executable built only from assembly links with the validated
-/// C++ driver, never the possibly-unchecked default C compiler.
+/// With a C++ compiler, an executable built only from assembly links
+/// with it, never with a C compiler that validation did not check.
 #[test]
 fn assembly_only_executable_links_with_the_cxx_driver() {
     let exe = target("ctx", TargetKind::Executable, &["src/main.S"], &[]);
@@ -753,9 +753,9 @@ fn msvc_rejects_objective_c_only_when_the_compile_survives() {
     }
 }
 
-/// A syntax the active toolchain cannot assemble fails planning
-/// rather than handing the file to the wrong tool - including MASM
-/// under `clang-cl`, which has no `ml64.exe` beside it.
+/// A syntax the active toolchain cannot assemble fails the build before
+/// any tool gets the file - including MASM under `clang-cl`, which has no
+/// `ml64.exe` beside it.
 #[test]
 fn assembly_syntax_must_match_the_toolchain_dialect() {
     for (source, dialect, cxx) in [
@@ -1157,8 +1157,9 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     );
 
     let compiles = compile_actions(&bg);
-    // The module-free target keeps its compiler cache; a compile that
-    // reads a compiled interface, which no cache keys on, has none.
+    // The module-free target keeps its compiler cache; a modular compile
+    // has none, since a cache keyed on flags and headers can miss a
+    // changed interface.
     assert!(compiles[0].modules.is_none());
     assert!(compiles[0].compiler_wrapper.is_some());
     let interface = compiles[1].modules.as_ref().unwrap();
@@ -3403,8 +3404,8 @@ fn selector_required_features_met_matches_gating() {
 /// declares `gtestish` under `[dev-dependencies]` and a `consumer`
 /// target of the given kind referencing it via `dep_ref`.  The
 /// graph edge is present only when `edge_active` - mirroring the
-/// loader, which materializes dev edges only when the invocation
-/// activates them (`cabin test` for the selected packages).
+/// loader, which materializes dev edges only for the packages whose
+/// dev-dependencies the command activates.
 fn dev_dep_graph(consumer_kind: TargetKind, dep_ref: &str, edge_active: bool) -> PackageGraph {
     let gtestish = Package::new(
         pkg_name("gtestish"),

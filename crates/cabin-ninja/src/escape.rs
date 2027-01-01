@@ -609,8 +609,8 @@ pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
 /// line continuation), and Ninja skips the spaces in front of a value, so
 /// a leading space is spelled `$ `.  Other spaces are preserved verbatim.
 /// A literal `\n` ends the variable line, a lone `\r` is a lexing error,
-/// and a NUL ends Ninja's input; all three are rejected so a
-/// manifest-derived value cannot inject sibling Ninja declarations.
+/// and a NUL ends Ninja's input; all three are rejected so a value
+/// cannot inject sibling Ninja declarations.
 pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {

@@ -16,7 +16,8 @@
 //!
 //! A source imports the modules of its own target and of the targets
 //! its target sees the headers of: its direct dependencies and what
-//! they re-export through `public` edges.
+//! they re-export through `public` edges.  With `import-std` it can
+//! also import the standard library modules.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -257,7 +258,7 @@ impl CollatedModule {
     /// An internal partition contributes no interface source to an export.
     ///
     /// # Errors
-    /// A missing, unreadable or malformed report prevents installation.
+    /// When the report is missing, unreadable or malformed.
     pub fn is_interface(&self, report: &camino::Utf8Path) -> Result<Option<bool>, CollateError> {
         let scan: Scan = read(report.as_str())?;
         Ok(scan.is_interface(&self.name))

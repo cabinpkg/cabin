@@ -426,9 +426,9 @@ pub(super) fn compile_action(
     Ok(action)
 }
 
-/// `action` assembles `source`. Its flags are the target's folders and
-/// macros alone. An assembler cannot tell system folders, so it searches
-/// them last.
+/// `action` assembles `source`. Of the flags that the target resolves to,
+/// it gets the folders and the macros alone. [`AssembleAction`] has one
+/// list of folders, so the system ones come last in it.
 pub(super) open spec fn assembles(
     action: AssembleAction, request: &PlanRequest, common: Common, source: PreparedAssembly,
     assembler: Utf8PathBuf,

@@ -1,12 +1,13 @@
 //! Semantic build-action IR.
 //!
-//! The planner emits these toolchain-independent action specs; the
-//! [`crate::lower()`] layer turns them into concrete command argv for a
-//! specific [`crate::Dialect`].  Nothing here names a compiler flag:
-//! the IR records *intent* (optimization level, debug info, defines,
-//! include directories, the source language) and each dialect spells
-//! it (`-O2` vs `/O2`, `-o` vs `/Fo`, …).  A new dialect is added in
-//! [`crate::lower()`] without this IR changing.
+//! The planner emits these action specs; the [`crate::lower()`] layer
+//! turns them into concrete command argv for a specific
+//! [`crate::Dialect`], but for a [`CollateAction`], which the backend
+//! runs itself.  They record *intent* (optimization level, debug
+//! info, defines, include directories, the source language) and each
+//! dialect spells it (`-O2` vs `/O2`, `-o` vs `/Fo`, …).  Raw flags,
+//! such as [`CompileArguments::extra_flags`], are already spelled for
+//! the build's dialect.
 
 use crate::trusted::path_str;
 #[cfg(verus_only)]
@@ -20,8 +21,7 @@ use cabin_core::{FpContract, InstructionSet, LanguageStandard, OptLevel, Sysroot
 
 /// A single semantic build step.
 ///
-/// Backend- and toolchain-independent: the concrete command argv is
-/// produced later by [`crate::lower()`], not stored here.
+/// The concrete command argv is produced later, not stored here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub enum BuildAction {
@@ -643,12 +643,13 @@ pub struct CompileArguments {
     pub include_dirs: Vec<Utf8PathBuf>,
     /// Include search directories marked as *system* search paths,
     /// so diagnostics inside their headers are suppressed.  Searched
-    /// after [`Self::include_dirs`].  The planner routes third-party
-    /// contributions here (registry packages, pkg-config system
-    /// dependencies).  Spelled `-isystem <dir>` for
-    /// GNU/Clang; `/external:W0 /external:I <dir>` for MSVC (the
-    /// planner only populates this on MSVC-dialect builds when the
-    /// detected compiler supports the `/external:` block).
+    /// after [`Self::include_dirs`].  The planner puts here the
+    /// directories that a registry package passes to what depends on
+    /// it, and those a system provider reports as system search paths,
+    /// unless [`Self::include_dirs`] already has them.  Spelled
+    /// `-isystem <dir>` for GNU/Clang; `/external:W0 /external:I <dir>`
+    /// for MSVC (the planner only populates this on MSVC-dialect builds
+    /// when the detected compiler supports the `/external:` block).
     pub system_include_dirs: Vec<Utf8PathBuf>,
     /// Preprocessor defines, without any prefix.  Spelled `-D<define>`
     /// / `/D<define>`.
@@ -699,21 +700,22 @@ pub struct CompileArguments {
     /// Apple Clang needs `-fcxx-modules` to produce and read header units.
     pub enable_cxx_modules: bool,
     /// Compile arguments system providers supply for the dependencies
-    /// this source sees, verbatim.  Spelled ahead of the standard and
-    /// profile flags, so the compile's own choices win over a
-    /// provider's `-std=` or `-O`.
+    /// this source sees, verbatim, behind any the planner puts first.
+    /// Spelled ahead of the standard and profile flags, so the compile's
+    /// own choices win over a provider's `-std=` or `-O`.
     pub provider_flags: Vec<String>,
     /// Escape-hatch compile flags appended verbatim after the
     /// include block.  The user writes these in the active dialect
-    /// (language-neutral first, then language-specific).
+    /// (language-neutral first, then language-specific); any the planner
+    /// adds follow them.
     pub extra_flags: Vec<String>,
 }
 
 /// Assemble one assembly source into an object file: GNU syntax
 /// (`.S`) through the GCC/Clang driver, which preprocesses it first,
-/// and MASM (`.asm`) through `ml64.exe`.  Only defines and include
-/// dirs apply; the standard, optimization, and escape-hatch flags are
-/// C/C++ compiler arguments.
+/// and MASM (`.asm`) through `ml64.exe`.  Of the target's settings only
+/// the defines and include dirs apply; the standard, optimization, and
+/// escape-hatch flags are C/C++ compiler arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct AssembleAction {

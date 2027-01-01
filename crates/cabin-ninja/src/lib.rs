@@ -8,8 +8,8 @@
 //! It also reads back the GCC-style depfiles that Ninja's own parser
 //! would misread (see [`depfile`]).
 //!
-//! Ninja-specific concerns (rule layout, escaping, depfile wiring) live
-//! here.  The build planner stays Ninja-agnostic.
+//! The Ninja syntax of a build (rule layout, escaping, depfile wiring)
+//! is settled here.
 
 #[cfg_attr(verus_only, verus::untrusted)]
 mod collate;

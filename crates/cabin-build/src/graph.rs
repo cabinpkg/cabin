@@ -11,10 +11,10 @@ use crate::PlannedStandardError;
 use crate::standard_compat::StandardCompatViolation;
 
 /// Backend-independent description of everything that needs to happen to
-/// realize a build.  A backend (currently `cabin-ninja`) walks this graph,
-/// lowers each semantic [`BuildAction`] to a concrete command via
-/// [`cabin_driver::lower()`] for the graph's [`Dialect`], and emits the
-/// equivalent build-system-specific representation.
+/// realize a build.  A backend (`cabin-ninja`) walks this graph,
+/// lowers each semantic [`BuildAction`] via [`cabin_driver::lower()`]
+/// for the graph's [`Dialect`], and emits the equivalent
+/// build-system-specific representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct BuildGraph {
@@ -22,7 +22,7 @@ pub struct BuildGraph {
     /// dependencies: an action may read a file a later one writes, as a
     /// module's compile reads the dyndep file of the collation after it,
     /// and Ninja schedules by those files.  These are *semantic*
-    /// actions: compile / archive / link intent, not pre-lowered argv.
+    /// actions, not pre-lowered argv.
     pub actions: Vec<BuildAction>,
     /// Command-line dialect every action in this graph is lowered for.
     /// The backend reads it to pick compile/archive/link spellings and
@@ -30,9 +30,9 @@ pub struct BuildGraph {
     pub dialect: Dialect,
     /// Output paths that should be marked as default targets.
     pub default_outputs: Vec<Utf8PathBuf>,
-    /// The final output of every selected library, executable, test,
-    /// and example target in this graph's own context - an archive or
-    /// a linked binary - keyed by `(package name, target name)`.  A
+    /// The final output of every selected target in this graph's own
+    /// context that has one - an archive or a linked binary - keyed by
+    /// `(package name, target name)`.  A
     /// Windows shared library is here as its import library, the file
     /// a link takes.  A target built only because a selected one
     /// depends on it is absent, so `cabin test --test a` never runs a
@@ -71,13 +71,12 @@ pub struct BuildGraph {
     /// with their language-appropriate compiler driver and flags
     /// recorded in `arguments`.
     pub compile_commands: Vec<CompileCommand>,
-    /// Standards problems recorded against *planned* compiles.  The
-    /// planner records these instead of failing eagerly: the
-    /// `cabin check` rewrite prunes dependency compiles after
-    /// planning, and a violation that does not survive into the
-    /// final graph must not gate the command.  The CLI surfaces
+    /// Problems of single outputs ([`PlannedStandardError`]).  The
+    /// planner records these instead of failing eagerly: the `cabin
+    /// check` rewrite prunes actions after planning, and a violation
+    /// that it drops must not gate the command.  The CLI surfaces
     /// survivors through [`crate::validate_planned_standards`]
-    /// before anything is written.
+    /// before it runs anything of this graph.
     pub standard_violations: Vec<StandardViolation>,
     /// Violated dependency edges from the post-resolution
     /// standard-compatibility pass ([`crate::standard_compat`]).
@@ -235,17 +234,17 @@ impl BuildGraph {
     }
 }
 
-/// One standards problem recorded against a planned action.  It
-/// carries the offending action's output path so the `cabin check`
-/// rewrite can prune violations with the same path filter as the
-/// compiles they belong to.
+/// One problem recorded against an output.  The `cabin check` rewrite
+/// decides by the kind of the error and the path of the output whether
+/// the problem still matters to what it keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct StandardViolation {
     /// Object path of the offending compile (for an interface
-    /// incompatibility or conflicting define, one of the target's
-    /// compiles; for an assembly source, the object it would have
-    /// produced; for a link, its output).
+    /// incompatibility, one of the target's compiles; for a
+    /// conflicting define, the object of one of the target's sources;
+    /// for an assembly source, the object it would have produced; for a
+    /// link, its output).
     pub object: Utf8PathBuf,
     pub error: PlannedStandardError,
 }

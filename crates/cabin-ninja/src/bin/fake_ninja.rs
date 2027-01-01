@@ -1,6 +1,6 @@
 //! Test-only stand-in for `ninja`, so Cabin's CLI integration tests
-//! can assert the exact argv `cabin build` / `cabin run` /
-//! `cabin test` passes to the build backend without a real Ninja.
+//! can assert the exact argv Cabin passes to the build backend without
+//! a real Ninja.
 //!
 //! The contract:
 //!

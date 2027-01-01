@@ -87,7 +87,7 @@ pub struct DeclSite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub enum RequirementOrigin {
-    /// Row 2: an explicit `interface-*-standard` minimum.
+    /// Row 2: an explicit `interface-*-standard` minimum or range.
     Declared { site: DeclSite },
     /// Row 1: `interface-*-standard = "none"` - consumption from
     /// this language was disabled by the origin target's author.
