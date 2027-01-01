@@ -163,32 +163,6 @@ pub(crate) struct RawProfileTable {
     pub(crate) variants: BTreeMap<String, Table<RawProfile>>,
 }
 
-/// Conditional general or named `[target.'cfg(...)'.profile...]`
-/// flag-bag.  Same shape as the per-package base flags on `[profile]`.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(remote = "RawProfileFlags", deny_unknown_fields)]
-#[verus_verify]
-pub(crate) struct RawProfileFlags {
-    #[serde(default)]
-    pub(crate) defines: Vec<String>,
-    #[serde(default, rename = "include-dirs")]
-    pub(crate) include_dirs: Vec<Utf8PathBuf>,
-    #[serde(default)]
-    pub(crate) cflags: Vec<String>,
-    #[serde(default)]
-    pub(crate) cxxflags: Vec<String>,
-    #[serde(default)]
-    pub(crate) ldflags: Vec<String>,
-    #[serde(default, rename = "link-libs")]
-    pub(crate) link_libs: Vec<String>,
-    #[serde(default)]
-    pub(crate) frameworks: Vec<String>,
-    #[serde(default, rename = "weak-frameworks")]
-    pub(crate) weak_frameworks: Vec<String>,
-}
-
-cabin_core::impl_serde!(Deserialize for RawProfileFlags);
-
 /// One row in the `[patch]` table.  The only supported source
 /// kind is `path = "..."`; every other key is rejected by
 /// `deny_unknown_fields` as an unknown field.

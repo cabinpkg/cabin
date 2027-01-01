@@ -22,8 +22,7 @@ mod tests;
 use self::build::compiler_wrapper_request_from_raw;
 use self::dependency::{package_dependency_from_raw, workspace_dependency_from_raw};
 use self::profile::{
-    build_flags_decl_from_raw_ref, features_from_raw, patch_settings_from_raw, profiles_from_raw,
-    toolchain_decl_from_raw_ref,
+    features_from_raw, patch_settings_from_raw, profiles_from_raw, toolchain_decl_from_raw_ref,
 };
 use self::target::{
     RawConditionalTarget, attach_conditional_lists, is_cfg_expression,
@@ -292,13 +291,13 @@ pub fn parse_manifest_str(input: &str) -> Result<ParsedManifest, ManifestError> 
 fn split_profile_table(
     table: Option<crate::raw::RawProfileTable>,
 ) -> (
-    crate::raw::RawProfileFlags,
+    cabin_core::ProfileFlags,
     BTreeMap<String, Table<crate::raw::RawProfile>>,
 ) {
     let Some(t) = table else {
-        return (crate::raw::RawProfileFlags::default(), BTreeMap::new());
+        return (cabin_core::ProfileFlags::default(), BTreeMap::new());
     };
-    let base = crate::raw::RawProfileFlags {
+    let base = cabin_core::ProfileFlags {
         defines: t.defines,
         include_dirs: t.include_dirs,
         cflags: t.cflags,
@@ -340,7 +339,9 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
         .transpose()?
         .unwrap_or_default();
     let compiler_wrapper = compiler_wrapper_request_from_raw(build)?;
-    let build_decl = build_flags_decl_from_raw_ref(&profile_flags)?;
+    profile_flags
+        .validate()
+        .map_err(ManifestError::InvalidBuildFlags)?;
 
     if package.is_none() && workspace.is_none() {
         return Err(ManifestError::EmptyManifest);
@@ -409,7 +410,7 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
             raw_features: features,
             profiles,
             toolchain: toolchain_settings,
-            build_general: build_decl,
+            build_general: profile_flags,
             compiler_wrapper,
             patches,
         })?)
@@ -419,7 +420,7 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
             return Err(ManifestError::EmptyManifest);
         }
         reject_package_tables_without_package(
-            &build_decl,
+            &profile_flags,
             &conditional_targets,
             [&dependencies, &dev_dependencies, &build_dependencies],
             &features,
@@ -720,23 +721,16 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     // `[target.'cfg(...)'.profile]` base flags and
     // `[target.'cfg(...)'.profile.<name>]` overlays.
     let mut conditional_build_flags: Vec<cabin_core::ConditionalProfileFlags> = Vec::new();
-    for cond_target in &conditional_targets {
-        if let Some(raw_profile) = &cond_target.profile {
-            let decl = build_flags_decl_from_raw_ref(raw_profile)?;
-            if !decl.is_empty() {
-                conditional_build_flags.push(cabin_core::ConditionalProfileFlags {
-                    condition: cond_target.condition.clone(),
-                    profile: None,
-                    flags: decl,
-                });
-            }
-        }
-        for (profile, raw_flags) in &cond_target.named_profiles {
-            let flags = build_flags_decl_from_raw_ref(raw_flags)?;
+    for cond_target in conditional_targets {
+        let general = cond_target.profile.map(|flags| (None, flags));
+        let named = cond_target.named_profiles.into_iter();
+        let named = named.map(|(profile, flags)| (Some(profile), flags));
+        for (profile, flags) in general.into_iter().chain(named) {
+            flags.validate().map_err(ManifestError::InvalidBuildFlags)?;
             if !flags.is_empty() {
                 conditional_build_flags.push(cabin_core::ConditionalProfileFlags {
                     condition: cond_target.condition.clone(),
-                    profile: Some(profile.clone()),
+                    profile,
                     flags,
                 });
             }
