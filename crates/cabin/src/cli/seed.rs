@@ -32,8 +32,6 @@ pub(crate) struct SeedInputs<'a> {
     pub graph: &'a PackageGraph,
     pub selection: &'a PackageSelection,
     pub request: &'a cabin_core::SelectionRequest,
-    /// Names the active patch set supplies locally.
-    pub patched_names: &'a BTreeSet<String>,
     pub active_patches: &'a ActivePatchSet,
     /// Primary packages whose dev dependencies are active.
     pub dev_for: &'a BTreeSet<String>,
@@ -85,12 +83,11 @@ impl ResolutionSeed {
             inputs.graph,
             &resolved_selection,
             &[&features, &build_features],
-            inputs.patched_names,
+            &inputs.active_patches.owned_patched_names(),
             inputs.dev_for,
         )?;
         let patched_deps = collect_patched_versioned_deps(
             inputs.active_patches,
-            inputs.patched_names,
             &closure_deps.referenced_excluded,
         );
         // The full pre-resolution seed claims, per link domain: the
@@ -515,7 +512,6 @@ mod tests {
             graph,
             selection: &selection,
             request: &request,
-            patched_names: &active_patches.owned_patched_names(),
             active_patches,
             dev_for: &BTreeSet::new(),
         })

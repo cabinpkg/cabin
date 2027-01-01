@@ -124,6 +124,23 @@ impl Clone for PackageGraph {
 }
 
 impl PackageGraph {
+    /// The name and version of the root package, or a synthetic identity
+    /// for a workspace root without one.
+    ///
+    /// Outside Verus: a graph has no specification.  Two CLI tests of
+    /// `cabin resolve` cover the cases,
+    /// `verbose_resolution_reports_lockfile_changes_outside_the_json` and
+    /// `resolve_pure_workspace_refuses_an_index_naming_the_synthetic_root`.
+    pub fn root_identity(&self) -> (cabin_core::PackageName, semver::Version) {
+        match self.root_package {
+            Some(idx) => {
+                let root = &self.packages[idx].package;
+                (root.name.clone(), root.version.clone())
+            }
+            None => synthetic_root_identity(),
+        }
+    }
+
     /// Index of the package named `name` in [`PackageGraph::packages`].
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.packages
@@ -385,10 +402,7 @@ impl PackageKind {
 /// one some registry could publish, so it lives under `cabin`, a scope
 /// the hosted registry reserves (`api/src/names.rs`), and the
 /// resolve path refuses any other index that carries or depends on it.
-///
-/// # Panics
-/// Never: the name is a valid literal.
-pub fn synthetic_root_identity() -> (cabin_core::PackageName, semver::Version) {
+fn synthetic_root_identity() -> (cabin_core::PackageName, semver::Version) {
     let name =
         cabin_core::PackageName::new("cabin/workspace").expect("literal is a valid package name");
     (name, semver::Version::new(0, 0, 0))

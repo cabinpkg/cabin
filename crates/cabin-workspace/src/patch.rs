@@ -164,8 +164,8 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
 /// `collect_closure_versioned_deps` for a
 /// non-test build with no optional dependency enabled: `Normal` and
 /// `Build` deps are active, dev deps are declaration-only, optional
-/// deps are skipped, target predicates are ignored, and patched names
-/// are excluded.
+/// deps are skipped, target predicates are ignored, and the names in
+/// `active_patches` are excluded.
 ///
 /// Only patches in `referenced_names` contribute - the names the
 /// closure walk actually reached on active edges.  A `[patch]`
@@ -176,7 +176,6 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
 /// (chains resolve to a fixed point).
 pub fn collect_patched_versioned_deps(
     active_patches: &ActivePatchSet,
-    excluded_names: &BTreeSet<String>,
     referenced_names: &BTreeSet<String>,
 ) -> PatchedVersionedDeps {
     let mut deps: BTreeMap<PackageName, Vec<semver::VersionReq>> = BTreeMap::new();
@@ -191,12 +190,8 @@ pub fn collect_patched_versioned_deps(
             let Some(req) = active_versioned_req(dep) else {
                 continue;
             };
-            if excluded_names.contains(dep.name.as_str()) {
-                if folded.insert(dep.name.as_str())
-                    && let Some(chained) = active_patches
-                        .into_iter()
-                        .find(|candidate| candidate.name.as_str() == dep.name.as_str())
-                {
+            if let Some(chained) = active_patches.get(&dep.name) {
+                if folded.insert(chained.name.as_str()) {
                     worklist.push(chained);
                 }
                 continue;
@@ -711,10 +706,9 @@ optional-lib = { path = "../optional-lib" }
 
         let graph = load_workspace(dir.path().join("app/cabin.toml")).unwrap();
         let patches = resolve_with(&graph).unwrap();
-        let excluded = patches.owned_patched_names();
 
         let referenced = BTreeSet::from(["fmt".to_owned()]);
-        let collected = collect_patched_versioned_deps(&patches, &excluded, &referenced);
+        let collected = collect_patched_versioned_deps(&patches, &referenced);
         assert_eq!(
             collected.activated,
             BTreeSet::from(["fmt".to_owned(), "logging".to_owned()])
