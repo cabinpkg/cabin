@@ -9,19 +9,13 @@ use super::*;
 use std::path::PathBuf;
 
 fn write_user_config(home: &Path, body: &str) -> PathBuf {
-    assert_fs::fixture::ChildPath::new(home)
-        .create_dir_all()
-        .unwrap();
-    let path = home.join("config.toml");
-    assert_fs::fixture::ChildPath::new(&path)
-        .write_str(body)
-        .unwrap();
-    path
+    write(home, "config.toml", body);
+    home.join("config.toml")
 }
 
 fn project_dir(template: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml").write_str(template).unwrap();
+    write(dir.path(), "cabin.toml", template);
     dir
 }
 
@@ -30,16 +24,42 @@ name = "demo"
 version = "0.1.0"
 "#;
 
+const FMT_PROJECT: &str = r#"[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+fmt = ">=10.0.0 <11.0.0"
+"#;
+
+/// Write a package index at `index` that holds only `fmt <version>`.
+fn write_fmt_index(index: &Path, version: &str) {
+    write(
+        index,
+        "fmt.json",
+        &format!(
+            r#"{{ "schema": 1, "name": "fmt", "versions": {{ "{version}": {{ "license": "MIT", "dependencies": {{}} }} }} }}"#
+        ),
+    );
+}
+
+/// What `cabin metadata`, run as `cmd`, prints about the package or
+/// workspace in `dir`.
+fn metadata(cmd: &mut Command, dir: &Path) -> serde_json::Value {
+    run_json(
+        cmd.args(["metadata", "--manifest-path"])
+            .arg(dir.join("cabin.toml")),
+    )
+}
+
+fn metadata_config(cmd: &mut Command, dir: &Path) -> serde_json::Value {
+    metadata(cmd, dir)["config"].clone()
+}
+
 #[test]
 fn metadata_without_config_emits_empty_loaded_files_block() {
     let dir = project_dir(MINIMAL_PROJECT);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin(), dir.path());
     let config = &value["config"];
     assert_eq!(config["loaded_files"], serde_json::json!([]));
     assert_eq!(config["registry"], serde_json::Value::Null);
@@ -61,14 +81,12 @@ build-dir = "out"
         ("CABIN_CONFIG", "cfg/config.toml"),
         ("CABIN_CONFIG_HOME", "cfg"),
     ] {
-        let assertion = cabin_with_config()
-            .args(["metadata", "--manifest-path", "cabin.toml"])
-            .current_dir(dir.path())
-            .env(variable, value)
-            .assert()
-            .success();
-        let value: serde_json::Value =
-            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+        let value = run_json(
+            cabin_with_config()
+                .args(["metadata", "--manifest-path", "cabin.toml"])
+                .current_dir(dir.path())
+                .env(variable, value),
+        );
         let build_dir = Path::new(
             value["config"]["paths"]["build_dir"]["absolute"]
                 .as_str()
@@ -98,9 +116,7 @@ fn metadata_reports_the_build_and_cache_dirs_a_command_uses() {
     for dir in [&invocation, &empty_home] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    assert_fs::fixture::ChildPath::new(project.join("cabin.toml"))
-        .write_str(MINIMAL_PROJECT)
-        .unwrap();
+    write(&project, "cabin.toml", MINIMAL_PROJECT);
     write_user_config(
         &configured_home,
         r#"[paths]
@@ -204,15 +220,7 @@ fn metadata_reports_loaded_workspace_config_file() {
 profile = "release"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     let loaded = value["config"]["loaded_files"]
         .as_array()
         .expect("loaded_files array");
@@ -240,13 +248,10 @@ riscv64gc-unknown-linux-gnu = ["qemu-riscv64"]
         dir.path(),
         "[runner]\naarch64-unknown-linux-gnu = [\"qemu-aarch64\", \"-L\", \"/sysroot\"]\n",
     );
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let value: serde_json::Value = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let value = metadata(
+        cabin_with_config().env("CABIN_CONFIG_HOME", user_home.path()),
+        dir.path(),
+    );
     assert_eq!(
         value["config"]["runners"],
         serde_json::json!({
@@ -272,19 +277,13 @@ fn metadata_reports_the_upstream_mirrors_of_the_winning_file() {
         user_home.path(),
         "[upstream]\nmirrors = [\"https://user.example/{sha256}\"]\n",
     );
-    let metadata = || {
-        let assertion = cabin_with_config()
-            .args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .env("CABIN_CONFIG_HOME", user_home.path())
-            .assert()
-            .success();
-        let value: serde_json::Value =
-            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
-        value["config"]["upstream"].clone()
+    let upstream = || {
+        let mut cmd = cabin_with_config();
+        cmd.env("CABIN_CONFIG_HOME", user_home.path());
+        metadata_config(&mut cmd, dir.path())["upstream"].clone()
     };
     assert_eq!(
-        metadata(),
+        upstream(),
         serde_json::json!({
             "mirrors": ["https://user.example/{sha256}"],
             "value_source": "user-config",
@@ -297,7 +296,7 @@ mirrors = ["https://b.example/sha256/{sha256}", "https://a.example/{sha256}"]
 "#,
     );
     assert_eq!(
-        metadata(),
+        upstream(),
         serde_json::json!({
             "mirrors": ["https://b.example/sha256/{sha256}", "https://a.example/{sha256}"],
             "value_source": "package-config",
@@ -315,14 +314,7 @@ max-age = 7
 max-size = "2 GiB"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let value: serde_json::Value = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     assert_eq!(
         value["config"]["gc"],
         serde_json::json!({
@@ -331,16 +323,6 @@ max-size = "2 GiB"
             "max_size": { "value": 2_147_483_648_u64, "value_source": "package-config" },
         })
     );
-}
-
-fn metadata_config(cmd: &mut assert_cmd::Command, dir: &Path) -> serde_json::Value {
-    let assertion = cmd
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.join("cabin.toml"))
-        .assert()
-        .success();
-    let value: serde_json::Value = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
-    value["config"].clone()
 }
 
 #[test]
@@ -410,14 +392,12 @@ jobs = 6
 fn term_in_workspace_or_package_config_is_rejected() {
     let package = project_dir(MINIMAL_PROJECT);
     let workspace = TempDir::new().unwrap();
-    workspace
-        .child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"pkg\"]\n")
-        .unwrap();
-    workspace
-        .child("pkg/cabin.toml")
-        .write_str(MINIMAL_PROJECT)
-        .unwrap();
+    write(
+        workspace.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"pkg\"]\n",
+    );
+    write(workspace.path(), "pkg/cabin.toml", MINIMAL_PROJECT);
     for dir in [package.path(), workspace.path()] {
         write_workspace_config(dir, "[term]\ncolor = \"always\"\n");
         for command in ["metadata", "build"] {
@@ -533,15 +513,7 @@ fn metadata_reports_resolver_incompatible_standards() {
         dir.path(),
         "[resolver]\nincompatible-standards = \"allow\"\n",
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     let resolver = &value["config"]["resolver"];
     assert_eq!(resolver["incompatible_standards"].as_str(), Some("allow"));
     assert_eq!(resolver["value_source"].as_str(), Some("package-config"));
@@ -552,15 +524,7 @@ fn metadata_reports_builtin_default_resolver_mode() {
     // No `[resolver]` key anywhere: metadata reports the effective
     // built-in `fallback`, not `null`.
     let dir = project_dir(MINIMAL_PROJECT);
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     let resolver = &value["config"]["resolver"];
     assert_eq!(
         resolver["incompatible_standards"].as_str(),
@@ -578,16 +542,10 @@ fn metadata_reports_env_override_resolver_mode() {
         dir.path(),
         "[resolver]\nincompatible-standards = \"fallback\"\n",
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .env("CABIN_RESOLVER_INCOMPATIBLE_STANDARDS", "allow")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(
+        cabin_with_config().env("CABIN_RESOLVER_INCOMPATIBLE_STANDARDS", "allow"),
+        dir.path(),
+    );
     let resolver = &value["config"]["resolver"];
     assert_eq!(resolver["incompatible_standards"].as_str(), Some("allow"));
     assert_eq!(resolver["value_source"].as_str(), Some("env"));
@@ -599,36 +557,28 @@ fn metadata_workspace_root_label_is_workspace_when_root_declares_workspace() {
     // `[workspace]` so its `.cabin/config.toml` is labeled
     // `workspace`.
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
 members = ["pkg"]
 "#,
-        )
-        .unwrap();
-    dir.child("pkg/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        dir.path(),
+        "pkg/cabin.toml",
+        r#"[package]
 name = "pkg"
 version = "0.1.0"
 "#,
-        )
-        .unwrap();
+    );
     write_workspace_config(
         dir.path(),
         r#"[build]
 profile = "release"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     let loaded = value["config"]["loaded_files"]
         .as_array()
         .expect("loaded_files array");
@@ -652,14 +602,10 @@ profile = "release"
 profile = "dev"
 "#,
     );
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(
+        cabin_with_config().env("CABIN_CONFIG_HOME", user_home.path()),
+        dir.path(),
+    );
     let profile = &value["config"]["build"]["profile"];
     assert_eq!(profile["name"].as_str(), Some("release"));
     assert_eq!(profile["value_source"].as_str(), Some("package-config"));
@@ -678,16 +624,11 @@ fn cli_profile_overrides_config_default() {
 profile = "release"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--profile", "dev"])
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(
+        cabin_with_config()
+            .args(["metadata", "--profile", "dev", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml")),
+    );
     assert_eq!(value["profiles"]["selected"]["name"].as_str(), Some("dev"));
     // `config.build.profile` still reports the config default.
     assert_eq!(
@@ -705,13 +646,7 @@ fn cabin_no_config_disables_discovery() {
 profile = "release"
 "#,
     );
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin(), dir.path());
     let loaded = value["config"]["loaded_files"]
         .as_array()
         .expect("loaded_files array");
@@ -724,21 +659,15 @@ fn explicit_config_path_loads_a_specific_file() {
     let dir = project_dir(MINIMAL_PROJECT);
     let explicit = TempDir::new().unwrap();
     let explicit_path = explicit.path().join("explicit.toml");
-    assert_fs::fixture::ChildPath::new(&explicit_path)
-        .write_str(
-            r#"[build]
-profile = "release"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG", &explicit_path)
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    write(
+        explicit.path(),
+        "explicit.toml",
+        "[build]\nprofile = \"release\"\n",
+    );
+    let value = metadata(
+        cabin_with_config().env("CABIN_CONFIG", &explicit_path),
+        dir.path(),
+    );
     let loaded = value["config"]["loaded_files"]
         .as_array()
         .expect("loaded_files array");
@@ -771,72 +700,37 @@ fn explicit_config_path_missing_yields_clear_error() {
 }
 
 #[test]
-fn invalid_top_level_table_in_config_yields_clear_error() {
-    let dir = project_dir(MINIMAL_PROJECT);
-    write_workspace_config(
-        dir.path(),
-        r#"[networking]
-mode = "offline"
-"#,
-    );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&assertion);
-    assert!(
-        stderr.contains("unknowntop-levelconfigtable"),
-        "expected unknown-table error, got: {stderr}"
-    );
-}
-
-#[test]
-fn auth_token_keys_in_config_are_rejected() {
-    let dir = project_dir(MINIMAL_PROJECT);
-    write_workspace_config(
-        dir.path(),
-        r#"[auth]
-token = "secret"
-"#,
-    );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&assertion);
-    assert!(
-        stderr.contains("doesnothandlecredentials"),
-        "expected auth rejection, got: {stderr}"
-    );
-}
-
-#[test]
-fn target_conditioned_config_table_yields_clear_error() {
-    let dir = project_dir(MINIMAL_PROJECT);
-    write_workspace_config(
-        dir.path(),
-        r#"[target.'cfg(os = "linux")'.toolchain]
-cxx = "clang++"
-"#,
-    );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&assertion);
-    assert!(
-        stderr.contains("target-conditionedconfigtablesarenotsupported"),
-        "expected target-conditioned rejection, got: {stderr}"
-    );
+fn a_config_that_cabin_refuses_yields_a_clear_error() {
+    for (config, expected) in [
+        (
+            "[networking]\nmode = \"offline\"\n",
+            &["unknowntop-levelconfigtable"][..],
+        ),
+        (
+            "[auth]\ntoken = \"secret\"\n",
+            &["doesnothandlecredentials"],
+        ),
+        (
+            "[target.'cfg(os = \"linux\")'.toolchain]\ncxx = \"clang++\"\n",
+            &["target-conditionedconfigtablesarenotsupported"],
+        ),
+        (
+            "[build]\ncompiler-wrapper = \"   \"\n",
+            &["compiler-wrapper", "mustnotbeempty"],
+        ),
+    ] {
+        let dir = project_dir(MINIMAL_PROJECT);
+        write_workspace_config(dir.path(), config);
+        let assertion = cabin_with_config()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        for text in expected {
+            assert!(stderr.contains(text), "{config}: {stderr}");
+        }
+    }
 }
 
 #[test]
@@ -849,11 +743,9 @@ index-path = "registry"
 index-url = "https://example.com/index"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
     let assertion = cabin_with_config()
         .args(["metadata", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure()
         .stdout("");
@@ -906,29 +798,6 @@ fn config_errors_show_each_cause_once() {
 }
 
 #[test]
-fn whitespace_compiler_wrapper_in_config_yields_clear_error() {
-    let dir = project_dir(MINIMAL_PROJECT);
-    write_workspace_config(
-        dir.path(),
-        r#"[build]
-compiler-wrapper = "   "
-"#,
-    );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&assertion);
-    assert!(
-        stderr.contains("compiler-wrapper") && stderr.contains("mustnotbeempty"),
-        "expected wrapper-value error, got: {stderr}"
-    );
-}
-
-#[test]
 fn registry_index_path_default_resolves_relative_to_workspace_config() {
     let dir = project_dir(MINIMAL_PROJECT);
     write_workspace_config(
@@ -937,15 +806,7 @@ fn registry_index_path_default_resolves_relative_to_workspace_config() {
 index-path = "registry"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(&mut cabin_with_config(), dir.path());
     let registry = &value["config"]["registry"];
     assert_eq!(registry["kind"].as_str(), Some("path"));
     let resolved = registry["value"]
@@ -984,9 +845,10 @@ pub(super) fn package_ignoring_config(manifest: &Path) -> (String, Vec<u8>) {
 #[test]
 fn config_does_not_appear_in_published_package_metadata() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[package]
 name = "demo"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -995,11 +857,8 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/lib.cc"]
 "#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 0; }\n")
-        .unwrap();
+    );
+    write(dir.path(), "src/lib.cc", "int demo() { return 0; }\n");
     write_workspace_config(
         dir.path(),
         r#"[build]
@@ -1007,13 +866,11 @@ profile = "release"
 compiler-wrapper = "ccache"
 "#,
     );
-    let metadata = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--no-compiler-wrapper")
-        .assert()
-        .success();
-    let value: serde_json::Value = serde_json::from_slice(&metadata.get_output().stdout).unwrap();
+    let value = run_json(
+        cabin_with_config()
+            .args(["metadata", "--no-compiler-wrapper", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml")),
+    );
     assert_eq!(value["config"]["build"]["profile"]["name"], "release");
     assert_eq!(value["config"]["compiler_wrapper"]["request"], "ccache");
     let (body, archive) = package_ignoring_config(&dir.path().join("cabin.toml"));
@@ -1035,23 +892,11 @@ compiler-wrapper = "ccache"
 fn cli_index_path_overrides_config_registry() {
     // Each index offers a different `fmt` version, so the resolved
     // version names the index that was read.
-    let dir = project_dir(
-        r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-    );
+    let dir = project_dir(FMT_PROJECT);
     // The CLI index holds the lower version, so reading both would pick
     // the config index's.
     for (index, version) in [("config-index", "10.2.1"), ("cli-index", "10.1.0")] {
-        dir.child(format!("{index}/fmt.json"))
-            .write_str(&format!(
-                r#"{{ "schema": 1, "name": "fmt", "versions": {{ "{version}": {{ "license": "MIT", "dependencies": {{}} }} }} }}"#
-            ))
-            .unwrap();
+        write_fmt_index(&dir.path().join(index), version);
     }
     write_workspace_config(
         dir.path(),
@@ -1059,13 +904,11 @@ fmt = ">=10.0.0 <11.0.0"
 index-path = "../config-index"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
     cabin_with_config()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-path"])
         .arg(dir.path().join("cli-index"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .success()
         .stdout(predicate::str::contains("fmt 10.1.0"));
@@ -1077,23 +920,10 @@ fn no_index_anywhere_for_a_versioned_dep_uses_the_default_registry() {
     // config supplies one, the default hosted registry applies.
     // `--offline` observes that without network traffic: the error
     // names the default URL.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-        )
-        .unwrap();
-    let user_home = TempDir::new().unwrap();
+    let dir = project_dir(FMT_PROJECT);
     let assertion = cabin_with_config()
         .args(["resolve", "--offline", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -1109,25 +939,9 @@ fn source_replacement_applies_to_the_default_registry() {
     // URL: a `[source-replacement]` entry for its origin reroutes
     // the whole pipeline, so a project with nothing but versioned
     // deps resolves entirely from the local mirror.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-        )
-        .unwrap();
+    let dir = project_dir(FMT_PROJECT);
     let user_home = TempDir::new().unwrap();
-    user_home
-        .child("mirror/fmt.json")
-        .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
-        )
-        .unwrap();
+    write_fmt_index(&user_home.path().join("mirror"), "10.2.1");
     // Absolute path with forward slashes: TOML-safe on every
     // platform (Windows accepts `/` separators).
     let mirror = user_home
@@ -1136,12 +950,13 @@ fmt = ">=10.0.0 <11.0.0"
         .display()
         .to_string()
         .replace('\\', "/");
-    user_home
-        .child("config.toml")
-        .write_str(&format!(
+    write(
+        user_home.path(),
+        "config.toml",
+        &format!(
             "[source-replacement]\n\"https://registry.cabinpkg.com\" = {{ index-path = \"{mirror}\" }}\n",
-        ))
-        .unwrap();
+        ),
+    );
     cabin_with_config()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -1156,32 +971,15 @@ fn source_replacement_index_path_resolves_against_its_config_file() {
     // Run from the project root, where `../mirror` names a different
     // directory than it does from `.cabin/`.  The lockfile keeps the
     // path as written so it carries no machine-local state.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-        )
-        .unwrap();
-    dir.child("mirror/fmt.json")
-        .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
-        )
-        .unwrap();
+    let dir = project_dir(FMT_PROJECT);
+    write_fmt_index(&dir.path().join("mirror"), "10.2.1");
     write_workspace_config(
         dir.path(),
         "[source-replacement]\n\"https://registry.cabinpkg.com\" = { index-path = \"../mirror\" }\n",
     );
-    let user_home = TempDir::new().unwrap();
     cabin_with_config()
         .current_dir(dir.path())
         .arg("resolve")
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .success()
         .stdout(predicate::str::contains("fmt 10.2.1"));
@@ -1199,16 +997,7 @@ fn metadata_reports_config_supplied_toolchain_cxx() {
     let _cxx = fake_tool_with_output(bin.path(), "fake-clang++", "clang version 17.0.6\n", "", 0);
     let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
     write_workspace_config(dir.path(), "[toolchain]\ncxx = \"fake-clang++\"\n");
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .env("PATH", bin.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(cabin_with_config().env("PATH", bin.path()), dir.path());
     let cxx_view = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(cxx_view["spec"].as_str(), Some("fake-clang++"));
     assert_eq!(cxx_view["source"].as_str(), Some("package-config"));
@@ -1241,17 +1030,12 @@ cxx = "{cxx}"
             cxx = config_cxx.display()
         ),
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .env("PATH", bin.path())
-        .env("CXX", &env_cxx)
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(
+        cabin_with_config()
+            .env("PATH", bin.path())
+            .env("CXX", &env_cxx),
+        dir.path(),
+    );
     let cxx_view = &value["toolchain"]["tools"]["cxx"];
     assert_eq!(cxx_view["spec"].as_str(), Some(env_cxx.to_str().unwrap()));
     assert_eq!(cxx_view["source"].as_str(), Some("env"));
@@ -1271,16 +1055,7 @@ fn config_supplies_compiler_wrapper_default() {
 compiler-wrapper = "ccache"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .env("PATH", bin.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = metadata(cabin_with_config().env("PATH", bin.path()), dir.path());
     let wrapper = &value["toolchain"]["compiler_wrapper"];
     assert_eq!(wrapper["kind"].as_str(), Some("ccache"));
     assert_eq!(wrapper["source"].as_str(), Some("package-config"));
@@ -1303,17 +1078,12 @@ fn no_compiler_wrapper_flag_overrides_config_default() {
 compiler-wrapper = "ccache"
 "#,
     );
-    let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--no-compiler-wrapper"])
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .env("PATH", bin.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(
+        cabin_with_config()
+            .args(["metadata", "--no-compiler-wrapper", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .env("PATH", bin.path()),
+    );
     assert!(value["toolchain"]["compiler_wrapper"].is_null());
     // The config block still records the default.
     assert_eq!(
@@ -1327,18 +1097,7 @@ fn config_does_not_change_lockfile_layout() {
     // A `[registry]` config setting must not bleed into the
     // lockfile shape: resolving through the config yields the same
     // `cabin.lock` as resolving the same index through the CLI.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-fmt = ">=10.0.0 <11.0.0"
-"#,
-        )
-        .unwrap();
+    let dir = project_dir(FMT_PROJECT);
     write_workspace_config(
         dir.path(),
         r#"[registry]
@@ -1346,16 +1105,10 @@ index-path = "registry"
 "#,
     );
     let index = dir.path().join(".cabin/registry");
-    dir.child(".cabin/registry/fmt.json")
-        .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
-        )
-        .unwrap();
-    let user_home = TempDir::new().unwrap();
+    write_fmt_index(&index, "10.2.1");
     cabin_with_config()
         .args(["resolve", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .success();
     let lockfile = dir.path().join("cabin.lock");
@@ -1441,10 +1194,12 @@ fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
         ),
     ] {
         let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
-            .unwrap();
-        dir.child(file).write_str(text).unwrap();
+        write(
+            dir.path(),
+            "cabin.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        write(dir.path(), file, text);
         let assertion = cabin_with_config()
             .args(command)
             .current_dir(dir.path())
@@ -1540,9 +1295,11 @@ fn a_mistake_on_the_command_line_is_shown_without_credentials() {
         (&["--color", "always", "login", token], "unexpectedargument"),
     ] {
         let dir = TempDir::new().unwrap();
-        dir.child("cabin.toml")
-            .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
-            .unwrap();
+        write(
+            dir.path(),
+            "cabin.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
         let assertion = cabin()
             .args(args)
             .current_dir(dir.path())
