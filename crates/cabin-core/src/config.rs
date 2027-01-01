@@ -73,20 +73,6 @@ pub struct Features {
 }
 
 impl Features {
-    /// Convenience constructor for `Package::new`-style call sites.
-    ///
-    /// # Errors
-    /// Returns a [`ValidationError`] when the resulting feature set fails
-    /// [`Features::validate`] (see that method for the specific conditions).
-    pub fn new(
-        default: Vec<String>,
-        features: BTreeMap<String, Vec<String>>,
-    ) -> Result<Self, ValidationError> {
-        let me = Self { default, features };
-        me.validate()?;
-        Ok(me)
-    }
-
     /// Validate identifier grammar, the reserved `default` key,
     /// internal references between local features, and local
     /// cycles. `dep:` / `dep/feature` entries are validated for

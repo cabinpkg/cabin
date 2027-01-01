@@ -91,12 +91,6 @@ impl SourceLanguage {
     }
 }
 
-impl std::fmt::Display for SourceLanguage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_key())
-    }
-}
-
 /// Classify a source file by its filename extension.  Returns
 /// `None` when the extension is missing or unrecognized.
 ///

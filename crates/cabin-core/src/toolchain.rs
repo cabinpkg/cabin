@@ -13,7 +13,6 @@
 //! `cabin`.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::PathBuf;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -66,12 +65,6 @@ impl ToolKind {
             ToolKind::CxxCompiler => "CXX",
             ToolKind::Archiver => "AR",
         }
-    }
-}
-
-impl fmt::Display for ToolKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_key())
     }
 }
 

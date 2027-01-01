@@ -1233,17 +1233,6 @@ pub enum InterfaceStandardSource {
 
 crate::impl_serde!(Serialize for InterfaceStandardSource);
 
-impl InterfaceStandardSource {
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            Self::Target => "target",
-            Self::Package => "package",
-            Self::CompileStandard => "compile-standard",
-            Self::Workspace => "workspace",
-        }
-    }
-}
-
 /// A resolved implementation standard plus where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(remote = "ResolvedStandard")]

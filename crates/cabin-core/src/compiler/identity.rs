@@ -145,12 +145,6 @@ impl ArchiverKind {
     }
 }
 
-impl fmt::Display for ArchiverKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_key())
-    }
-}
-
 /// Decomposed compiler / archiver version (`major.minor.patch`).
 ///
 /// `major` is required; `minor` and `patch` are optional because

@@ -19,7 +19,6 @@
 //! lives in `cabin-manifest`; CLI flag handling lives in
 //! `cabin`.
 
-use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -74,12 +73,6 @@ impl BuiltinProfile {
             "release" => Some(BuiltinProfile::Release),
             _ => None,
         }
-    }
-}
-
-impl fmt::Display for BuiltinProfile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -156,12 +149,6 @@ impl OptLevel {
             OptLevel::S => "s",
             OptLevel::Z => "z",
         }
-    }
-}
-
-impl fmt::Display for OptLevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -278,18 +265,6 @@ impl ProfileName {
 impl fmt::Display for ProfileName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for ProfileName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for ProfileName {
-    fn borrow(&self) -> &str {
-        &self.0
     }
 }
 

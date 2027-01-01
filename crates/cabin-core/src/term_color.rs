@@ -81,12 +81,6 @@ impl ColorChoice {
     }
 }
 
-impl fmt::Display for ColorChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// Error returned when the value of `CABIN_TERM_COLOR` does not
 /// match `auto` / `always` / `never`.
 ///

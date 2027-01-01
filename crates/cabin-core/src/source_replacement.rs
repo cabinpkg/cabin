@@ -127,11 +127,6 @@ pub struct SourceReplacementSettings {
 }
 
 impl SourceReplacementSettings {
-    /// Whether the table carries no entries.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Resolve `initial` through the replacement chain.  Returns
     /// the terminal source plus every `original` walked through,
     /// in walk order.  Hops match replacements as written; a
