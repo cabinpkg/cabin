@@ -29,6 +29,6 @@ pub use identity::{
 pub use parsing::{parse_ar_version_output, parse_cxx_version_output, parse_llvm_version};
 pub use report::{ToolDetection, ToolchainDetectionReport};
 pub use validation::{
-    ToolDetectionError, validate_ar_for_backend, validate_c_standards, validate_cc_for_backend,
-    validate_cxx_for_backend, validate_cxx_standards, validate_fp_contract_off,
+    ToolDetectionError, validate_ar_for_backend, validate_compiler_for_backend,
+    validate_fp_contract_off, validate_standards,
 };

@@ -15,8 +15,7 @@ use cabin_core::{
     ArchiverKind, CStandard, CompilerKind, CxxStandard, FpContract, LanguageStandard,
     ResolvedLanguageStandards, ResolvedToolchain, SourceLanguage, Target, ToolKind,
     ToolchainDetectionReport, classify_source, effective_c, validate_ar_for_backend,
-    validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
-    validate_cxx_standards, validate_fp_contract_off,
+    validate_compiler_for_backend, validate_fp_contract_off, validate_standards,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -266,11 +265,7 @@ pub fn validate_toolchain_for_backend(
     let lead = toolchain.lead();
     let lead_spec = lead.spec.display();
     let lead_kind = report.lead().identity.kind;
-    if lead.kind == ToolKind::CCompiler {
-        validate_cc_for_backend(&lead_spec, lead_kind)?;
-    } else {
-        validate_cxx_for_backend(&lead_spec, lead_kind)?;
-    }
+    validate_compiler_for_backend(lead.kind, &lead_spec, lead_kind)?;
     let ar_spec = toolchain.ar.spec.display();
     validate_ar_for_backend(&ar_spec, report.ar.identity.kind)?;
 
@@ -308,8 +303,7 @@ pub fn validate_toolchain_for_backend(
 ///
 /// # Errors
 /// Returns [`BuildError::UnsupportedToolchain`] wrapping the first
-/// failing check ([`cabin_core::ToolDetectionError::CxxLacksStandard`],
-/// [`cabin_core::ToolDetectionError::CLacksStandard`],
+/// failing check ([`cabin_core::ToolDetectionError::LacksStandard`],
 /// [`cabin_core::ToolDetectionError::LacksFpContractOff`], or a C
 /// backend-shape error) and [`BuildError::MixedToolchainDialects`]
 /// when a C compile exists but the C compiler's dialect differs
@@ -324,7 +318,8 @@ pub fn validate_toolchain_standards(
         let cxx_spec = cxx_tool.spec.display();
         let off = &requested.fp_contract_off;
         validate_fp_contract_off(&cxx_spec, &cxx.identity, SourceLanguage::Cxx, off)?;
-        validate_cxx_standards(&cxx_spec, &cxx.identity, &requested.cxx)?;
+        let standards = requested.cxx.iter().copied().map(LanguageStandard::Cxx);
+        validate_standards(&cxx_spec, &cxx.identity, standards)?;
     }
     // The C compiler is only validated when a C compile was
     // planned.  The resolver fills the optional `cc` slot from the
@@ -335,7 +330,7 @@ pub fn validate_toolchain_standards(
         && let (Some(cc_tool), Some(cc_detection)) = (toolchain.cc.as_ref(), report.cc.as_ref())
     {
         let cc_spec = cc_tool.spec.display();
-        validate_cc_for_backend(&cc_spec, cc_detection.identity.kind)?;
+        validate_compiler_for_backend(ToolKind::CCompiler, &cc_spec, cc_detection.identity.kind)?;
         // Without a C++ compiler the C compiler is the lead, so this
         // only compares the two when both exist.
         let lead = toolchain.lead();
@@ -354,7 +349,8 @@ pub fn validate_toolchain_standards(
         }
         let off = &requested.fp_contract_off;
         validate_fp_contract_off(&cc_spec, &cc_detection.identity, SourceLanguage::C, off)?;
-        validate_c_standards(&cc_spec, &cc_detection.identity, &requested.c)?;
+        let standards = requested.c.iter().copied().map(LanguageStandard::C);
+        validate_standards(&cc_spec, &cc_detection.identity, standards)?;
     }
     Ok(())
 }

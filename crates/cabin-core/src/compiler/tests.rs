@@ -1,7 +1,7 @@
 use super::report::{ar_capabilities_as_json, cxx_capabilities_as_json};
 use super::*;
-use crate::language_standard::{CStandard, CxxStandard};
-use std::assert_matches;
+use crate::language_standard::{CStandard, CxxStandard, LanguageStandard};
+use crate::toolchain::ToolKind;
 
 /// What the rules read of a compiler: its kind, and its version unless
 /// `version` is unreadable.
@@ -260,7 +260,7 @@ fn validate_accepts_msvc_cxx() {
     let id = identity(CompilerKind::Msvc, "unreadable");
     let caps = derive_cxx_capabilities(&id);
     assert!(caps.msvc_style_flags.supported);
-    validate_cxx_for_backend("cl", id.kind).unwrap();
+    validate_compiler_for_backend(ToolKind::CxxCompiler, "cl", id.kind).unwrap();
 }
 
 fn msvc_identity(version: &str) -> CompilerIdentity {
@@ -399,52 +399,40 @@ fn zc_cplusplus_follows_the_cl_version() {
 #[test]
 fn validate_standards_rejects_msvc_too_old_for_std_flags() {
     let old = msvc_identity("19.00.24210");
-    // C++ build requesting the default c++17: rejected.
-    let err = validate_cxx_standards(
-        "cl.exe",
-        &old,
-        &std::collections::BTreeSet::from([CxxStandard::Cxx17]),
-    )
-    .unwrap_err();
-    assert_matches!(
-        err,
-        ToolDetectionError::CxxLacksStandard {
-            standard: CxxStandard::Cxx17,
-            ..
-        }
-    );
-    // C build requesting the default c11: rejected.
-    let err = validate_c_standards(
-        "cl.exe",
-        &old,
-        &std::collections::BTreeSet::from([CStandard::C11]),
-    )
-    .unwrap_err();
-    assert_matches!(
-        err,
-        ToolDetectionError::CLacksStandard {
-            standard: CStandard::C11,
-            ..
-        }
-    );
-    // The set is validated, not the maximum: modern cl supports
+    for (standard, language) in [
+        (LanguageStandard::Cxx(CxxStandard::Cxx17), "C++"),
+        (LanguageStandard::C(CStandard::C11), "C"),
+    ] {
+        let err = validate_standards("cl.exe", &old, [standard]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "selected {language} compiler `cl.exe` (msvc) does not support the requested {language} standard `{standard}`: the detected compiler version predates support for this standard's flag"
+            )
+        );
+    }
+    // Each standard is validated, not the maximum: modern cl supports
     // c++20 but still rejects a c++11 request, with the
     // no-stable-flag detail.
     let modern = msvc_identity("19.39.33523");
-    let err = validate_cxx_standards(
+    let err = validate_standards(
         "cl.exe",
         &modern,
-        &std::collections::BTreeSet::from([CxxStandard::Cxx11, CxxStandard::Cxx20]),
+        [
+            LanguageStandard::Cxx(CxxStandard::Cxx14),
+            LanguageStandard::Cxx(CxxStandard::Cxx11),
+            LanguageStandard::Cxx(CxxStandard::Cxx20),
+        ],
     )
     .unwrap_err();
     match err {
-        ToolDetectionError::CxxLacksStandard {
+        ToolDetectionError::LacksStandard {
             standard, detail, ..
         } => {
-            assert_eq!(standard, CxxStandard::Cxx11);
+            assert_eq!(standard, LanguageStandard::Cxx(CxxStandard::Cxx11));
             assert!(detail.contains("no stable flag"), "detail: {detail}");
         }
-        other => panic!("expected CxxLacksStandard, got {other:?}"),
+        other => panic!("expected LacksStandard, got {other:?}"),
     }
 }
 
@@ -468,35 +456,35 @@ fn clang_cl_speaks_msvc_dialect_with_version_gated_standards() {
 }
 
 #[test]
-fn validate_rejects_unknown_cxx() {
-    let err = validate_cxx_for_backend("custom-cxx", CompilerKind::Unknown).unwrap_err();
-    assert_matches!(err, ToolDetectionError::UnknownCxxRequiresGccStyle { .. });
+fn validate_rejects_an_unknown_compiler() {
+    for (tool, label) in [
+        (ToolKind::CCompiler, "C compiler"),
+        (ToolKind::CxxCompiler, "C++ compiler"),
+    ] {
+        let err = validate_compiler_for_backend(tool, "custom", CompilerKind::Unknown).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "selected {label} `custom` could not be identified and the current backend requires GCC-style flags"
+            )
+        );
+    }
 }
 
 #[test]
 fn validate_standards_rejects_gcc_too_old_for_cxx17() {
     let id = identity(CompilerKind::Gcc, "4.8.5");
-    let err = validate_cxx_standards(
-        "g++",
-        &id,
-        &std::collections::BTreeSet::from([CxxStandard::Cxx17]),
-    )
-    .unwrap_err();
+    let err =
+        validate_standards("g++", &id, [LanguageStandard::Cxx(CxxStandard::Cxx17)]).unwrap_err();
     match err {
-        ToolDetectionError::CxxLacksStandard {
+        ToolDetectionError::LacksStandard {
             standard, detail, ..
         } => {
-            assert_eq!(standard, CxxStandard::Cxx17);
+            assert_eq!(standard, LanguageStandard::Cxx(CxxStandard::Cxx17));
             assert!(detail.contains("version predates"), "detail: {detail}");
         }
-        other => panic!("expected CxxLacksStandard, got {other:?}"),
+        other => panic!("expected LacksStandard, got {other:?}"),
     }
-}
-
-#[test]
-fn validate_cc_rejects_unknown_compiler_without_gcc_style() {
-    let err = validate_cc_for_backend("custom-cc", CompilerKind::Unknown).unwrap_err();
-    assert_matches!(err, ToolDetectionError::UnknownCRequiresGccStyle { .. });
 }
 
 #[test]

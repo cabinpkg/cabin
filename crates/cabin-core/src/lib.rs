@@ -60,8 +60,7 @@ pub use compiler::{
     ToolDetectionError, ToolchainDetectionReport, c_standard_capability, cxx_standard_capability,
     derive_ar_capabilities, derive_cxx_capabilities, parse_ar_version_output,
     parse_cxx_version_output, standard_support_detail, validate_ar_for_backend,
-    validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
-    validate_cxx_standards, validate_fp_contract_off,
+    validate_compiler_for_backend, validate_fp_contract_off, validate_standards,
 };
 pub use compiler_wrapper::{
     CompilerWrapperIdentity, CompilerWrapperKind, CompilerWrapperParseError,
