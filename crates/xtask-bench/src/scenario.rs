@@ -8,8 +8,8 @@ use std::time::SystemTime;
 
 use cabin_build::gc;
 use camino::Utf8PathBuf;
-use xtask_bench::Groups;
 use xtask_bench::fixture::{self, Lang, ProjectShape};
+use xtask_bench::{Groups, Work};
 
 /// Where [`Mutation::Stale`] plants its outputs.
 const STALE_DIR: &str = "build/stale";
@@ -147,21 +147,10 @@ pub enum Expect {
     Success,
     /// Exit status 0 and Ninja ran no action.
     NoActions,
-    /// Exit status 0, Ninja ran no action, and the plan names exactly
-    /// this many compiles in `compile_commands.json`, whose objects exist.
-    Idle(usize),
-    /// Exit status 0, Ninja ran no action, and its log names exactly this
-    /// many syntax checks and nothing else.
-    Checked(usize),
+    /// Exit status 0 and exactly this work.
+    Work(Work),
     /// Exit status 0 and Ninja compiled exactly this many objects.
     Compiles(usize),
-    /// Exit status 0, the plan is as for `Idle`, and Ninja compiled
-    /// exactly this many objects and wrote exactly this many other files.
-    Rebuilds {
-        planned: usize,
-        compiles: usize,
-        others: usize,
-    },
     /// Exit status 0 and Ninja compiled at least one object.
     Builds,
     /// Exit status 0 and `cabin.lock` lists exactly this many packages.
@@ -355,7 +344,7 @@ fn project_scenarios(shape: ProjectShape) -> [Scenario; 9] {
             .expect(Expect::Compiles(shape.common_includers())),
         Scenario::new(format!("check/noop-{s}"), project, CHECK)
             .setup(CHECK)
-            .expect(Expect::Checked(shape.sources + 1)),
+            .expect(Expect::Work(Work::Checked(shape.sources + 1))),
         Scenario::new(format!("test/run-{s}"), project, TEST)
             .setup(TEST)
             .prepare(Mutation::Remove("junit.xml".to_owned()))
@@ -391,14 +380,14 @@ fn module_scenarios() -> [Scenario; 3] {
             .setup(RUN)
             .setup(CLEAN)
             .setup(BUILD)
-            .expect(Expect::Idle(2))
+            .expect(Expect::Work(Work::Idle(2)))
             .opt_in(),
         Scenario::new("modules/noop-build-script", Fixture::ModuleScript, BUILD)
             .setup(RUN)
             .setup(CLEAN)
             .setup(BUILD)
             // The module, the script and the program.
-            .expect(Expect::Idle(3))
+            .expect(Expect::Work(Work::Idle(3)))
             .keeps(SCRIPT_STAMP)
             .opt_in(),
     ]
@@ -412,7 +401,7 @@ fn workspace_scenarios() -> Vec<Scenario> {
         Scenario::new("workspace/tree", Fixture::Workspace, &["tree"]),
         Scenario::new("workspace/build-noop", Fixture::Workspace, BUILD)
             .setup(BUILD)
-            .expect(Expect::Idle(whole_workspace)),
+            .expect(Expect::Work(Work::Idle(whole_workspace))),
         // `run` fails unless the program saw what the script generates.
         // What the check then looks at comes from `build` alone.
         Scenario::new("build-script/noop", Fixture::BuildScript, BUILD)
@@ -420,7 +409,7 @@ fn workspace_scenarios() -> Vec<Scenario> {
             .setup(CLEAN)
             .setup(BUILD)
             // The script and the program.
-            .expect(Expect::Idle(2))
+            .expect(Expect::Work(Work::Idle(2)))
             .keeps(SCRIPT_STAMP),
         // The first member depends on no other one.
         Scenario::new(
@@ -429,7 +418,7 @@ fn workspace_scenarios() -> Vec<Scenario> {
             BUILD_FIRST,
         )
         .setup(BUILD_FIRST)
-        .expect(Expect::Idle(fixture::MEMBER_SOURCES)),
+        .expect(Expect::Work(Work::Idle(fixture::MEMBER_SOURCES))),
         // Only the second member includes a header of the first.  Both are
         // archived again.
         Scenario::new("workspace/touch-public-header", Fixture::Workspace, BUILD)
@@ -437,11 +426,11 @@ fn workspace_scenarios() -> Vec<Scenario> {
             .prepare(Mutation::Touch(
                 "packages/m000/include/m000/api.h".to_owned(),
             ))
-            .expect(Expect::Rebuilds {
+            .expect(Expect::Work(Work::Rebuilds {
                 planned: whole_workspace,
                 compiles: 2 * fixture::MEMBER_SOURCES,
                 others: 2,
-            }),
+            })),
         Scenario::new(
             "gc/clean-10k",
             Fixture::Project(Lang::Cxx),

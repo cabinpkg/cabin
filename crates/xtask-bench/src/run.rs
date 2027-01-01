@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use crate::report::{self, Build, Checkout, Host, Results, Samples, ScenarioResult};
 use crate::scenario::{Expect, Scenario};
 use crate::{ports, serve};
+use xtask_bench::Seen;
 use xtask_bench::fixture::{self, FIXTURE_VERSION};
 
 pub struct Binary {
@@ -221,6 +222,8 @@ const MIN_TIME: Duration = Duration::from_secs(3);
 /// The most blocks a binary's runs of one scenario are split into: the
 /// rounds a comparison pairs.
 const MAX_BLOCKS: u32 = 20;
+/// The extensions of the objects that compilers write.
+const OBJECTS: [&str; 2] = ["o", "obj"];
 
 impl Schedule {
     /// The run count of each block, in order.  `pace` is the slowest
@@ -381,13 +384,8 @@ pub fn check(
     let build_dir = prepared.dir.join("build/dev");
     let log = build_dir.join(".ninja_log");
     let before = fs::read(&log).unwrap_or_default();
-    let written = |file| -> Result<_> {
-        let modified = fs::metadata(prepared.dir.join(file)).and_then(|file| file.modified());
-        modified.with_context(|| format!("reading `{file}`"))
-    };
-    // Verus has no specification of file times.  This assumes that a write
-    // changes the time of the file.
-    let kept = scenario.keeps.map(written).transpose()?;
+    let keeps = scenario.keeps.map(|file| prepared.dir.join(file));
+    let kept = keeps.as_deref().map(written).transpose()?;
     let check_traces = prepared.traces.join("check");
     let output = cabin(ctx, binary, prepared, &prepared.args)
         .env(cabin_env::CABIN_TRACE_DIR, &check_traces)
@@ -398,10 +396,11 @@ pub fn check(
         let after = fs::read(&log).with_context(|| format!("reading {}", log.display()))?;
         ninja_actions(&before, &after)
     })?;
-    if let Some(file) = scenario.keeps {
+    if let Some(file) = keeps {
         ensure!(
-            kept == Some(written(file)?),
-            "expected `{file}` to be left alone, but the run wrote it"
+            kept == Some(written(&file)?),
+            "expected `{}` to be left alone, but the run wrote it",
+            file.display()
         );
     }
 
@@ -427,51 +426,65 @@ fn exactly(expected: usize, what: &str, found: usize) -> Result<()> {
     Ok(())
 }
 
-/// Confirm that the last build in `dir` planned exactly `expected`
-/// compiles and that the object of each is there.
-fn verify_plan(dir: &Path, expected: usize) -> Result<()> {
-    let commands = fs::read(dir.join("build/dev/compile_commands.json"))
+/// When `file` was last written.
+///
+/// Verus has no specification of file times.  [`check`] assumes that a
+/// write changes the time, as `a_write_changes_the_time_of_a_file` shows.
+fn written(file: &Path) -> Result<SystemTime> {
+    let modified = fs::metadata(file).and_then(|file| file.modified());
+    modified.with_context(|| format!("reading {}", file.display()))
+}
+
+/// How many of `outputs` have one of `extensions`.
+fn count(outputs: &[String], extensions: &[&str]) -> usize {
+    outputs
+        .iter()
+        .filter_map(|output| Path::new(output).extension())
+        .filter(|found| extensions.iter().any(|e| found.eq_ignore_ascii_case(e)))
+        .count()
+}
+
+/// Count the files of the build in `dir` after a run that wrote `ran`.
+///
+/// Verus has no specifications for file I/O, `serde_json` and `Path`.  This
+/// assumes that `compile_commands.json` names the plan and Ninja's log the
+/// work.  `a_check_accepts_only_the_work_of_its_scenario` covers the counts.
+fn look(dir: &Path, ran: &[String]) -> Result<Seen> {
+    let profile = dir.join("build/dev");
+    let commands = fs::read(profile.join("compile_commands.json"))
         .context("reading `compile_commands.json`")?;
-    let planned = serde_json::from_slice::<Vec<serde_json::Value>>(&commands)?;
-    exactly(expected, "planned compiles", planned.len())?;
-    let written = |compile: &&serde_json::Value| {
+    let planned: Vec<serde_json::Value> = serde_json::from_slice(&commands)?;
+    let exists = |compile: &&serde_json::Value| {
         let output = compile["output"].as_str();
         output.is_some_and(|output| dir.join(output).exists())
     };
-    let objects = planned.iter().filter(written).count();
-    exactly(expected, "objects of those compiles", objects)
+    let log = fs::read(profile.join(".ninja_log")).context("reading Ninja's log")?;
+    let logged = ninja_actions(&[], &log)?;
+    let compiled = count(ran, &OBJECTS);
+    let checks = count(&logged, &["check"]);
+    Ok(Seen {
+        planned: planned.len(),
+        objects: planned.iter().filter(exists).count(),
+        compiled,
+        others: ran.len() - compiled,
+        checks,
+        unchecked: logged.len() - checks,
+    })
 }
 
 /// Confirm the check run, which printed `stdout`, did what the scenario
 /// claims.  `actions` reads the Ninja actions the run appended to the log.
 ///
-/// Verus has no specifications for file I/O, `serde_json`, `Path` and
-/// `anyhow`, so it checks neither this nor [`verify_plan`].  They assume
-/// that Ninja's log and `compile_commands.json` describe the run.  For
-/// `Idle`, `Checked`, `Rebuilds` and `Prints` they decide only that each
-/// count is the one the scenario names, which
-/// `a_check_accepts_only_the_work_of_its_scenario` covers.
+/// The proved [`xtask_bench::Work::is_shown`] decides about the files of a
+/// build.  The other arms compare what they read themselves, from files and
+/// text that Verus has no specifications for.
 fn verify(
     expect: &Expect,
     dir: &Path,
     stdout: &[u8],
     actions: impl Fn() -> Result<Vec<String>>,
 ) -> Result<()> {
-    let count = |outputs: &[String], extensions: &[&str]| {
-        outputs
-            .iter()
-            .filter_map(|output| Path::new(output).extension())
-            .filter(|found| extensions.iter().any(|e| found.eq_ignore_ascii_case(e)))
-            .count()
-    };
-    let objects = ["o", "obj"];
-    let compiled = || anyhow::Ok(count(&actions()?, &objects));
-    let only = |outputs: &[String], extensions: &[&str], expected: usize, others: usize| {
-        let found = count(outputs, extensions);
-        let what = format!("`.{}` files in Ninja's log", extensions[0]);
-        exactly(expected, &what, found)?;
-        exactly(others, "other files there", outputs.len() - found)
-    };
+    let compiled = || anyhow::Ok(count(&actions()?, &OBJECTS));
     let no_actions = || -> Result<()> {
         let ran = actions()?;
         ensure!(
@@ -484,24 +497,11 @@ fn verify(
     match expect {
         Expect::Success => {}
         Expect::NoActions => no_actions()?,
-        Expect::Idle(expected) => {
-            no_actions()?;
-            verify_plan(dir, *expected)?;
-        }
-        Expect::Checked(expected) => {
-            no_actions()?;
-            let log = fs::read(dir.join("build/dev/.ninja_log")).context("reading Ninja's log")?;
-            only(&ninja_actions(&[], &log)?, &["check"], *expected, 0)?;
+        Expect::Work(work) => {
+            let seen = look(dir, &actions()?)?;
+            ensure!(work.is_shown(seen), "expected {work:?}, found {seen:?}");
         }
         Expect::Compiles(expected) => exactly(*expected, "compiled objects", compiled()?)?,
-        Expect::Rebuilds {
-            planned,
-            compiles,
-            others,
-        } => {
-            verify_plan(dir, *planned)?;
-            only(&actions()?, &objects, *compiles, *others)?;
-        }
         Expect::Builds => ensure!(compiled()? > 0, "expected a build, Ninja compiled nothing"),
         Expect::Locks(expected) => {
             let lock =
@@ -949,6 +949,7 @@ pub fn suite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xtask_bench::Work;
 
     #[test]
     fn only_a_log_that_kept_its_earlier_entries_yields_actions() {
@@ -977,18 +978,29 @@ mod tests {
             let commands = serde_json::to_vec(&commands).unwrap();
             fs::write(profile.join("compile_commands.json"), commands).unwrap();
         };
-        let rebuild = || Expect::Rebuilds {
-            planned: 2,
-            compiles: 1,
-            others: 1,
+        let idle = || Expect::Work(Work::Idle(2));
+        let checked = || Expect::Work(Work::Checked(2));
+        let rebuild = || {
+            Expect::Work(Work::Rebuilds {
+                planned: 2,
+                compiles: 1,
+                others: 1,
+            })
+        };
+        let log = |outputs: &[&str]| {
+            let line = |output: &&str| ["0\t9\t1\t", output, "\taa\n"].concat();
+            let log: String = outputs.iter().map(line).collect();
+            fs::write(profile.join(".ninja_log"), log).unwrap();
         };
 
         for object in ["a.o", "b.o"] {
             fs::write(dir.path().join(object), "").unwrap();
         }
         plan(&["a.o", "b.o"]);
-        assert!(accepts(Expect::Idle(2), "", &[]));
-        assert!(!accepts(Expect::Idle(2), "", &["a.o"]));
+        log(&["a.o", "b.o", "lib.a"]);
+        assert!(accepts(idle(), "", &[]));
+        assert!(!accepts(idle(), "", &["a.o"]));
+        assert!(!accepts(idle(), "", &["lib.a"]));
         assert!(accepts(rebuild(), "", &["a.o", "lib.a"]));
         for ran in [
             &[][..],
@@ -1006,21 +1018,19 @@ mod tests {
             &["a.o", "missing.o"],
         ] {
             plan(planned);
-            assert!(!accepts(Expect::Idle(2), "", &[]), "{planned:?}");
+            assert!(!accepts(idle(), "", &[]), "{planned:?}");
             assert!(!accepts(rebuild(), "", &["a.o", "lib.a"]), "{planned:?}");
         }
 
-        for (logged, checked) in [
+        for (logged, shown) in [
             (&["a.check"][..], false),
             (&["a.check", "b.check", "b.o"], false),
             (&["a.check", "b.check"], true),
         ] {
-            let line = |output: &&str| ["0\t9\t1\t", output, "\taa\n"].concat();
-            let log: String = logged.iter().map(line).collect();
-            fs::write(profile.join(".ninja_log"), log).unwrap();
-            assert_eq!(accepts(Expect::Checked(2), "", &[]), checked, "{logged:?}");
+            log(logged);
+            assert_eq!(accepts(checked(), "", &[]), shown, "{logged:?}");
         }
-        assert!(!accepts(Expect::Checked(2), "", &["a.check"]));
+        assert!(!accepts(checked(), "", &["a.check"]));
 
         assert!(accepts(
             Expect::Prints(2),
@@ -1028,6 +1038,20 @@ mod tests {
             &[]
         ));
         assert!(!accepts(Expect::Prints(2), "app\n  a 1.0.0\n", &[]));
+    }
+
+    #[test]
+    fn a_write_changes_the_time_of_a_file() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let path = dir.path().join("cabin.lock");
+        fs::write(&path, "same").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        assert_eq!(written(&path).unwrap(), old);
+        fs::write(&path, "same").unwrap();
+        assert_ne!(written(&path).unwrap(), old);
     }
 
     #[test]
