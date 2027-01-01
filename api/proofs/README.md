@@ -190,8 +190,9 @@ claim (`crates/cabin-registry-verify/tests/verify.rs`, and `advise.rs`
 for the advisory gate, which is a stutter here), not this model's. The
 digest check appears twice in production - the driver's
 `undeclared_digest` before the inspector runs, and the inspector's own
-hash of the archive against the listing (`checksum_mismatch_is_rejected`)
-- and `bytes = c` stands for both.
+hash of the archive against the listing
+(`listing_version_or_checksum_mismatch_alone_is_rejected`) - and
+`bytes = c` stands for both.
 
 The listing and the pass are one step although the driver performs them
 minutes apart. A `PATCH` lands only while the row is still pending at the
