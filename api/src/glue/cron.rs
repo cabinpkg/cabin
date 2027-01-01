@@ -304,42 +304,15 @@ pub(super) async fn evaluate_budgets(env: &Env) -> worker::Result<()> {
     let now = now_iso8601();
 
     let usage = gather_usage(env, &db, &now).await?;
-    let defaults = breaker::Budgets::default();
-    // Presence arms `reads_blocked`: an operator who set
-    // BUDGET_R2_CLASS_B_MONTH meant to cap read spend, so a value that
-    // does not parse still arms the breaker - loudly, at the built-in
-    // default budget - rather than silently reverting to warn-only
-    // monitoring, which on a paid plan would be uncapped spend behind a
-    // typo.
-    let r2_class_b_env: Option<u64> = env
-        .var("BUDGET_R2_CLASS_B_MONTH")
-        .ok()
-        .map(|var| var.to_string())
-        .map(|value| {
-            value.parse().unwrap_or_else(|_| {
-                console_error!(
-                    "BUDGET_R2_CLASS_B_MONTH is not a number ({value}); \
-                     keeping the read breaker armed with the default budget"
-                );
-                defaults.r2_class_b_month
-            })
-        });
-    let budgets = breaker::Budgets {
-        r2_storage_bytes: env_budget(env, "BUDGET_R2_STORAGE_BYTES", defaults.r2_storage_bytes),
-        r2_class_a_month: env_budget(env, "BUDGET_R2_CLASS_A_MONTH", defaults.r2_class_a_month),
-        workers_requests_day: env_budget(
-            env,
-            "BUDGET_WORKERS_REQ_DAY",
-            defaults.workers_requests_day,
-        ),
-        d1_rows_read_day: env_budget(env, "BUDGET_D1_ROWS_READ_DAY", defaults.d1_rows_read_day),
-        r2_class_b_month: r2_class_b_env.unwrap_or(defaults.r2_class_b_month),
-        r2_class_b_ceiling: if r2_class_b_env.is_some() {
-            breaker::Mode::ReadsBlocked
-        } else {
-            defaults.r2_class_b_ceiling
+    let budgets = breaker::Budgets::from_lookup(
+        |name| env.var(name).ok().map(|var| var.to_string()),
+        |value| {
+            console_error!(
+                "BUDGET_R2_CLASS_B_MONTH is not a number ({value}); \
+                 keeping the read breaker armed with the default budget"
+            );
         },
-    };
+    );
 
     let (candidate, reason) = breaker::evaluate(&usage, &budgets);
     // A missing or corrupt stored mode is WritesBlocked, matching the
@@ -785,13 +758,6 @@ async fn read_health(db: &D1Database) -> worker::Result<Health> {
         .first(None)
         .await?
         .ok_or_else(|| worker::Error::RustError("empty pipeline health result".to_owned()))
-}
-
-fn env_budget(env: &Env, name: &str, default: u64) -> u64 {
-    env.var(name)
-        .ok()
-        .and_then(|var| var.to_string().parse().ok())
-        .unwrap_or(default)
 }
 
 /// One analytics metric via the GraphQL Analytics API; `None` (with a

@@ -1956,35 +1956,12 @@ fn json_error(status: u16, detail: &str) -> worker::Result<Response> {
     Ok(json_response(&error::envelope(detail))?.with_status(status))
 }
 
-/// Renders a governor refusal for the source viewer's charged reads:
-/// the per-user fairness refusal is a coded `429` whose `Retry-After`
-/// reaches the next UTC day; everything else - pool exhausted or an
-/// unreachable governor - is the breaker's coded `503`, mirroring the
-/// bearer plane's rendering with the session plane's headers.
+/// Renders a governor refusal for the source viewer's charged reads
+/// ([`breaker::governor_refusal`]) with the session plane's headers.
 fn source_read_refusal(refusal: Option<&governor::Refusal>) -> worker::Result<Response> {
-    let (status, detail, code, retry_after_secs) = match refusal {
-        Some(governor::Refusal::PrincipalExhausted {
-            retry_after_secs, ..
-        }) => (
-            quota::READ_RATE_LIMITED.status,
-            quota::READ_RATE_LIMITED.detail,
-            quota::READ_RATE_LIMITED.code,
-            *retry_after_secs,
-        ),
-        Some(_) => (
-            breaker::OVER_BUDGET_STATUS,
-            breaker::OVER_BUDGET_READS_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            breaker::OVER_BUDGET_RETRY_AFTER_SECS,
-        ),
-        None => (
-            breaker::OVER_BUDGET_STATUS,
-            breaker::GOVERNOR_UNAVAILABLE_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            breaker::GOVERNOR_UNAVAILABLE_RETRY_AFTER_SECS,
-        ),
-    };
-    let mut response = json_response(&error::envelope_with_code(detail, code))?.with_status(status);
+    let (denial, retry_after_secs) = breaker::governor_refusal(refusal, false);
+    let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
+        .with_status(denial.status);
     response
         .headers_mut()
         .set("retry-after", &retry_after_secs.to_string())?;

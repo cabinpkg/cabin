@@ -8,6 +8,9 @@
 //! `meta.service_mode`; the request handlers only ever read that row -
 //! writes fail closed on it, reads fail open ([`read_gate_refuses`]).
 
+use crate::governor::Refusal;
+use crate::quota;
+
 /// The persisted `meta.service_mode` value. Ordered by severity so partial
 /// analytics data can escalate but never de-escalate ([`next_mode`]);
 /// [`Mode::ReadsBlocked`] sits above [`Mode::WritesBlocked`] because it
@@ -84,6 +87,31 @@ pub const GOVERNOR_UNAVAILABLE_DETAIL: &str =
     "registry storage operations are temporarily disabled: the cost governor is unavailable";
 pub const GOVERNOR_UNAVAILABLE_RETRY_AFTER_SECS: u64 = 60;
 
+/// How a governor refusal answers, with its `Retry-After`: the per-user
+/// fairness refusal is a `429` with its own code that reaches the next
+/// UTC day; every other refusal - pool exhausted, an invalid request, or
+/// `None` for a governor that did not answer - is the breaker's `503` +
+/// `registry_over_budget`, with the detail picking the plane.
+pub fn governor_refusal(refusal: Option<&Refusal>, write_plane: bool) -> (quota::Denial, u64) {
+    let (detail, retry_after_secs) = match refusal {
+        Some(Refusal::PrincipalExhausted {
+            retry_after_secs, ..
+        }) => return (quota::READ_RATE_LIMITED, *retry_after_secs),
+        Some(_) if write_plane => (OVER_BUDGET_DETAIL, OVER_BUDGET_RETRY_AFTER_SECS),
+        Some(_) => (OVER_BUDGET_READS_DETAIL, OVER_BUDGET_RETRY_AFTER_SECS),
+        None => (
+            GOVERNOR_UNAVAILABLE_DETAIL,
+            GOVERNOR_UNAVAILABLE_RETRY_AFTER_SECS,
+        ),
+    };
+    let denial = quota::Denial {
+        status: OVER_BUDGET_STATUS,
+        code: OVER_BUDGET_CODE,
+        detail,
+    };
+    (denial, retry_after_secs)
+}
+
 /// Budget ceilings, each comfortably below the matching Cloudflare free
 /// limit so the service blocks itself before Cloudflare does. Overridable
 /// per environment via the same-named env vars.
@@ -124,6 +152,48 @@ impl Default for Budgets {
             d1_rows_read_day: 4_000_000,
             r2_class_b_month: 8_000_000,
             r2_class_b_ceiling: Mode::Warn,
+        }
+    }
+}
+
+impl Budgets {
+    /// Builds the budgets from an env lookup. A var that is unset or does
+    /// not parse as it stands, padding included, keeps the default.
+    ///
+    /// Presence arms `reads_blocked`: an operator who set
+    /// `BUDGET_R2_CLASS_B_MONTH` meant to cap read spend, so a value that
+    /// does not parse still arms the breaker - loudly, at the built-in
+    /// default budget - rather than silently reverting to warn-only
+    /// monitoring, which on a paid plan would be uncapped spend behind a
+    /// typo. `malformed_class_b` receives that value for the caller to
+    /// log.
+    pub fn from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+        malformed_class_b: impl FnOnce(&str),
+    ) -> Budgets {
+        let defaults = Budgets::default();
+        let class_b = lookup("BUDGET_R2_CLASS_B_MONTH").map(|value| {
+            value.parse().unwrap_or_else(|_| {
+                malformed_class_b(&value);
+                defaults.r2_class_b_month
+            })
+        });
+        let read = |name: &str, default: u64| {
+            lookup(name)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(default)
+        };
+        Budgets {
+            r2_storage_bytes: read("BUDGET_R2_STORAGE_BYTES", defaults.r2_storage_bytes),
+            r2_class_a_month: read("BUDGET_R2_CLASS_A_MONTH", defaults.r2_class_a_month),
+            workers_requests_day: read("BUDGET_WORKERS_REQ_DAY", defaults.workers_requests_day),
+            d1_rows_read_day: read("BUDGET_D1_ROWS_READ_DAY", defaults.d1_rows_read_day),
+            r2_class_b_month: class_b.unwrap_or(defaults.r2_class_b_month),
+            r2_class_b_ceiling: if class_b.is_some() {
+                Mode::ReadsBlocked
+            } else {
+                defaults.r2_class_b_ceiling
+            },
         }
     }
 }
@@ -305,6 +375,156 @@ mod tests {
     }
 
     #[test]
+    fn a_governor_refusal_answers_by_reason_and_plane() {
+        let principal = Refusal::PrincipalExhausted {
+            pool: "b_source".into(),
+            retry_after_secs: 1234,
+        };
+        let pool = Refusal::PoolExhausted {
+            pool: "a_publish".into(),
+        };
+        let invalid = Refusal::Invalid {
+            detail: "bad".into(),
+        };
+        for (refusal, write_plane, status, code, detail, retry_after_secs) in [
+            (
+                Some(&principal),
+                true,
+                429,
+                "read_rate_limited",
+                quota::READ_RATE_LIMITED.detail,
+                1234,
+            ),
+            (
+                Some(&principal),
+                false,
+                429,
+                "read_rate_limited",
+                quota::READ_RATE_LIMITED.detail,
+                1234,
+            ),
+            (
+                Some(&pool),
+                true,
+                503,
+                "registry_over_budget",
+                OVER_BUDGET_DETAIL,
+                900,
+            ),
+            (
+                Some(&pool),
+                false,
+                503,
+                "registry_over_budget",
+                OVER_BUDGET_READS_DETAIL,
+                900,
+            ),
+            (
+                Some(&invalid),
+                false,
+                503,
+                "registry_over_budget",
+                OVER_BUDGET_READS_DETAIL,
+                900,
+            ),
+            (
+                None,
+                true,
+                503,
+                "registry_over_budget",
+                GOVERNOR_UNAVAILABLE_DETAIL,
+                60,
+            ),
+            (
+                None,
+                false,
+                503,
+                "registry_over_budget",
+                GOVERNOR_UNAVAILABLE_DETAIL,
+                60,
+            ),
+        ] {
+            assert_eq!(
+                governor_refusal(refusal, write_plane),
+                (
+                    quota::Denial {
+                        status,
+                        code,
+                        detail
+                    },
+                    retry_after_secs
+                ),
+                "{refusal:?}, write plane: {write_plane}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_read_budget_arms_reads_blocked_even_when_it_does_not_parse() {
+        let budgets = |vars: &[(&str, &str)]| {
+            let mut malformed = None;
+            let budgets = Budgets::from_lookup(
+                |name| {
+                    vars.iter()
+                        .find(|(var, _)| *var == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                |value| malformed = Some(value.to_owned()),
+            );
+            (budgets, malformed)
+        };
+        let defaults = Budgets::default();
+
+        let (unset, malformed) = budgets(&[]);
+        assert_eq!(unset.r2_class_b_month, defaults.r2_class_b_month);
+        assert_eq!(unset.r2_class_b_ceiling, Mode::Warn);
+        assert_eq!(malformed, None);
+
+        let (set, malformed) = budgets(&[("BUDGET_R2_CLASS_B_MONTH", "42")]);
+        assert_eq!(set.r2_class_b_month, 42);
+        assert_eq!(set.r2_class_b_ceiling, Mode::ReadsBlocked);
+        assert_eq!(malformed, None);
+
+        for value in ["8m", " 42", ""] {
+            let (armed, malformed) = budgets(&[("BUDGET_R2_CLASS_B_MONTH", value)]);
+            assert_eq!(armed.r2_class_b_month, defaults.r2_class_b_month);
+            assert_eq!(armed.r2_class_b_ceiling, Mode::ReadsBlocked);
+            assert_eq!(malformed.as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn each_write_side_budget_reads_its_own_var_and_ignores_a_malformed_one() {
+        let names = [
+            "BUDGET_R2_STORAGE_BYTES",
+            "BUDGET_R2_CLASS_A_MONTH",
+            "BUDGET_WORKERS_REQ_DAY",
+            "BUDGET_D1_ROWS_READ_DAY",
+        ];
+        let read = |value: &str| {
+            let budgets = Budgets::from_lookup(
+                |name| {
+                    let at = names.iter().position(|var| *var == name)?;
+                    Some(format!("{value}{at}"))
+                },
+                |value| panic!("unexpected malformed read budget {value}"),
+            );
+            [
+                budgets.r2_storage_bytes,
+                budgets.r2_class_a_month,
+                budgets.workers_requests_day,
+                budgets.d1_rows_read_day,
+            ]
+        };
+        assert_eq!(read("1"), [10, 11, 12, 13]);
+        // Padding is not trimmed.
+        assert_eq!(
+            read(" "),
+            [4 * 1024 * 1024 * 1024, 800_000, 80_000, 4_000_000]
+        );
+    }
+
+    #[test]
     fn healthy_usage_is_normal() {
         let (mode, reason) = evaluate(&healthy(), &Budgets::default());
         assert_eq!(mode, Mode::Normal);
@@ -394,9 +614,9 @@ mod tests {
             Mode::WritesBlocked
         );
 
-        // With the env var set the glue raises the ceiling, and the
-        // metric escalates like the others: 80% warns, at budget blocks
-        // reads.
+        // With the env var set, `Budgets::from_lookup` raises the
+        // ceiling, and the metric escalates like the others: 80% warns,
+        // at budget blocks reads.
         let budgets = Budgets {
             r2_class_b_ceiling: Mode::ReadsBlocked,
             ..Budgets::default()

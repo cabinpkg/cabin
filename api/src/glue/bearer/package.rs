@@ -12,10 +12,10 @@ use crate::auth::{AuthContext, Scope};
 use crate::error;
 use crate::glue::publication::{document_changed, result};
 use crate::glue::{
-    CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, bucket_from_columns, changed_rows,
-    consume_one, error_body_response, error_response, error_response_with_code,
-    governor_refusal_response, iso8601_from_ms, js_int, json_response_with_status, non_negative,
-    now_epoch_ms, now_iso8601, unauthorized, write_gate,
+    CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, changed_rows, consume_one,
+    error_body_response, error_response, error_response_with_code, governor_refusal_response,
+    iso8601_from_ms, js_int, json_response_with_status, non_negative, now_epoch_ms, now_iso8601,
+    unauthorized, write_gate,
 };
 use crate::governor::{OpPool, secs_to_next_utc_day};
 use crate::governor_client::{self, Gate};
@@ -989,8 +989,9 @@ async fn read_bucket(db: &D1Database, user_id: i64) -> worker::Result<Option<quo
         .bind(&[js_int(user_id)])?
         .first(None)
         .await?;
-    Ok(record
-        .and_then(|record| bucket_from_columns(record.rl_tokens, record.rl_updated_at.as_deref())))
+    Ok(record.and_then(|record| {
+        quota::Bucket::from_columns(record.rl_tokens, record.rl_updated_at.as_deref())
+    }))
 }
 
 /// Persists a bucket take iff the row still holds `prev` (`IS` makes the

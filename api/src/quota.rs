@@ -184,6 +184,17 @@ pub struct Bucket {
     pub updated_at_ms: f64,
 }
 
+impl Bucket {
+    /// Both columns must be present and coherent; anything else is a
+    /// fresh (full) bucket.
+    pub fn from_columns(tokens: Option<f64>, updated_at: Option<&str>) -> Option<Bucket> {
+        Some(Bucket {
+            tokens: tokens?,
+            updated_at_ms: updated_at?.parse().ok()?,
+        })
+    }
+}
+
 /// The outcome of one bucket take. On `allowed`, the caller persists
 /// `bucket`; on denial the stored state is left untouched (refill keeps
 /// accruing from the last persisted timestamp) and `retry_after_secs`
@@ -640,6 +651,24 @@ pub fn artifact_read_fairness(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_bucket_counts_only_when_both_columns_are_usable() {
+        assert_eq!(
+            Bucket::from_columns(Some(2.5), Some("1700000000000")),
+            Some(Bucket {
+                tokens: 2.5,
+                updated_at_ms: 1_700_000_000_000.0,
+            })
+        );
+        for (tokens, updated_at) in [
+            (None, Some("1700000000000")),
+            (Some(2.5), None),
+            (Some(2.5), Some("2026-01-01T00:00:00Z")),
+        ] {
+            assert_eq!(Bucket::from_columns(tokens, updated_at), None);
+        }
+    }
 
     #[test]
     fn unknown_classes_fall_back_to_the_default() {

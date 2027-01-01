@@ -37,15 +37,16 @@ fn cas(
     .expect("CAS_USER_BUCKET executes")
 }
 
-/// The bucket as `read_bucket` and `glue::bucket_from_columns` read it
-/// back: by column name, as D1 hands the row to serde.
+/// The bucket as `read_bucket` reads it back: by column name, as D1
+/// hands the row to serde.
 fn stored(conn: &rusqlite::Connection, user_id: i64) -> Option<(f64, f64)> {
     let (tokens, updated_at): (Option<f64>, Option<String>) = conn
         .query_row(sql::USER_BUCKET, [user_id], |row| {
             Ok((row.get("rl_tokens")?, row.get("rl_updated_at")?))
         })
         .expect("USER_BUCKET reads the user row");
-    Some((tokens?, updated_at?.parse().ok()?))
+    let bucket = quota::Bucket::from_columns(tokens, updated_at.as_deref())?;
+    Some((bucket.tokens, bucket.updated_at_ms))
 }
 
 /// The Kani bucket harness (`quota::verification`) takes a stored
