@@ -2386,6 +2386,46 @@ fn build_scripts_needing_each_other_are_a_package_cycle() {
         ));
 }
 
+/// A script runs for a plan that can be built, and only an empty list of
+/// sources may wait for what it generates.
+#[test]
+fn a_build_script_does_not_run_for_a_plan_with_an_error() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_app(dir.path(), &header_script("\"\"", ""));
+    let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+    let unknown = manifest.replace(r#""src/main.c""#, r#""src/main.c", "src/main.txt""#);
+    assert_ne!(unknown, manifest);
+    dir.child("cabin.toml").write_str(&unknown).unwrap();
+    cabin_in(dir.path(), &["build", "--manifest-path", "cabin.toml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("src/main.txt"))
+        .stderr(predicate::str::contains(RAN).not());
+    let files = super::build_gc::dir_files(dir.path());
+    assert!(
+        !files.iter().any(|file| file.ends_with("generated.h")),
+        "{files:?}"
+    );
+}
+
+/// Nothing is built under a name that looks alike either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_directory_that_is_not_utf8_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let dir = TempDir::new().unwrap();
+    write_app(dir.path(), "int main(void) { return 0; }\n");
+    cabin_in(dir.path(), &["build", "--manifest-path", "cabin.toml"])
+        .arg("--build-dir")
+        .arg(std::ffi::OsStr::from_bytes(b"out\xff"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("UTF-8"));
+    dir.child("out\u{fffd}").assert(predicate::path::missing());
+}
+
 /// A build script takes a library from pkg-config in place of the one
 /// its package would build.  Cabin asks pkg-config on every command, so
 /// a module that is missing or too old stops the build, the bundled

@@ -5,7 +5,7 @@ use super::*;
 
 /// The fake pkg-config binary, built by `cabin-system-deps` under its
 /// `test-fake-pkg-config` feature.
-fn fake_pkg_config_path() -> PathBuf {
+pub(super) fn fake_pkg_config_path() -> PathBuf {
     workspace_test_bin("cabin-system-deps-fake-pkg-config")
 }
 
@@ -199,4 +199,94 @@ fn a_package_supplies_a_library_of_the_system_to_those_that_need_it() {
         assert_eq!(stdout, "sdk: one\n");
     }
     cabin_in_workspace(None, &["test", "-p", "tested"]).success();
+}
+
+/// A script can name several modules for one library.  Their flags follow
+/// each other as the lines do, and each module has to be there.
+#[cfg(not(windows))]
+#[test]
+fn a_library_of_several_modules_takes_their_flags_in_order() {
+    require_c_and_cxx_build_tools();
+    let root = TempDir::new().unwrap();
+    root.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.greet]
+type = "library"
+sources = []
+interface-c-standard = "c11"
+
+[target.app]
+type = "executable"
+sources = ["main.c"]
+deps = ["greet"]
+"#,
+        )
+        .unwrap();
+    root.child("app/main.c")
+        .write_str(
+            r#"#include <module.h>
+#include <stdio.h>
+const char *greet(void);
+int main(void) { printf("%s %d %s\n", MODULE, PLACE, greet()); return 0; }
+"#,
+        )
+        .unwrap();
+    root.child("app/build.c")
+        .write_str(
+            r#"#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {
+    FILE *file = fopen(getenv("CABIN_RESULT_FILE"), "w");
+    if (!file) return 1;
+    fputs("external greet\n", file);
+    fputs("pkg-config greet upper\npkg-config greet lower >=1\n", file);
+    return fclose(file) != 0;
+}
+"#,
+        )
+        .unwrap();
+    let fixtures = Fixtures::new();
+    let module = |name: &str, version: &str, defines: &str| {
+        let sdk = root.path().join(name).display().to_string();
+        let sdk = sdk.replace('\'', r"'\\''");
+        fixtures.write(
+            name,
+            &format!(
+                r#"{{
+    "version": "{version}",
+    "cflags": "'-I{sdk}/include' {defines}",
+    "libs": "'-L{sdk}/lib' -lgreet"
+}}"#
+            ),
+        );
+    };
+    for name in ["upper", "lower"] {
+        super::build_scripts::build_greet_sdk(root.path(), name, name, None);
+        root.child(format!("{name}/include/module.h"))
+            .write_str(&format!("#define MODULE \"{name}\"\n"))
+            .unwrap();
+    }
+    module("upper", "1.0", "-DPLACE=1");
+    module("lower", "1.0", "-UPLACE -DPLACE=2");
+    let run = || {
+        let mut run = cabin_with_fake_pkg_config(&fixtures);
+        run.current_dir(root.path().join("app"));
+        run.args(["run", "--manifest-path", "cabin.toml"]).assert()
+    };
+    run().success().stdout("upper 2 upper\n");
+
+    module("lower", "0.9", "");
+    run()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "cabin::system_deps::version_mismatch",
+        ))
+        .stderr(predicate::str::contains("lower"));
 }

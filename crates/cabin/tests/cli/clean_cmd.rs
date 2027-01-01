@@ -111,6 +111,11 @@ fn clean_dry_run_lists_paths_and_keeps_files() {
     assert_eq!(paths.len(), 2, "{stdout}");
     assert!(paths[0].ends_with(&host_path("/build/dev")), "{stdout}");
     assert!(paths[1].ends_with(&host_path("/build/release")), "{stdout}");
+    for (path, profile) in paths.iter().zip(["dev", "release"]) {
+        let path = dir.path().join(path.trim_start());
+        let asked = dir.path().join("build").join(profile);
+        assert_eq!(path.canonicalize().unwrap(), asked.canonicalize().unwrap());
+    }
 
     for file in [
         "build/dev/build.ninja",
@@ -119,6 +124,30 @@ fn clean_dry_run_lists_paths_and_keeps_files() {
     ] {
         assert!(dir.path().join(file).exists(), "a dry run deleted {file}");
     }
+}
+
+/// A name can hold what would end the line or move the cursor.
+#[cfg(unix)]
+#[test]
+fn clean_dry_run_takes_one_line_for_each_path() {
+    let dir = TempDir::new().unwrap();
+    populate_project(dir.path());
+    let name = "a\n\u{1b}[2Jb";
+    fs::rename(dir.path().join("build"), dir.path().join(name)).unwrap();
+    let listed = cabin()
+        .current_dir(dir.path())
+        .args(["clean", "--manifest-path", "cabin.toml", "--dry-run"])
+        .args(["--build-dir", name])
+        .assert()
+        .success();
+    let listed = String::from_utf8_lossy(&listed.get_output().stdout).into_owned();
+    let lines = listed.lines();
+    let mut below: Vec<&str> = lines
+        .map(|line| line.rsplit_once("[2Jb").unwrap().1)
+        .collect();
+    below.sort_unstable();
+    assert_eq!(below, ["/dev", "/release"], "{listed}");
+    assert!(!listed.contains('\u{1b}'), "{listed}");
 }
 
 #[test]
@@ -182,6 +211,29 @@ fn clean_release_alias_matches_profile_release() {
         .success();
     assert!(!dir.path().join("build").join("release").exists());
     assert!(dir.path().join("build").join("dev").exists());
+}
+
+#[test]
+fn clean_package_covers_a_profile_that_the_manifest_declares() {
+    let dir = TempDir::new().unwrap();
+    populate_project(dir.path());
+    let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            "{manifest}\n[profile.fast]\ninherits = \"release\"\n"
+        ))
+        .unwrap();
+    let outputs = dir.child("build/fast/packages/hello");
+    outputs.child("hello").write_str("obj").unwrap();
+    let other = dir.child("build/fast/packages/other/other");
+    other.write_str("obj").unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .args(["clean", "--manifest-path", "cabin.toml", "-p", "hello"])
+        .assert()
+        .success();
+    outputs.assert(predicate::path::missing());
+    other.assert(predicate::path::is_file());
 }
 
 #[test]

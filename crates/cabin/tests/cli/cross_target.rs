@@ -153,6 +153,151 @@ fn a_native_build_with_a_foreign_clang_warns_and_passes_no_target() {
     );
 }
 
+/// A library that a build script supplies is one for the machine of the
+/// units that it prepares: the target's, or for a build dependency the
+/// build machine.  pkg-config describes one platform, so a build for
+/// another one has to be told which, and then knows none for a build
+/// dependency.  The other machine is a RISC-V one.
+#[cfg(not(target_arch = "riscv64"))]
+#[test]
+fn a_cross_build_takes_each_library_for_its_own_machine() {
+    use super::build_scripts::{build_greet_sdk, write_greet_app, write_greet_consumer};
+    use super::pkg_config::{Fixtures, cabin_with_fake_pkg_config, fake_pkg_config_path};
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_greet_app(dir.path());
+    write_greet_consumer(dir.path());
+    let bin = TempDir::new().unwrap();
+    let (gcc, _, ar) = fake_riscv64_cross_toolchain(bin.path());
+    let fixtures = Fixtures::new();
+    let build = |package: &str| {
+        let mut build = cabin_with_fake_pkg_config(&fixtures);
+        build.current_dir(dir.path().join(package));
+        build.args(["build", "--manifest-path", "cabin.toml"]);
+        build.args(["--target", "riscv64-unknown-linux-gnu"]);
+        for (option, tool) in [("--cc", &gcc), ("--cxx", &gcc), ("--ar", &ar)] {
+            build.arg(option).arg(tool);
+        }
+        build
+    };
+    let says = |output: &assert_cmd::assert::Assert, phrase: &str| {
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+        crate::standard_compat::flat_contains(&stderr, phrase)
+    };
+
+    // The fake toolchain compiles nothing, but by then the commands are
+    // written down.
+    let program_commands = |package: &str| {
+        let file = "build/.targets/riscv64-unknown-linux-gnu/dev/compile_commands.json";
+        let file = dir.path().join(package).join(file);
+        let database: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        fs::remove_file(file).unwrap();
+        let mut commands = database.as_array().unwrap().clone();
+        let source = format!("/{package}/src/main.c");
+        commands.retain(|command| command["file"].as_str().unwrap().ends_with(&source));
+        assert!(!commands.is_empty(), "{database}");
+        commands
+    };
+    // Given as `-I DIR` or `-IDIR`, and relative to where the command runs.
+    let include_dirs = |command: &serde_json::Value| {
+        let base = Path::new(command["directory"].as_str().unwrap());
+        let mut arguments = (command["arguments"].as_array().unwrap().iter())
+            .map(|argument| argument.as_str().unwrap());
+        let mut dirs = Vec::new();
+        while let Some(argument) = arguments.next() {
+            match argument.strip_prefix("-I") {
+                Some("") => dirs.push(base.join(arguments.next().unwrap())),
+                Some(joined) => dirs.push(base.join(joined)),
+                None => {}
+            }
+        }
+        dirs
+    };
+
+    let flag = "-DFROM_PKG_CONFIG";
+    fixtures.write(
+        "greet",
+        &format!("{{\n\"version\": \"1.2.3\",\n\"cflags\": \"{flag}\"\n}}"),
+    );
+    let system = || {
+        let mut build = build("app");
+        build.args(["--features", "system"]);
+        build
+    };
+    // What the user can set.
+    let asked = "PKG_CONFIG_LIBDIR";
+    for unset in [None, Some("")] {
+        let mut refused = system();
+        match unset {
+            None => refused.env_remove("CABIN_PKG_CONFIG"),
+            Some(empty) => refused.env("CABIN_PKG_CONFIG", empty),
+        };
+        assert!(says(&refused.assert().failure(), asked), "{unset:?}");
+    }
+    let mut elsewhere = system();
+    elsewhere.env_remove("CABIN_PKG_CONFIG");
+    elsewhere.env("PKG_CONFIG_LIBDIR", bin.path());
+    let found = TempDir::new().unwrap();
+    let named = found.path().join("pkg-config");
+    std::os::unix::fs::symlink(fake_pkg_config_path(), named).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(found.path().to_owned()).chain(std::env::split_paths(&path));
+    elsewhere.env("PATH", std::env::join_paths(path).unwrap());
+    for mut told in [elsewhere, system()] {
+        told.output().unwrap();
+        for command in program_commands("app") {
+            let arguments = command["arguments"].as_array().unwrap();
+            assert!(arguments.contains(&flag.into()), "{command}");
+        }
+    }
+    let refused = build("consumer").assert().failure();
+    for fact in ["greet", "pkg-config"] {
+        assert!(says(&refused, fact), "{fact}");
+    }
+
+    // Now from a directory, where the files say what they are built for.
+    let consumer = dir.child("consumer/cabin.toml");
+    let manifest = fs::read_to_string(consumer.path()).unwrap();
+    let plain = manifest.replace(r#", features = ["system"]"#, "");
+    assert_ne!(plain, manifest);
+    consumer.write_str(&plain).unwrap();
+    build_greet_sdk(dir.path(), "native", "native", None);
+    build_greet_sdk(dir.path(), "crossed", "crossed", None);
+    let mut object = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
+    object.resize(64, 0);
+    // Type, machine and version, and the size of this header.
+    object[16..21].copy_from_slice(&[1, 0, 243, 0, 1]);
+    object[52] = 64;
+    dir.child("crossed/lib/libgreet.a")
+        .write_binary(&object)
+        .unwrap();
+    for (package, sdk, refused) in [
+        ("app", "crossed", false),
+        ("app", "native", true),
+        ("consumer", "native", false),
+        ("consumer", "crossed", true),
+    ] {
+        let mut build = build(package);
+        let outcome = build.env("CABIN_SDK_GREET", dir.path().join(sdk)).assert();
+        let told = says(&outcome, "libgreet.a") && says(&outcome, "built for");
+        assert_eq!(told, refused, "{package} {sdk}");
+        if refused {
+            outcome.failure();
+            continue;
+        }
+        for command in program_commands(package) {
+            let accepted = include_dirs(&command).iter().any(|searched| match package {
+                "app" => searched.ends_with("crossed/include") && searched.is_dir(),
+                // What the consumer's script wrote with the library.
+                _ => fs::read_to_string(searched.join("said.h"))
+                    .is_ok_and(|said| said.contains("native")),
+            });
+            assert!(accepted, "{sdk}: {command}");
+        }
+    }
+}
+
 #[test]
 fn a_cross_build_checks_the_script_against_the_host_compiler() {
     let dir = TempDir::new().unwrap();
