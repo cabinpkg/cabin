@@ -59,7 +59,7 @@ use std::path::PathBuf;
 use cabin_core::{DependencyKind, TargetPlatform};
 use cabin_lockfile::Lockfile;
 use cabin_workspace::topo::postorder_from;
-use cabin_workspace::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
+use cabin_workspace::{DependencyEdge, PackageGraph, PackageKind};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -357,18 +357,19 @@ fn build_node(
         name: pkg.package.name.as_str().to_owned(),
         version: pkg.package.version.to_string(),
         edge_kind: edge_kind.map(DependencyKind::as_str),
-        source: source_provenance_for(pkg, inputs.graph, inputs.active_patches, inputs.lockfile),
+        source: source_provenance_for(node.0, inputs.graph, inputs.active_patches, inputs.lockfile),
         repeated,
         children,
     }
 }
 
 fn source_provenance_for(
-    pkg: &WorkspacePackage,
+    package: usize,
     graph: &PackageGraph,
     active_patches: Option<&cabin_workspace::ActivePatchSet>,
     lockfile: Option<&Lockfile>,
 ) -> SourceProvenance {
+    let pkg = &graph.packages[package];
     if let Some(set) = active_patches
         && let Some(active) = set.get(&pkg.package.name)
     {
@@ -382,10 +383,7 @@ fn source_provenance_for(
             // The graph's primary set carries every workspace
             // member; anything else marked `Local` is a bare
             // `path = "..."` dependency.
-            if graph
-                .index_of(pkg.package.name.as_str())
-                .is_some_and(|idx| graph.primary_packages.contains(&idx))
-            {
+            if graph.primary_packages.contains(&package) {
                 SourceProvenance::WorkspaceMember
             } else {
                 SourceProvenance::LocalPath
@@ -648,7 +646,7 @@ pub fn explain_package(
 ) -> Result<PackageExplanation, ExplainError> {
     let target_idx = locate_package(graph, name)?;
     let pkg = &graph.packages[target_idx];
-    let source = source_provenance_for(pkg, graph, active_patches, lockfile);
+    let source = source_provenance_for(target_idx, graph, active_patches, lockfile);
 
     let effective_roots: Vec<usize> = if roots.is_empty() {
         graph.primary_packages.clone()
@@ -729,17 +727,21 @@ fn known_package_names(graph: &PackageGraph) -> Vec<String> {
         .map(|p| p.package.name.as_str().to_owned())
         .collect();
     names.sort();
+    names.truncate(10);
     names
-        .into_iter()
-        .filter(|n| !n.is_empty())
-        .take(10)
-        .collect()
 }
 
 /// Walk the graph from `start` to `target` and return the shortest
 /// paths - at most [`MAX_PATHS_PER_ROOT`] of them, with the flag saying
 /// whether more existed.  The caller labels each step's edge kind
 /// through [`materialize_path`].
+///
+/// Outside Verus, which has no model of the [`PackageGraph`] this walks.
+/// Assumed is that [`followed`] gives the edges that `scope` follows.
+/// `an_edge_within_a_level_is_on_no_shortest_path` and
+/// `parallel_edges_reconstruct_one_path` cover which paths are found,
+/// `explain_package_caps_the_shortest_paths_per_root` and
+/// `the_path_cap_counts_a_path_through_both_contexts_once` the cap.
 fn shortest_paths_to(
     graph: &PackageGraph,
     start: usize,
@@ -762,23 +764,14 @@ fn shortest_paths_to(
         let mut next: Vec<PathNode> = Vec::new();
         for &node in &frontier {
             for (_, child) in followed(graph, node, scope) {
-                let new_depth = level + 1;
-                if let Some(&existing) = depth.get(&child) {
-                    // Parallel edges (the same dependency as both normal
-                    // and dev) are one parent, not two identical paths
-                    // that would both count against the cap.
-                    let known = parents.entry(child).or_default();
-                    if existing == new_depth && !known.contains(&node) {
-                        known.push(node);
-                    }
-                    continue;
+                found |= child.0 == target;
+                let reached = *depth.entry(child).or_insert_with(|| {
+                    next.push(child);
+                    level + 1
+                });
+                if reached == level + 1 {
+                    parents.entry(child).or_default().push(node);
                 }
-                depth.insert(child, new_depth);
-                parents.entry(child).or_default().push(node);
-                if child.0 == target {
-                    found = true;
-                }
-                next.push(child);
             }
         }
         frontier = next;
@@ -786,38 +779,31 @@ fn shortest_paths_to(
     }
     // Reconstruct the shortest paths by walking parents backwards
     // from target, keeping the partial-path set under the cap at
-    // every level so the work stays bounded.
+    // every level so the work stays bounded.  A search that reached the
+    // target ended with that level, so each path has `level` edges.
     let mut paths: Vec<Vec<PathNode>> = [(target, false), (target, true)]
         .into_iter()
         .filter(|node| depth.contains_key(node))
         .map(|node| vec![node])
         .collect();
     let mut truncated = false;
-    loop {
-        let mut next: Vec<Vec<PathNode>> = Vec::new();
-        let mut grew = false;
-        for path in &paths {
-            let head = *path.first().expect("path is non-empty");
-            if head == start {
-                next.push(path.clone());
-                continue;
-            }
-            let Some(parent_list) = parents.get(&head) else {
-                continue;
-            };
-            for &p in parent_list {
-                let mut extended = vec![p];
-                extended.extend(path.iter().copied());
-                next.push(extended);
-                grew = true;
-            }
-        }
-        // The same packages reached in the other context are the same
-        // path to a reader: the cap counts package sequences, and each
-        // keeps one path per context of its first step, which is all
-        // that decides how it extends.
+    for _ in 0..level {
+        paths = paths
+            .iter()
+            .flat_map(|path| {
+                let parents = &parents[&path[0]];
+                parents
+                    .iter()
+                    .map(move |&parent| [&[parent], path.as_slice()].concat())
+            })
+            .collect();
+        // The same packages reached through a parallel edge (one
+        // dependency of two kinds) or in the other context are the
+        // same path to a reader: the cap counts package sequences, and
+        // each keeps one path per context of its first step, which is
+        // all that decides how it extends.
         let mut kept: BTreeMap<Vec<usize>, [bool; 2]> = BTreeMap::new();
-        next.retain(|path| {
+        paths.retain(|path| {
             let packages: Vec<usize> = path.iter().map(|&(package, _)| package).collect();
             if kept.len() == MAX_PATHS_PER_ROOT && !kept.contains_key(&packages) {
                 truncated = true;
@@ -826,15 +812,7 @@ fn shortest_paths_to(
             let seen = &mut kept.entry(packages).or_default()[usize::from(path[0].1)];
             !std::mem::replace(seen, true)
         });
-        paths = next;
-        if !grew {
-            break;
-        }
     }
-    let paths = paths
-        .into_iter()
-        .filter(|p| p.first().copied() == Some(start))
-        .collect();
     (paths, truncated)
 }
 
@@ -950,7 +928,7 @@ pub fn explain_source(
 ) -> Result<SourceExplanation, ExplainError> {
     let idx = locate_package(graph, name)?;
     let pkg = &graph.packages[idx];
-    let source = source_provenance_for(pkg, graph, active_patches, lockfile);
+    let source = source_provenance_for(idx, graph, active_patches, lockfile);
     let mut replacements: Vec<String> = source_replacements
         .entries
         .values()
@@ -1748,6 +1726,21 @@ app v0.1.0 (workspace)
         );
         let human = render_explanation_human(&Explanation::Package(exp));
         assert!(human.contains("more shortest paths exist"), "{human}");
+    }
+
+    /// `a1` and `b1` are both one edge from `a0`, so the edge between
+    /// them is on no shortest path.
+    #[test]
+    fn an_edge_within_a_level_is_on_no_shortest_path() {
+        let mut graph = lattice_graph(3);
+        let [a0, a1, b1, a2] = [0, 2, 3, 4];
+        graph.packages[a1]
+            .deps
+            .push(edge(b1, DependencyKind::Normal, None));
+        let (paths, truncated) = shortest_paths_to(&graph, a0, a2, None);
+        let through = |middle| vec![(a0, false), (middle, false), (a2, false)];
+        assert_eq!(paths, [through(a1), through(b1)]);
+        assert!(!truncated);
     }
 
     #[test]
