@@ -6,10 +6,7 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
 import { joinClasses, resultsClass } from "../../lib/classes";
 import { DOCS_SEARCH_PATH, SEARCH_PATH } from "../../lib/constants";
 import { buildDocsSearchItems } from "../../lib/docsContent";
-import {
-    getDocsEmptySearchMessage,
-    getDocsSearchCountLabel,
-} from "../../lib/docsSearch";
+import { getDocsSearchCountLabel } from "../../lib/docsSearch";
 import { hasCatalog } from "../../lib/packages";
 
 const showPackages = hasCatalog();
@@ -33,10 +30,8 @@ const items = buildDocsSearchItems(await getCollection("docs"));
         {getDocsSearchCountLabel(items.length, items.length, "")}
     </SearchStatus>
 
-    <section id="docs-empty-state" class:list={[items.length > 0 && "hidden"]}>
-        <p id="docs-empty-message" class="text-ink-soft">
-            {getDocsEmptySearchMessage("")}
-        </p>
+    <section id="docs-empty-state" hidden>
+        <p class="text-ink-soft">Try a shorter or different search term.</p>
         <div class="mt-6 flex flex-wrap gap-3">
             <Button href={DOCS_SEARCH_PATH} variant="secondary">Browse all pages</Button>
         </div>

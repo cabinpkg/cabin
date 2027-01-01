@@ -4,7 +4,6 @@ import { fetchDocsIndex } from "../lib/docsIndex";
 import {
     createDocsSearch,
     type DocsSearch,
-    getDocsEmptySearchMessage,
     getDocsResultHref,
     getDocsSearchCountLabel,
     getDocsSearchTitle,
@@ -22,7 +21,6 @@ const form = input?.closest("form") ?? null;
 const count = document.getElementById("docs-result-count");
 const results = document.getElementById("docs-results");
 const emptyState = document.getElementById("docs-empty-state");
-const emptyMessage = document.getElementById("docs-empty-message");
 
 // The page server-renders one <li> per docs page.  We keep a reference to each,
 // keyed by href, then reorder/filter them from search results rather than
@@ -126,16 +124,10 @@ function render() {
             const element = node.querySelector(`[data-doc-${field}]`);
             if (element) markTerms(element, text, terms);
         }
+        const anchor = node.querySelector("a");
+        if (anchor) anchor.href = getDocsResultHref(item.href, query);
         return [node];
     });
-
-    for (const node of orderedNodes) {
-        const base = node.dataset.docHref;
-        const anchor = node.querySelector("a");
-        if (base && anchor) {
-            anchor.href = getDocsResultHref(base, query);
-        }
-    }
 
     results.replaceChildren(...orderedNodes);
 
@@ -155,9 +147,8 @@ function render() {
         count.replaceChildren(label, forQuery);
     }
 
-    if (emptyState && emptyMessage) {
-        emptyState.classList.toggle("hidden", orderedNodes.length > 0);
-        emptyMessage.textContent = getDocsEmptySearchMessage(query);
+    if (emptyState) {
+        emptyState.hidden = orderedNodes.length > 0;
     }
 }
 

@@ -39,10 +39,6 @@ function setupTocScrollSpy(): void {
             tocLinks.set(id, [...(tocLinks.get(id) ?? []), link]);
         }
     }
-    if (tocLinks.size === 0) {
-        return;
-    }
-
     const headings: HTMLElement[] = [];
     for (const id of tocLinks.keys()) {
         const heading = document.getElementById(id);
