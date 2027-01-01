@@ -15,8 +15,9 @@
 //!   filesystem, or merges resolved flags into the build planner;
 //!   the orchestration layer hands the report to the planner.
 //!
-//! Cabin spawns `pkg-config` only when a build script that ran
-//! reports a `pkg-config` line.
+//! Cabin spawns `pkg-config` only when the report of a build script
+//! has a `pkg-config` line, whether the script ran or Cabin reuses
+//! its saved report.
 
 #![deny(missing_docs)]
 
@@ -251,9 +252,9 @@ pub enum PkgConfigError {
     /// The version requirement string is neither a
     /// recognized `SemVer` comparator list nor a sequence of
     /// `op version` pairs with a `pkg-config` comparison operator.
-    /// Detected before `pkg-config` runs.  The probe layer never
-    /// rewrites the user's text; the diagnostic quotes it
-    /// verbatim.
+    /// Detected before `pkg-config` is asked for the module.  The
+    /// probe layer never rewrites the user's text; the diagnostic
+    /// quotes it verbatim.
     #[error("pkg-config module {name:?} has unsupported version requirement {requirement:?}")]
     #[diagnostic(code(cabin::system_deps::invalid_version_requirement))]
     InvalidVersionRequirement {

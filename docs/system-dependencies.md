@@ -86,7 +86,8 @@ deps = ["zlib-sys"]
 
 ## What Cabin asks pkg-config
 
-For each `pkg-config` line of a build script that ran, Cabin invokes `pkg-config` to:
+For each `pkg-config` line that a build script reported and that Cabin
+[accepts](build-scripts.md#supplying-a-library), it invokes `pkg-config` to:
 
 1. verify the module is present at an accepted version (`pkg-config --exists 'name op version'`),
 2. retrieve compile-time flags (`pkg-config --cflags name`),
@@ -156,7 +157,8 @@ Cabin runs the `pkg-config` on `PATH`.  Set `CABIN_PKG_CONFIG` to use another pa
 CABIN_PKG_CONFIG=/opt/pkgconf/bin/pkg-config cabin build
 ```
 
-Only builds in which a build script reports a `pkg-config` line need it.
+Only builds that use a `pkg-config` line of a build script need it, also when Cabin reuses the
+script's saved report.
 
 ## Pkg-config environment
 
