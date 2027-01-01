@@ -780,32 +780,18 @@ mod tests {
     }
 
     #[test]
-    fn msvc_compiler_selects_msvc_dialect() {
-        assert_eq!(
-            Dialect::from_compiler_kind(CompilerKind::Msvc),
-            Dialect::Msvc
-        );
-    }
-
-    #[test]
-    fn clang_cl_selects_msvc_dialect() {
-        // `clang-cl` is Clang under the hood but speaks the MSVC
-        // command line, so it must drive the MSVC dialect.
-        assert_eq!(
-            Dialect::from_compiler_kind(CompilerKind::ClangCl),
-            Dialect::Msvc
-        );
-    }
-
-    #[test]
-    fn gcc_clang_unknown_select_gnu_dialect() {
-        for kind in [
-            CompilerKind::Clang,
-            CompilerKind::AppleClang,
-            CompilerKind::Gcc,
-            CompilerKind::Unknown,
+    fn each_compiler_kind_selects_its_dialect() {
+        for (kind, dialect) in [
+            (CompilerKind::Msvc, Dialect::Msvc),
+            // `clang-cl` is Clang under the hood but speaks the MSVC
+            // command line, so it must drive the MSVC dialect.
+            (CompilerKind::ClangCl, Dialect::Msvc),
+            (CompilerKind::Clang, Dialect::GnuLike),
+            (CompilerKind::AppleClang, Dialect::GnuLike),
+            (CompilerKind::Gcc, Dialect::GnuLike),
+            (CompilerKind::Unknown, Dialect::GnuLike),
         ] {
-            assert_eq!(Dialect::from_compiler_kind(kind), Dialect::GnuLike);
+            assert_eq!(Dialect::from_compiler_kind(kind), dialect, "{kind:?}");
         }
     }
 
