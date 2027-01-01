@@ -804,10 +804,7 @@ async fn admit_upload(
         ),
     };
     let results = db.batch(statements).await?;
-    let admitted = results
-        .get(admitted_at)
-        .ok_or_else(|| worker::Error::RustError(format!("missing batch result {admitted_at}")))?;
-    Ok(changed_rows(admitted.meta()?) > 0)
+    Ok(changed_rows(result(&results, admitted_at)?.meta()?) > 0)
 }
 
 /// The bind list the three gates share, numbered as `sql::admission`
@@ -1183,10 +1180,7 @@ fn first_row<T: serde::de::DeserializeOwned>(
     results: &[worker::D1Result],
     index: usize,
 ) -> worker::Result<T> {
-    results
-        .get(index)
-        .ok_or_else(|| worker::Error::RustError(format!("missing batch result {index}")))?
-        .results::<T>()?
+    batch_rows(results, index)?
         .into_iter()
         .next()
         .ok_or_else(|| worker::Error::RustError(format!("empty batch result {index}")))
@@ -1197,8 +1191,5 @@ fn batch_rows<T: serde::de::DeserializeOwned>(
     results: &[worker::D1Result],
     index: usize,
 ) -> worker::Result<Vec<T>> {
-    results
-        .get(index)
-        .ok_or_else(|| worker::Error::RustError(format!("missing batch result {index}")))?
-        .results::<T>()
+    result(results, index)?.results()
 }

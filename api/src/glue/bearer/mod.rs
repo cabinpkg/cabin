@@ -92,13 +92,12 @@ pub(super) async fn handle_website(
             version,
         }) = match_api_route(path)
     {
-        let (scope, name, version) = (scope.to_owned(), name.to_owned(), version.to_owned());
         // The same pre-verification admission gate as the exchange,
         // ahead of `verdict_authn`'s JWT work.
         let response = if let Some(refusal) = oidc_admission(req, env).await? {
             refusal
         } else if verdict_authn(req, env, &db).await? {
-            verdict_response(req, env, &db, &scope, &name, &version).await?
+            verdict_response(req, env, &db, scope, name, version).await?
         } else {
             unauthorized(env)?
         };
@@ -135,11 +134,7 @@ pub(super) async fn handle_website(
                 scope,
                 name,
                 version,
-            }) => {
-                let (scope, name, version) =
-                    (scope.to_owned(), name.to_owned(), version.to_owned());
-                publish_response(req, env, &db, &auth, &scope, &name, &version).await?
-            }
+            }) => publish_response(req, env, &db, &auth, scope, name, version).await?,
             Some(_) => error_response(405, error::METHOD_NOT_ALLOWED)?,
             None => error_response(404, error::NOT_FOUND)?,
         },
@@ -159,11 +154,7 @@ pub(super) async fn handle_website(
                 scope,
                 name,
                 version,
-            }) => {
-                let (scope, name, version) =
-                    (scope.to_owned(), name.to_owned(), version.to_owned());
-                yank_response(req, env, &db, &auth, &scope, &name, &version).await?
-            }
+            }) => yank_response(req, env, &db, &auth, scope, name, version).await?,
             // AdminVerdict is unreachable here: every PATCH to it
             // dispatched before `authenticate` above.
             Some(_) => error_response(405, error::METHOD_NOT_ALLOWED)?,
