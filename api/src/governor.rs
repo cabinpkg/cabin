@@ -29,14 +29,15 @@ use serde::{Deserialize, Serialize};
 /// each billable R2 call. Split so abuse of one channel can exhaust
 /// only its own allowance: the publish path, the read plane, the source
 /// viewer, the verifier, and infrastructure (the cron's sweep of
-/// expired reservations and the publication passes) each draw from
-/// their own pool.
+/// expired reservations, the publication passes, and the download-log
+/// pass) each draw from their own pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpPool {
     /// Class A (writes/lists) on the publish path: archive puts.
     APublish,
-    /// Class A for infrastructure: the publication passes' puts.
+    /// Class A for infrastructure: the publication passes' puts and the
+    /// download-log pass's lists.
     AInfra,
     /// Class B (reads) for ordinary artifact downloads (cache misses)
     /// and for search's reads of the catalog.
@@ -48,7 +49,7 @@ pub enum OpPool {
     /// Class B on the publish path: existence heads.
     BPublish,
     /// Class B for infrastructure: the cron's object checks of expired
-    /// reservations and the publication passes' reads.
+    /// reservations, and the publication and download-log passes' reads.
     BInfra,
 }
 
@@ -522,7 +523,7 @@ pub fn decide(
 }
 
 // ---------------------------------------------------------------------
-// Usage and reconciliation
+// Usage
 // ---------------------------------------------------------------------
 
 /// One op pool's window and consumption.

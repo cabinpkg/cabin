@@ -68,6 +68,17 @@ pub fn parse_scope_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `name` is a `<scope>/<name>` package name the Cabin client
+/// accepts: both parts follow the grammar and neither is a device stem.
+pub fn is_canonical_package_name(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(scope, name)| {
+        crate::routes::is_valid_scope(scope)
+            && crate::routes::is_valid_name(name)
+            && !is_device_stem(scope)
+            && !is_device_stem(name)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

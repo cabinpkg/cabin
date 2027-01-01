@@ -1,5 +1,5 @@
-//! The breaker cron's budget evaluation, upload lifecycle pass, and
-//! website catalog refresh.
+//! The breaker cron's budget evaluation, upload lifecycle pass, website
+//! catalog refresh, account notifications, and operator alerts.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

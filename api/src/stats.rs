@@ -1,4 +1,4 @@
-//! JSON composition for the public stats plane (`GET /api/v1/stats`
+//! JSON composition for the stats plane (`GET /api/v1/stats`
 //! and `GET /api/v1/stats/packages/<scope>/<name>`): pure and
 //! host-testable, mirroring [`crate::documents`] for the read plane.
 //! The totals cover **verified** versions only - the same exposure
@@ -6,7 +6,7 @@
 //! a package's days are the request-log pass's
 //! ([`crate::download_log`]).
 
-/// The registry-wide totals the public stats endpoint serves.
+/// The registry-wide totals the stats endpoint serves.
 pub struct RegistryTotals {
     pub packages: u64,
     pub versions: u64,

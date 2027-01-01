@@ -2,9 +2,10 @@
 //! plumbing. Everything with behavior worth testing lives in the host-target
 //! modules; keep this module thin. This file holds the entrypoints, the
 //! hostname-role dispatch, authentication, and the helpers every plane
-//! shares; the planes live in [`read`] (registry domain), [`bearer`]
-//! (website-origin mutation/admin), and [`cron`] (breaker budgets and
-//! the upload lifecycle).
+//! shares; the planes live in [`read`] (registry domain) and [`bearer`]
+//! (website-origin mutation/admin), and the passes that [`scheduled`]
+//! runs in [`cron`], [`publication`], [`verifier_dispatch`], and
+//! [`download_log`].
 
 mod bearer;
 mod cron;

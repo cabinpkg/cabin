@@ -210,7 +210,11 @@ pub fn package_json(
     Ok(document)
 }
 
-fn stored_entry(name: &str, version: &str, json: &str) -> Result<Map<String, Value>, String> {
+pub(crate) fn stored_entry(
+    name: &str,
+    version: &str,
+    json: &str,
+) -> Result<Map<String, Value>, String> {
     match serde_json::from_str(json) {
         Ok(Value::Object(fields)) => Ok(fields),
         Ok(_) => Err(format!(

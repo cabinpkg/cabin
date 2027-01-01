@@ -183,11 +183,7 @@ pub fn match_api_route(path: &str) -> Option<ApiRoute<'_>> {
         if rest.is_empty() {
             return Some(ApiRoute::AdminVersions);
         }
-        let (scope, rest) = rest.strip_prefix('/')?.split_once('/')?;
-        let (name, version) = rest.split_once('/')?;
-        if scope.is_empty() || name.is_empty() || version.is_empty() || version.contains('/') {
-            return None;
-        }
+        let (scope, name, version) = split_version_path(rest.strip_prefix('/')?)?;
         return Some(ApiRoute::AdminVerdict {
             scope,
             name,
@@ -195,28 +191,28 @@ pub fn match_api_route(path: &str) -> Option<ApiRoute<'_>> {
         });
     }
     let rest = path.strip_prefix("/api/v1/packages/")?;
-    let (scope, rest) = rest.split_once('/')?;
-    let (name, rest) = rest.split_once('/')?;
-    let (version, is_yank) = match rest.strip_suffix("/yank") {
-        Some(version) => (version, true),
-        None => (rest, false),
-    };
-    if scope.is_empty() || name.is_empty() || version.is_empty() || version.contains('/') {
-        return None;
+    if let Some((scope, name, version)) = split_version_path(rest) {
+        return Some(ApiRoute::Publish {
+            scope,
+            name,
+            version,
+        });
     }
-    Some(if is_yank {
-        ApiRoute::Yank {
-            scope,
-            name,
-            version,
-        }
-    } else {
-        ApiRoute::Publish {
-            scope,
-            name,
-            version,
-        }
+    let (scope, name, version) = split_version_path(rest.strip_suffix("/yank")?)?;
+    Some(ApiRoute::Yank {
+        scope,
+        name,
+        version,
     })
+}
+
+/// Splits `<scope>/<name>/<version>`, three segments that are not empty.
+fn split_version_path(path: &str) -> Option<(&str, &str, &str)> {
+    let (scope, rest) = path.split_once('/')?;
+    let (name, version) = rest.split_once('/')?;
+    let whole =
+        !scope.is_empty() && !name.is_empty() && !version.is_empty() && !version.contains('/');
+    whole.then_some((scope, name, version))
 }
 
 /// A matched OAuth (browser-plane) route, served on the website origin
@@ -472,8 +468,8 @@ pub fn is_stats_path(path: &str) -> bool {
 /// so a stray hostname can never expose the browser plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// The machine read plane only: `/config.json`, `/packages/*`,
-    /// `/archives/*`, `/healthz`.
+    /// The machine read plane only: `/config.json`, `/catalog.json`,
+    /// `/packages/*`, `/archives/*`, `/healthz`.
     Registry,
     /// The website origin: `/api/*` - the OAuth routes under
     /// `/api/auth/`, the Bearer mutation routes, the session user API,
@@ -705,6 +701,23 @@ mod tests {
                 scope: "fmtlib",
                 name: "fmt",
                 version: "10.2.1"
+            })
+        );
+        // A version named like the action is still a version.
+        assert_eq!(
+            match_api_route("/api/v1/packages/fmtlib/fmt/yank"),
+            Some(ApiRoute::Publish {
+                scope: "fmtlib",
+                name: "fmt",
+                version: "yank"
+            })
+        );
+        assert_eq!(
+            match_api_route("/api/v1/packages/fmtlib/fmt/yank/yank"),
+            Some(ApiRoute::Yank {
+                scope: "fmtlib",
+                name: "fmt",
+                version: "yank"
             })
         );
         // Segments are split, not validated: garbage still routes and
@@ -987,7 +1000,7 @@ mod tests {
 
     #[test]
     fn the_stats_subtree_never_overlaps_the_other_planes() {
-        // Everything under /api/v1/stats is the public plane and must be
+        // Everything under /api/v1/stats is the stats plane and must be
         // invisible to the session and bearer matchers - and vice versa.
         for path in [STATS_PATH, "/api/v1/stats/", "/api/v1/stats/anything"] {
             assert!(is_stats_path(path), "path: {path:?}");

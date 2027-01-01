@@ -25,7 +25,7 @@ statements! {
         "SELECT revision, archive_size FROM current_revisions \
          WHERE scope = ?1 AND name = ?2 AND version = ?3";
 
-    /// The public stats totals: verified packages, verified versions,
+    /// The stats totals: verified packages, verified versions,
     /// and served downloads. `scope || '/' || name` is unambiguous -
     /// `/` is in neither grammar - and a registry with no verified
     /// versions answers all zeros.

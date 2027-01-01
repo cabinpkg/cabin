@@ -1396,7 +1396,7 @@ async fn revoke_scope_invitation(
         return json_error(403, error::SCOPE_OWNER_REQUIRED);
     }
     let Some(target) = user_record(db, github_id).await? else {
-        return json_response(&user_api::invitation_revoked_json(github_id, false));
+        return json_response(&user_api::member_change_json(github_id, false));
     };
     let results = db
         .batch(vec![
@@ -1415,7 +1415,7 @@ async fn revoke_scope_invitation(
     if !revoked && let Some(refused) = lapsed_owner(db, session, scope, user_id).await? {
         return Ok(refused);
     }
-    json_response(&user_api::invitation_revoked_json(github_id, revoked))
+    json_response(&user_api::member_change_json(github_id, revoked))
 }
 
 /// Whether a batch's first statement, which the ones after it follow,
@@ -1614,10 +1614,10 @@ async fn remove_scope_member(
         return json_error(403, error::SCOPE_OWNER_REQUIRED);
     }
     let Some((target_user_id, existing_role)) = member_state(db, scope, github_id).await? else {
-        return json_response(&user_api::member_removed_json(github_id, false));
+        return json_response(&user_api::member_change_json(github_id, false));
     };
     if existing_role.is_none() {
-        return json_response(&user_api::member_removed_json(github_id, false));
+        return json_response(&user_api::member_change_json(github_id, false));
     }
     let now = now_iso8601();
     let removal = [
@@ -1655,7 +1655,7 @@ async fn remove_scope_member(
         }
         return json_error(409, error::LAST_OWNER);
     }
-    json_response(&user_api::member_removed_json(github_id, true))
+    json_response(&user_api::member_change_json(github_id, true))
 }
 
 /// GitHub's access-token endpoint answers errors as 200s with an error
