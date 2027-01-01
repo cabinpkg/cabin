@@ -1636,6 +1636,7 @@ only-here = "5"
 [dependencies]
 a = { version = "1", features = ["f"], optional = true }
 b = { path = "../b" }
+d = { version = "4", features = ["f"], default-features = false, optional = true }
 no-source = { features = ["f"] }
 
 [dev-dependencies]
@@ -1654,12 +1655,14 @@ b = "3"
             ("a", DepTable::Build, Some("version 3")),
             ("b", DepTable::Dev, Some("path ../b")),
             ("c", DepTable::Normal, Some("workspace")),
+            ("d", DepTable::Dev, Some("version 4")),
             ("only-here", DepTable::Build, Some("version 5")),
             ("no-source", DepTable::Normal, None),
             ("none", DepTable::Normal, None),
         ] {
             let found = declared_source(&doc, &table.into(), name).map(|dep| {
-                assert!(dep.features.is_empty() && dep.default_features.is_none());
+                assert!(dep.features.is_empty(), "{dep:?}");
+                assert_eq!((dep.default_features, dep.optional), (None, None));
                 match (dep.version, dep.path, dep.workspace) {
                     (Some(req), None, false) => format!("version {req}"),
                     (None, Some(path), false) => format!("path {path}"),
@@ -1772,6 +1775,28 @@ features = ["b"]
             };
             upsert_dependency(&mut doc, DepTable::Normal, &fmt).unwrap();
             assert_eq!(doc.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_new_feature_stands_under_the_last_one() {
+        for (listed, expected) in [
+            ("[\n\t\"a\",\n]", "[\n\t\"a\",\n\t\"b\",\n]"),
+            (
+                "[\n      \"a\",\n  \"c\",\n]",
+                "[\n      \"a\",\n  \"c\",\n  \"b\",\n]",
+            ),
+        ] {
+            let entry = |list: &str| {
+                format!("dependencies.a.version = \"1\"\ndependencies.a.features = {list}\n")
+            };
+            let mut doc = parse_document(&entry(listed)).unwrap();
+            let dep = NewDependency {
+                features: vec!["b".to_owned()],
+                ..registry_dep("a", "1")
+            };
+            upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap();
+            assert_eq!(doc.to_string(), entry(expected));
         }
     }
 
@@ -2230,6 +2255,45 @@ version = "0.1.0"
         );
     }
 
+    #[test]
+    fn an_edit_names_the_key_that_is_no_table() {
+        let linux = r#"cfg(os = "linux")"#;
+        for (text, named) in [
+            ("target = 5", "target"),
+            (
+                r#"target.'cfg(os = "linux")' = 5"#,
+                "target.cfg(os = linux)",
+            ),
+            (
+                r#"target.'cfg(os = "linux")'.dependencies = 5"#,
+                "target.cfg(os = linux).dependencies",
+            ),
+        ] {
+            let mut doc = parse_document(text).unwrap();
+            let place = Place::on_platform(DepTable::Normal, linux, &doc).unwrap();
+            let error = upsert_dependency(&mut doc, place, &registry_dep("zlib", "^1"));
+            let Err(EditError::NotATable { table }) = error else {
+                panic!("{text}: {error:?}");
+            };
+            // However the key is quoted.
+            assert_eq!(table.replace(['\'', '"', '\\'], ""), named);
+            let condition = table.replace('\\', "").contains(r#"os = "linux""#);
+            assert_eq!(condition, named.contains("linux"), "{table}");
+        }
+    }
+
+    #[test]
+    fn a_syntax_error_shows_no_credentials() {
+        let text = r#"[package]
+repository = "https://mallory:secret@example.com/app" x
+"#;
+        let err = parse_document(text).unwrap_err();
+        assert_matches!(err, EditError::Parse(_));
+        let shown = err.to_string();
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(!shown.contains("mallory"), "{shown}");
+    }
+
     /// The parser refuses a second declaration of one kind, whatever its
     /// condition, so writing one would leave a manifest nothing loads.
     #[test]
@@ -2531,6 +2595,52 @@ sources = ["src/core.cc"]
         );
     }
 
+    /// What a member publishes means what its workspace declares.
+    #[test]
+    fn an_inherited_interface_standard_is_written_out() {
+        for (c, cxx) in [
+            (r#""none""#, r#""c++17""#),
+            (r#""c11""#, r#""none""#),
+            (
+                r#"{ min = "c99", max = "c17" }"#,
+                r#"{ min = "c++11", max = "c++14" }"#,
+            ),
+        ] {
+            let manifest = |c: &str, cxx: &str| {
+                format!(
+                    r#"[package]
+name = "core"
+version = "0.1.0"
+interface-c-standard = {c}
+interface-cxx-standard = {cxx}
+"#
+                )
+            };
+            let marker = "{ workspace = true }";
+            let literal = manifest(c, cxx);
+            let mut resolved = crate::parse_manifest_str(&literal)
+                .unwrap()
+                .package
+                .unwrap()
+                .language;
+            // As the workspace loader hands them over.
+            resolved.interface_c_standard = resolved
+                .interface_c_standard
+                .and_then(cabin_core::StandardDeclaration::value)
+                .map(cabin_core::StandardDeclaration::Inherited);
+            resolved.interface_cxx_standard = resolved
+                .interface_cxx_standard
+                .and_then(cabin_core::StandardDeclaration::value)
+                .map(cabin_core::StandardDeclaration::Inherited);
+            assert_eq!(
+                normalize_standards(&manifest(marker, marker), resolved)
+                    .unwrap()
+                    .as_deref(),
+                Some(literal.as_str())
+            );
+        }
+    }
+
     #[test]
     fn substitute_standard_markers_rewrites_header_table_marker_spelling() {
         let text = r#"[package]
@@ -2669,6 +2779,34 @@ cxx-standard = { workspace = true }
                 field: "cxx-standard"
             }
         );
+    }
+
+    #[test]
+    fn a_marker_without_a_resolved_value_is_refused_by_name() {
+        for field in [
+            "version",
+            "license",
+            "description",
+            "repository",
+            "homepage",
+            "documentation",
+            "keywords",
+            "c-standard",
+            "interface-c-standard",
+            "interface-cxx-standard",
+        ] {
+            let version = if field == "version" {
+                ""
+            } else {
+                "version = \"0.1.0\"\n"
+            };
+            let text =
+                format!("[package]\nname = \"core\"\n{version}{field} = {{ workspace = true }}\n");
+            assert_matches!(
+                normalize_standards(&text, cabin_core::LanguageStandardSettings::default()),
+                Err(EditError::MissingResolvedField { field: named }) if named == field
+            );
+        }
     }
 
     #[test]
@@ -2817,6 +2955,7 @@ png.features = ["color"]
 jpeg.features = ["color"]
 jpeg.workspace = true # above
 curl = { workspace = true, features = ["tls"] } # above
+zstd = { features = ["dict"], workspace = true, optional = true } # above
 last = "1"
 
 [dependencies.ssl]
@@ -2841,6 +2980,7 @@ png.features = ["color"]
 jpeg.features = ["color"]
 jpeg.version = "1" # above
 curl = { version = "1", features = ["tls"] } # above
+zstd = { features = ["dict"], version = "1", optional = true } # above
 last = "1"
 
 [dependencies.ssl]
@@ -2858,7 +2998,7 @@ features = ["tls"]
             ..Default::default()
         };
         let reqs = dep_requirements(
-            &["fmt", "zlib", "png", "jpeg", "curl", "ssl"].map(|name| (name, "1")),
+            &["fmt", "zlib", "png", "jpeg", "curl", "zstd", "ssl"].map(|name| (name, "1")),
         );
         let out = normalize_workspace_markers(text, &package_with(resolved), &reqs)
             .unwrap()
