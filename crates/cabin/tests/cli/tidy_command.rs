@@ -49,13 +49,60 @@ fn read_record(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Normalize a tidy record (or one of its fields) to forward
-/// slashes so path assertions read the same on every host.  The
-/// fake tidy escapes each `\` as `\\` in the argv / files fields
-/// but leaves the compile-db field raw, so collapse the doubled
-/// form first, then any lone separator.
+/// Normalize a path, or text that holds paths, to forward slashes
+/// so path assertions read the same on every host.  JSON text and
+/// the argv and files fields of the fake tidy write each `\` as
+/// `\\`, and its database field and a parsed path have a lone one,
+/// so collapse the doubled form first.
 fn normalize(s: &str) -> String {
     s.replace("\\\\", "/").replace('\\', "/")
+}
+
+/// What the fake tidy recorded of one run.
+#[derive(Debug)]
+struct TidyRun {
+    argv: Vec<String>,
+    /// Whether it got `-fix`.
+    fix: bool,
+    /// The argument of `-p`.
+    database: String,
+    /// The argument of `-j`.
+    jobs: String,
+    /// The files with forward slashes, joined with spaces.
+    files: String,
+    /// Everything it recorded, with forward slashes.
+    record: String,
+}
+
+/// Run `cabin <command>` in `dir`, which must succeed and run the fake tidy
+/// once, and return what that recorded.
+#[track_caller]
+fn recorded(dir: &Path, command: &[&str]) -> TidyRun {
+    let record = dir.join("argv.log");
+    cabin_with_fake_tidy()
+        .current_dir(dir)
+        .env("CABIN_FAKE_TIDY_RECORD", &record)
+        .args(command)
+        .assert()
+        .success();
+    let lines = read_record(&record);
+    let [line] = &lines[..] else {
+        panic!("expected one tidy spawn, got {lines:?}");
+    };
+    // The fake appends, and a test may run tidy again.
+    fs::remove_file(&record).unwrap();
+    let fields: Vec<&str> = line.split('\t').collect();
+    let [argv, _quiet, fix, database, jobs, files] = fields[..] else {
+        panic!("expected six fields, got {line:?}");
+    };
+    TidyRun {
+        argv: argv.split(' ').map(str::to_owned).collect(),
+        fix: fix == "true",
+        database: database.to_owned(),
+        jobs: jobs.to_owned(),
+        files: normalize(files),
+        record: normalize(line),
+    }
 }
 
 /// The compile database clang-tidy reads is the one a build of the
@@ -142,39 +189,7 @@ include-dirs = ["include"]
 /// formats them as well.
 #[test]
 fn tidy_analyses_test_and_example_sources() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-
-[target.demo_test]
-type = "test"
-sources = ["tests/lib_test.cc"]
-deps = ["demo"]
-
-[target.hello_example]
-type = "example"
-sources = ["examples/hello.cc"]
-deps = ["demo"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 1; }\n")
-        .unwrap();
-    dir.child("tests/lib_test.cc")
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
-    dir.child("examples/hello.cc")
-        .write_str("int main() { return 0; }\n")
-        .unwrap();
+    let dir = super::test_targets::project_with_dev_kinds();
 
     cabin_with_fake_tidy()
         .current_dir(dir.path())
@@ -448,29 +463,14 @@ fn compile_database_is_generated_at_profile_root() {
 fn dash_p_is_the_compile_database_directory() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
-    let record = dir.path().join("argv.log");
 
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .arg("tidy")
-        .assert()
-        .success();
-
-    let lines = read_record(&record);
-    assert_eq!(lines.len(), 1, "expected one tidy spawn, got {lines:?}");
-    let mut parts = lines[0].split('\t');
-    let argv = parts.next().unwrap();
-    let _quiet = parts.next().unwrap();
-    let _fix = parts.next().unwrap();
-    let cdb = parts.next().unwrap();
-    assert!(argv.contains("-p"), "argv should contain -p: {argv}");
+    let run = recorded(dir.path(), &["tidy"]);
     // Path canonicalization may resolve symlinks under
     // /tmp -> /private/tmp on macOS, so test for the
     // suffix instead of an exact match.
     assert!(
-        normalize(cdb).ends_with("build/dev"),
-        "compile DB dir should end at <build>/dev: {cdb}"
+        Path::new(&run.database).ends_with("build/dev"),
+        "compile DB dir should end at <build>/dev: {run:?}"
     );
 }
 
@@ -478,22 +478,12 @@ fn dash_p_is_the_compile_database_directory() {
 fn custom_build_dir_is_the_compile_database_directory() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
-    let record = dir.path().join("argv.log");
 
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--build-dir", "out"])
-        .assert()
-        .success();
-
+    let run = recorded(dir.path(), &["tidy", "--build-dir", "out"]);
     assert!(dir.path().join("out/dev/compile_commands.json").is_file());
-    let lines = read_record(&record);
-    assert_eq!(lines.len(), 1, "expected one tidy spawn, got {lines:?}");
-    let cdb = lines[0].split('\t').nth(3).unwrap();
     assert!(
-        normalize(cdb).ends_with("out/dev"),
-        "compile DB dir should end at <custom-build>/dev: {cdb}"
+        Path::new(&run.database).ends_with("out/dev"),
+        "compile DB dir should end at <custom-build>/dev: {run:?}"
     );
 }
 
@@ -501,69 +491,31 @@ fn custom_build_dir_is_the_compile_database_directory() {
 fn fix_flag_is_passed_to_tidy_driver() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
-    let record = dir.path().join("argv.log");
 
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--fix"])
-        .assert()
-        .success();
-
-    let lines = read_record(&record);
-    let mut parts = lines[0].split('\t');
-    let argv = parts.next().unwrap();
-    let _quiet = parts.next().unwrap();
-    let fix = parts.next().unwrap();
-    assert!(argv.contains("-fix"), "argv should contain -fix: {argv}");
-    assert_eq!(fix, "true");
+    let run = recorded(dir.path(), &["tidy", "--fix"]);
+    assert!(run.fix, "argv should contain -fix: {run:?}");
 }
 
 #[test]
 fn fix_mode_forwards_jobs() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
-    let record = dir.path().join("argv.log");
 
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--fix", "--jobs", "4"])
-        .assert()
-        .success();
-
-    let lines = read_record(&record);
-    let mut parts = lines[0].split('\t');
-    let argv = parts.next().unwrap();
-    let _quiet = parts.next().unwrap();
-    let _fix = parts.next().unwrap();
-    let _cdb = parts.next().unwrap();
-    let jobs = parts.next().unwrap();
-    assert_eq!(jobs, "4", "fix mode must forward --jobs: argv={argv}");
+    let run = recorded(dir.path(), &["tidy", "--fix", "--jobs", "4"]);
+    assert_eq!(run.jobs, "4", "fix mode must forward --jobs: {run:?}");
 }
 
 #[test]
 fn jobs_flag_is_passed_to_tidy_driver_in_check_mode() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
-    let record = dir.path().join("argv.log");
 
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--jobs", "2"])
-        .assert()
-        .success();
-
-    let lines = read_record(&record);
-    let mut parts = lines[0].split('\t');
-    let argv = parts.next().unwrap();
-    let _quiet = parts.next().unwrap();
-    let _fix = parts.next().unwrap();
-    let _cdb = parts.next().unwrap();
-    let jobs = parts.next().unwrap();
-    assert!(argv.contains("-j 2"), "argv should contain -j 2: {argv}");
-    assert_eq!(jobs, "2");
+    let run = recorded(dir.path(), &["tidy", "--jobs", "2"]);
+    assert!(
+        run.argv.windows(2).any(|pair| pair == ["-j", "2"]),
+        "argv should contain -j 2: {run:?}"
+    );
+    assert_eq!(run.jobs, "2");
 }
 
 #[test]
@@ -663,18 +615,11 @@ sources = ["src/main.cc", "src/a.cc", "src/b.cc"]
         .write_str("int b() { return 0; }\n")
         .unwrap();
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--exclude", "src/a.cc", "--exclude", "src/b.cc"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
-    assert!(!body.contains("src/a.cc"));
-    assert!(!body.contains("src/b.cc"));
+    let args = ["tidy", "--exclude", "src/a.cc", "--exclude", "src/b.cc"];
+    let run = recorded(dir.path(), &args);
+    assert!(run.files.contains("src/main.cc"), "{run:?}");
+    assert!(!run.record.contains("src/a.cc"), "{run:?}");
+    assert!(!run.record.contains("src/b.cc"), "{run:?}");
 }
 
 /// The database tidy reads spells a target's `fp-contract` as the
@@ -746,13 +691,7 @@ sources = ["./src/main.cc"]
         .write_str("int main() {}\n")
         .unwrap();
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .arg("tidy")
-        .assert()
-        .success();
+    let files = recorded(dir.path(), &["tidy"]).files;
 
     let cdb: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap(),
@@ -760,18 +699,17 @@ sources = ["./src/main.cc"]
     .unwrap();
     let entry = normalize(cdb[0]["file"].as_str().unwrap());
     assert!(entry.ends_with("/src/main.cc"), "{entry}");
-    let lines = read_record(&record);
-    let files = lines[0].split('\t').nth(5).unwrap();
     // The record joins filters with spaces, which a path may contain,
     // so match a whole space-delimited entry rather than splitting.
     assert!(
-        format!(" {} ", normalize(files)).contains(&format!(" {entry} ")),
+        format!(" {files} ").contains(&format!(" {entry} ")),
         "no filter names the database entry {entry}: {files}"
     );
 }
 
-#[test]
-fn vcs_ignored_files_are_skipped_by_default() {
+/// A program with two sources, of which `.gitignore` names
+/// `src/generated.cc`.
+fn project_with_an_ignored_source() -> TempDir {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -798,67 +736,23 @@ sources = ["src/main.cc", "src/generated.cc"]
     dir.child(".git/HEAD")
         .write_str("ref: refs/heads/main\n")
         .unwrap();
+    dir
+}
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .arg("tidy")
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
-    assert!(!body.contains("src/generated.cc"));
+#[test]
+fn vcs_ignored_files_are_skipped_by_default() {
+    let dir = project_with_an_ignored_source();
+    let run = recorded(dir.path(), &["tidy"]);
+    assert!(run.files.contains("src/main.cc"), "{run:?}");
+    assert!(!run.record.contains("src/generated.cc"), "{run:?}");
 }
 
 #[test]
 fn no_ignore_vcs_includes_gitignored_files() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "hello"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.hello]
-type = "executable"
-sources = ["src/main.cc", "src/generated.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.cc")
-        .write_str("int main() {}\n")
-        .unwrap();
-    dir.child("src/generated.cc")
-        .write_str("int gen() { return 0; }\n")
-        .unwrap();
-    dir.child(".gitignore")
-        .write_str("src/generated.cc\n")
-        .unwrap();
-    dir.child(".git/HEAD")
-        .write_str("ref: refs/heads/main\n")
-        .unwrap();
-
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--no-ignore-vcs"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
-    assert!(body.contains("src/generated.cc"));
-}
-
-/// Make `<dir>/<build>` the workspace's own build directory, as a
-/// build does before writing outputs into it.
-fn claim_build_dir(dir: &Path, build: &str) {
-    std::fs::create_dir(dir.join(build)).unwrap();
-    cabin_build::owner::claim(&dir.join(build), dir).unwrap();
+    let dir = project_with_an_ignored_source();
+    let files = recorded(dir.path(), &["tidy", "--no-ignore-vcs"]).files;
+    assert!(files.contains("src/main.cc"), "{files}");
+    assert!(files.contains("src/generated.cc"), "{files}");
 }
 
 #[test]
@@ -909,7 +803,7 @@ sources = [
     dir.child("src/main.cc")
         .write_str("int main() {}\n")
         .unwrap();
-    claim_build_dir(dir.path(), "artifacts");
+    claim_build_dir(&dir.path().join("artifacts"), dir.path());
     let skipped = [
         "artifacts/dev/scratch.cc",
         "build/stale.cc",
@@ -921,20 +815,12 @@ sources = [
         dir.child(source).write_str("int s() {}\n").unwrap();
     }
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "--build-dir", "artifacts"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("src/main.cc"));
+    let run = recorded(dir.path(), &["tidy", "--build-dir", "artifacts"]);
+    assert!(run.files.contains("src/main.cc"), "{run:?}");
     for source in skipped {
         assert!(
-            !body.contains(source),
-            "{source} should not have been checked: {body}"
+            !run.record.contains(source),
+            "{source} should not have been checked: {run:?}"
         );
     }
 }
@@ -1099,33 +985,18 @@ sources = ["src/main.cc"]
         .write_str("int main() { return 0; }\n")
         .unwrap();
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "-p", "outer"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("outer/src/main.cc"));
+    let run = recorded(dir.path(), &["tidy", "-p", "outer"]);
+    assert!(run.files.contains("outer/src/main.cc"), "{run:?}");
     assert!(
-        !body.contains("outer/nested/src/main.cc"),
-        "nested member's sources leaked into outer's tidy: {body}"
+        !run.record.contains("outer/nested/src/main.cc"),
+        "nested member's sources leaked into outer's tidy: {run:?}"
     );
 
     // The directory of `outer` holds the selected root and must not
     // be excluded with it.
-    let record = dir.path().join("argv-nested.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "-p", "nested"])
-        .assert()
-        .success();
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("outer/nested/src/main.cc"), "{body}");
-    assert!(!body.contains("outer/src/main.cc"), "{body}");
+    let run = recorded(dir.path(), &["tidy", "-p", "nested"]);
+    assert!(run.files.contains("outer/nested/src/main.cc"), "{run:?}");
+    assert!(!run.record.contains("outer/src/main.cc"), "{run:?}");
 }
 
 #[test]
@@ -1166,17 +1037,9 @@ fmt = "1.0"
         )
         .unwrap();
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .args(["tidy", "-p", "clean"])
-        .assert()
-        .success();
-
-    let body = normalize(&std::fs::read_to_string(&record).unwrap());
-    assert!(body.contains("clean/src/main.cc"));
-    assert!(!body.contains("registry-user"));
+    let run = recorded(dir.path(), &["tidy", "-p", "clean"]);
+    assert!(run.files.contains("clean/src/main.cc"), "{run:?}");
+    assert!(!run.record.contains("registry-user"), "{run:?}");
 }
 
 /// The workspace graph holds every platform's path dependencies, but a
@@ -1221,14 +1084,8 @@ fmt = "1.0"
         )
         .unwrap();
 
-    let record = dir.path().join("argv.log");
-    cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .env("CABIN_FAKE_TIDY_RECORD", &record)
-        .arg("tidy")
-        .assert()
-        .success();
-    assert!(normalize(&std::fs::read_to_string(&record).unwrap()).contains("src/main.cc"));
+    let files = recorded(dir.path(), &["tidy"]).files;
+    assert!(files.contains("src/main.cc"), "{files}");
 }
 
 #[test]
