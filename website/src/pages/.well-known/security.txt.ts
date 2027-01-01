@@ -1,7 +1,5 @@
 import type { APIRoute } from "astro";
 
-export const prerender = true;
-
 export const GET: APIRoute = () => {
     // RFC 9116 requires an Expires date and recommends less than a year out;
     // roll it 11 months past each build so a deploy keeps the file current
