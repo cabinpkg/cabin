@@ -46,12 +46,11 @@ function accountShell(): Shell | null {
                 }
             }
             if (state === "error") {
-                const detail = root.querySelector("[data-shell-error-message]");
-                if (detail instanceof HTMLElement) {
-                    detail.textContent =
-                        message ??
-                        "something went wrong talking to the registry";
-                }
+                setText(
+                    root,
+                    "[data-shell-error-message]",
+                    message ?? "something went wrong talking to the registry",
+                );
                 const again = root.querySelector("[data-shell-retry]");
                 if (again instanceof HTMLElement) {
                     again.hidden = !retry;

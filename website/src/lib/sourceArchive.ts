@@ -189,18 +189,8 @@ export function parseContentRange(
     if (!match) {
         return null;
     }
-    const [first, last, size] = [
-        Number(match[1]),
-        Number(match[2]),
-        Number(match[3]),
-    ];
-    if (
-        !Number.isSafeInteger(first) ||
-        !Number.isSafeInteger(last) ||
-        !Number.isSafeInteger(size) ||
-        first > last ||
-        last >= size
-    ) {
+    const [first, last, size] = match.slice(1).map(Number);
+    if (!Number.isSafeInteger(size) || first > last || last >= size) {
         return null;
     }
     return { first, last, size };
@@ -359,9 +349,7 @@ export function decodeText(
     }
     const decoder = new TextDecoder("utf-8", { fatal: true });
     try {
-        return truncated
-            ? decoder.decode(bytes, { stream: true })
-            : decoder.decode(bytes);
+        return decoder.decode(bytes, { stream: truncated });
     } catch {
         return null;
     }

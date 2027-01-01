@@ -9,6 +9,7 @@
 // change after the second fetch or order concurrent deployments.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 export const CATALOG_URL = "https://registry.cabinpkg.com/catalog.json";
@@ -93,10 +94,6 @@ async function readCapped(response) {
 
 function sha256(bytes) {
     return createHash("sha256").update(bytes).digest("hex");
-}
-
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // What the built site records of its catalog (served as
