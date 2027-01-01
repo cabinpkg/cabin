@@ -69,8 +69,7 @@ deps = [{}]
 /// `<work_dir>/registry`,
 /// returning the registry path for `--index-path`.  Cache-only on
 /// purpose: every port's archive must already be seeded into
-/// `cache_dir` (see
-/// `FakePort::seed_archive_into_cache`), so a fixture
+/// `cache_dir` (see `FakePortBuilder::build`), so a fixture
 /// regression fails loudly instead of attempting the network.
 pub fn stage_ports_registry(ports_dir: &Path, cache_dir: &Path, work_dir: &Path) -> PathBuf {
     stage(ports_dir, cache_dir, work_dir, ArchiveFetch::CacheOnly)

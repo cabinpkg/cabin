@@ -125,52 +125,36 @@ fn stage_fixture_ports() -> StagedPorts {
     let cache = root.path().join("cache");
     let repo = FakePortRepo::new(root.path());
 
-    let zlib = repo
-        .port("zlib", "1.3.1")
-        .archive_prefix("zlib-1.3.1")
+    repo.port("zlib", "1.3.1", ZLIB_MANIFEST)
         .file("zlib.h", FAKE_ZLIB_H)
-        .stub_declared_sources_except(ZLIB_MANIFEST, "z", &["zutil.c"])
+        .stub_declared_sources_except("z", &["zutil.c"])
         .file("zutil.c", FAKE_ZLIB_C)
-        .manifest_body(ZLIB_MANIFEST)
-        .build();
+        .build(&cache);
 
-    let libpng = repo
-        .port("libpng", "1.6.50")
-        .archive_prefix("libpng-1.6.50")
+    repo.port("libpng", "1.6.50", LIBPNG_MANIFEST)
         .file("png.h", FAKE_PNG_H)
-        .stub_declared_sources_except(LIBPNG_MANIFEST, "png", &["png.c"])
+        .stub_declared_sources_except("png", &["png.c"])
         .file("png.c", FAKE_PNG_C)
         .file("scripts/pnglibconf.h.prebuilt", FAKE_PNGLIBCONF_H)
         .copy("scripts/pnglibconf.h.prebuilt", "pnglibconf.h")
-        .manifest_body(LIBPNG_MANIFEST)
-        .build();
+        .build(&cache);
 
-    let tinyxml2 = repo
-        .port("tinyxml2", "11.0.0")
-        .archive_prefix("tinyxml2-11.0.0")
+    repo.port("tinyxml2", "11.0.0", TINYXML2_MANIFEST)
         .file("tinyxml2.h", FAKE_TINYXML2_H)
         .file("tinyxml2.cpp", FAKE_TINYXML2_CPP)
-        .manifest_body(TINYXML2_MANIFEST)
-        .build();
+        .build(&cache);
 
-    let sqlite3 = repo
-        .port("sqlite3", "3.53.2")
+    repo.port("sqlite3", "3.53.2", SQLITE3_MANIFEST)
         .archive_prefix("sqlite-autoconf-3530200")
         .file("sqlite3.h", FAKE_SQLITE3_H)
         .file("sqlite3.c", FAKE_SQLITE3_C)
-        .manifest_body(SQLITE3_MANIFEST)
-        .build();
+        .build(&cache);
 
-    let stb = repo
-        .port("stb", "2026.4.15")
-        .archive_prefix("stb-2026.4.15")
+    repo.port("stb", "2026.4.15", STB_MANIFEST)
         .file("stb_answer.h", FAKE_STB_H)
-        .manifest_body(STB_MANIFEST)
-        .build();
+        .build(&cache);
 
-    let toolbox = repo
-        .port("toolbox", "1.2.3")
-        .archive_prefix("toolbox-1.2.3")
+    repo.port("toolbox", "1.2.3", TOOLBOX_MANIFEST)
         .file(
             "alpha.h",
             r"#ifndef FAKE_ALPHA_H
@@ -195,12 +179,7 @@ int beta_value(void);
             "beta.c",
             "#include \"beta.h\"\nint beta_value(void) { return 2; }\n",
         )
-        .manifest_body(TOOLBOX_MANIFEST)
-        .build();
-
-    for port in [&zlib, &libpng, &tinyxml2, &sqlite3, &stb, &toolbox] {
-        port.seed_archive_into_cache(&cache);
-    }
+        .build(&cache);
 
     stage_ports_registry(
         &root.path().join("ports"),
@@ -211,31 +190,23 @@ int beta_value(void);
 }
 
 fn build_and_run(staged: &StagedPorts, manifest: &Path, build_dir: &Path) -> String {
-    cabin()
-        .args(["build", "--manifest-path"])
-        .arg(manifest)
-        .arg("--index-path")
-        .arg(staged.registry())
-        .arg("--cache-dir")
-        .arg(staged.cache())
-        .arg("--build-dir")
-        .arg(build_dir)
-        .assert()
-        .success();
-    let output = cabin()
-        .args(["run", "--manifest-path"])
-        .arg(manifest)
-        .arg("--index-path")
-        .arg(staged.registry())
-        .arg("--cache-dir")
-        .arg(staged.cache())
-        .arg("--build-dir")
-        .arg(build_dir)
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    String::from_utf8(output.stdout).expect("stdout is utf-8")
+    let output = |subcommand: &str| {
+        cabin()
+            .args([subcommand, "--manifest-path"])
+            .arg(manifest)
+            .arg("--index-path")
+            .arg(staged.registry())
+            .arg("--cache-dir")
+            .arg(staged.cache())
+            .arg("--build-dir")
+            .arg(build_dir)
+            .assert()
+            .success()
+            .get_output()
+            .clone()
+    };
+    output("build");
+    String::from_utf8(output("run").stdout).expect("stdout is utf-8")
 }
 
 /// `deps = ["cabin-ports/zlib"]` resolves to the package's sole
@@ -643,16 +614,12 @@ fn patched_port_round_trips_through_the_staged_registry() {
 -int fake_zlib_marker(void) { return 1; }
 +int fake_zlib_marker(void) { return 2; }
 ";
-    let zlib = repo
-        .port("zlib", "1.3.1")
-        .archive_prefix("zlib-1.3.1")
+    repo.port("zlib", "1.3.1", ZLIB_MANIFEST)
         .file("zlib.h", FAKE_ZLIB_H)
-        .stub_declared_sources_except(ZLIB_MANIFEST, "z", &["zutil.c"])
+        .stub_declared_sources_except("z", &["zutil.c"])
         .file("zutil.c", "int fake_zlib_marker(void) { return 1; }\n")
         .patch("0001-fix.patch", patch)
-        .manifest_body(ZLIB_MANIFEST)
-        .build();
-    zlib.seed_archive_into_cache(&cache);
+        .build(&cache);
     let registry = stage_ports_registry(
         &root.path().join("ports"),
         &cache,

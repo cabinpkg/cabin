@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// Every fake port pins a never-fetched `https://` URL.  Publisher
 /// conversion refuses a non-HTTPS pin, and the cache-first archive
 /// lookup makes the unreachable host a no-op, so staging needs no
-/// server and no network - see `seed_archive_into_cache`.
+/// server and no network - see [`FakePortBuilder::build`].
 fn archive_url(archive_name: &str) -> String {
     format!("https://ports.invalid/{archive_name}")
 }
@@ -28,41 +28,19 @@ impl FakePortRepo {
         }
     }
 
-    pub fn port(&self, name: &str, version: &str) -> FakePortBuilder {
+    /// A port with the `[package]` and `[target.*]` tables of
+    /// `manifest`, whose archive unpacks into `<name>-<version>/`.
+    pub fn port(&self, name: &str, version: &str, manifest: &str) -> FakePortBuilder {
         FakePortBuilder {
             root: self.root.clone(),
             name: name.to_owned(),
             version: version.to_owned(),
-            archive_prefix: None,
+            manifest: manifest.to_owned(),
+            archive_prefix: format!("{name}-{version}"),
             files: Vec::new(),
             copies: Vec::new(),
             patches: Vec::new(),
-            manifest_body: None,
         }
-    }
-}
-
-pub struct FakePort {
-    pub archive: FakeArchive,
-}
-
-pub struct FakeArchive {
-    path: PathBuf,
-    sha256: String,
-}
-
-impl FakePort {
-    /// Seed the archive bytes into `cache_dir`'s content-addressed
-    /// `ports` slot.
-    pub fn seed_archive_into_cache(&self, cache_dir: &Path) {
-        let slot = cache_dir
-            .join("ports")
-            .join("archives")
-            .join("sha256")
-            .join(format!("{}.tar.gz", self.archive.sha256));
-        fs::create_dir_all(slot.parent().expect("cache slot parent"))
-            .expect("create fake port cache slot");
-        fs::copy(&self.archive.path, &slot).expect("seed fake port archive into cache");
     }
 }
 
@@ -70,16 +48,16 @@ pub struct FakePortBuilder {
     root: PathBuf,
     name: String,
     version: String,
-    archive_prefix: Option<String>,
+    manifest: String,
+    archive_prefix: String,
     files: Vec<(String, String)>,
     copies: Vec<(String, String)>,
     patches: Vec<(String, String)>,
-    manifest_body: Option<String>,
 }
 
 impl FakePortBuilder {
     pub fn archive_prefix(mut self, prefix: &str) -> Self {
-        self.archive_prefix = Some(prefix.to_owned());
+        prefix.clone_into(&mut self.archive_prefix);
         self
     }
 
@@ -88,15 +66,10 @@ impl FakePortBuilder {
         self
     }
 
-    pub fn stub_declared_sources_except(
-        mut self,
-        manifest: &str,
-        target: &str,
-        real_sources: &[&str],
-    ) -> Self {
+    pub fn stub_declared_sources_except(mut self, target: &str, real_sources: &[&str]) -> Self {
         let real_sources = real_sources.iter().copied().collect::<BTreeSet<_>>();
         self.files.extend(
-            declared_sources(manifest, target)
+            declared_sources(&self.manifest, target)
                 .into_iter()
                 .filter(|source| !real_sources.contains(source.as_str()))
                 .map(|source| (source, String::new())),
@@ -117,20 +90,13 @@ impl FakePortBuilder {
         self
     }
 
-    pub fn manifest_body(mut self, manifest: &str) -> Self {
-        self.manifest_body = Some(manifest.to_owned());
-        self
-    }
-
-    pub fn build(self) -> FakePort {
-        let archive_prefix = self
-            .archive_prefix
-            .clone()
-            .unwrap_or_else(|| format!("{}-{}", self.name, self.version));
-        let archive_name = format!("{archive_prefix}.tar.gz");
+    /// Write the port's directory, and put its archive where a fetch
+    /// into `cache_dir` would.
+    pub fn build(self, cache_dir: &Path) {
+        let archive_name = format!("{}.tar.gz", self.archive_prefix);
         let archive_dir = self.root.join("downloads");
         let archive_path = archive_dir.join(&archive_name);
-        let sha256 = write_archive(&archive_path, &archive_prefix, &self.files);
+        let sha256 = write_archive(&archive_path, &self.archive_prefix, &self.files);
         // `<prefix>/<name>/<version>`, as `cabin-ports/ports` lays ports out.
         let port_dir = self
             .root
@@ -151,12 +117,14 @@ impl FakePortBuilder {
                 .expect("create fake port patches dir");
             fs::write(&patch_path, contents).expect("write fake port patch");
         }
-        FakePort {
-            archive: FakeArchive {
-                path: archive_path,
-                sha256,
-            },
-        }
+        let slot = cache_dir
+            .join("ports")
+            .join("archives")
+            .join("sha256")
+            .join(format!("{sha256}.tar.gz"));
+        fs::create_dir_all(slot.parent().expect("cache slot parent"))
+            .expect("create fake port cache slot");
+        fs::copy(&archive_path, &slot).expect("seed fake port archive into cache");
     }
 
     /// The committed manifest of a provenance-bearing package: the
@@ -164,10 +132,6 @@ impl FakePortBuilder {
     /// `[package.upstream]` block stamped on top, exactly the shape a
     /// port directory carries in `cabin-ports/ports`.
     fn package_manifest(&self, sha256: &str, archive_name: &str) -> String {
-        let strip_prefix = self
-            .archive_prefix
-            .as_deref()
-            .unwrap_or_else(|| panic!("fake port `{}` missing archive_prefix", self.name));
         let patches_key = if self.patches.is_empty() {
             String::new()
         } else {
@@ -183,9 +147,10 @@ impl FakePortBuilder {
 url = "{}"
 checksum = "sha256:{sha256}"
 format = "tar.gz"
-strip-prefix = "{strip_prefix}"
+strip-prefix = "{}"
 {patches_key}"#,
-            archive_url(archive_name)
+            archive_url(archive_name),
+            self.archive_prefix
         );
         for (from, to) in &self.copies {
             write!(
@@ -200,14 +165,7 @@ to = "{}"
             )
             .expect("append fake port copy section");
         }
-        format!("{upstream}\n{}", self.render_manifest_body())
-    }
-
-    fn render_manifest_body(&self) -> String {
-        self.manifest_body
-            .as_ref()
-            .unwrap_or_else(|| panic!("fake port `{}` missing manifest_body", self.name))
-            .clone()
+        format!("{upstream}\n{}", self.manifest)
     }
 }
 
