@@ -788,7 +788,7 @@ publisher's registry-native user id as `published_by`,
 document that is not a JSON object the listing can carry; `{}` for a rejected revision, whose
 document is dropped at once, or thirty days after the release of an upload whose archive never
 arrived).  Deterministic:
-ordered by name, then version, then revision.  A `pending` listing leaves out an upload whose
+ordered by scope, name, version, then revision.  A `pending` listing leaves out an upload whose
 archive is not stored yet.
 
 ```text
