@@ -684,11 +684,7 @@ pub enum FeatureGateFix {
 }
 
 fn format_dep_feature_help(dep_package: &str, missing: &[String], fix: FeatureGateFix) -> String {
-    let features = missing
-        .iter()
-        .map(|f| format!("{f:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let features = format_feature_list(missing);
     match fix {
         FeatureGateFix::RootSelection => format!(
             "enable them with `--features {}` or add them to `[features].default`",

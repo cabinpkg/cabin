@@ -41,6 +41,8 @@ pub mod response_files;
 pub mod saved_temps;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod standard_compat;
+#[cfg(test)]
+mod test_graph;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
 #[cfg_attr(verus_only, verus::untrusted)]
