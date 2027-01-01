@@ -1,7 +1,7 @@
 //! Glue between Cabin's CLI surface and the typed
 //! [`cabin_core::Verbosity`].
 //!
-//! Two pieces live here:
+//! The main pieces:
 //! - [`resolve_verbosity`] applies Cabin's documented precedence
 //!   rule: CLI > `CABIN_TERM_VERBOSE` / `CABIN_TERM_QUIET` env
 //!   vars > config `term.verbose` / `term.quiet` > default;
@@ -248,8 +248,7 @@ fn emits_ansi(stream: &termcolor::StandardStream) -> bool {
 }
 
 /// Column the banner verb (`Compiling`, `Finished`, `Created`,
-/// …) is right-aligned to inside [`Reporter::status`].  Matches
-/// cargo's own banner layout.
+/// …) is right-aligned to inside [`Reporter::status`].
 const COLUMN_WIDTH: usize = 12;
 
 /// Display context every subcommand uses to print Cabin-owned
@@ -308,7 +307,7 @@ impl Reporter {
 
     /// Emit a Cabin-owned status banner: `<verb> <rest>`,
     /// where the verb (`Compiling`, `Finished`, `Created`, …) is
-    /// right-aligned to [`COLUMN_WIDTH`] as in cargo's banner, and
+    /// right-aligned to [`COLUMN_WIDTH`], and
     /// renders bold green when the reporter is styled and as plain
     /// text otherwise.  Suppressed in `Quiet` mode.
     pub(crate) fn status(self, verb: &str, args: fmt::Arguments<'_>) {
@@ -335,12 +334,9 @@ impl Reporter {
         };
     }
 
-    /// Emit a plain line at the same verbosity gate as
-    /// [`Reporter::status`].  Used for continuation lines and
-    /// follow-up instructions that pair with a status banner but
-    /// don't carry a verb of their own (the `To build offline,
-    /// run: …` hint after `cabin vendor`).  Suppressed under `--quiet` so
-    /// quiet runs stay silent end-to-end.
+    /// Emit a plain line, without a verb, at the same verbosity
+    /// gate as [`Reporter::status`]: it is suppressed under
+    /// `--quiet`.
     pub(crate) fn note(self, args: fmt::Arguments<'_>) {
         if self.verbosity.shows_status() {
             self.write(args);
@@ -372,11 +368,9 @@ impl Reporter {
     }
 
     /// Forward captured subprocess stderr to the user's stderr
-    /// verbatim.  Used by commands that wrap an external tool
-    /// whose diagnostic output is itself the user-facing payload
-    /// (currently `cabin fmt --check`, which echoes
-    /// clang-format's per-file warnings the same way `cargo fmt
-    /// --check` echoes rustfmt's diff).  Not verbosity-gated:
+    /// without a label, for a command that wraps an external tool
+    /// whose diagnostic output is itself the user-facing payload.
+    /// Not verbosity-gated:
     /// the wrapped tool's output is the only explanation for a
     /// non-zero exit code, so silencing it under `--quiet`
     /// would defeat the purpose.
@@ -384,7 +378,7 @@ impl Reporter {
         let _ = writeln!(self.err(), "{body}");
     }
 
-    /// Emit a Rust-compiler-style `help:` block on stderr,
+    /// Emit a `help:` block on stderr,
     /// styled to match what `cabin-diagnostics` paints for typed
     /// errors:
     ///

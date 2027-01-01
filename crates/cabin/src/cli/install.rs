@@ -5,9 +5,9 @@
 //! same planner, the same confinement of build scripts - in a
 //! temporary build directory of its own, and hands the built files to
 //! `cabin-install`, which owns what an install root holds and how it
-//! changes.  Two things differ from a build: only
-//! the user's configuration files are read, and the lockfile is read
-//! but never written.  A registry package is built as the one
+//! changes.  Unlike `cabin build`, it reads only the user's
+//! configuration files, and it reads the lockfile but never writes
+//! it.  A registry package is built as the one
 //! dependency of a package written into that temporary directory, so
 //! it is fetched, verified, and built as any registry dependency is.
 

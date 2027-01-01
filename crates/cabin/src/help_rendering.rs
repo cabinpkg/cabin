@@ -2,20 +2,19 @@
 //!
 //! Clap renders the top-level help using the `HELP_TEMPLATE`
 //! declared on [`crate::cli::Cli`]; the `{after-help}` slot is
-//! filled in by this module so the curated `Commands:` block
-//! matches cargo's layout instead of clap's default
-//! `[aliases: …]` rendering.
+//! filled in by this module so that the curated `Commands:`
+//! block shows a command as `name, alias` instead of clap's
+//! default `[aliases: …]` form.
 //!
 //! [`prepare_top_level_command`] is the single entry point.
 //! It keeps `help` out of the styled `Commands:` block by
 //! rendering the block before clap adds `help` or by hiding
 //! that row in a fully built tree. It adds the `...` hint
 //! and the `cabin help <command>` trailer. The
-//! canonical [`crate::cli::Cli::command`] tree consumed by
-//! [`crate::command_list`], [`crate::completions`], and
-//! [`crate::manpages`] is never touched, so the `...` marker
-//! stays out of `cabin --list`, shell completions, and man
-//! pages.
+//! canonical [`crate::cli::Cli::command`] tree is never
+//! touched, so the `...` marker stays out of everything else
+//! that is generated from it, such as `cabin --list`, shell
+//! completions, and man pages.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -24,7 +23,7 @@ use clap::CommandFactory;
 
 use crate::cli::Cli;
 
-/// Marker name for the cargo-style `...` row that appears at
+/// Marker name for the `...` row that appears at
 /// the end of the `cabin --help` Commands block.  It points
 /// users at `cabin --list` without polluting the Subcommand
 /// enum: the row is injected into the clap command tree only
@@ -32,8 +31,7 @@ use crate::cli::Cli;
 /// alias for `--list`.
 pub(crate) const DOTS_HINT: &str = "...";
 
-/// About text rendered next to the [`DOTS_HINT`] row.  Matches
-/// cargo's wording for the equivalent hint in `cargo --help`.
+/// About text rendered next to the [`DOTS_HINT`] row.
 const DOTS_ABOUT: &str = "See all commands with --list";
 
 /// Build the clap command tree used for top-level help and
@@ -48,8 +46,8 @@ const DOTS_ABOUT: &str = "See all commands with --list";
 /// dispatcher treats `cabin ...` as a shortcut for `cabin --list`.
 ///
 /// The styled Commands block and the `cabin help <command>`
-/// trailer are then attached via `after_help` so the
-/// `HELP_TEMPLATE` renders the same layout cargo emits.
+/// trailer are then attached via `after_help`, which
+/// `HELP_TEMPLATE` places after the options.
 pub(crate) fn prepare_top_level_command(arguments: &[OsString]) -> clap::Command {
     // Building the tree expands nested `help` and propagates global
     // flags before we add `...`, which takes no flags of its own.
@@ -78,8 +76,8 @@ pub(crate) fn prepare_top_level_command(arguments: &[OsString]) -> clap::Command
 }
 
 /// Render the styled `Commands:` block for `cabin --help`,
-/// using cargo's `name, alias` rendering instead of clap's
-/// default `[aliases: alias]` form.
+/// with the names of a command as `name, alias` instead of
+/// clap's default `[aliases: alias]` form.
 ///
 /// Embedded ANSI escapes paint:
 /// - the `Commands:` heading bright green + bold (matching
@@ -111,9 +109,7 @@ fn format_commands_block(cmd: &clap::Command) -> String {
         out.push_str("  ");
         for (i, token) in row.tokens.iter().enumerate() {
             if i > 0 {
-                // Cargo emits the `, ` between aliases as plain
-                // text; only the name / alias tokens get the
-                // bright-cyan + bold styling.
+                // The separator stays plain; only the names are styled.
                 out.push_str(", ");
             }
             let _ = write!(out, "\x1b[1m\x1b[96m{token}\x1b[0m");

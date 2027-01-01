@@ -38,11 +38,9 @@ pub(crate) struct NinjaRun {
 }
 
 /// Path to the running `cabin` executable, which the generated Ninja
-/// rules invoke as `cabin stamp` (syntax check), `cabin recreate`
-/// (archive), `cabin discard` (link), and `cabin depfile` or
-/// `cabin gcc-depfile` (header tracking). See [`crate::stamp`]. Falls back to
-/// the bare name `cabin` (resolved via `PATH`) only if the current-exe
-/// lookup fails, which should not happen in practice.
+/// rules invoke for Cabin's internal commands (see [`crate::stamp`]).
+/// Falls back to the bare name `cabin` (resolved via `PATH`) only if the
+/// current-exe lookup fails, which should not happen in practice.
 pub(crate) fn check_stamp_runner() -> std::path::PathBuf {
     std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("cabin"))
 }
@@ -453,7 +451,7 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
     }
 }
 
-/// Emit the cargo-style `Compiling <name> v<ver> (<dir>)`
+/// Emit the `Compiling <name> v<ver> (<dir>)`
 /// header for a single package.  Local packages render their
 /// manifest directory in parentheses; registry packages drop
 /// the path because the workspace user did not bring them in
@@ -654,8 +652,7 @@ pub(crate) struct NinjaInvocationRequest<'a> {
     /// hint.
     pub platform: &'a cabin_core::TargetPlatform,
     /// Packages whose `[dev-dependencies]` are active for this
-    /// invocation: empty for `build` / `run`, the selected runners for
-    /// `test`.
+    /// invocation.
     pub dev_for: &'a BTreeSet<String>,
     /// Located `ninja` executable.
     pub ninja: &'a std::path::Path,
@@ -671,8 +668,8 @@ pub(crate) struct NinjaInvocationRequest<'a> {
 }
 
 /// A finished build: how long Ninja took, and the build-directory lock,
-/// held shared for as long as the caller still uses the outputs (the
-/// program `cabin run` starts, the tests `cabin test` runs).  A
+/// held shared for as long as the caller still uses the outputs, for
+/// example to run them.  A
 /// collection that came due runs when this is dropped, once the outputs
 /// are no longer in use: collecting takes the lock exclusively, which
 /// releases it for a moment.

@@ -4,7 +4,7 @@
 //!
 //! - the concise form (`cabin version`) prints `cabin <semver>`;
 //! - the verbose form (`cabin version -v`, or the global
-//!   `cabin -v version`) prints a cargo-style key/value block.
+//!   `cabin -v version`) prints a key/value block.
 //!
 //! Only verbose output probes the OS identity, through `sw_vers`
 //! on macOS and through the `os_info` crate elsewhere, which reads
@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 pub(crate) enum VersionOutputMode {
     /// Concise single-line release-name + semver.
     Concise,
-    /// Cargo-style verbose block, headed by the release line
+    /// Verbose block, headed by the release line
     /// and followed by labeled key/value rows.
     Verbose,
 }
@@ -81,8 +81,8 @@ fn detect_os_string() -> String {
     }
 }
 
-/// The running OS in the same form as cargo's own `os:` line -
-/// `<OS> <version> [<bitness>]`, e.g.  `Ubuntu 24.04 [64-bit]`.
+/// The running OS as `<OS> <version> [<bitness>]`, e.g.
+/// `Ubuntu 24.04 [64-bit]`.
 #[cfg(not(target_os = "macos"))]
 fn detect_os_string() -> String {
     let info = os_info::get();

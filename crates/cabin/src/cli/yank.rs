@@ -45,7 +45,9 @@ pub(crate) fn yank(
             "cabin yank"
         ));
     }
-    // As in `add::parse_dep_spec`; no exact version has a `*` either.
+    // The second parse makes the error hide credentials, as in
+    // `add::parse_dep_spec`.  It fails too, since no exact version has a
+    // `*` either.
     let (name, version) = parse_spec(&args.spec)
         .or_else(|_| parse_spec(&cabin_core::hide_credentials_in_value(&args.spec)))?;
     // Registry packages are always `<scope>/<name>`: fail a bare name
@@ -74,11 +76,8 @@ pub(crate) fn yank(
     }
 
     // The credential serves the API call alone; `config.json` is
-    // read without one.  Not the
-    // trusted-publishing exchange (`cli::trustpub`): the registry
-    // mints exchanged tokens with only the `publish` scope, so an
-    // auto-exchange here would trade a working stored yank credential
-    // for a token the yank route must refuse.
+    // read without one.  It never comes from the trusted-publishing
+    // exchange, for the reason that `cli::trustpub` gives.
     let origin = cabin_credentials::normalize_origin(&registry.url)?;
     let eligible = crate::cli::login::env_token_eligible(&origin, registry.user_chosen)?;
     let lookup = cabin_credentials::lookup_token(&origin, eligible)?;

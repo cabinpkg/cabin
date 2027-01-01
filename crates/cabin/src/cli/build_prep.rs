@@ -1,34 +1,24 @@
 //! Shared build-configuration preamble for the commands that resolve
-//! a [`cabin_core::BuildConfiguration`] per package: `build`, `check`,
-//! `run`, `test`, `install`, the publish verifier, and `cabin explain
-//! build-config`.
+//! a [`cabin_core::BuildConfiguration`] per package.
 //!
-//! Each of those commands derives, from an already-resolved toolchain
-//! and profile, the per-package build flags and the compiler
-//! wrapper, then folds them into a [`cabin_core::ToolchainSummary`].
-//! [`resolve_build_prep`] is the single home for that fail-hard
-//! sequence so a change to how those inputs are assembled lands in one
-//! place.  `cabin explain build-config` threads [`BuildPrep`] into
-//! [`resolve_inspection_configurations`].
-//!
-//! Scope: [`resolve_build_prep`] owns only the part *after* the
-//! caller has resolved (and, for the building commands, detected /
-//! validated) the toolchain and chosen the profile.
-//! [`prepare_workspace`] + [`build_prepared`] extend the pipeline for
-//! the building commands (`build` / `check` / `run` / `test` /
-//! `install`): they own the whole shared preamble - workspace
-//! resolution, the artifact pipeline, toolchain, profile, features,
-//! build scripts, planning, the post-plan standards gates, and the
-//! Ninja run - parameterized on [`DevActivation`] and whether the
-//! build context is prepared; command-specific target selection and
-//! execution stay at the call sites.  The publish verifier enters through
-//! [`prepare_workspace_with`] with its batch's candidates, and `cabin
-//! tree --resolved` runs only the workspace resolution,
-//! [`resolve_workspace`].  `cabin metadata` is
-//! intentionally not a caller of [`resolve_build_prep`]: it resolves
-//! the wrapper fail-*soft* and must keep it.  [`resolve_inspection_prep`]
-//! is the read-only commands' fail-soft profile / toolchain / detection
-//! step, shared by `cabin metadata` and `cabin explain build-config`.
+//! - [`resolve_build_prep`] resolves the per-package build flags and
+//!   the compiler wrapper, once the caller has the toolchain and the
+//!   profile.  It fails when the wrapper does not resolve, so `cabin
+//!   metadata`, which has to report on such a workspace too, does not
+//!   call it.
+//! - [`prepare_workspace`] and [`build_prepared`] are the pipeline of a
+//!   command that builds, from the workspace resolution to the Ninja
+//!   run.  [`WorkspacePipelineArgs`] holds the policy in which these
+//!   commands differ up to the plan, and [`build_prepared`] takes
+//!   whether to check only.  Which targets to build, and what to do with
+//!   the outputs, stays at the call sites.  [`prepare_workspace_with`] also
+//!   takes the candidates of a publish, and [`resolve_workspace`] is the
+//!   workspace resolution alone.
+//! - [`resolve_inspection_prep`] chooses the profile and detects the
+//!   toolchain for a command that only reports on a build: a detection
+//!   that fails is a warning there.
+//!   [`resolve_inspection_configurations`] resolves the configurations
+//!   that such a command reports.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -71,11 +61,9 @@ pub(crate) struct BuildConfigInputs<'a> {
     pub reporter: Reporter,
 }
 
-/// The resolved per-package flags, compiler wrapper, and the
-/// toolchain summary they fold into.  The caller feeds
-/// `toolchain_summary` + `build_flags` into
-/// [`resolve_inspection_configurations`], or threads `build_flags` +
-/// `compiler_wrapper` into the planner.
+/// The resolved per-package flags, the compiler wrapper, and the
+/// summary of the toolchain with that wrapper, the `--target` triple
+/// and the sysroot that the user chose.
 pub(crate) struct BuildPrep {
     pub build_flags: HashMap<usize, cabin_core::ResolvedProfileFlags>,
     /// Standard-flag conflict candidates per package, detected on
@@ -88,11 +76,13 @@ pub(crate) struct BuildPrep {
 }
 
 /// Resolve per-package build flags and the compiler wrapper, and
-/// fold them into a [`cabin_core::ToolchainSummary`].
+/// summarize the toolchain with that wrapper, the `--target` triple and
+/// the sysroot that the user chose in a
+/// [`cabin_core::ToolchainSummary`].
 ///
 /// Flag augmentation may emit reporter warnings.  Wrapper resolution
-/// is silent on success and fatal on failure (a misbehaving wrapper
-/// never silently bypasses caching).
+/// is silent on success and fatal on failure, so a build stops when the
+/// wrapper that was asked for does not resolve.
 #[allow(clippy::needless_pass_by_value)] // consumed: `cli_compiler_wrapper` is moved into the wrapper resolver
 pub(crate) fn resolve_build_prep(inputs: BuildConfigInputs) -> Result<BuildPrep> {
     let (build_flags, standard_flag_conflicts) = resolve_per_package_build_flags(
@@ -123,8 +113,8 @@ pub(crate) fn resolve_build_prep(inputs: BuildConfigInputs) -> Result<BuildPrep>
     })
 }
 
-/// The profile and toolchain `cabin metadata` and `cabin explain
-/// build-config` evaluate configurations against.
+/// The profile and toolchain that a command which only reports on a
+/// build evaluates configurations against.
 pub(crate) struct InspectionPrep {
     pub manifest_profiles: BTreeMap<cabin_core::ProfileName, cabin_core::ProfileDefinition>,
     pub profile: cabin_core::ResolvedProfile,
@@ -209,8 +199,8 @@ pub(crate) struct InspectionConfigInputs<'a> {
     pub reporter: Reporter,
 }
 
-/// The per-package flags and configurations `cabin metadata` and
-/// `cabin explain build-config` report.  Every package takes the target
+/// The per-package flags and configurations that a command which only
+/// reports on a build shows.  Every package takes the target
 /// context's (`build_flags`), except those in `build_machine_only`:
 /// they take the build context's, as [`plan_build_context`] builds
 /// them, with their own features, `cfg(...)` evaluated for the build
@@ -299,8 +289,8 @@ pub(crate) struct SysrootChoice {
     pub written: Option<String>,
 }
 
-/// Detect `toolchain`, and the Apple SDK a sysroot would be discovered
-/// as unless one is chosen explicitly.
+/// Detect `toolchain` and, unless a sysroot is chosen explicitly, the
+/// Apple SDK that can serve as one.
 fn detect_toolchain(
     toolchain: &cabin_core::ResolvedToolchain,
     toolchain_args: &super::ToolchainSelectionArgs,
@@ -462,8 +452,8 @@ pub(crate) struct PreparedWorkspace {
     /// rather than detected.
     pub configured_sysroot: bool,
     /// The `[runner]` config entry for the `--target` triple: the
-    /// program and arguments `cabin run` / `cabin test` put before
-    /// each executable they run; empty runs it directly.
+    /// program and arguments to put before each executable of the
+    /// target context that the command runs; empty runs it directly.
     pub runner: Vec<String>,
     /// The build context, when the target context's packages declare
     /// build dependencies or the build runs a build script.
@@ -578,8 +568,8 @@ pub(crate) struct BuildContextPrep {
     pub standard_flag_conflicts: HashMap<usize, Vec<cabin_core::StandardFlagConflict>>,
     /// The build machine.
     pub platform: cabin_core::TargetPlatform,
-    /// The build machine's toolchain: the target context's unless
-    /// `cross`, else [`build_machine_toolchain`]'s.
+    /// The toolchain for the build machine: [`build_machine_toolchain`]'s
+    /// when `cross`, else the target context's.
     pub toolchain: cabin_core::ResolvedToolchain,
     pub detection_report: cabin_core::ToolchainDetectionReport,
 }
@@ -591,8 +581,8 @@ pub(crate) struct BuildContextPrep {
 /// not including) command-specific target selection and planning.
 ///
 /// The per-command policy is [`DevActivation`] and
-/// [`WorkspacePipelineArgs::build_context`]. The probe includes the
-/// selected packages' dev dependencies for `cabin test`. Without
+/// [`WorkspacePipelineArgs::build_context`]. The probe includes the dev
+/// dependencies that [`DevActivation`] activates. Without
 /// resolution or patches the probe is also the final graph. When
 /// linking registry packages or patches, tests need a dev-aware
 /// skeleton to determine which packages must satisfy the strict
@@ -716,7 +706,7 @@ pub(super) fn resolve_workspace(
         // the build over a patch nothing uses.
         //
         // Under dev activation the strict set must additionally cover
-        // every package reachable from the selected test runners *with
+        // every package reachable from the selected packages *with
         // their dev-dependencies activated* - otherwise a transitive
         // path-dep that only becomes an active graph edge through a
         // dev edge would be missing from the strict set, and its
@@ -914,8 +904,8 @@ pub(super) fn resolve_workspace(
     // only place every claimant exists as a loaded manifest -
     // fetched registry packages and activated forks alike -
     // and this feature resolution applies the dependents' real
-    // edge requests, which those earlier checks only approximate
-    // conservatively (see `activated_fork_claims`).  The artifact
+    // edge requests, which the checks before the fetch only
+    // approximate conservatively (see `activated_fork_claims`).  The artifact
     // pipeline has already written the lockfile by now; that is
     // fine - the recorded resolution itself is valid, only this
     // command's feature-exact link plan is not.  Each context is its
@@ -1033,12 +1023,6 @@ pub(crate) fn prepare_workspace_with(
     let manifest_compiler_wrapper = super::workspace_compiler_wrapper_settings(&graph);
     let cli_compiler_wrapper = super::compiler_wrapper_override_from_args(args.toolchain)?;
 
-    // Translate `--profile` / `--release` into a typed selection
-    // (clap's `conflicts_with` already rejects the two-flag form).
-    // The workspace root manifest's `[profile.<name>]` tables are
-    // the only source of profile definitions; a `build.profile`
-    // setting in any active config file slots between the CLI
-    // flag and the built-in `dev` default.
     let profile_selection =
         super::profile_selection_from_flags(args.profile, args.release, &effective_config)?;
     let manifest_profiles = super::workspace_profile_definitions(&graph);
@@ -1268,7 +1252,7 @@ struct BuildContextInputs<'a> {
 
 /// [`augment_build_flags`] for the build context's `build_flags`.
 /// Environment flags describe the target platform; they reach the
-/// build context only when it is the same build, and the target
+/// build context only without `--target`, and the target
 /// context has reported them by then.
 fn augment_build_context_flags(
     graph: &PackageGraph,
@@ -1349,7 +1333,7 @@ fn resolve_build_machine_toolchain(
         })
     });
     let toolchain = cabin_toolchain::resolve_toolchain(&inputs).context(
-        "failed to resolve the build machine's toolchain for `[build-dependencies]` (set HOST_CC, HOST_CXX, and HOST_AR to choose it)",
+        "failed to resolve the build machine's toolchain for build dependencies and build scripts (set HOST_CC, HOST_CXX, and HOST_AR to choose it)",
     )?;
     ensure_toolchain_may_run(graph, effective_config, &toolchain, true)?;
     Ok(toolchain)
@@ -1370,15 +1354,16 @@ fn build_machine_toolchain(
     cabin_toolchain::check_build_machine_beside(target, platform, build_machine)?;
     let toolchain = resolve_build_machine_toolchain(graph, effective_config, build_machine)?;
     let report = cabin_toolchain::detect_toolchain(&toolchain, &cabin_toolchain::ProcessRunner)
-        .context("failed to detect the build machine's toolchain for `[build-dependencies]`")?;
+        .context("failed to detect the build machine's toolchain for build dependencies and build scripts")?;
     cabin_toolchain::check_build_machine_compilers(
         &report,
         target,
         build_machine,
         &cabin_toolchain::ProcessRunner,
     )?;
-    cabin_build::validate_toolchain_for_backend(&toolchain, &report)
-        .context("the build machine's toolchain for `[build-dependencies]` cannot build")?;
+    cabin_build::validate_toolchain_for_backend(&toolchain, &report).context(
+        "the build machine's toolchain for build dependencies and build scripts cannot build",
+    )?;
     Ok((toolchain, report))
 }
 
@@ -1446,10 +1431,9 @@ pub(crate) fn build_prepared(
 
 /// Plan the prepared workspace and run the shared post-plan
 /// standards gates.  `selected` narrows the plan to explicit
-/// manifest targets (`cabin run`'s picked executable, `cabin
-/// test`'s test selectors); `None` plans the default enumeration.
-/// `check` rewrites the planned graph into `cabin check`'s
-/// syntax-only form before the gates run.  `reported` is what
+/// manifest targets; `None` plans the default enumeration.
+/// `check` rewrites the planned graph into the syntax-only form
+/// before the gates run.  `reported` is what
 /// `scripts`, the build scripts the build ran, reported.
 fn plan_prepared(
     prepared: &PreparedWorkspace,
@@ -1692,14 +1676,14 @@ pub(crate) fn plan_build_context(
     })
     .with_context(|| {
         if context.cross {
-            "cannot plan the `[build-dependencies]` for the build machine (HOST_CC, HOST_CXX, and HOST_AR choose its tools)"
+            "cannot plan the build dependencies and build scripts for the build machine (HOST_CC, HOST_CXX, and HOST_AR choose its tools)"
         } else {
-            "cannot plan the `[build-dependencies]` for the build machine"
+            "cannot plan the build dependencies and build scripts for the build machine"
         }
     })
 }
 
-/// The Cargo-style `Finished` line that `cabin build` and `cabin run` share.
+/// Print the `Finished` status line of a build that took `elapsed`.
 pub(crate) fn report_finished(
     prepared: &PreparedWorkspace,
     elapsed: std::time::Duration,
@@ -1717,13 +1701,9 @@ pub(crate) fn report_finished(
 }
 
 /// Render the optimization / debuginfo descriptor that follows
-/// the profile name in the `Finished` status line, matching
-/// cargo's own banner:
-///
-/// - `unoptimized + debuginfo` for `dev` and any other `O0` +
-///   debug build,
-/// - `optimized` for `release` and other non-zero opt levels,
-/// - `optimized + debuginfo` when both flags are on.
+/// the profile name in the `Finished` status line: `unoptimized`
+/// at `O0` and `optimized` at every other level, with
+/// ` + debuginfo` when the profile has debug information.
 fn profile_descriptor(profile: &cabin_core::ResolvedProfile) -> String {
     let opt = if matches!(profile.opt_level, cabin_core::OptLevel::O0) {
         "unoptimized"
@@ -1778,8 +1758,8 @@ pub(crate) fn workspace_toolchain_settings(graph: &PackageGraph) -> cabin_core::
     graph.root_settings.toolchain.clone()
 }
 
-/// Translate `cabin build`'s / `cabin metadata`'s tool-selection
-/// CLI flags into a typed [`cabin_core::ToolchainDecl`].
+/// Translate the CLI flags that name a tool into a typed
+/// [`cabin_core::ToolchainDecl`].
 pub(crate) fn toolchain_selection_from_args(
     args: &super::ToolchainSelectionArgs,
 ) -> Result<cabin_core::ToolchainDecl> {
@@ -1797,9 +1777,10 @@ pub(crate) fn toolchain_selection_from_args(
     })
 }
 
-/// Resolve a toolchain from `selection` (the CLI flags' tools), the
-/// environment, the `[toolchain]` config layer, the manifest's settings
-/// and the defaults, in this order.
+/// Resolve the target context's toolchain, for `platform`, from
+/// `selection` (the CLI flags' tools), the environment, the
+/// `[toolchain]` config layer, the manifest's settings and the defaults,
+/// in this order.
 pub(crate) fn resolve_toolchain_layered(
     graph: &PackageGraph,
     selection: &cabin_core::ToolchainDecl,
@@ -2001,9 +1982,7 @@ pub(crate) fn resolve_per_package_language_standards(
 }
 
 /// Compute per-package `ResolvedProfileFlags` for every package in
-/// the graph.  The result is keyed by package index so callers
-/// (planner, metadata view) can read them without rerunning the
-/// merge per package.
+/// the graph, keyed by package index.
 pub(crate) fn resolve_per_package_build_flags(
     graph: &PackageGraph,
     profile: &cabin_core::ResolvedProfile,

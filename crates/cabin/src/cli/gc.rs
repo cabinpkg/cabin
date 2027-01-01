@@ -1,7 +1,6 @@
-//! Build-output garbage collection: the collection `build`, `check`,
-//! `run`, and `test` run after the first build of an active day, and
-//! `cabin clean --gc`.  The policy and its safety rules live in
-//! [`cabin_build::gc`].
+//! Build-output garbage collection: the automatic collection after a
+//! build that starts a new active day, and `cabin clean --gc`.  The
+//! policy and its safety rules live in [`cabin_build::gc`].
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -90,8 +89,9 @@ pub(crate) fn lock_shared(
 /// Take it only while holding the build directory's lock shared (see
 /// [`lock_shared`]), and release it first: then no process holds or waits
 /// on it while a `cabin clean`, holding that lock exclusively, removes the
-/// tree with its lock file.  `cabin run` and `cabin test` release it before
-/// running anything, so a `cabin` their program runs can build the tree.
+/// tree with its lock file.  A finished build
+/// ([`Built`](crate::cli::ninja::Built)) no longer holds it, so a `cabin`
+/// that a program of that build runs can build the tree.
 pub(crate) fn lock_tree(profile_dir: &Path, reporter: Reporter) -> Result<BuildDirLock> {
     Ok(BuildDirLock::exclusive(
         profile_dir,
@@ -103,10 +103,10 @@ pub(crate) fn lock_tree(profile_dir: &Path, reporter: Reporter) -> Result<BuildD
 /// `workspace_root`.
 ///
 /// # Errors
-/// Refuses, rather than wait forever, a build directory that a
-/// `cabin run` or `cabin test` this process runs under keeps in use
-/// until this process exits, one another workspace owns, and one
-/// holding subdirectories but no owner record.
+/// Refuses, rather than wait forever, a build directory that
+/// `CABIN_BUILD_DIRS_IN_USE` lists, which a `cabin` command this process
+/// runs under keeps in use until this process exits, one another
+/// workspace owns, and one holding subdirectories but no owner record.
 pub(crate) fn lock_exclusive(
     build_root: &Path,
     workspace_root: &Path,

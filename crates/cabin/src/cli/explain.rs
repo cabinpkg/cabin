@@ -182,7 +182,7 @@ pub(crate) fn explain(
                 .rsplit_once('/')
                 .map_or_else(|| query.clone(), |(p, _)| p.to_owned());
             let enabled = graph.index_of(&pkg_name).map(|idx| {
-                // A package only build dependencies reach has the
+                // A package that only build dependencies reach has the
                 // features of its build for the build machine.
                 let features = if feature_resolution.included.contains(&idx) {
                     &feature_resolution

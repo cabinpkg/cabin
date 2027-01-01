@@ -29,9 +29,10 @@ use crate::plural;
 /// `cabin fmt --help`; keep them user-focused.
 #[derive(Debug, Args)]
 pub(crate) struct FmtArgs {
-    /// Path to the cabin.toml manifest.  Same precedence rules
-    /// as `cabin build`: when omitted, Cabin walks upward from
-    /// the current directory to find the nearest manifest.
+    /// Path to the cabin.toml manifest.  When omitted, Cabin
+    /// looks for one from the current directory upwards, and
+    /// inside a member below the workspace root acts on that
+    /// member by default.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
@@ -193,8 +194,7 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
             files_inspected,
             stderr,
         }) => {
-            // Forward clang-format's `--dry-run -Werror` diagnostics
-            // verbatim, as `cargo fmt --check` forwards rustfmt's diff.
+            // Forward clang-format's `--dry-run -Werror` diagnostics.
             reporter.tool_stderr(&stderr);
             reporter.status(
                 "Failed",

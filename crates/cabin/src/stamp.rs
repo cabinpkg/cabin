@@ -165,8 +165,8 @@ struct StampArgs {
 /// helpers remove `args.file` first, and all remove it after a failure.
 ///
 /// Write the witness only on success so Ninja retries a failed check.
-/// The compiler's diagnostics reach Ninja directly or through the
-/// depfile helper. Propagate a command failure without an additional
+/// The compiler's diagnostics reach Ninja directly or through
+/// [`run_forwarded`]. Propagate a command failure without an additional
 /// diagnostic and render only Cabin's own errors.
 fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     let Some((program, rest)) = args.command.split_first() else {

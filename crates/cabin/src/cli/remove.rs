@@ -4,8 +4,9 @@
 //! `[dev-dependencies]` / `[build-dependencies]`) entries by name, and
 //! the `[features]` entries and target `deps` that no declaration left
 //! makes work.  The rest of the manifest - comments, ordering, unrelated
-//! tables - stays untouched.  If the table becomes empty it is removed
-//! too, matching `cargo remove`.
+//! tables - stays untouched.  A table that becomes empty is removed too,
+//! unless that would change the order of the `cfg(...)` keys that hold
+//! more than dependencies.
 
 use std::path::PathBuf;
 

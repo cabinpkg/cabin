@@ -616,9 +616,8 @@ fn stamp_command_is_absent_from_the_clap_tree_and_completions() {
         .stdout
         .clone();
     let bash = String::from_utf8_lossy(&bash);
-    // The internal command must not come back as a hidden
-    // `__check-stamp` subcommand.  Completions name hidden subcommands
-    // too.
+    // Completions name hidden subcommands too, so a hidden `__check-stamp`
+    // for the internal command would show here.
     assert!(
         !bash.contains("__check-stamp"),
         "generated completions must not register the internal stamp command"

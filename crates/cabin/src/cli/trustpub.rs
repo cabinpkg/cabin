@@ -54,17 +54,17 @@ pub(crate) enum PublishCredential {
 /// explicit `CABIN_REGISTRY_TOKEN` override, then the GitHub Actions
 /// auto-exchange, then the stored login session (`cabin login`'s
 /// minted `cabin_ses_` token, from the platform keychain or the
-/// fallback credentials file), then none.  Sessions sit *below* the
+/// fallback credentials file), then none.  Sessions come after the
 /// override and the exchange on purpose: CI's explicit or ambient
 /// credential always wins over a personal session that happens to be
 /// on the same machine.
-/// The override leg keeps its own origin-trust gate
-/// ([`env_token_eligible`](super::login::env_token_eligible)), which
-/// asks whether the *user* chose the origin; the exchange leg is
-/// stricter ([`exchange_origin_eligible`]): the run's OIDC JWT is a
-/// credential the hosted registry accepts from anyone, so a loopback
-/// registry only qualifies when the user themselves named it with
-/// `--index-url` (`registry.from_cli`) - not even their own config file
+///
+/// The override serves the default hosted registry, and a loopback
+/// registry only when the *user* chose it
+/// ([`env_token_eligible`](super::login::env_token_eligible)).  The
+/// exchange is stricter ([`exchange_origin_eligible`]): a loopback
+/// registry qualifies only when `--index-url` named it
+/// (`registry.from_cli`), and not even the user's own config file
 /// counts.
 ///
 /// # Errors
@@ -211,9 +211,9 @@ impl ExchangedToken {
 
 impl Drop for ExchangedToken {
     /// Best-effort self-revocation.  Failures are deliberately
-    /// ignored: the token expires server-side within its 30-minute
-    /// lifetime, and a revocation problem must never change the
-    /// owning command's outcome.
+    /// ignored: the registry lets the token expire soon by itself, and
+    /// a revocation problem must never change the owning command's
+    /// outcome.
     fn drop(&mut self) {
         let Ok(api) = cabin_registry_api::RegistryApi::new(&self.api_url, Some(self.token.clone()))
         else {

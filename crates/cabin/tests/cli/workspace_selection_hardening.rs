@@ -403,7 +403,8 @@ default-members = ["a"]
         fs::remove_file(lock_path).unwrap();
     }
 
-    // The flag is not the selection that `update` makes without one.
+    // Unlike no flag at all, `--default-members` needs a workspace that
+    // declares default members.
     dir.child("cabin.toml")
         .write_str("[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n")
         .unwrap();
