@@ -669,6 +669,14 @@ impl SessionStorage {
 
     /// The keychain's answer, or `None` when there is no keychain or
     /// it answers [`CredentialsError::KeychainUnavailable`].
+    ///
+    /// Outside Verus, which has no specification of the `PathBuf` and the
+    /// `io::Error` in [`CredentialsError`].  Nothing is assumed of them:
+    /// the match reads only which variant an error is.  The tests are
+    /// `storage_prefers_an_available_keychain`,
+    /// `storage_falls_back_to_the_file_when_the_keychain_is_unavailable`,
+    /// `storage_without_a_keychain_chooses_the_file_without_a_fallback_receipt`
+    /// and `storage_reports_any_other_keychain_failure`.
     fn ask_keychain<T>(
         &self,
         ask: impl FnOnce(&dyn SessionStore) -> Result<T, CredentialsError>,
