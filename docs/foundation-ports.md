@@ -159,7 +159,8 @@ that receives nothing for one minute has failed.  Cabin makes up to three reques
 a warning before each retry, when the connection or the transfer fails or the host answers `408`,
 `429`, `500`, `502`, `503`, or `504`.  It pauses for about two and then four seconds, or for the
 host's `Retry-After` in seconds when that is longer.  A host that asks for more than a minute, and
-any other failure, ends the download at once.
+any other failure, ends the download at once.  These limits are for one try: a package that fails
+beside others can get [a second one](artifacts.md#cabin-fetch-workflow).
 
 The hosted registry's [verifier](remote-registry.md#the-verifiers-checks) asks no mirrors and gives
 each download two minutes at most.  If that fails, a later pass tries again, unless another check

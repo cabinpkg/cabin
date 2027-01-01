@@ -599,7 +599,7 @@ thread_local! {
 /// ([`ninja_load_arg`]; Ninja still starts a job when none runs): for
 /// builds that run side by side, which would each run as many jobs as
 /// alone.  Each run applies its own limit; Cabin sets no job limit
-/// shared by them all.
+/// shared by them all.  Each build also fetches one package at a time.
 pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -609,6 +609,11 @@ pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(SHARING_THE_CPUS.replace(true));
     f()
+}
+
+/// Whether this thread runs one of the builds of [`sharing_the_cpus`].
+pub(crate) fn shares_the_cpus() -> bool {
+    SHARING_THE_CPUS.get()
 }
 
 /// Ninja's load limit for a run on this thread ([`sharing_the_cpus`]):
@@ -621,7 +626,7 @@ pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
 /// a tenth of the time), and Ninja 1.11 and earlier, which compare the
 /// load with the limit, never hold back.
 fn ninja_load_arg() -> Option<String> {
-    SHARING_THE_CPUS.get().then(|| {
+    shares_the_cpus().then(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         if cfg!(windows) {
             format!("-l{cpus}.9")

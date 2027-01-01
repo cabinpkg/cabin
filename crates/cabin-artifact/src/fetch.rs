@@ -2,10 +2,12 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use atomic_write_file::AtomicWriteFile;
 use cabin_core::{PackageName, UpstreamProvenance};
+use vstd::prelude::*;
 
 use crate::cache::{ArtifactCache, extraction_marker_path, upstream_archive_path};
 use crate::error::ArtifactError;
@@ -112,6 +114,9 @@ pub struct FetchOptions {
     /// that copies it.  A build needs only the rebuilt tree, which
     /// outlives the archive in the cache.
     pub upstream_archives: bool,
+    /// Fetch one package at a time: for a caller that is itself one of
+    /// several fetching at once, which share the network.
+    pub beside_others: bool,
 }
 
 /// Fetch result, carrying the materialized cache locations.
@@ -150,7 +155,10 @@ pub struct UpstreamArchive {
 }
 
 /// Materialize every entry in `plan` into the cache, observing
-/// `options`.
+/// `options`, up to [`UPSTREAM_DOWNLOADS_PER_HOST`] of them at once
+/// unless [`FetchOptions::beside_others`] is set.
+/// One that fails beside others is tried again alone, unless its bytes
+/// were wrong.
 ///
 /// # Errors
 /// Returns an [`ArtifactError`] for the first entry that fails to
@@ -172,11 +180,139 @@ pub fn fetch(
     cache: &ArtifactCache,
     options: FetchOptions,
 ) -> Result<FetchResult, ArtifactError> {
-    let mut packages = Vec::with_capacity(plan.entries.len());
-    for entry in &plan.entries {
-        packages.push(fetch_one(entry, cache, options)?);
-    }
+    let one = |entry: &FetchEntry| fetch_one(entry, cache, options);
+    let taken = taken_at_once(plan.entries.len(), options.beside_others);
+    let mut beside = side_by_side(&plan.entries[..taken], one).into_iter();
+    let packages = plan
+        .entries
+        .iter()
+        .map(|entry| settled(beside.next().flatten(), wrong_bytes, || one(entry)))
+        .collect::<Result<_, _>>()?;
     Ok(FetchResult { packages })
+}
+
+verus! {
+
+/// How many of `entries` are first tried side by side: all, but for a
+/// single one, which has nothing to run beside and so gets one try, and
+/// none in a fetch that itself runs `beside_others`.
+fn taken_at_once(entries: usize, beside_others: bool) -> (taken: usize)
+    ensures
+        entries == 1 || beside_others ==> taken == 0,
+        entries != 1 && !beside_others ==> taken == entries,
+{
+    if entries == 1 || beside_others {
+        0
+    } else {
+        entries
+    }
+}
+
+/// How many threads take `items` beside the calling one, so that no more
+/// than [`UPSTREAM_DOWNLOADS_PER_HOST`] do and none is without an item.
+fn helpers(items: usize) -> (count: usize)
+    ensures
+        count < UPSTREAM_DOWNLOADS_PER_HOST,
+        count < items || count == 0,
+        count + 1 == UPSTREAM_DOWNLOADS_PER_HOST || count + 1 >= items,
+{
+    if items < UPSTREAM_DOWNLOADS_PER_HOST {
+        items.saturating_sub(1)
+    } else {
+        UPSTREAM_DOWNLOADS_PER_HOST - 1
+    }
+}
+
+/// What an entry gives in the end.  `beside`, what it gave beside the
+/// others, stands if it is a success or an error that `stands` names.
+/// Entries at once share the network, the disk and the process's limits,
+/// but each has its own time limits, so the entry can fail there and not
+/// `alone`, which decides every other case.
+fn settled<R, E>(
+    beside: Option<Result<R, E>>,
+    stands: impl Fn(&E) -> bool,
+    alone: impl FnOnce() -> Result<R, E>,
+) -> (given: Result<R, E>)
+    requires
+        beside matches Some(Err(error)) ==> stands.requires((&error,)),
+        alone.requires(()),
+    ensures
+        match beside {
+            Some(Ok(_)) => Some(given) == beside,
+            Some(Err(error)) => {
+                ||| stands.ensures((&error,), true) && Some(given) == beside
+                ||| stands.ensures((&error,), false) && alone.ensures((), given)
+            },
+            None => alone.ensures((), given),
+        },
+{
+    match beside {
+        Some(Ok(fetched)) => Ok(fetched),
+        Some(Err(error)) => if stands(&error) {
+            Err(error)
+        } else {
+            alone()
+        },
+        None => alone(),
+    }
+}
+
+} // verus!
+
+/// Whether an entry failed because its registry or its upstream served
+/// wrong bytes, for which it is not tried again.
+///
+/// Verus does not check this: an [`ArtifactError`] can hold an
+/// `io::Error` and a boxed error, of which it has no model.
+/// `only_wrong_bytes_are_not_asked_for_again` covers both errors.
+fn wrong_bytes(error: &ArtifactError) -> bool {
+    matches!(
+        error,
+        ArtifactError::ChecksumMismatch { .. } | ArtifactError::UpstreamChecksumMismatch { .. }
+    )
+}
+
+/// What `one` gives for each of `items`, of which it takes up to
+/// [`UPSTREAM_DOWNLOADS_PER_HOST`] at once, since all may come from one
+/// host.  Once it fails, no other item is begun, and those left are
+/// `None`.  That saves work, and [`settled`] fetches each of them alone.
+///
+/// Verus has no model of scoped threads.  This assumes that the counter
+/// gives each index once and that the scope joins every helper;
+/// `packages_are_fetched_at_once_and_listed_in_plan_order` covers which
+/// item gets what, and `nothing_is_begun_after_a_failure` the end.
+///
+/// The trace capture is scoped to this thread, so each helper is handed
+/// its dispatcher.
+fn side_by_side<T: Sync, R: Send + Sync, E: Send + Sync>(
+    items: &[T],
+    one: impl Fn(&T) -> Result<R, E> + Sync,
+) -> Vec<Option<Result<R, E>>> {
+    let done: Vec<OnceLock<Result<R, E>>> = items.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else { break };
+            let result = one(item);
+            if result.is_err() {
+                next.store(items.len(), Ordering::Relaxed);
+            }
+            drop(done[index].set(result));
+        }
+    };
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    std::thread::scope(|scope| {
+        for _ in 0..helpers(items.len()) {
+            // The others do the work of a helper that cannot start.
+            drop(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || tracing::dispatcher::with_default(&dispatch, work)),
+            );
+        }
+        work();
+    });
+    done.into_iter().map(OnceLock::into_inner).collect()
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(package = %entry.name))]
@@ -545,8 +681,13 @@ fn fill_upstream(
 /// How many upstream archives [`fetch_upstreams`] downloads at once.
 pub const UPSTREAM_DOWNLOADS: usize = 8;
 
-/// How many of them from one host, by the URLs the manifests declare.
+verus! {
+
+/// How many of them from one host, by the URLs the manifests declare,
+/// and how many packages [`fetch`] materializes at once.
 pub const UPSTREAM_DOWNLOADS_PER_HOST: usize = 4;
+
+} // verus!
 
 /// A package and the upstream archive its manifest pins.
 #[derive(Debug, Clone, Copy)]
@@ -1127,6 +1268,219 @@ version = "{version}"
         assert_eq!(fs::read(cached).unwrap(), bytes);
         fetch(&plan, &cache, frozen).unwrap();
         assert_eq!(opened.load(Ordering::Relaxed), 2);
+    }
+
+    /// A plan of `count` packages, `p0` and on, whose downloads `open`
+    /// answers by the package's index.
+    fn numbered_plan(
+        dir: &TempDir,
+        count: usize,
+        open: impl Fn(usize, Vec<u8>) -> std::io::Result<Vec<u8>> + Send + Sync + 'static,
+    ) -> FetchPlan {
+        let open = Arc::new(open);
+        let entry = |index| {
+            let name = format!("p{index}");
+            let archive = dir.child(format!("served/{name}.zip"));
+            let hex = write_archive(&archive, &[("cabin.toml", &manifest(&name, "1.0.0"))]);
+            let bytes = fs::read(archive.path()).unwrap();
+            let open = Arc::clone(&open);
+            FetchEntry {
+                name: pkg(&name),
+                version: ver("1.0.0"),
+                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+                source: FetchSource::Remote(Arc::new(move || {
+                    Ok(Box::new(std::io::Cursor::new(open(index, bytes.clone())?)))
+                })),
+                upstream: None,
+            }
+        };
+        FetchPlan {
+            entries: (0..count).map(entry).collect(),
+        }
+    }
+
+    /// Counts the downloads that have started, and lets one wait until
+    /// `count` have.
+    #[derive(Default)]
+    struct Started(Mutex<usize>, std::sync::Condvar);
+
+    impl Started {
+        fn add(&self) {
+            *self.0.lock().unwrap() += 1;
+            self.1.notify_all();
+        }
+
+        fn wait_for(&self, count: usize) {
+            let limit = std::time::Duration::from_mins(1);
+            let started = self.0.lock().unwrap();
+            let waited = self
+                .1
+                .wait_timeout_while(started, limit, |started| *started < count)
+                .unwrap()
+                .1;
+            assert!(!waited.timed_out(), "{count} downloads never overlapped");
+        }
+    }
+
+    #[test]
+    fn packages_are_fetched_at_once_and_listed_in_plan_order() {
+        let dir = TempDir::new().unwrap();
+        let started = Started::default();
+        let running = AtomicUsize::new(0);
+        let count = UPSTREAM_DOWNLOADS_PER_HOST + 2;
+        let plan = numbered_plan(&dir, count, move |index, bytes| {
+            let others = running.fetch_add(1, Ordering::Relaxed);
+            assert!(others < UPSTREAM_DOWNLOADS_PER_HOST, "{others} others");
+            started.add();
+            if index < UPSTREAM_DOWNLOADS_PER_HOST {
+                started.wait_for(UPSTREAM_DOWNLOADS_PER_HOST);
+                // Time for one too many to begin.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            running.fetch_sub(1, Ordering::Relaxed);
+            Ok(bytes)
+        });
+        let result = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap();
+        let names: Vec<_> = result.packages.iter().map(|p| p.name.clone()).collect();
+        let planned: Vec<_> = plan.entries.iter().map(|e| e.name.clone()).collect();
+        assert_eq!(names, planned);
+    }
+
+    /// The downloads that run at once all run out of time.
+    #[test]
+    fn fetches_that_fail_beside_others_are_tried_again_one_by_one() {
+        let dir = TempDir::new().unwrap();
+        let count = UPSTREAM_DOWNLOADS_PER_HOST + 2;
+        let started = Started::default();
+        let asked = AtomicUsize::new(0);
+        let alone = Arc::new(Mutex::new(Vec::new()));
+        let plan = {
+            let alone = Arc::clone(&alone);
+            numbered_plan(&dir, count, move |index, bytes| {
+                if asked.fetch_add(1, Ordering::Relaxed) < UPSTREAM_DOWNLOADS_PER_HOST {
+                    started.add();
+                    started.wait_for(UPSTREAM_DOWNLOADS_PER_HOST);
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                let mut alone = alone.try_lock().expect("another download is running");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                alone.push(index);
+                Ok(bytes)
+            })
+        };
+        fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap();
+        assert_eq!(*alone.lock().unwrap(), Vec::from_iter(0..count));
+    }
+
+    /// A second download would always give the right bytes, of an archive
+    /// in the registry and of one upstream.
+    #[test]
+    fn only_wrong_bytes_are_not_asked_for_again() {
+        let fetch_two = |wrong: Option<&'static [u8]>, of_upstream: bool| {
+            let dir = TempDir::new().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let serve = {
+                let asked = Arc::clone(&asked);
+                move |right: &[u8]| match (asked.fetch_add(1, Ordering::Relaxed), wrong) {
+                    (0, Some(wrong)) => Ok(wrong.to_vec()),
+                    (0, None) => Err(std::io::Error::other("resource unavailable")),
+                    _ => Ok(right.to_vec()),
+                }
+            };
+            let plan = if of_upstream {
+                let bytes = Arc::new(OnceLock::<Vec<u8>>::new());
+                let served = Arc::clone(&bytes);
+                let download: Arc<DownloadUpstream> =
+                    Arc::new(move |_, dest| Ok(fs::write(dest, serve(served.get().unwrap())?)?));
+                let upstream = UpstreamFetch {
+                    registry: None,
+                    download: Some(download),
+                };
+                let (mut plan, right, _) = recipe(&dir, upstream);
+                bytes.set(right).unwrap();
+                plan.entries
+                    .extend(numbered_plan(&dir, 1, |_, right| Ok(right)).entries);
+                plan
+            } else {
+                numbered_plan(
+                    &dir,
+                    2,
+                    move |index, right| {
+                        if index == 0 { serve(&right) } else { Ok(right) }
+                    },
+                )
+            };
+            let result = fetch(&plan, &cache_root(dir.path()), FetchOptions::default());
+            (result.map(|_| ()), asked.load(Ordering::Relaxed))
+        };
+        assert_matches!(
+            fetch_two(Some(b"wrong"), false),
+            (Err(ArtifactError::ChecksumMismatch { .. }), 1)
+        );
+        assert_matches!(
+            fetch_two(Some(b"wrong"), true),
+            (Err(ArtifactError::UpstreamChecksumMismatch { .. }), 1)
+        );
+        assert_matches!(fetch_two(None, false), (Ok(()), 2));
+        assert_matches!(fetch_two(None, true), (Ok(()), 2));
+    }
+
+    #[test]
+    fn a_failed_fetch_names_the_first_package() {
+        let dir = TempDir::new().unwrap();
+        let plan = numbered_plan(&dir, 2 * UPSTREAM_DOWNLOADS_PER_HOST, |index, bytes| {
+            if index == 0 {
+                return Ok(bytes);
+            }
+            // The later one fails first.
+            if index == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::io::Error::other("refused"))
+        });
+        let error = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("`p1"), "{error}");
+    }
+
+    #[test]
+    fn a_package_with_none_beside_it_is_tried_once() {
+        for (packages, beside_others) in [(1, false), (3, true)] {
+            let dir = TempDir::new().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let plan = {
+                let asked = Arc::clone(&asked);
+                numbered_plan(&dir, packages, move |_, _| {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    Err(std::io::Error::other("refused"))
+                })
+            };
+            let options = FetchOptions {
+                beside_others,
+                ..FetchOptions::default()
+            };
+            fetch(&plan, &cache_root(dir.path()), options).unwrap_err();
+            assert_eq!(asked.load(Ordering::Relaxed), 1, "{packages}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_begun_after_a_failure() {
+        let started = Started::default();
+        let items: Vec<usize> = (0..1000).collect();
+        let done = side_by_side(&items, |item| {
+            started.add();
+            if *item == 0 {
+                started.wait_for(2);
+                return Err(());
+            }
+            // The failure is known long before the others are through.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            Ok(*item)
+        });
+        assert_eq!(
+            (done[0], done[1], done[999]),
+            (Some(Err(())), Some(Ok(1)), None)
+        );
     }
 
     /// A download that dies part-way is an error naming the package,

@@ -343,11 +343,12 @@ mirrors = [
 ```
 
 When neither the cache nor the file registry holds an archive a recipe pins, Cabin asks each
-mirror once, in order, and then the recipe's own URL.  A mirror is held to upstream's rules:
+mirror once, in order, and then the recipe's own URL, for
+[each try](artifacts.md#cabin-fetch-workflow) of the package.  A mirror is held to upstream's rules:
 `https` for every redirect, the 256 MiB cap, and the stall timeout.  The mirrors share half of
 the download's ten minutes, each getting an equal part of what is left of that half when its turn
 comes, so a slow mirror leaves the later ones their time and upstream the other half and its
-retries; a mirror is not retried.  A mirror that answers `404` or `410` is passed over silently.  One that fails
+retries; a mirror is not retried within a try.  A mirror that answers `404` or `410` is passed over silently.  One that fails
 otherwise, or serves bytes that do not hash to the pin, is named in a warning - with the SHA-256 of
 what it served - and its bytes are discarded before the next source is asked.  When no source
 delivers, the error and its code are upstream's.  `--offline` asks no mirror.  A higher-priority

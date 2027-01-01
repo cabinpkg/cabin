@@ -1,6 +1,6 @@
 # Source Artifacts
 
-Cabin downloads the source archive of each registry package once, checks its SHA-256, and keeps the
+Cabin downloads the source archive of each registry package, checks its SHA-256, and keeps the
 archive and its extracted files in a cache.  This page describes the archives, the cache, and `cabin
 fetch`, which fills the cache without building.
 
@@ -232,6 +232,11 @@ cabin fetch --frozen --manifest-path app/cabin.toml --index-path index
 the same way before it builds, except that with an HTTP index it can [skip the
 requests](package-index.md#when-builds-contact-the-registry).  See [`lockfile.md`](lockfile.md) for
 the `--locked` / `--frozen` contract.
+
+Cabin fetches up to four packages at once.  When one fails beside others, for any reason but a wrong
+checksum, Cabin tries it a second time on its own, with the limits and retries of a first try.
+Cabin stops at the first package that still fails, and reports that error.  When `cabin publish`
+verifies several packages at once, it fetches the dependencies of each package one at a time.
 
 ### `--frozen`
 

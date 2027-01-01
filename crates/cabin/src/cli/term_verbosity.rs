@@ -184,6 +184,9 @@ impl Captured {
 /// Run `f`, collecting what every [`Reporter`] on this thread writes,
 /// and the output of the builds and tests it reports, instead of
 /// writing it.
+///
+/// It collects from this thread alone, so a fetch in `f` must start no
+/// others: run it under [`super::ninja::sharing_the_cpus`].
 pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Arc<Captured>) {
     struct Restore(Option<Arc<Captured>>);
     impl Drop for Restore {

@@ -369,9 +369,15 @@ fn request(
     // comes, is dropped with the channel.
     let (sender, receiver) = std::sync::mpsc::channel();
     let pending = agent.get(url);
-    std::thread::spawn(move || {
-        let _ = sender.send(pending.call());
-    });
+    let no_thread = |error: std::io::Error| {
+        let message = format!("{url}: {error}");
+        (UpstreamFetchError::Transport { message }, None)
+    };
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = sender.send(pending.call());
+        })
+        .map_err(no_thread)?;
     let answer = receiver
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| timed_out())?;
@@ -417,7 +423,7 @@ fn request(
         .and_then(|value| value.parse::<u64>().ok());
     let url = shown(url, response.get_url());
     copy_capped(
-        pumped(response.into_reader(), deadline),
+        pumped(response.into_reader(), deadline).map_err(no_thread)?,
         declared,
         &url,
         dest,
@@ -429,9 +435,12 @@ fn request(
 
 /// `reader` read on a thread of its own, a chunk at a time, so a read
 /// still waiting at `deadline` is abandoned with a `TimedOut` error.
-fn pumped(mut reader: impl Read + Send + 'static, deadline: Instant) -> impl Read {
+///
+/// # Errors
+/// That of a thread that cannot start.
+fn pumped(mut reader: impl Read + Send + 'static, deadline: Instant) -> std::io::Result<impl Read> {
     let (sender, chunks) = std::sync::mpsc::sync_channel(4);
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         loop {
             let mut chunk = vec![0_u8; 64 * 1024];
             let read = reader.read(&mut chunk).map(|read| {
@@ -443,12 +452,12 @@ fn pumped(mut reader: impl Read + Send + 'static, deadline: Instant) -> impl Rea
                 break;
             }
         }
-    });
-    Pumped {
+    })?;
+    Ok(Pumped {
         chunks,
         chunk: std::io::Cursor::new(Vec::new()),
         deadline,
-    }
+    })
 }
 
 struct Pumped {
