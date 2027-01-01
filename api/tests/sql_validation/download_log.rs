@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde_json::json;
 
-use crate::common::{changed, migrated_connection, rows, seed_scope_collision, text};
+use crate::common::{changed, migrated_connection, query, rows, seed_scope_collision, text};
 
 /// 2027-01-05, in days since the epoch, and a time on it.
 const TODAY: u64 = 20_823;
@@ -274,12 +274,8 @@ fn a_refused_file_adds_nothing_until_its_row_is_deleted() {
     );
     // The keys of the range that have a row, both ends included.
     assert_eq!(refuse("20270105/d.log.gz"), 1);
-    let mut settled = conn.prepare(sql::SETTLED_LOG_FILES).expect("prepare");
-    let settled: Vec<String> = settled
-        .query_map(["20270105/a.log.gz", "20270105/b.log.gz"], |row| row.get(0))
-        .expect("query")
-        .collect::<Result<_, _>>()
-        .expect("keys");
+    let range = ["20270105/a.log.gz", "20270105/b.log.gz"];
+    let settled: Vec<String> = query(&conn, sql::SETTLED_LOG_FILES, range, |row| row.get(0));
     assert_eq!(settled, ["20270105/a.log.gz", "20270105/b.log.gz"]);
 
     // With its row deleted the file is read again, and counted once.

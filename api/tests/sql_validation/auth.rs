@@ -4,18 +4,17 @@
 use cabin_api_worker::sql;
 use rusqlite::OptionalExtension as _;
 
-use crate::common::{count, migrated_connection, resolve, sign_in};
+use crate::common::{count, migrated_connection, query, resolve, sign_in};
+
+/// The first sign-in of GitHub's account 424242.
+fn sign_in_mona(conn: &rusqlite::Connection) {
+    sign_in(conn, "github", "424242", "mona", "2026-07-15T00:00:00.000Z");
+}
 
 #[test]
 fn first_sign_in_creates_the_user_and_binds_the_identity() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     // The migrated database already holds one user and one identity
     // (the seeded operator account), so every count here starts at 1.
     assert_eq!(count(&conn, "users"), 2);
@@ -37,13 +36,7 @@ fn first_sign_in_creates_the_user_and_binds_the_identity() {
 #[test]
 fn repeat_sign_in_refreshes_the_login_and_keeps_the_user_binding() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     let (user_id, _, _) = resolve(&conn, "github", "424242").expect("identity resolves");
     // A second account's sign-in leaves a different, newer
     // `last_insert_rowid()` behind on the connection; the repeat
@@ -72,13 +65,7 @@ fn repeat_sign_in_refreshes_the_login_and_keeps_the_user_binding() {
 #[test]
 fn distinct_accounts_get_distinct_users() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     sign_in(
         &conn,
         "github",
@@ -95,13 +82,7 @@ fn distinct_accounts_get_distinct_users() {
 #[test]
 fn identities_are_keyed_by_provider_and_account_never_login() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     // The same numeric account id under another provider is a distinct
     // identity and a distinct user (the schema is provider-neutral even
     // though policy admits only GitHub today)...
@@ -130,13 +111,7 @@ fn an_unknown_identity_resolves_to_nothing() {
     // The post-wipe ghost: a sealed session whose identity row is gone
     // answers as no user at all.
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     assert_eq!(resolve(&conn, "github", "583231"), None);
 }
 
@@ -184,7 +159,7 @@ fn the_migration_seeds_the_operator_pre_promoted() {
 /// (the mint's own 12-hour TTL: issued 2026-07-15T00:00, expiring
 /// 2026-07-15T12:00), returning the user id.
 fn seed_token(conn: &rusqlite::Connection, token_id: &str, token_hash: &str) -> i64 {
-    sign_in(conn, "github", "424242", "mona", "2026-07-15T00:00:00.000Z");
+    sign_in_mona(conn);
     let (user_id, ..) = resolve(conn, "github", "424242").expect("identity resolves");
     conn.execute(
         sql::INSERT_SESSION_TOKEN,
@@ -737,13 +712,9 @@ fn expiry_pruning_is_boundary_inclusive() {
         .execute(sql::PRUNE_EXPIRED_SHORT_LIVED_TOKENS, [now])
         .expect("prune tokens");
     assert_eq!(pruned, 3, "the seed row and the dead boundary rows");
-    let survivors: Vec<String> = conn
-        .prepare("SELECT id FROM tokens ORDER BY id")
-        .expect("prepare")
-        .query_map([], |row| row.get(0))
-        .expect("list tokens")
-        .collect::<Result<_, _>>()
-        .expect("token ids");
+    let survivors: Vec<String> = query(&conn, "SELECT id FROM tokens ORDER BY id", [], |row| {
+        row.get(0)
+    });
     assert_eq!(survivors, ["tok-ses-live", "tok-tp-live"]);
 
     // The jti prune: expires_at is the END of the verifier's acceptance
@@ -878,13 +849,7 @@ fn a_notification_address_is_stored_for_the_signing_in_account_only() {
     // The sign-in that creates the account stores the address in the
     // same batch: the statement finds the user through the identity
     // row the batch has just inserted.
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     assert_eq!(notification_email(&conn, "424242"), None);
     assert_eq!(
         set_notification_email(&conn, "424242", Some("mona@example.com")),
@@ -959,13 +924,7 @@ fn logout(conn: &rusqlite::Connection, account_id: &str, id: &str) -> usize {
 #[test]
 fn a_logged_out_browser_session_stops_resolving_while_its_sibling_lives() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     // Two sign-ins of the same account: two browsers, two sessions.
     start_browser_session(&conn, "laptop", "424242", 1_000.0);
     start_browser_session(&conn, "phone", "424242", 1_001.0);
@@ -985,13 +944,7 @@ fn a_logged_out_browser_session_stops_resolving_while_its_sibling_lives() {
 #[test]
 fn a_session_belongs_to_its_own_account_only() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     sign_in(
         &conn,
         "github",
@@ -1024,25 +977,18 @@ fn a_session_without_its_identity_resolves_to_nothing() {
 #[test]
 fn a_sign_in_prunes_exactly_the_expired_browser_sessions() {
     let conn = migrated_connection();
-    sign_in(
-        &conn,
-        "github",
-        "424242",
-        "mona",
-        "2026-07-15T00:00:00.000Z",
-    );
+    sign_in_mona(&conn);
     // Expires at 28_800 + 0 and 28_800 + 1.
     start_browser_session(&conn, "dead", "424242", 0.0);
     start_browser_session(&conn, "live", "424242", 1.0);
     // At the dead row's expiry instant its cookie no longer opens
     // (`open_session` is strict `<`), so the inclusive prune takes it.
     start_browser_session(&conn, "fresh", "424242", 28_800.0);
-    let survivors: Vec<String> = conn
-        .prepare("SELECT id FROM browser_sessions ORDER BY id")
-        .expect("prepare")
-        .query_map([], |row| row.get(0))
-        .expect("list sessions")
-        .collect::<Result<_, _>>()
-        .expect("session ids");
+    let survivors: Vec<String> = query(
+        &conn,
+        "SELECT id FROM browser_sessions ORDER BY id",
+        [],
+        |row| row.get(0),
+    );
     assert_eq!(survivors, ["fresh", "live"]);
 }

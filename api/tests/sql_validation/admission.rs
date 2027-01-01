@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 
 use crate::common::{
     Limits, Op, admit_new, admit_resumed, admit_revival, authorize, confirm, footprint,
-    migrated_connection, reject, release, rows, sweep, upload_records,
+    migrated_connection, query, reject, release, rows, sweep, upload_records,
 };
 
 const EARLIER: &str = "2026-10-25T08:00:00.000Z";
@@ -982,20 +982,15 @@ fn the_shared_uploads_read_is_of_the_samples_own_day() {
     ))
     .expect("seed another class and another day");
     let read = |now: &str| -> Vec<String> {
-        let mut statement = conn.prepare(sql::SHARED_DAILY_UPLOADS).expect("prepare");
-        let mut found: Vec<String> = statement
-            .query_map([now], |row| {
-                Ok(format!(
-                    "{} {} {} {}",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?
-                ))
-            })
-            .expect("SHARED_DAILY_UPLOADS")
-            .collect::<Result<_, _>>()
-            .expect("a row");
+        let mut found = query(&conn, sql::SHARED_DAILY_UPLOADS, [now], |row| {
+            Ok(format!(
+                "{} {} {} {}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?
+            ))
+        });
         found.sort();
         found
     };
@@ -1037,14 +1032,10 @@ fn allowances_reopen_at_utc_midnight_without_a_sweep() {
 }
 
 fn expired_reservations(conn: &Connection, now: &str) -> Vec<String> {
-    let mut statement = conn.prepare(sql::EXPIRED_RESERVATIONS).expect("prepare");
-    statement
-        .query_map(params![now, upload::RESERVATION_TTL], |row| {
-            row.get("revision")
-        })
-        .expect("EXPIRED_RESERVATIONS")
-        .collect::<Result<_, _>>()
-        .expect("rows")
+    let binds = params![now, upload::RESERVATION_TTL];
+    query(conn, sql::EXPIRED_RESERVATIONS, binds, |row| {
+        row.get("revision")
+    })
 }
 
 /// A reservation is invisible to the verifier and unreadable until its
@@ -1061,14 +1052,8 @@ fn a_reservation_settles_once_per_generation() {
     let op = Gate::New.admissible();
     assert_admitted(Gate::New, &conn, &op, &limits, "fresh");
     let pending_work = |conn: &Connection| -> Vec<String> {
-        let mut statement = conn
-            .prepare(sql::REVISIONS_BY_VERIFICATION_STATUS)
-            .expect("prepare");
-        statement
-            .query_map(["pending"], |row| row.get("revision"))
-            .expect("pending work")
-            .collect::<Result<_, _>>()
-            .expect("rows")
+        let pending = sql::REVISIONS_BY_VERIFICATION_STATUS;
+        query(conn, pending, ["pending"], |row| row.get("revision"))
     };
     let readable = |conn: &Connection, statement: &str| -> bool {
         conn.prepare(statement)
@@ -1193,36 +1178,30 @@ fn a_reservation_settles_once_per_generation() {
 #[test]
 fn the_existing_revisions_read_reports_stored_and_resumable() {
     let conn = seeded();
+    let statement = conn.prepare(sql::EXISTING_REVISIONS).expect("prepare");
+    assert_eq!(
+        statement.column_names().collect::<Vec<_>>(),
+        [
+            "revision",
+            "checksum",
+            "verification",
+            "upload_id",
+            "published_at",
+            "published_by",
+            "stored",
+            "resumable"
+        ]
+    );
     let read = |now: &str| -> Vec<(String, Option<String>, bool, bool)> {
-        let mut statement = conn.prepare(sql::EXISTING_REVISIONS).expect("prepare");
-        assert_eq!(
-            statement.column_names().collect::<Vec<_>>(),
-            [
-                "revision",
-                "checksum",
-                "verification",
-                "upload_id",
-                "published_at",
-                "published_by",
-                "stored",
-                "resumable"
-            ]
-        );
-        statement
-            .query_map(
-                params!["alpha", "lib", "1.0.0", now, upload::RETRY_WINDOW],
-                |row| {
-                    Ok((
-                        row.get("revision")?,
-                        row.get("upload_id")?,
-                        row.get("stored")?,
-                        row.get("resumable")?,
-                    ))
-                },
-            )
-            .expect("EXISTING_REVISIONS")
-            .collect::<Result<_, _>>()
-            .expect("rows")
+        let binds = params!["alpha", "lib", "1.0.0", now, upload::RETRY_WINDOW];
+        query(&conn, sql::EXISTING_REVISIONS, binds, |row| {
+            Ok((
+                row.get("revision")?,
+                row.get("upload_id")?,
+                row.get("stored")?,
+                row.get("resumable")?,
+            ))
+        })
     };
     let at = |now: &str, resumable: bool| {
         assert_eq!(
@@ -1244,7 +1223,13 @@ fn the_existing_revisions_read_reports_stored_and_resumable() {
         [],
     )
     .expect("forget the operations");
-    assert!(read(NOW).iter().all(|row| row.1.is_none() && !row.3));
+    assert_eq!(
+        read(NOW),
+        [
+            ("r1".to_owned(), None, true, false),
+            ("rl".to_owned(), None, false, false),
+        ]
+    );
 }
 
 /// The sweep times out exactly the uploads stored longer ago than the

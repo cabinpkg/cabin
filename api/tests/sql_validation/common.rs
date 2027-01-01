@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cabin_api_worker::{publication, quota, sql, upload};
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension as _, StatementStatus};
+use rusqlite::{Connection, OptionalExtension as _, Params, Row, StatementStatus};
 
 #[path = "../../src/test_db.rs"]
 mod test_db;
@@ -396,20 +396,29 @@ pub fn sweep(conn: &Connection, now: &str) {
     );
 }
 
-/// The rows of `query`, one string each.
-pub fn rows(conn: &Connection, query: &str) -> Vec<String> {
-    let mut statement = conn.prepare(query).expect("prepare");
-    let columns = statement.column_count();
-    statement
-        .query_map([], |row| {
-            (0..columns)
-                .map(|column| row.get::<_, Value>(column).map(|cell| format!("{cell:?}")))
-                .collect::<Result<Vec<_>, _>>()
-                .map(|cells| cells.join(" | "))
-        })
-        .expect("query")
+/// What `read` makes of each row that `statement` returns with `params`.
+pub fn query<T>(
+    conn: &Connection,
+    statement: &str,
+    params: impl Params,
+    read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Vec<T> {
+    conn.prepare(statement)
+        .expect("prepare")
+        .query_map(params, read)
+        .expect(statement)
         .collect::<Result<_, _>>()
-        .expect("rows")
+        .expect(statement)
+}
+
+/// The rows of `statement`, one string each.
+pub fn rows(conn: &Connection, statement: &str) -> Vec<String> {
+    query(conn, statement, [], |row| {
+        (0..row.as_ref().column_count())
+            .map(|column| row.get::<_, Value>(column).map(|cell| format!("{cell:?}")))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|cells| cells.join(" | "))
+    })
 }
 
 /// Every row an admission, a verdict, or a sweep can write.

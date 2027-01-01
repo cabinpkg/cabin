@@ -3,7 +3,9 @@
 
 use cabin_api_worker::sql;
 
-use crate::common::{archive_verified, authorize, migrated_connection, seed_scope_collision};
+use crate::common::{
+    archive_verified, authorize, migrated_connection, query, seed_scope_collision,
+};
 
 /// The download counter's guard lives inside the statement: `prepare`
 /// cannot check that only verified rows count or that the increment
@@ -155,14 +157,10 @@ fn a_packages_downloads_are_its_served_versions_and_its_counted_days() {
     let days = |start: &str| -> Vec<(String, i64)> {
         conn.execute(sql::UPSERT_META, ["downloads_cutoff", start])
             .expect("the start");
-        let mut statement = conn.prepare(sql::PACKAGE_DAILY_DOWNLOADS).expect("prepare");
-        statement
-            .query_map(["alpha", "pkg", "2026-11-19T12:00:00.000Z"], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .expect("query")
-            .collect::<Result<_, _>>()
-            .expect("the days")
+        let binds = ["alpha", "pkg", "2026-11-19T12:00:00.000Z"];
+        query(&conn, sql::PACKAGE_DAILY_DOWNLOADS, binds, |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
     };
     let since_start = days("2026-10-01T06:00:00.000Z");
     assert_eq!(since_start.len(), 50, "2026-10-01 to 2026-11-19");
