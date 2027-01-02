@@ -8,7 +8,7 @@
 use anyhow::{Result, bail};
 
 use cabin_core::TargetPlatform;
-use cabin_system_deps::{PkgConfigTool, SystemDependencyProbeRequest, probe_system_dependency};
+use cabin_system_deps::{PkgConfigTool, probe_system_dependency};
 
 /// The pkg-config that probes libraries for `platform`, checked to run.
 fn pkg_config_for(platform: &TargetPlatform) -> Result<PkgConfigTool> {
@@ -54,12 +54,7 @@ pub(crate) fn probe_reported(
     let tool = pkg_config_for(platform)?;
     let mut interface = cabin_build::SystemTargetInterface::default();
     for (module, requirement) in modules {
-        let flags = probe_system_dependency(&SystemDependencyProbeRequest {
-            name: module,
-            version_requirement: requirement,
-            tool: &tool,
-        })?
-        .flags;
+        let flags = probe_system_dependency(&tool, module, requirement)?;
         // `-D` tokens stay among the compile arguments, in pkg-config's
         // order, so a later `-U` still undoes them.
         interface.include_dirs.extend(flags.include_dirs);
