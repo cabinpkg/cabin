@@ -163,7 +163,7 @@ test("a table on a phone scrolls instead of squeezing its text", async ({
 test("short code stays on one line where it fits", async ({ page }) => {
     // A flag stays whole in longer code too.
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.goto("/docs/package-index/");
+    await page.goto("/docs/lockfile/");
     const flag = page
         .locator(".docs-prose td code")
         .getByText("--package", { exact: true })
