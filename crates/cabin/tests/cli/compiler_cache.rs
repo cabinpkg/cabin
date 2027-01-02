@@ -2,37 +2,45 @@
 //! tests put fake compilers, archivers and wrappers on `PATH` and
 //! inspect the metadata JSON or the error.
 
-// This module's tests drive Unix-only shell-script fakes.
-#[cfg(unix)]
 use super::*;
-#[cfg(unix)]
-#[cfg(unix)]
-#[test]
-fn metadata_reports_no_wrapper_by_default() {
+
+/// The package `demo`, with `tables` at the end of its manifest.
+fn demo_package(tables: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    let manifest = format!(
+        r#"[package]
 name = "demo"
 version = "0.1.0"
-"#,
-        )
-        .unwrap();
+{tables}"#
+    );
+    write(dir.path(), "cabin.toml", &manifest);
+    dir
+}
+
+/// A directory with a fake Clang as `c++` and a fake GNU `ar`, but no
+/// wrapper.
+fn fake_toolchain() -> TempDir {
     let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
+    fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
+    fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
+    bin
+}
+
+/// `cabin <command>` on the package in `dir`, with `bin` as the whole
+/// `PATH`.
+fn cabin_on(dir: &TempDir, command: &str, bin: &TempDir) -> Command {
+    let mut cmd = cabin();
+    cmd.args([command, "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .env_remove("CABIN_COMPILER_WRAPPER")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        .env("PATH", bin.path());
+    cmd
+}
+
+#[test]
+fn metadata_reports_no_wrapper_by_default() {
+    let dir = demo_package("");
+    let bin = fake_toolchain();
+    let value = run_json(&mut cabin_on(&dir, "metadata", &bin));
     assert!(
         value["toolchain"]["compiler_wrapper"].is_null(),
         "expected null compiler_wrapper, got: {}",
@@ -40,48 +48,24 @@ version = "0.1.0"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn metadata_reports_cli_selected_ccache() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _ccache = fake_tool_with_output(
+    let dir = demo_package("");
+    let bin = fake_toolchain();
+    fake_tool_with_output(
         bin.path(),
         "ccache",
         "ccache version 4.10.2\nFeatures: file-storage http-storage\n",
         "",
         0,
     );
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--compiler-wrapper", "ccache"])
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .env_remove("CABIN_COMPILER_WRAPPER")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let value = run_json(cabin_on(&dir, "metadata", &bin).args(["--compiler-wrapper", "ccache"]));
     let wrapper = &value["toolchain"]["compiler_wrapper"];
     assert_eq!(wrapper["kind"].as_str(), Some("ccache"));
     assert_eq!(wrapper["source"].as_str(), Some("cli"));
     assert_eq!(wrapper["version"].as_str(), Some("4.10.2"));
 }
 
-#[cfg(unix)]
 #[test]
 fn no_compiler_wrapper_overrides_manifest_selection() {
     let dir = TempDir::new().unwrap();
@@ -120,81 +104,40 @@ compiler-wrapper = "ccache"
     assert!(value["toolchain"]["compiler_wrapper"].is_null());
 }
 
-#[cfg(unix)]
 #[test]
 fn manifest_build_selects_wrapper_when_no_override() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    let dir = demo_package(
+        r#"
 [build]
 compiler-wrapper = "sccache"
 "#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _sccache = fake_tool_with_output(bin.path(), "sccache", "sccache 0.7.7\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .env_remove("CABIN_COMPILER_WRAPPER")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    );
+    let bin = fake_toolchain();
+    fake_tool_with_output(bin.path(), "sccache", "sccache 0.7.7\n", "", 0);
+    let value = run_json(&mut cabin_on(&dir, "metadata", &bin));
     let wrapper = &value["toolchain"]["compiler_wrapper"];
     assert_eq!(wrapper["kind"].as_str(), Some("sccache"));
     assert_eq!(wrapper["source"].as_str(), Some("manifest"));
     assert_eq!(wrapper["version"].as_str(), Some("0.7.7"));
 }
 
-#[cfg(unix)]
 #[test]
 fn env_overrides_manifest_compiler_wrapper() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    let dir = demo_package(
+        r#"
 [build]
 compiler-wrapper = "sccache"
 "#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _ccache = fake_tool_with_output(bin.path(), "ccache", "ccache version 4.10.2\n", "", 0);
-    let _sccache = fake_tool_with_output(bin.path(), "sccache", "sccache 0.7.7\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env("CABIN_COMPILER_WRAPPER", "ccache")
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    );
+    let bin = fake_toolchain();
+    fake_tool_with_output(bin.path(), "ccache", "ccache version 4.10.2\n", "", 0);
+    fake_tool_with_output(bin.path(), "sccache", "sccache 0.7.7\n", "", 0);
+    let value = run_json(cabin_on(&dir, "metadata", &bin).env("CABIN_COMPILER_WRAPPER", "ccache"));
     let wrapper = &value["toolchain"]["compiler_wrapper"];
     assert_eq!(wrapper["kind"].as_str(), Some("ccache"));
     assert_eq!(wrapper["source"].as_str(), Some("env"));
 }
 
-#[cfg(unix)]
 #[test]
 fn missing_wrapper_executable_yields_clear_build_error() {
     // The command line asks for ccache, but PATH has no `ccache`:
@@ -202,9 +145,10 @@ fn missing_wrapper_executable_yields_clear_build_error() {
     // wrapper.  The fake `ninja` keeps the build from failing
     // earlier because Ninja is missing.
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[package]
 name = "demo"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -213,24 +157,12 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/lib.cc"]
 "#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 0; }\n")
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _ninja = fake_tool_with_output(bin.path(), "ninja", "1.11.1\n", "", 0);
-    let assertion = cabin()
-        .args(["build", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
+    );
+    write(dir.path(), "src/lib.cc", "int demo() { return 0; }\n");
+    let bin = fake_toolchain();
+    fake_tool_with_output(bin.path(), "ninja", "1.11.1\n", "", 0);
+    let assertion = cabin_on(&dir, "build", &bin)
         .args(["--compiler-wrapper", "ccache"])
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .env_remove("CABIN_COMPILER_WRAPPER")
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -243,37 +175,16 @@ sources = ["src/lib.cc"]
 /// The read-only commands share their toolchain preamble but not the
 /// wrapper policy: `cabin metadata` reports a missing wrapper and keeps
 /// going, `cabin explain build-config` refuses like a build.
-#[cfg(unix)]
 #[test]
 fn missing_wrapper_executable_warns_in_metadata_and_fails_explain() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
+    let dir = demo_package("");
     // No ccache staged.
-    let run = |args: &[&str]| {
-        let mut cmd = cabin();
-        cmd.args(args)
-            .arg("--manifest-path")
-            .arg(dir.path().join("cabin.toml"))
-            .args(["--compiler-wrapper", "ccache"])
-            .env("PATH", bin.path())
-            .env_remove("CXX")
-            .env_remove("CC")
-            .env_remove("AR")
-            .env_remove("CABIN_COMPILER_WRAPPER");
-        cmd
-    };
+    let bin = fake_toolchain();
 
-    let metadata = run(&["metadata"]).assert().success();
+    let metadata = cabin_on(&dir, "metadata", &bin)
+        .args(["--compiler-wrapper", "ccache"])
+        .assert()
+        .success();
     let stderr = String::from_utf8_lossy(&metadata.get_output().stderr);
     assert!(
         stderr.contains("compiler-wrapper resolution failed") && stderr.contains("ccache"),
@@ -283,8 +194,8 @@ version = "0.1.0"
         serde_json::from_str(&String::from_utf8_lossy(&metadata.get_output().stdout)).unwrap();
     assert!(value["toolchain"]["compiler_wrapper"].is_null());
 
-    let explain = run(&["explain"])
-        .args(["build-config", "demo"])
+    let explain = cabin_on(&dir, "explain", &bin)
+        .args(["--compiler-wrapper", "ccache", "build-config", "demo"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&explain.get_output().stderr);
@@ -294,53 +205,22 @@ version = "0.1.0"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn arbitrary_cli_executable_is_accepted() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _fastcache = fake_tool_with_output(bin.path(), "fastcache", "fastcache 1.2.3\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .args(["--compiler-wrapper", "fastcache"])
-        .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .env_remove("CABIN_COMPILER_WRAPPER")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let dir = demo_package("");
+    let bin = fake_toolchain();
+    fake_tool_with_output(bin.path(), "fastcache", "fastcache 1.2.3\n", "", 0);
+    let value =
+        run_json(cabin_on(&dir, "metadata", &bin).args(["--compiler-wrapper", "fastcache"]));
     assert_eq!(
         value["toolchain"]["compiler_wrapper"]["kind"].as_str(),
         Some("fastcache")
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn cli_flags_are_mutually_exclusive() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    let dir = demo_package("");
     // Clap rejects the combination before Cabin looks for a tool, so
     // the test needs no fakes.
     let assertion = cabin()
@@ -356,104 +236,63 @@ version = "0.1.0"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn build_fingerprint_changes_when_wrapper_changes() {
     // The wrapper is part of the build configuration, so two
     // `cabin metadata` runs that differ only in the wrapper must
     // produce different `fingerprint` values.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-
+    let dir = demo_package(
+        r"
 [features]
 default = []
 fast = []
-"#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let _ccache = fake_tool_with_output(bin.path(), "ccache", "ccache version 4.10.2\n", "", 0);
-    let common = |extra: &[&str]| {
-        let mut cmd = cabin();
-        cmd.args(["metadata", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .args(extra)
-            .env("PATH", bin.path())
-            .env_remove("CXX")
-            .env_remove("CC")
-            .env_remove("AR")
-            .env_remove("CABIN_COMPILER_WRAPPER");
-        cmd
+",
+    );
+    let bin = fake_toolchain();
+    fake_tool_with_output(bin.path(), "ccache", "ccache version 4.10.2\n", "", 0);
+    let fingerprint = |wrapper: &[&str]| {
+        let value = run_json(cabin_on(&dir, "metadata", &bin).args(wrapper));
+        value["packages"][0]["configuration"]["fingerprint"]
+            .as_str()
+            .expect("the configuration has a fingerprint")
+            .to_owned()
     };
-
-    let baseline = common(&[]).assert().success();
-    let baseline_value: serde_json::Value =
-        serde_json::from_str(&String::from_utf8_lossy(&baseline.get_output().stdout)).unwrap();
-    let baseline_fp = baseline_value["packages"][0]["configuration"]["fingerprint"]
-        .as_str()
-        .expect("baseline fingerprint")
-        .to_owned();
-
-    let with_wrapper = common(&["--compiler-wrapper", "ccache"]).assert().success();
-    let with_wrapper_value: serde_json::Value =
-        serde_json::from_str(&String::from_utf8_lossy(&with_wrapper.get_output().stdout)).unwrap();
-    let with_wrapper_fp = with_wrapper_value["packages"][0]["configuration"]["fingerprint"]
-        .as_str()
-        .expect("wrapper fingerprint");
-
     assert_ne!(
-        baseline_fp, with_wrapper_fp,
+        fingerprint(&[]),
+        fingerprint(&["--compiler-wrapper", "ccache"]),
         "fingerprint must differ when a wrapper is selected"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn member_manifest_with_compiler_wrapper_is_rejected() {
     // Of the manifests, only the workspace root's may set a wrapper, so
     // a member that declares `[build] compiler-wrapper` is an error.
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
 members = ["member"]
 
 [package]
 name = "root"
 version = "0.1.0"
 "#,
-        )
-        .unwrap();
-    dir.child("member/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        dir.path(),
+        "member/cabin.toml",
+        r#"[package]
 name = "member"
 version = "0.1.0"
 
 [build]
 compiler-wrapper = "ccache"
 "#,
-        )
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    let _cxx = fake_tool_with_output(bin.path(), "c++", "clang version 17.0.6\n", "", 0);
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar 2.40\n", "", 0);
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .env("PATH", bin.path())
-        .env_remove("CABIN_COMPILER_WRAPPER")
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
-        .assert()
-        .failure();
+    );
+    let bin = fake_toolchain();
+    let assertion = cabin_on(&dir, "metadata", &bin).assert().failure();
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
         stderr.contains("package`member`at")

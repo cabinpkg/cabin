@@ -71,18 +71,68 @@ int main() { return applib_answer() == harness_answer() ? 0 : 1; }
     root.join("app/cabin.toml")
 }
 
+/// Archive the C++ library `name` at `version` and list it in the
+/// index `dir/index`.  Its header `<name>.h` declares one function,
+/// `<name>_answer`, which returns `answer`.  `tables` go into the
+/// manifest in the archive.
+fn write_registry_library(dir: &Path, name: &str, version: &str, answer: i32, tables: &str) {
+    let index = dir.join("index");
+    let archive = format!("archives/{name}-{version}.zip");
+    let manifest = format!(
+        r#"[package]
+name = "{name}"
+version = "{version}"
+cxx-standard = "c++17"
+{tables}
+[target.{name}]
+type = "library"
+sources = ["src/{name}.cc"]
+include-dirs = ["include"]
+"#
+    );
+    let header = format!("#pragma once\nint {name}_answer();\n");
+    let source = format!(
+        r#"#include "{name}.h"
+int {name}_answer() {{ return {answer}; }}
+"#
+    );
+    let hex = make_archive(
+        &index.join(&archive),
+        &[
+            ("cabin.toml", &manifest),
+            (&format!("include/{name}.h"), &header),
+            (&format!("src/{name}.cc"), &source),
+        ],
+    );
+    write_index_entry(&index, name, version, "{}", &hex, &archive);
+}
+
+/// `cabin test` on the package in `dir/app`, building into `dir/build`.
+fn test_app(dir: &Path) -> Command {
+    let mut cmd = cabin();
+    cmd.args(["test", "--manifest-path"])
+        .arg(dir.join("app/cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.join("build"));
+    cmd
+}
+
+/// [`test_app`] with the index `dir/index` and the cache `dir/cache`.
+fn test_app_with_index(dir: &Path) -> Command {
+    let mut cmd = test_app(dir);
+    cmd.arg("--index-path")
+        .arg(dir.join("index"))
+        .arg("--cache-dir")
+        .arg(dir.join("cache"));
+    cmd
+}
+
 #[test]
 fn test_links_dev_path_dependency_into_test_target() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let manifest = write_app_with_dev_path_harness(dir.path());
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    write_app_with_dev_path_harness(dir.path());
+    let assertion = test_app(dir.path()).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test app:app_test ... ok"),
@@ -237,13 +287,7 @@ deps = ["lib"]
     assert_fs::fixture::ChildPath::new(dir.path().join("app/tests/app_test.cc"))
         .write_str("#include \"lib.h\"\nint main() { return lib_answer() == 3 ? 0 : 1; }\n")
         .unwrap();
-    cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    test_app(dir.path()).assert().success();
 }
 
 #[test]
@@ -287,11 +331,7 @@ fn test_hint_names_the_dev_dependencies_table() {
     let edited = body.replace("deps = [\"applib\", \"harness\"]", "deps = [\"applib\"]");
     assert_ne!(edited, body);
     fs::write(&manifest, edited).unwrap();
-    cabin()
-        .args(["test", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    test_app(dir.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -306,19 +346,13 @@ fn test_hint_names_the_dev_dependencies_table() {
 fn test_hint_omits_dev_dependencies_for_a_library() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let manifest = write_app_with_dev_path_harness(dir.path());
+    write_app_with_dev_path_harness(dir.path());
     fs::write(
         dir.path().join("app/src/applib.cc"),
         "#include \"harness.h\"\nint applib_answer() { return harness_answer(); }\n",
     )
     .unwrap();
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
+    let assertion = test_app(dir.path()).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(stderr.contains("harness.h"), "{stderr}");
     assert!(!stderr.contains("does not list it in `deps`"), "{stderr}");
@@ -334,41 +368,7 @@ fn test_resolves_versioned_deps_of_dev_path_dependency() {
     // must resolve, fetch, link, and lock like any other: Cabin
     // collects versioned dependencies from the graph with the dev
     // edges, not from the first one, which has none.
-    let archive = dir.path().join("index/archives/depcheck-1.0.0.zip");
-    let hex = make_archive(
-        &archive,
-        &[
-            (
-                "cabin.toml",
-                r#"[package]
-name = "depcheck"
-version = "1.0.0"
-cxx-standard = "c++17"
-
-[target.depcheck]
-type = "library"
-sources = ["src/depcheck.cc"]
-include-dirs = ["include"]
-"#,
-            ),
-            (
-                "include/depcheck.h",
-                "#pragma once\nint depcheck_answer();\n",
-            ),
-            (
-                "src/depcheck.cc",
-                "#include \"depcheck.h\"\nint depcheck_answer() { return 11; }\n",
-            ),
-        ],
-    );
-    write_index_entry(
-        &dir.path().join("index"),
-        "depcheck",
-        "1.0.0",
-        "{}",
-        &hex,
-        "archives/depcheck-1.0.0.zip",
-    );
+    write_registry_library(dir.path(), "depcheck", "1.0.0", 11, "");
     assert_fs::fixture::ChildPath::new(dir.path().join("harness/cabin.toml"))
         .write_str(
             r#"[package]
@@ -428,17 +428,7 @@ deps = ["harness"]
         )
         .unwrap();
 
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = test_app_with_index(dir.path()).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test app:app_test ... ok"),
@@ -460,38 +450,7 @@ fn test_resolves_feature_gated_optional_dep_of_dev_path_dependency() {
     // Feature resolution must traverse the activated dev edge so
     // the optional dep reaches the resolver, fetches, links, and
     // locks.
-    let archive = dir.path().join("index/archives/optdep-1.0.0.zip");
-    let hex = make_archive(
-        &archive,
-        &[
-            (
-                "cabin.toml",
-                r#"[package]
-name = "optdep"
-version = "1.0.0"
-cxx-standard = "c++17"
-
-[target.optdep]
-type = "library"
-sources = ["src/optdep.cc"]
-include-dirs = ["include"]
-"#,
-            ),
-            ("include/optdep.h", "#pragma once\nint optdep_answer();\n"),
-            (
-                "src/optdep.cc",
-                "#include \"optdep.h\"\nint optdep_answer() { return 21; }\n",
-            ),
-        ],
-    );
-    write_index_entry(
-        &dir.path().join("index"),
-        "optdep",
-        "1.0.0",
-        "{}",
-        &hex,
-        "archives/optdep-1.0.0.zip",
-    );
+    write_registry_library(dir.path(), "optdep", "1.0.0", 21, "");
     assert_fs::fixture::ChildPath::new(dir.path().join("harness/cabin.toml"))
         .write_str(
             r#"[package]
@@ -555,17 +514,7 @@ deps = ["harness"]
         )
         .unwrap();
 
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = test_app_with_index(dir.path()).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test app:app_test ... ok"),
@@ -624,11 +573,8 @@ sources = ["src/applib.cc"]
     assert_fs::fixture::ChildPath::new(dir.path().join("app/src/applib.cc"))
         .write_str("int a() { return 1; }\n")
         .unwrap();
-    cabin()
-        .args(["test", "--allow-no-tests", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    test_app(dir.path())
+        .arg("--allow-no-tests")
         .assert()
         .success()
         .stdout(predicate::str::contains("no test targets found"));
@@ -637,11 +583,8 @@ sources = ["src/applib.cc"]
     // either: the no-tests shortcut fires before any dev-aware load
     // touches the dev edge.
     fs::remove_dir_all(dir.path().join("harness")).unwrap();
-    cabin()
-        .args(["test", "--allow-no-tests", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
+    test_app(dir.path())
+        .arg("--allow-no-tests")
         .assert()
         .success()
         .stdout(predicate::str::contains("no test targets found"));
@@ -656,40 +599,15 @@ fn test_resolves_feature_entry_referencing_versioned_dev_dep() {
     // must treat the activated dev dep as declared even before
     // its registry edge is fetched - the pre-resolution probe
     // would otherwise fail with `UnknownDependency`.
-    let archive = dir.path().join("index/archives/devkit-1.0.0.zip");
-    let hex = make_archive(
-        &archive,
-        &[
-            (
-                "cabin.toml",
-                r#"[package]
-name = "devkit"
-version = "1.0.0"
-cxx-standard = "c++17"
-
-[features]
-simd = []
-
-[target.devkit]
-type = "library"
-sources = ["src/devkit.cc"]
-include-dirs = ["include"]
-"#,
-            ),
-            ("include/devkit.h", "#pragma once\nint devkit_answer();\n"),
-            (
-                "src/devkit.cc",
-                "#include \"devkit.h\"\nint devkit_answer() { return 8; }\n",
-            ),
-        ],
-    );
-    write_index_entry(
-        &dir.path().join("index"),
+    write_registry_library(
+        dir.path(),
         "devkit",
         "1.0.0",
-        "{}",
-        &hex,
-        "archives/devkit-1.0.0.zip",
+        8,
+        r#"
+[features]
+simd = []
+"#,
     );
     // The index records the archive's `[features]`, as publish does:
     // resolution only selects a version that declares `simd`.
@@ -731,17 +649,7 @@ deps = ["devkit"]
         .write_str("#include \"devkit.h\"\nint main() { return devkit_answer() == 8 ? 0 : 1; }\n")
         .unwrap();
 
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = test_app_with_index(dir.path()).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test app:app_test ... ok"),
@@ -767,41 +675,7 @@ deps = ["devkit"]
 fn test_resolves_versioned_dev_dependency_and_locks_it() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    let archive = dir.path().join("index/archives/devcheck-1.2.0.zip");
-    let hex = make_archive(
-        &archive,
-        &[
-            (
-                "cabin.toml",
-                r#"[package]
-name = "devcheck"
-version = "1.2.0"
-cxx-standard = "c++17"
-
-[target.devcheck]
-type = "library"
-sources = ["src/devcheck.cc"]
-include-dirs = ["include"]
-"#,
-            ),
-            (
-                "include/devcheck.h",
-                "#pragma once\nint devcheck_answer();\n",
-            ),
-            (
-                "src/devcheck.cc",
-                "#include \"devcheck.h\"\nint devcheck_answer() { return 5; }\n",
-            ),
-        ],
-    );
-    write_index_entry(
-        &dir.path().join("index"),
-        "devcheck",
-        "1.2.0",
-        "{}",
-        &hex,
-        "archives/devcheck-1.2.0.zip",
-    );
+    write_registry_library(dir.path(), "devcheck", "1.2.0", 5, "");
     assert_fs::fixture::ChildPath::new(dir.path().join("app/cabin.toml"))
         .write_str(
             r#"[package]
@@ -832,17 +706,7 @@ deps = ["devcheck"]
         )
         .unwrap();
 
-    let assertion = cabin()
-        .args(["test", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-path")
-        .arg(dir.path().join("index"))
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .success();
+    let assertion = test_app_with_index(dir.path()).assert().success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
     assert!(
         stdout.contains("test app:app_test ... ok"),

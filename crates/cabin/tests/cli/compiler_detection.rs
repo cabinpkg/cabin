@@ -3,28 +3,12 @@
 //! a `TempDir`, points `--cxx` / `--ar` at it, and inspects
 //! either the metadata JSON or the build error message.
 
-// This module's tests drive Unix-only shell-script fakes.
-#[cfg(unix)]
 use super::*;
 
-#[cfg(unix)]
 #[test]
 fn build_with_msvc_compiler_errors_clearly() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.demo]
-type = "executable"
-sources = ["src/main.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.cc").write_str(HELLO_MAIN_CC).unwrap();
+    write_hello_project(dir.path());
     let bin = TempDir::new().unwrap();
     let cxx = fake_tool_with_output(
         bin.path(),
@@ -33,15 +17,12 @@ sources = ["src/main.cc"]
         "",
         0,
     );
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
+    fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
     let assertion = cabin()
         .current_dir(dir.path())
         .args(["build", "--cxx"])
         .arg(&cxx)
         .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -51,24 +32,10 @@ sources = ["src/main.cc"]
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn build_with_unknown_compiler_errors_clearly() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "demo"
-version = "0.1.0"
-cxx-standard = "c++17"
-
-[target.demo]
-type = "executable"
-sources = ["src/main.cc"]
-"#,
-        )
-        .unwrap();
-    dir.child("src/main.cc").write_str(HELLO_MAIN_CC).unwrap();
+    write_hello_project(dir.path());
     let bin = TempDir::new().unwrap();
     let cxx = fake_tool_with_output(
         bin.path(),
@@ -77,15 +44,12 @@ sources = ["src/main.cc"]
         "",
         0,
     );
-    let _ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
+    fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
     let assertion = cabin()
         .current_dir(dir.path())
         .args(["build", "--cxx"])
         .arg(&cxx)
         .env("PATH", bin.path())
-        .env_remove("CXX")
-        .env_remove("CC")
-        .env_remove("AR")
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
@@ -95,13 +59,13 @@ sources = ["src/main.cc"]
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn package_metadata_does_not_serialize_local_detection() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[package]
 name = "demo"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -110,11 +74,8 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/lib.cc"]
 "#,
-        )
-        .unwrap();
-    dir.child("src/lib.cc")
-        .write_str("int demo() { return 0; }\n")
-        .unwrap();
+    );
+    write(dir.path(), "src/lib.cc", "int demo() { return 0; }\n");
     let out = dir.path().join("dist");
     cabin()
         .args(["package", "--manifest-path"])
@@ -129,18 +90,17 @@ sources = ["src/lib.cc"]
     assert!(!body.contains("Apple clang"), "{body}");
 }
 
-#[cfg(unix)]
 #[test]
 fn metadata_toolchain_block_is_a_stable_golden_for_a_fixed_toolchain() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[package]
 name = "demo"
 version = "0.1.0"
 "#,
-        )
-        .unwrap();
+    );
     let bin = TempDir::new().unwrap();
     let cxx = fake_tool_with_output(
         bin.path(),
@@ -210,16 +170,11 @@ Thread model: posix
             .arg(dir.path().join("cabin.toml"))
             .arg("--cxx")
             .arg(&cxx)
-            .env("PATH", bin.path())
-            .env_remove("CXX")
-            .env_remove("CC")
-            .env_remove("AR");
+            .env("PATH", bin.path());
         if source == "cli" {
             cmd.arg("--ar").arg(&ar);
         }
-        let assertion = cmd.assert().success();
-        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).into_owned();
-        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let value = run_json(&mut cmd);
         let detected = serde_json::to_string_pretty(&value["toolchain"]["detected"]).unwrap();
         let detected = detected
             .replace(cxx.to_str().unwrap(), "<CXX>")
