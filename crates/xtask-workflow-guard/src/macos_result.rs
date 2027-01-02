@@ -101,7 +101,9 @@ fn age(timestamp: &str) -> Result<u64> {
     Ok(SystemTime::now().duration_since(time)?.as_secs())
 }
 
-fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
+// Only the CLI should print workflow commands. With --show-output, GitHub
+// also acts on commands printed by passing tests.
+fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<String> {
     let runs: Runs = serde_json::from_slice(&api(
         "workflows/macos.yml/runs?event=schedule&branch=main&per_page=1",
     )?)?;
@@ -130,8 +132,10 @@ fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
         age(&job.created_at)?,
         job.started_at.as_deref().map(age).transpose()?,
     ) {
-        Outcome::Reported => println!("{result}"),
-        Outcome::Pending => println!("::warning::Daily macOS test still pending. {result}"),
+        Outcome::Reported => Ok(result),
+        Outcome::Pending => Ok(format!(
+            "::warning::Daily macOS test still pending. {result}"
+        )),
         Outcome::NoRunner => {
             bail!(
                 "No runner recorded for the macOS test. Check runner access, availability and quota. {result}"
@@ -141,7 +145,6 @@ fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
             bail!("No macOS test result. Check for cancellation or timeout. {result}")
         }
     }
-    Ok(())
 }
 
 /// Report a missing result without queuing another macOS job.
@@ -152,14 +155,16 @@ fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
 /// freshly pending attempt in the current repository.
 pub fn run() -> Result<()> {
     let repo = std::env::var("GITHUB_REPOSITORY")?;
-    check(|path| {
+    let message = check(|path| {
         let output = Command::new("gh")
             .args(["api", &format!("repos/{repo}/actions/{path}")])
             .stderr(Stdio::inherit())
             .output()?;
         ensure!(output.status.success(), "gh api {path} failed");
         Ok(output.stdout)
-    })
+    })?;
+    println!("{message}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -220,7 +225,10 @@ mod tests {
                 "runner_id": runner, "created_at": now, "html_url": "job"
             })
         };
-        replay(&now, job("success", 7)).unwrap();
+        assert_eq!(
+            replay(&now, job("success", 7)).unwrap(),
+            "job completed success"
+        );
         assert!(replay("2000-01-01T00:00:00Z", job("success", 7)).is_err());
         assert!(replay(&now, job("cancelled", 0)).is_err());
         assert!(replay(&now, json!({"conclusion": "success"})).is_err());
@@ -237,7 +245,8 @@ mod tests {
                 }),
             )
         };
-        pending("in_progress", Some(&now)).unwrap();
+        let warning = pending("in_progress", Some(&now)).unwrap();
+        assert!(warning.starts_with("::warning::"));
         assert!(pending("in_progress", Some(&waiting_since)).is_err());
         assert!(pending("queued", None).is_err());
         assert!(pending("queued", Some(&now)).is_err());
