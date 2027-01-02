@@ -80,7 +80,7 @@ fn output_mode_for(verbosity: Verbosity) -> VersionOutputMode {
 /// Top-level entry point for `cabin version`.  The result string
 /// already carries a trailing newline so the function writes
 /// with `write_all` instead of `println!`.
-pub(crate) fn version(_args: VersionArgs, verbosity: Verbosity) -> Result<()> {
+pub(crate) fn version(verbosity: Verbosity) -> Result<()> {
     let info = VersionInfo::current();
     let output = info.format(output_mode_for(verbosity));
     let stdout = std::io::stdout();

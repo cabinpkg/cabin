@@ -113,13 +113,3 @@ pub(crate) fn describe_packages(names: &[String]) -> String {
         }
     }
 }
-
-/// Render `path` relative to the workspace root for reporter
-/// output, falling back to the absolute path when it is not a
-/// descendant of the workspace.
-pub(crate) fn display_workspace_relative(workspace_root: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace_root).map_or_else(
-        |_| path.to_string_lossy().into_owned(),
-        |rel| rel.to_string_lossy().into_owned(),
-    )
-}

@@ -15,12 +15,11 @@ use cabin_fmt::{
     FormatMode, FormatReport, FormatRequest, resolve_formatter_executable, run_formatter,
 };
 
-use crate::cli::package_selection_from_flags;
 use crate::cli::source_tooling::{
-    describe_packages, discover_selected_sources, display_workspace_relative,
-    ensure_inside_workspace, selected_names,
+    describe_packages, discover_selected_sources, ensure_inside_workspace, selected_names,
 };
 use crate::cli::term_verbosity::Reporter;
+use crate::cli::{display_below, package_selection_from_flags};
 use crate::plural;
 
 /// `cabin fmt` argument bundle.
@@ -159,10 +158,7 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
         plural(files.len()),
     ));
     for file in &files {
-        reporter.very_verbose(format_args!(
-            "  {}",
-            display_workspace_relative(&graph.root_dir, file),
-        ));
+        reporter.very_verbose(format_args!("  {}", display_below(&graph.root_dir, file)));
     }
 
     let request = FormatRequest {

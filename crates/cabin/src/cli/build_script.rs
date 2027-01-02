@@ -15,6 +15,8 @@
 //! sources a script yet to run generates are no part of a step's plan,
 //! so after such a compaction they compile once more.
 
+use std::ffi::OsString;
+
 use anyhow::{Context as _, Result};
 use cabin_build::{BuildScriptOutput, response_files::build_names_file};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -181,19 +183,7 @@ pub(crate) fn run(
                 .collect();
             format!("while building the build script {}", scripts.join(" or "))
         })?;
-        // A script starts the build's compilers in the environment Cabin
-        // starts them in.  Windows matches a variable's name in any case.
-        let overlay = ninja::msvc_overlay(&request);
-        let set = |name: &std::ffi::OsStr| {
-            overlay
-                .iter()
-                .any(|(set, _)| set.eq_ignore_ascii_case(name))
-        };
-        let inherited: Vec<_> = std::env::vars_os()
-            .filter(|(name, _)| !set(name))
-            .chain(overlay.iter().cloned())
-            .collect();
-
+        let inherited = compiler_environment(&request);
         let empty = std::collections::BTreeSet::new();
         for (script, executable, tools) in &runs {
             let package = &prepared.graph.packages[script.package];
@@ -285,6 +275,23 @@ pub(crate) fn run(
         }
     }
     Ok((outputs, locks))
+}
+
+/// Cabin's own environment with [`ninja::msvc_overlay`] over it, so that
+/// the compilers a script starts find the same MSVC headers and libraries
+/// as the build's.  A script gets only what
+/// [`cabin_env::build_script_env`] passes on of it.  Windows matches a
+/// variable's name in any case.
+fn compiler_environment(request: &ninja::NinjaInvocationRequest<'_>) -> Vec<(OsString, OsString)> {
+    let overlay = ninja::msvc_overlay(request);
+    std::env::vars_os()
+        .filter(|(name, _)| {
+            overlay
+                .iter()
+                .all(|(set, _)| !set.eq_ignore_ascii_case(name))
+        })
+        .chain(overlay.iter().cloned())
+        .collect()
 }
 
 fn utf8(path: &std::path::Path) -> Result<&Utf8Path> {
