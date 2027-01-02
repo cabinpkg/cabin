@@ -6,33 +6,18 @@ use super::*;
 fn populate_project(dir: &Path) {
     write_hello_project(dir);
     claim_build_dir(&dir.join("build"), dir);
-    assert_fs::fixture::ChildPath::new(dir.join("cabin.lock"))
-        .write_str("# lock\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("vendor/.keep"))
-        .write_str("")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(
-        dir.join("build")
-            .join("dev")
-            .join("packages")
-            .join("hello")
-            .join("hello"),
-    )
-    .write_str("obj")
-    .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("build").join("dev").join("build.ninja"))
-        .write_str("ninja")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(
-        dir.join("build")
-            .join("release")
-            .join("packages")
-            .join("hello")
-            .join("hello"),
-    )
-    .write_str("obj")
-    .unwrap();
+    write(dir, "cabin.lock", "# lock\n");
+    write(dir, "vendor/.keep", "");
+    write(dir, "build/dev/packages/hello/hello", "obj");
+    write(dir, "build/dev/build.ninja", "ninja");
+    write(dir, "build/release/packages/hello/hello", "obj");
+}
+
+/// `cabin clean` with `args`, run in `dir`.
+fn clean(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = cabin();
+    cmd.current_dir(dir).arg("clean").args(args);
+    cmd
 }
 
 #[test]
@@ -40,9 +25,7 @@ fn clean_removes_build_dir() {
     let dir = TempDir::new().unwrap();
     populate_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean"])
+    clean(dir.path(), &[])
         .assert()
         .success()
         .stderr(predicate::str::contains("Removed"));
@@ -53,10 +36,7 @@ fn clean_removes_build_dir() {
         "everything but the lock file and the owner record is gone"
     );
     assert!(dir.path().join("cabin.toml").exists(), "manifest preserved");
-    assert!(
-        dir.path().join("src").join("main.cc").exists(),
-        "src preserved"
-    );
+    assert!(dir.path().join("src/main.cc").exists(), "src preserved");
     assert!(dir.path().join("cabin.lock").exists(), "lockfile preserved");
     assert!(dir.path().join("vendor").exists(), "vendor preserved");
 }
@@ -75,9 +55,7 @@ fn clean_succeeds_when_build_dir_missing() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean"])
+    clean(dir.path(), &[])
         .assert()
         .success()
         .stderr(predicate::str::contains("does not exist"));
@@ -88,9 +66,7 @@ fn clean_dry_run_lists_paths_and_keeps_files() {
     let dir = TempDir::new().unwrap();
     populate_project(dir.path());
 
-    let output = cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--dry-run"])
+    let output = clean(dir.path(), &["--dry-run"])
         .assert()
         .success()
         .stderr(
@@ -98,9 +74,7 @@ fn clean_dry_run_lists_paths_and_keeps_files() {
         )
         .get_output()
         .clone();
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--dry-run", "--quiet"])
+    clean(dir.path(), &["--dry-run", "--quiet"])
         .assert()
         .success()
         .stdout(output.stdout.clone())
@@ -152,23 +126,21 @@ fn clean_dry_run_takes_one_line_for_each_path() {
 
 #[test]
 fn clean_profile_narrows_to_one_profile_dir() {
-    let dir = TempDir::new().unwrap();
-    populate_project(dir.path());
+    for args in [&["--profile", "release"][..], &["--release"]] {
+        let dir = TempDir::new().unwrap();
+        populate_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--profile", "release"])
-        .assert()
-        .success();
+        clean(dir.path(), args).assert().success();
 
-    assert!(
-        !dir.path().join("build").join("release").exists(),
-        "release tree should be gone"
-    );
-    assert!(
-        dir.path().join("build").join("dev").exists(),
-        "dev tree must remain"
-    );
+        assert!(
+            !dir.path().join("build/release").exists(),
+            "{args:?}: release tree should be gone"
+        );
+        assert!(
+            dir.path().join("build/dev").exists(),
+            "{args:?}: dev tree must remain"
+        );
+    }
 }
 
 #[test]
@@ -177,40 +149,24 @@ fn clean_target_narrows_to_that_triples_outputs() {
     populate_project(dir.path());
     let cross = dir.path().join("build/.targets/aarch64-unknown-linux-gnu");
     for profile in ["dev", "release"] {
-        assert_fs::fixture::ChildPath::new(cross.join(profile).join("build.ninja"))
-            .write_str("ninja")
-            .unwrap();
+        write(&cross, &format!("{profile}/build.ninja"), "ninja");
     }
 
-    cabin()
-        .current_dir(dir.path())
-        .args([
-            "clean",
+    clean(
+        dir.path(),
+        &[
             "--target",
             "aarch64-unknown-linux-gnu",
             "--profile",
             "release",
-        ])
-        .assert()
-        .success();
+        ],
+    )
+    .assert()
+    .success();
 
     assert!(!cross.join("release").exists());
     assert!(cross.join("dev").exists());
     assert!(dir.path().join("build/release").exists());
-}
-
-#[test]
-fn clean_release_alias_matches_profile_release() {
-    let dir = TempDir::new().unwrap();
-    populate_project(dir.path());
-
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--release"])
-        .assert()
-        .success();
-    assert!(!dir.path().join("build").join("release").exists());
-    assert!(dir.path().join("build").join("dev").exists());
 }
 
 #[test]
@@ -242,54 +198,18 @@ fn clean_package_targets_per_package_paths_across_profiles() {
     populate_project(dir.path());
     // Add a sibling package output that must survive a -p
     // selection that names only `hello`.
-    assert_fs::fixture::ChildPath::new(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("other")
-            .join("libother.a"),
-    )
-    .write_str("obj")
-    .unwrap();
+    write(dir.path(), "build/dev/packages/other/libother.a", "obj");
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "-p", "hello"])
-        .assert()
-        .success();
+    clean(dir.path(), &["-p", "hello"]).assert().success();
 
+    assert!(!dir.path().join("build/dev/packages/hello").exists());
+    assert!(!dir.path().join("build/release/packages/hello").exists());
     assert!(
-        !dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("hello")
-            .exists()
-    );
-    assert!(
-        !dir.path()
-            .join("build")
-            .join("release")
-            .join("packages")
-            .join("hello")
-            .exists()
-    );
-    assert!(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("other")
-            .exists(),
+        dir.path().join("build/dev/packages/other").exists(),
         "non-selected package output must remain"
     );
     assert!(
-        dir.path()
-            .join("build")
-            .join("dev")
-            .join("build.ninja")
-            .exists(),
+        dir.path().join("build/dev/build.ninja").exists(),
         "profile-level files must remain"
     );
 }
@@ -299,27 +219,13 @@ fn clean_profile_and_package_combine() {
     let dir = TempDir::new().unwrap();
     populate_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--profile", "dev", "-p", "hello"])
+    clean(dir.path(), &["--profile", "dev", "-p", "hello"])
         .assert()
         .success();
 
+    assert!(!dir.path().join("build/dev/packages/hello").exists());
     assert!(
-        !dir.path()
-            .join("build")
-            .join("dev")
-            .join("packages")
-            .join("hello")
-            .exists()
-    );
-    assert!(
-        dir.path()
-            .join("build")
-            .join("release")
-            .join("packages")
-            .join("hello")
-            .exists(),
+        dir.path().join("build/release/packages/hello").exists(),
         "release tree untouched when profile narrowed to dev"
     );
 }
@@ -330,13 +236,9 @@ fn clean_respects_custom_build_dir() {
     write_hello_project(dir.path());
     let custom = dir.path().join("custom-build-dir");
     claim_build_dir(&custom, dir.path());
-    assert_fs::fixture::ChildPath::new(custom.join("dev").join("build.ninja"))
-        .write_str("x")
-        .unwrap();
+    write(&custom, "dev/build.ninja", "x");
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--build-dir"])
+    clean(dir.path(), &["--build-dir"])
         .arg(&custom)
         .assert()
         .success();
@@ -354,15 +256,13 @@ fn clean_rejects_build_dir_that_contains_source_files() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--build-dir", "src"])
+    clean(dir.path(), &["--build-dir", "src"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("source file"));
 
     assert!(
-        dir.path().join("src").join("main.cc").exists(),
+        dir.path().join("src/main.cc").exists(),
         "source file must not be removed"
     );
 }
@@ -384,10 +284,8 @@ fn clean_protects_nested_header_units_outside_include_dirs() {
     claim_build_dir(&dir.path().join("build"), dir.path());
     let header = dir.child("build/dev/input.h");
     header.write_str("#define VALUE 42\n").unwrap();
-    for args in [&["clean"][..], &["clean", "--gc"]] {
-        cabin()
-            .current_dir(dir.path())
-            .args(args)
+    for args in [&[] as &[&str], &["--gc"]] {
+        clean(dir.path(), args)
             .assert()
             .failure()
             .stderr(predicate::str::contains("input.h"));
@@ -400,26 +298,29 @@ fn clean_rejects_workspace_root_as_build_dir() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--build-dir"])
+    clean(dir.path(), &["--build-dir"])
         .arg(dir.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("refusing to clean"));
     assert!(dir.path().join("cabin.toml").exists());
-    assert!(dir.path().join("src").join("main.cc").exists());
+    assert!(dir.path().join("src/main.cc").exists());
 }
 
 /// Set up a two-member workspace at `dir` with build-tree
 /// fixtures for both members under `dev/` and `release/`.
 fn populate_workspace(dir: &Path) {
-    assert_fs::fixture::ChildPath::new(dir.join("cabin.toml"))
-        .write_str("[workspace]\nmembers = [\"hello\", \"util\"]\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("hello").join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir,
+        "cabin.toml",
+        r#"[workspace]
+members = ["hello", "util"]
+"#,
+    );
+    write(
+        dir,
+        "hello/cabin.toml",
+        r#"[package]
 name = "hello"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -428,14 +329,12 @@ cxx-standard = "c++17"
 type = "executable"
 sources = ["src/main.cc"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("hello").join("src").join("main.cc"))
-        .write_str(HELLO_MAIN_CC)
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("util").join("cabin.toml"))
-        .write_str(
-            r#"[package]
+    );
+    write(dir, "hello/src/main.cc", HELLO_MAIN_CC);
+    write(
+        dir,
+        "util/cabin.toml",
+        r#"[package]
 name = "util"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -444,23 +343,16 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/util.cc"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.join("util").join("src").join("util.cc"))
-        .write_str("void util(){}\n")
-        .unwrap();
+    );
+    write(dir, "util/src/util.cc", "void util(){}\n");
     claim_build_dir(&dir.join("build"), dir);
     for profile in ["dev", "release"] {
         for pkg in ["hello", "util"] {
-            assert_fs::fixture::ChildPath::new(
-                dir.join("build")
-                    .join(profile)
-                    .join("packages")
-                    .join(pkg)
-                    .join("artifact"),
-            )
-            .write_str("x")
-            .unwrap();
+            write(
+                dir,
+                &format!("build/{profile}/packages/{pkg}/artifact"),
+                "x",
+            );
         }
     }
 }
@@ -482,30 +374,20 @@ default-members = ["hello"]
     let dependency = dev.child("dependency/artifact");
     dependency.write_str("dependency").unwrap();
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--default-members", "--release"])
+    clean(dir.path(), &["--default-members", "--release"])
         .assert()
         .success();
     assert!(!release.child("hello").exists());
     assert!(release.child("util/artifact").exists());
     assert!(dev.child("hello/artifact").exists());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--workspace"])
-        .assert()
-        .success();
+    clean(dir.path(), &["--workspace"]).assert().success();
     assert!(!dev.child("hello").exists());
     assert!(!dev.child("util").exists());
     assert!(!release.child("util").exists());
     assert!(dependency.exists());
 
-    cabin()
-        .current_dir(dir.path())
-        .arg("clean")
-        .assert()
-        .success();
+    clean(dir.path(), &[]).assert().success();
     assert!(!dependency.exists());
 }
 
@@ -514,29 +396,18 @@ fn clean_workspace_with_exclude_skips_excluded_package() {
     let dir = TempDir::new().unwrap();
     populate_workspace(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--workspace", "--exclude", "hello"])
+    clean(dir.path(), &["--workspace", "--exclude", "hello"])
         .assert()
         .success();
 
     for profile in ["dev", "release"] {
+        let packages = dir.path().join("build").join(profile).join("packages");
         assert!(
-            dir.path()
-                .join("build")
-                .join(profile)
-                .join("packages")
-                .join("hello")
-                .exists(),
+            packages.join("hello").exists(),
             "excluded `hello` output must remain ({profile})"
         );
         assert!(
-            !dir.path()
-                .join("build")
-                .join(profile)
-                .join("packages")
-                .join("util")
-                .exists(),
+            !packages.join("util").exists(),
             "non-excluded `util` output should be removed ({profile})"
         );
     }
@@ -547,9 +418,7 @@ fn clean_rejects_root_path() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "--build-dir", "/"])
+    clean(dir.path(), &["--build-dir", "/"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("root path"));
@@ -564,13 +433,9 @@ fn clean_rejects_symlink_build_dir() {
     let link = dir.path().join("build");
     claim_build_dir(&real, dir.path());
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    assert_fs::fixture::ChildPath::new(real.join("dev").join("build.ninja"))
-        .write_str("x")
-        .unwrap();
+    write(&real, "dev/build.ninja", "x");
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean"])
+    clean(dir.path(), &[])
         .assert()
         .failure()
         .stderr(predicate::str::contains("symlink"));
@@ -579,12 +444,8 @@ fn clean_rejects_symlink_build_dir() {
     assert!(link.exists(), "symlink itself untouched");
     // Collection reaches only recorded outputs, so it works through a
     // linked build directory.
-    for args in [&["clean", "--gc", "--dry-run"][..], &["clean", "--gc"]] {
-        cabin()
-            .current_dir(dir.path())
-            .args(args)
-            .assert()
-            .success();
+    for args in [&["--gc", "--dry-run"][..], &["--gc"]] {
+        clean(dir.path(), args).assert().success();
     }
 }
 
@@ -620,12 +481,10 @@ sources = ["src/util.c"]
     object.write_str("hello").unwrap();
 
     for args in [
-        &["clean", "--default-members", "--dry-run"][..],
-        &["clean", "-p", "hello/obj"][..],
+        &["--default-members", "--dry-run"][..],
+        &["-p", "hello/obj"][..],
     ] {
-        cabin()
-            .current_dir(dir.path())
-            .args(args)
+        clean(dir.path(), args)
             .assert()
             .failure()
             .stderr(predicate::str::contains("cannot clean package `hello/obj`"))
@@ -662,12 +521,10 @@ deps = ["hello/support"]
         .unwrap();
 
     for args in [
-        &["clean", "-p", "hello", "--dry-run"][..],
-        &["clean", "--workspace", "--exclude", "util"][..],
+        &["-p", "hello", "--dry-run"][..],
+        &["--workspace", "--exclude", "util"][..],
     ] {
-        cabin()
-            .current_dir(dir.path())
-            .args(args)
+        clean(dir.path(), args)
             .assert()
             .failure()
             .stderr(predicate::str::contains("cannot clean package `hello`"))
@@ -681,12 +538,17 @@ deps = ["hello/support"]
 #[test]
 fn clean_refuses_bare_package_named_like_a_workspace_scope() {
     let dir = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("cabin.toml"))
-        .write_str("[workspace]\nmembers = [\"fmtlib\", \"fmt\"]\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("fmtlib/cabin.toml"))
-        .write_str(
-            r#"[package]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
+members = ["fmtlib", "fmt"]
+"#,
+    );
+    write(
+        dir.path(),
+        "fmtlib/cabin.toml",
+        r#"[package]
 name = "fmtlib"
 version = "0.1.0"
 cxx-standard = "c++17"
@@ -695,14 +557,12 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/lib.cc"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("fmtlib/src/lib.cc"))
-        .write_str("int x() { return 0; }\n")
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("fmt/cabin.toml"))
-        .write_str(
-            r#"[package]
+    );
+    write(dir.path(), "fmtlib/src/lib.cc", "int x() { return 0; }\n");
+    write(
+        dir.path(),
+        "fmt/cabin.toml",
+        r#"[package]
 name = "fmtlib/fmt"
 version = "1.0.0"
 cxx-standard = "c++17"
@@ -711,11 +571,8 @@ cxx-standard = "c++17"
 type = "library"
 sources = ["src/fmt.cc"]
 "#,
-        )
-        .unwrap();
-    assert_fs::fixture::ChildPath::new(dir.path().join("fmt/src/fmt.cc"))
-        .write_str("int f() { return 0; }\n")
-        .unwrap();
+    );
+    write(dir.path(), "fmt/src/fmt.cc", "int f() { return 0; }\n");
     claim_build_dir(&dir.path().join("build"), dir.path());
     // A scoped output that a recursive `packages/fmtlib` removal
     // would take with it.
@@ -724,9 +581,7 @@ sources = ["src/fmt.cc"]
         .write_str("archive")
         .unwrap();
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "-p", "fmtlib"])
+    clean(dir.path(), &["-p", "fmtlib"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("cannot clean package `fmtlib`"))
@@ -736,10 +591,6 @@ sources = ["src/fmt.cc"]
         "the scoped package's output must survive the refused clean"
     );
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["clean", "-p", "fmtlib/fmt"])
-        .assert()
-        .success();
+    clean(dir.path(), &["-p", "fmtlib/fmt"]).assert().success();
     assert!(!scoped_output.exists());
 }
