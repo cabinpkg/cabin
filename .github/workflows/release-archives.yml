@@ -1,7 +1,7 @@
 name: Release archives
 
 # Builds and checks every archive of a merged release commit before its
-# tag (RELEASING.md): pull requests and merge groups skip macOS.
+# tag (RELEASING.md): pull requests and merge groups need not build all.
 on:
   push:
     branches: [main]

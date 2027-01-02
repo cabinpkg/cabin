@@ -97,8 +97,8 @@ jobs:
       # GitHub records. On identical files the group's Rust jobs would
       # repeat that run. The filter lists cannot decide it: they say what
       # a change must trigger, not all that the jobs read. So every file
-      # counts but two trees no Rust job builds or runs. One test searches
-      # their Markdown for a retired name, but no change to them runs it.
+      # counts but two trees no Rust job builds or runs. A test that
+      # searches their Markdown is no exception: no change to them runs it.
       # Two kinds of run do not count. One whose base is not on main, as
       # when stacked on another branch, skipped what that base held. A
       # fork's may restore a cache that an earlier commit of the pull
