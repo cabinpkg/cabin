@@ -2498,8 +2498,6 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         assert!(cycle.units.iter().all(|unit| !unit.map.exists()));
     }
 
-    /// Sources and modules that do not fit together are reported by
-    /// the names a reader knows them by.
     #[test]
     fn hidden_dependencies_report_the_first_shared_module() {
         let dir = TempDir::new().unwrap();
@@ -2574,6 +2572,8 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         assert!(!action.units[0].map.exists());
     }
 
+    /// Sources and modules that do not fit together are reported by
+    /// the names a reader knows them by.
     #[test]
     fn what_does_not_fit_together_is_reported() {
         let dir = TempDir::new().unwrap();
