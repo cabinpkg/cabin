@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::process::{Command, Output};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use miette::Diagnostic;
 use thiserror::Error;
@@ -370,6 +370,22 @@ pub fn probe_system_dependency(
     Ok(flags)
 }
 
+/// Whether `dir` is `/usr/include` by another path, such as
+/// `/usr/lib/pkgconfig/../../include` or a symlink.  A relative path does
+/// not count: the compiler resolves it from another directory.
+///
+/// Outside Verus: the file system answers.  Assumed is that all paths of
+/// one directory have one real path.
+/// `classify_knows_usr_include_by_another_path` covers it.
+fn is_usr_include(dir: &Utf8Path) -> bool {
+    let usr_include = Utf8Path::new("/usr/include");
+    dir.is_absolute()
+        && matches!(
+            (dir.canonicalize_utf8(), usr_include.canonicalize_utf8()),
+            (Ok(dir), Ok(usr_include)) if dir == usr_include
+        )
+}
+
 /// Classify `--cflags` tokens into the typed flag buckets: `-I`
 /// directories split into the plain and system include lists (see
 /// [`SystemDependencyFlags`]), everything else passed through as
@@ -401,7 +417,9 @@ fn classify_cflag_tokens(tokens: Vec<String>) -> Result<SystemDependencyFlags, &
             let path = Utf8PathBuf::from(path_str);
             if seen_include_dirs.insert(path.clone()) {
                 // As paths: pkg-config drops `-I/usr/include`, not `-I/usr/include/`.
-                if DEFAULT_SEARCH_INCLUDE_DIRS.iter().any(|dir| path == *dir) {
+                if DEFAULT_SEARCH_INCLUDE_DIRS.iter().any(|dir| path == *dir)
+                    || is_usr_include(&path)
+                {
                     flags.include_dirs.push(path);
                 } else {
                     flags.system_include_dirs.push(path);
@@ -1223,6 +1241,32 @@ mod tests {
             let flags = classify_cflag_tokens(vec![format!("-I{dir}")]).unwrap();
             assert_eq!(flags.include_dirs, [Utf8PathBuf::from(dir)]);
             assert!(flags.system_include_dirs.is_empty(), "{dir}");
+        }
+    }
+
+    /// A `.pc` file with `prefix=${pcfiledir}/../..` gives such a path.
+    #[cfg(unix)]
+    #[test]
+    fn classify_knows_usr_include_by_another_path() {
+        if !Utf8Path::new("/usr/include").is_dir() {
+            eprintln!("skipping: this system has no /usr/include");
+            return;
+        }
+        let dir = assert_fs::TempDir::new().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/usr/include", &link).unwrap();
+        let link = link.to_str().unwrap();
+        let depth = std::env::current_dir().unwrap().components().count() - 1;
+        let relative = "../".repeat(depth) + "usr/include";
+        for (path, plain) in [
+            ("/../usr/include", true),
+            (link, true),
+            (&relative, false),
+            ("/usr", false),
+        ] {
+            let flags = classify_cflag_tokens(vec![format!("-I{path}")]).unwrap();
+            assert_eq!(flags.include_dirs.is_empty(), !plain, "{path}");
+            assert_eq!(flags.system_include_dirs.is_empty(), plain, "{path}");
         }
     }
 
