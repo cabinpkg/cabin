@@ -1,8 +1,10 @@
-// Checks what a visitor without JavaScript gets from the static HTML: the
-// homepage, a docs page, the search page, each package page and the 404
-// page keep their main content, and a section that needs a script ships
-// `hidden`, not as an empty shell. It also checks that the dashboard links
-// to the scope help both signed in and signed out.
+// Checks what a visitor without JavaScript gets from the static HTML: a
+// page whose content needs no script keeps it without one, a source viewer,
+// which needs one, keeps a way on, and a section that needs a script ships
+// `hidden`, not as an empty shell. The dashboard needs its script: the
+// checks are that it links to the scope help both signed in and signed out,
+// and that the sections behind that help exist. Another check is that the
+// emitted package index matches the catalog of the build.
 // verify-progressive-independence.mjs checks that pages need nothing under
 // /api/ to render, and names the exceptions.
 import { readFile, stat } from "node:fs/promises";

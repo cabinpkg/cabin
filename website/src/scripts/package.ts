@@ -1,5 +1,5 @@
 // Drives /dashboard/package: settles the shared auth probe, then loads
-// one visible package's verified versions and newest-version runtime
+// one visible package's served versions and newest-version runtime
 // dependencies plus its reverse dependents from the session package
 // routes. Everything renders via textContent - never markup.
 import {
@@ -150,7 +150,7 @@ bootAccountShell(async (shell) => {
         return;
     }
     // Both routes share the same visibility gate, so a 404 means
-    // the package has no verified versions (or does not exist) -
+    // the package has no served version (or does not exist) -
     // the two are indistinguishable by design.
     if (!detail.ok && detail.status === 404) {
         shell.show("error", "this package has no verified versions");

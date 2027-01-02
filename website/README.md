@@ -122,13 +122,13 @@ pushed recording inputs, so the image goes in a later commit.
 ### Account pages
 
 `/dashboard`, `/dashboard/source`, `/dashboard/package`,
-`/settings/profile`, and `/login/denied`
-are the registry account pages, styled after crates.io. They are static
-pages like everything else: their scripts talk to the registry's session
-user API, which the registry Worker mounts on this site's production
-origin under `/api/*` (the GitHub OAuth flow included, at
-`/api/auth/*`; `../api/wrangler.jsonc` declares the route). The website
-itself holds no sessions and no secrets.
+`/settings/profile`, and `/login/denied` are the registry account pages.
+They are static pages like everything else: their own scripts, except
+that of `/login/denied`, talk to the registry's session user API, which
+the registry Worker mounts on this site's production origin under `/api/*`
+(the GitHub OAuth flow included, at `/api/auth/*`;
+`../api/wrangler.jsonc` declares the route). The website itself holds no
+sessions and no secrets.
 
 - The pages ship labeled as private alpha, and sign-in is restricted to
   an allowlist of maintainer accounts while the registry is in private

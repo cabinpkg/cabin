@@ -1,12 +1,11 @@
-// Progressive independence: the marketing pages (everything except the
-// account pages, which exist to talk to the registry) must render from
-// static HTML that never depends on the registry API - no link, form
-// action, or embedded resource pointing under /api/. Prose is exempt
-// (the docs document the API), and so are navigations the visitor chooses,
-// which no page needs in order to render: the header's sign-in link, and
+// Progressive independence: every page but those isAccountPage exempts
+// must render from static HTML that never depends on the registry API - no
+// link, form action, or embedded resource pointing under /api/. Prose is
+// exempt (the docs document the API), and so are navigations the visitor
+// chooses, which no page needs in order to render: a sign-in link, and
 // https:// links, whose address may be a publisher's. The check covers
-// markup, not page scripts: the header's auth enhancer is an external
-// script that only upgrades the page when the registry answers.
+// markup, not page scripts: those may read the API once the static HTML is
+// there.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +13,10 @@ import { parse } from "parse5";
 import { SITE_URL } from "../src/lib/constants.ts";
 import { findHtmlFiles } from "./lib/find-html-files.mjs";
 
-// The account pages, and only they, may reference the API. Exact
-// allowlist by output path: /dashboard and /settings/** (note that
-// /login/denied is a static page and must stay API-free).
+// The pages this check skips, an exact allowlist by output path:
+// /dashboard and /settings/**. The other account pages (README.md,
+// "Account pages") are checked, so their HTML must not depend on the API
+// either.
 function isAccountPage(relativePath) {
     return (
         relativePath === "dashboard/index.html" ||

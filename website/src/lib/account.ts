@@ -89,10 +89,10 @@ export function packageDownloads(pkg: AccountPackage): number {
 export interface SearchHit {
     scope: string;
     name: string;
-    // The newest verified version and its yanked flag.
+    // The newest served version and its yanked flag.
     version: string;
     yanked: boolean;
-    // Total downloads over the package's verified versions.
+    // Total downloads over the package's served versions.
     downloads: number;
 }
 
@@ -105,7 +105,7 @@ export interface PackageDetailVersion {
     downloads: number;
 }
 
-// One visible package's verified versions (newest first) plus the
+// One visible package's served versions (newest first) plus the
 // newest version's runtime dependencies as a name -> requirement map.
 export interface PackageDetail {
     scope: string;

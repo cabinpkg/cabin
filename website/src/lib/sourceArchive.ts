@@ -1,6 +1,6 @@
 // Client-side parsing for the registry's strict zip profile
 // (docs/archive-format.md in the repository). The source viewer
-// range-reads a verified version's archive, from the static archive host or
+// range-reads a served version's archive, from the static archive host or
 // through the session route, and parses it in the browser, so either server
 // only hands out bytes.
 // Only what the viewer needs is parsed: the end-of-central-directory
@@ -16,8 +16,8 @@ const CENTRAL_HEADER_SIZE = 46;
 const CENTRAL_SIGNATURE = 0x02014b50;
 const LOCAL_HEADER_SIZE = 30;
 
-// What one archive slice request may ask for: the server refuses longer
-// ranges (api/src/source.rs MAX_RANGE_BYTES), so larger spans are
+// What one archive slice request may ask for: the session route refuses
+// longer ranges (api/src/source.rs MAX_RANGE_BYTES), so larger spans are
 // fetched in chunks of this size.
 export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
