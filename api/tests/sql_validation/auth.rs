@@ -244,13 +244,11 @@ fn a_future_dated_token_does_not_authenticate_before_its_anchor() {
     // (which parses the anchor) and the not-before bound (which
     // compares its text) can never see different instants.
     for anchor in ["+5372750", "5372750", "2026-07-15 00:00:00.000Z"] {
-        let err = conn
-            .execute(
-                "UPDATE tokens SET created_at = ?1 WHERE id = 'tok-1'",
-                [anchor],
-            )
-            .expect_err(anchor);
-        assert!(err.to_string().contains("CHECK"), "{anchor}: {err}");
+        let result = conn.execute(
+            "UPDATE tokens SET created_at = ?1 WHERE id = 'tok-1'",
+            [anchor],
+        );
+        assert_check_refused(result, anchor);
     }
 }
 
@@ -403,6 +401,34 @@ fn a_last_use_is_recorded_once_an_interval_and_never_moves_back() {
     );
 }
 
+/// Returns an insert of a token of `kind`, issued at the start of
+/// 2026-07-15. Its arguments are a key for the id and the hash, the
+/// scopes, and further columns with their values.
+fn token_insert<'a>(
+    conn: &'a rusqlite::Connection,
+    user_id: i64,
+    kind: &'a str,
+) -> impl Fn(&str, &str, &str, &str) -> rusqlite::Result<usize> + 'a {
+    move |key, scopes, columns, values| {
+        conn.execute(
+            &format!(
+                "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
+                                     {columns}) \
+                 VALUES ('tok-{key}', ?1, 'x', 'hash-{key}', '{scopes}', \
+                         '2026-07-15T00:00:00.000Z', '{kind}', {values})"
+            ),
+            [user_id],
+        )
+    }
+}
+
+/// A CHECK, not another constraint, refused the statement of `case`.
+#[track_caller]
+fn assert_check_refused(result: rusqlite::Result<usize>, case: &str) {
+    let err = result.expect_err(case);
+    assert!(err.to_string().contains("CHECK"), "{case}: {err}");
+}
+
 #[test]
 fn token_kind_domain_is_closed_in_the_schema() {
     let conn = migrated_connection();
@@ -410,18 +436,15 @@ fn token_kind_domain_is_closed_in_the_schema() {
     // The domain holds only the machine-minted kinds, 'trustpub' and
     // 'session'.
     for kind in ["admin", "user"] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind) \
-                     VALUES ('tok-2', ?1, 'x', 'hash-2', 'publish', \
-                             '2026-07-15T00:00:00.000Z', '{kind}')"
-                ),
-                [user_id],
-            )
-            .expect_err(kind);
-        assert!(err.to_string().contains("CHECK"), "{kind}: {err}");
+        let result = conn.execute(
+            &format!(
+                "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind) \
+                 VALUES ('tok-2', ?1, 'x', 'hash-2', 'publish', '2026-07-15T00:00:00.000Z', \
+                         '{kind}')"
+            ),
+            [user_id],
+        );
+        assert_check_refused(result, kind);
     }
     // The column has no DEFAULT: a mint that forgets it fails instead of
     // minting a kind outside the domain.
@@ -433,14 +456,14 @@ fn token_kind_domain_is_closed_in_the_schema() {
         )
         .expect_err("kind omitted must fail NOT NULL");
     assert!(err.to_string().contains("NOT NULL"), "{err}");
+    let insert = token_insert(&conn, user_id, "trustpub");
     // The publish shape's positive side: a trustpub row with an expiry,
     // a scope limit, and a granted quota class is admitted.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at, scope_limit, quota_class) \
-         VALUES ('tok-3', ?1, 'x', 'hash-3', 'publish', '2026-07-15T00:00:00.000Z', 'trustpub', \
-                 '2026-07-15T00:30:00.000Z', 'cabin-ports', 'operator')",
-        [user_id],
+    insert(
+        "3",
+        "publish",
+        "expires_at, scope_limit, quota_class",
+        "'2026-07-15T00:30:00.000Z', 'cabin-ports', 'operator'",
     )
     .expect("a bounded publish-shape trustpub token is in the domain");
     // Short-lived, confined, and explicitly classed is schema-enforced
@@ -470,73 +493,47 @@ fn token_kind_domain_is_closed_in_the_schema() {
             "'2026-07-15T00:30:00.000Z', 'cabin-ports'",
         ),
     ] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, {columns}) \
-                     VALUES ('tok-4', ?1, 'x', 'hash-4', 'publish', \
-                             '2026-07-15T00:00:00.000Z', 'trustpub', {values})"
-                ),
-                [user_id],
-            )
-            .expect_err(label);
-        assert!(err.to_string().contains("CHECK"), "{label}: {err}");
+        assert_check_refused(insert("4", "publish", columns, values), label);
     }
     // Two shapes exactly: any other scopes string - the verify scope on
     // the publish arm's columns included - fails the CHECK.
     for scopes in ["verify", "publish,yank", ""] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, expires_at, scope_limit, quota_class) \
-                     VALUES ('tok-4', ?1, 'x', 'hash-4', '{scopes}', \
-                             '2026-07-15T00:00:00.000Z', 'trustpub', \
-                             '2026-07-15T00:30:00.000Z', 'cabin-ports', 'operator')"
-                ),
-                [user_id],
-            )
-            .expect_err(scopes);
-        assert!(err.to_string().contains("CHECK"), "{scopes}: {err}");
+        let result = insert(
+            "4",
+            scopes,
+            "expires_at, scope_limit, quota_class",
+            "'2026-07-15T00:30:00.000Z', 'cabin-ports', 'operator'",
+        );
+        assert_check_refused(result, scopes);
     }
     // The lifetime ceiling is one day from issuance, inclusive: the
     // boundary instant is admitted, one millisecond past it is not.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at, scope_limit, quota_class) \
-         VALUES ('tok-5', ?1, 'x', 'hash-5', 'publish', '2026-07-15T00:00:00.000Z', 'trustpub', \
-                 '2026-07-16T00:00:00.000Z', 'cabin-ports', 'operator')",
-        [user_id],
+    insert(
+        "5",
+        "publish",
+        "expires_at, scope_limit, quota_class",
+        "'2026-07-16T00:00:00.000Z', 'cabin-ports', 'operator'",
     )
     .expect("the ceiling boundary is admitted");
-    let err = conn
-        .execute(
-            "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                                 expires_at, scope_limit, quota_class) \
-             VALUES ('tok-6', ?1, 'x', 'hash-6', 'publish', '2026-07-15T00:00:00.000Z', \
-                     'trustpub', '2026-07-16T00:00:00.001Z', 'cabin-ports', 'operator')",
-            [user_id],
-        )
-        .expect_err("past the ceiling must fail the CHECK");
-    assert!(err.to_string().contains("CHECK"), "{err}");
+    let result = insert(
+        "6",
+        "publish",
+        "expires_at, scope_limit, quota_class",
+        "'2026-07-16T00:00:00.001Z', 'cabin-ports', 'operator'",
+    );
+    assert_check_refused(result, "past the ceiling must fail the CHECK");
 }
 
 #[test]
 fn the_verify_shape_is_bounded_unconfined_and_unclassed() {
     let conn = migrated_connection();
     let user_id = seed_token(&conn, "tok-1", "hash-1");
+    let insert = token_insert(&conn, user_id, "trustpub");
     // The verify shape's positive side: the verifier arm's mint is
     // bounded like the publish shape but unconfined and unclassed -
     // NULL quota_class inherits the backing user's class.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at) \
-         VALUES ('tok-v', ?1, 'x', 'hash-v', 'verify', '2026-07-15T00:00:00.000Z', 'trustpub', \
-                 '2026-07-15T00:30:00.000Z')",
-        [user_id],
-    )
-    .expect("a bounded verify-shape trustpub token is in the domain");
+    insert("v", "verify", "expires_at", "'2026-07-15T00:30:00.000Z'")
+        .expect("a bounded verify-shape trustpub token is in the domain");
     // The verify shape admits nothing beyond the bare scope: a scope
     // limit, a quota class, or a missing expiry each fail the CHECK.
     for (label, columns, values) in [
@@ -552,36 +549,14 @@ fn the_verify_shape_is_bounded_unconfined_and_unclassed() {
         ),
         ("verify shape without an expiry", "scope_limit", "NULL"),
     ] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, {columns}) \
-                     VALUES ('tok-4', ?1, 'x', 'hash-4', 'verify', \
-                             '2026-07-15T00:00:00.000Z', 'trustpub', {values})"
-                ),
-                [user_id],
-            )
-            .expect_err(label);
-        assert!(err.to_string().contains("CHECK"), "{label}: {err}");
+        assert_check_refused(insert("4", "verify", columns, values), label);
     }
     // The verify shape's scopes conjunct is itself load-bearing: an
     // unconfined, unclassed row with any OTHER scopes string satisfies
     // neither shape.
     for scopes in ["yank", "publish", ""] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, expires_at) \
-                     VALUES ('tok-4', ?1, 'x', 'hash-4', '{scopes}', \
-                             '2026-07-15T00:00:00.000Z', 'trustpub', \
-                             '2026-07-15T00:30:00.000Z')"
-                ),
-                [user_id],
-            )
-            .expect_err(scopes);
-        assert!(err.to_string().contains("CHECK"), "{scopes}: {err}");
+        let result = insert("4", scopes, "expires_at", "'2026-07-15T00:30:00.000Z'");
+        assert_check_refused(result, scopes);
     }
 }
 
@@ -594,32 +569,30 @@ fn the_verify_shape_is_bounded_unconfined_and_unclassed() {
 fn the_session_shape_is_bounded_unconfined_and_unclassed() {
     let conn = migrated_connection();
     let user_id = seed_token(&conn, "tok-1", "hash-1");
+    let insert = token_insert(&conn, user_id, "session");
     // The positive side: the mint's own shape - a 12-hour window, the
     // operator's scope set, nothing else - is admitted.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at) \
-         VALUES ('tok-s', ?1, 'x', 'hash-s', 'publish,yank,verify', \
-                 '2026-07-15T00:00:00.000Z', 'session', '2026-07-15T12:00:00.000Z')",
-        [user_id],
+    insert(
+        "s",
+        "publish,yank,verify",
+        "expires_at",
+        "'2026-07-15T12:00:00.000Z'",
     )
     .expect("a bounded session token is in the domain");
     // The ceiling is one day from issuance, inclusive, like trustpub's.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at) \
-         VALUES ('tok-s2', ?1, 'x', 'hash-s2', 'publish,yank,verify', \
-                 '2026-07-15T00:00:00.000Z', 'session', '2026-07-16T00:00:00.000Z')",
-        [user_id],
+    insert(
+        "s2",
+        "publish,yank,verify",
+        "expires_at",
+        "'2026-07-16T00:00:00.000Z'",
     )
     .expect("the ceiling boundary is admitted");
     // The non-operator mint's shape: the human pair without verify.
-    conn.execute(
-        "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, kind, \
-                             expires_at) \
-         VALUES ('tok-s4', ?1, 'x', 'hash-s4', 'publish,yank', \
-                 '2026-07-15T00:00:00.000Z', 'session', '2026-07-15T12:00:00.000Z')",
-        [user_id],
+    insert(
+        "s4",
+        "publish,yank",
+        "expires_at",
+        "'2026-07-15T12:00:00.000Z'",
     )
     .expect("the verify-less session shape is admitted");
     for (label, columns, values) in [
@@ -640,35 +613,13 @@ fn the_session_shape_is_bounded_unconfined_and_unclassed() {
             "'2026-07-15T12:00:00.000Z', 'operator'",
         ),
     ] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, {columns}) \
-                     VALUES ('tok-s3', ?1, 'x', 'hash-s3', 'publish,yank,verify', \
-                             '2026-07-15T00:00:00.000Z', 'session', {values})"
-                ),
-                [user_id],
-            )
-            .expect_err(label);
-        assert!(err.to_string().contains("CHECK"), "{label}: {err}");
+        assert_check_refused(insert("s3", "publish,yank,verify", columns, values), label);
     }
     // The scopes conjunct is load-bearing: any other scopes string -
     // a narrowed set, or verify without the human pair - fails the CHECK.
     for scopes in ["publish", "publish,verify", "verify", ""] {
-        let err = conn
-            .execute(
-                &format!(
-                    "INSERT INTO tokens (id, user_id, name, token_hash, scopes, created_at, \
-                                         kind, expires_at) \
-                     VALUES ('tok-s3', ?1, 'x', 'hash-s3', '{scopes}', \
-                             '2026-07-15T00:00:00.000Z', 'session', \
-                             '2026-07-15T12:00:00.000Z')"
-                ),
-                [user_id],
-            )
-            .expect_err(scopes);
-        assert!(err.to_string().contains("CHECK"), "{scopes}: {err}");
+        let result = insert("s3", scopes, "expires_at", "'2026-07-15T12:00:00.000Z'");
+        assert_check_refused(result, scopes);
     }
 }
 
@@ -793,13 +744,11 @@ fn expiry_timestamps_must_be_the_fixed_width_iso_shape() {
         // refuses it.
         "2026-02-31T12:00:00.000Z",
     ] {
-        let err = conn
-            .execute(
-                "UPDATE tokens SET expires_at = ?1 WHERE id = 'tok-1'",
-                [malformed],
-            )
-            .expect_err(malformed);
-        assert!(err.to_string().contains("CHECK"), "{malformed}: {err}");
+        let result = conn.execute(
+            "UPDATE tokens SET expires_at = ?1 WHERE id = 'tok-1'",
+            [malformed],
+        );
+        assert_check_refused(result, malformed);
     }
     conn.execute(
         "UPDATE tokens SET expires_at = '2026-07-15T18:00:00.000Z' WHERE id = 'tok-1'",
