@@ -134,7 +134,7 @@ fn check(api: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
         Outcome::Pending => println!("::warning::Daily macOS test still pending. {result}"),
         Outcome::NoRunner => {
             bail!(
-                "No runner recorded for the macOS test. Check GetMac minutes and availability. {result}"
+                "No runner recorded for the macOS test. Check runner access, availability and quota. {result}"
             )
         }
         Outcome::Incomplete => {

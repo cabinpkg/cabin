@@ -56,9 +56,9 @@ with additional financial support from
 In 2026, Cabin's development is also supported by Anthropic's
 [Claude for Open Source](https://claude.com/contact-sales/claude-for-oss) program.
 
-Cabin's macOS CI is supported by GetMac's
-[Open Source Plan](https://getmac.io/docs/billing/open-source-plan)
-[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io).
+Cabin's macOS CI is supported by Groundbox's
+[Free CI for Open Source](https://groundbox.dev/open-source)
+[![CI sponsored by Groundbox](https://groundbox.dev/brand/ci-sponsor.svg)](https://groundbox.dev).
 
 ## Contributing
 

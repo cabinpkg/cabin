@@ -2,11 +2,7 @@ name: macOS
 
 # rust.yml's macOS leg is paused while GitHub's hosted macOS runners are
 # short of capacity: https://github.com/orgs/community/discussions/211885
-# Until it resumes, GetMac tests main once a day, and the pull requests
-# that change the crates below.
-#
-# Never make this a required check: when GetMac's minutes for the month
-# are used up, its jobs wait instead of failing.
+# Keep this check optional. Jobs can wait for runner capacity or free minutes.
 on:
   pull_request:
     paths:
@@ -32,8 +28,13 @@ env:
 
 jobs:
   test:
-    # Pull requests from forks stay on GitHub's runners.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-26' || 'getmac-tahoe' }}
+    # Forks stay on GitHub's runners. Set CABIN_MACOS_USE_GITHUB to true
+    # to use them for new runs in Cabin too.
+    runs-on: >-
+      ${{ (github.repository != 'cabinpkg/cabin' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) ||
+           vars.CABIN_MACOS_USE_GITHUB == 'true') &&
+          'macos-26' || 'groundbox-macos-6vcpu' }}
     timeout-minutes: 30
     permissions:
       contents: read
