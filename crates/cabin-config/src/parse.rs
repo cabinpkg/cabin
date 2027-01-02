@@ -14,7 +14,7 @@ use camino::Utf8PathBuf;
 use cabin_core::table::Table;
 use cabin_core::{
     ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName, PatchSource,
-    SourceLocator, ToolSpec, Verbosity, hide_credentials, redact_userinfo,
+    SourceLocator, ToolSpec, ToolchainDecl, Verbosity, hide_credentials, redact_userinfo,
     url_contains_credentials,
 };
 
@@ -29,12 +29,15 @@ use crate::raw::{
 /// the merger and metadata view consume.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParsedConfig {
-    pub registry: Option<ParsedRegistry>,
+    /// `[registry]`: the package index, whose `index-path` may still be
+    /// relative to the file.  A file that sets both `index-path` and
+    /// `index-url` is refused, so that neither silently wins.
+    pub registry: Option<SourceLocator>,
     pub paths: ParsedPaths,
     pub build: ParsedBuild,
     pub resolver: ParsedResolver,
     pub gc: ParsedGc,
-    pub toolchain: ParsedToolchain,
+    pub toolchain: ToolchainDecl,
     /// `None` when the file has no `[term]` table.
     pub term: Option<ParsedTerm>,
     /// `[trust] projects`: absolute directories whose projects may
@@ -87,16 +90,6 @@ pub struct ParsedTerm {
     pub verbosity: Option<Verbosity>,
 }
 
-/// `[registry]` table after validation.  A single config file may
-/// declare *either* `index-path` or `index-url`, never both - the
-/// validation layer rejects the combination so two sources cannot
-/// silently coexist at the same precedence level.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParsedRegistry {
-    Path(Utf8PathBuf),
-    Url(String),
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParsedPaths {
     pub cache_dir: Option<Utf8PathBuf>,
@@ -110,13 +103,6 @@ pub struct ParsedBuild {
     pub jobs: Option<cabin_core::BuildJobs>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ParsedToolchain {
-    pub cc: Option<ToolSpec>,
-    pub cxx: Option<ToolSpec>,
-    pub ar: Option<ToolSpec>,
-}
-
 impl ParsedConfig {
     /// Every filesystem path the file declares, as written.
     pub(crate) fn declared_paths(&self) -> impl Iterator<Item = &str> {
@@ -126,21 +112,22 @@ impl ParsedConfig {
                 ToolSpec::Name(_) => None,
             }
         }
-        let ParsedToolchain { cc, cxx, ar } = &self.toolchain;
+        fn index(locator: &SourceLocator) -> Option<&str> {
+            match locator {
+                SourceLocator::IndexPath { path } => Some(path.as_str()),
+                SourceLocator::IndexUrl { .. } => None,
+            }
+        }
+        let ToolchainDecl { cc, cxx, ar } = &self.toolchain;
         let wrapper = match &self.build.compiler_wrapper {
             Some(CompilerWrapperRequest::Use { wrapper }) => Some(wrapper),
             Some(CompilerWrapperRequest::Disabled) | None => None,
         };
         let tools = [cc.as_ref(), cxx.as_ref(), ar.as_ref(), wrapper];
-        let registry = match &self.registry {
-            Some(ParsedRegistry::Path(path)) => Some(path),
-            Some(ParsedRegistry::Url(_)) | None => None,
-        };
-        let directories = [
-            registry,
-            self.paths.cache_dir.as_ref(),
-            self.paths.build_dir.as_ref(),
-        ];
+        let directories = [&self.paths.cache_dir, &self.paths.build_dir]
+            .into_iter()
+            .flatten()
+            .map(|path| path.as_str());
         let patches = self.patches.values().map(|patch| {
             let PatchSource::Path { path } = patch;
             path.as_str()
@@ -149,14 +136,11 @@ impl ParsedConfig {
             .source_replacements
             .iter()
             .flat_map(|(original, replacement)| [original, replacement])
-            .filter_map(|locator| match locator {
-                SourceLocator::IndexPath { path } => Some(path.as_str()),
-                SourceLocator::IndexUrl { .. } => None,
-            });
-        directories
-            .into_iter()
-            .flatten()
-            .map(|path| path.as_str())
+            .filter_map(index);
+        self.registry
+            .iter()
+            .filter_map(index)
+            .chain(directories)
             .chain(tools.into_iter().flatten().filter_map(tool))
             .chain(patches)
             .chain(replacements)
@@ -201,41 +185,18 @@ fn parsed_from_raw(raw: RawConfig) -> Result<ParsedConfig, ConfigParseError> {
         });
     }
 
-    let registry = match raw.registry {
-        Some(r) => parsed_registry_from_raw(r)?,
-        None => None,
-    };
-    let paths = match raw.paths {
-        Some(p) => parsed_paths_from_raw(p)?,
-        None => ParsedPaths::default(),
-    };
-    let build = match raw.build {
-        Some(b) => parsed_build_from_raw(b)?,
-        None => ParsedBuild::default(),
-    };
-    let resolver = match raw.resolver {
-        Some(r) => parsed_resolver_from_raw(r)?,
-        None => ParsedResolver::default(),
-    };
-    let gc = match raw.gc {
-        Some(g) => parsed_gc_from_raw(g)?,
-        None => ParsedGc::default(),
-    };
-    let toolchain = match raw.toolchain {
-        Some(t) => parsed_toolchain_from_raw(t)?,
-        None => ParsedToolchain::default(),
-    };
+    let registry = parsed_registry_from_raw(raw.registry.unwrap_or_default())?;
+    let paths = parsed_paths_from_raw(raw.paths.unwrap_or_default())?;
+    let build = parsed_build_from_raw(raw.build.unwrap_or_default())?;
+    let resolver = parsed_resolver_from_raw(raw.resolver.unwrap_or_default())?;
+    let gc = parsed_gc_from_raw(raw.gc.unwrap_or_default())?;
+    let toolchain = parsed_toolchain_from_raw(raw.toolchain.unwrap_or_default())?;
     let term = raw.term.map(parsed_term_from_raw).transpose()?;
     let trusted_projects = raw.trust.map(parsed_trust_from_raw).transpose()?;
     let upstream_mirrors = raw.upstream.map(parsed_upstream_from_raw).transpose()?;
-    let patches = match raw.patch {
-        Some(rows) => parsed_patches_from_raw(rows)?,
-        None => BTreeMap::new(),
-    };
-    let source_replacements = match raw.source_replacement {
-        Some(rows) => parsed_source_replacements_from_raw(rows)?,
-        None => BTreeMap::new(),
-    };
+    let patches = parsed_patches_from_raw(raw.patch.unwrap_or_default())?;
+    let source_replacements =
+        parsed_source_replacements_from_raw(raw.source_replacement.unwrap_or_default())?;
     let runners = raw.runner.unwrap_or_default();
     for (triple, runner) in &runners {
         check_triple_key("runner", triple)?;
@@ -282,34 +243,31 @@ fn check_triple_key(table: &'static str, triple: &str) -> Result<(), ConfigParse
 }
 
 fn parsed_resolver_from_raw(raw: RawResolver) -> Result<ParsedResolver, ConfigParseError> {
-    let incompatible_standards = match raw.incompatible_standards {
-        Some(value) => Some(
-            IncompatibleStandards::parse(value.trim())
-                .map_err(ConfigParseError::InvalidIncompatibleStandards)?,
-        ),
-        None => None,
-    };
+    let incompatible_standards = raw
+        .incompatible_standards
+        .map(|value| IncompatibleStandards::parse(value.trim()))
+        .transpose()
+        .map_err(ConfigParseError::InvalidIncompatibleStandards)?;
     Ok(ParsedResolver {
         incompatible_standards,
     })
 }
 
 fn parsed_gc_from_raw(raw: RawGc) -> Result<ParsedGc, ConfigParseError> {
-    let max_age = match raw.max_age {
-        Some(value) => Some(
+    let max_age = raw
+        .max_age
+        .map(|value| {
             u32::try_from(value)
                 .ok()
                 .and_then(NonZeroU32::new)
-                .ok_or(ConfigParseError::InvalidGcMaxAge { value })?,
-        ),
-        None => None,
-    };
-    let max_size = match raw.max_size {
-        Some(value) => {
-            Some(cabin_core::parse_byte_size(&value).map_err(ConfigParseError::InvalidGcMaxSize)?)
-        }
-        None => None,
-    };
+                .ok_or(ConfigParseError::InvalidGcMaxAge { value })
+        })
+        .transpose()?;
+    let max_size = raw
+        .max_size
+        .map(|value| cabin_core::parse_byte_size(&value))
+        .transpose()
+        .map_err(ConfigParseError::InvalidGcMaxSize)?;
     Ok(ParsedGc {
         auto: raw.auto,
         max_age,
@@ -317,7 +275,7 @@ fn parsed_gc_from_raw(raw: RawGc) -> Result<ParsedGc, ConfigParseError> {
     })
 }
 
-fn parsed_registry_from_raw(raw: RawRegistry) -> Result<Option<ParsedRegistry>, ConfigParseError> {
+fn parsed_registry_from_raw(raw: RawRegistry) -> Result<Option<SourceLocator>, ConfigParseError> {
     if raw.index_path.is_some() && raw.index_url.is_some() {
         return Err(ConfigParseError::RegistryConflict);
     }
@@ -326,7 +284,9 @@ fn parsed_registry_from_raw(raw: RawRegistry) -> Result<Option<ParsedRegistry>, 
         if trimmed.is_empty() {
             return Err(ConfigParseError::EmptyIndexPath);
         }
-        return Ok(Some(ParsedRegistry::Path(Utf8PathBuf::from(trimmed))));
+        return Ok(Some(SourceLocator::IndexPath {
+            path: Utf8PathBuf::from(trimmed),
+        }));
     }
     if let Some(url) = raw.index_url {
         let trimmed = url.trim();
@@ -338,20 +298,22 @@ fn parsed_registry_from_raw(raw: RawRegistry) -> Result<Option<ParsedRegistry>, 
                 url: redact_userinfo(trimmed),
             });
         }
-        return Ok(Some(ParsedRegistry::Url(trimmed.to_owned())));
+        return Ok(Some(SourceLocator::IndexUrl {
+            url: trimmed.to_owned(),
+        }));
     }
     Ok(None)
 }
 
 fn parsed_paths_from_raw(raw: RawPaths) -> Result<ParsedPaths, ConfigParseError> {
-    let cache_dir = match raw.cache_dir {
-        Some(p) => Some(non_empty_path(p, "cache-dir")?),
-        None => None,
-    };
-    let build_dir = match raw.build_dir {
-        Some(p) => Some(non_empty_path(p, "build-dir")?),
-        None => None,
-    };
+    let cache_dir = raw
+        .cache_dir
+        .map(|path| non_empty_path(path, "cache-dir"))
+        .transpose()?;
+    let build_dir = raw
+        .build_dir
+        .map(|path| non_empty_path(path, "build-dir"))
+        .transpose()?;
     Ok(ParsedPaths {
         cache_dir,
         build_dir,
@@ -366,21 +328,19 @@ fn non_empty_path(p: Utf8PathBuf, key: &'static str) -> Result<Utf8PathBuf, Conf
 }
 
 fn parsed_build_from_raw(raw: RawBuild) -> Result<ParsedBuild, ConfigParseError> {
-    let profile = match raw.profile {
-        Some(name) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(ConfigParseError::EmptyProfile);
-            }
-            Some(trimmed.to_owned())
-        }
-        None => None,
-    };
-    let compiler_wrapper = parsed_compiler_wrapper_from_raw(raw.compiler_wrapper)?;
-    let jobs = match raw.jobs {
-        Some(value) => Some(parsed_build_jobs(value)?),
-        None => None,
-    };
+    let profile = raw
+        .profile
+        .map(|name| match name.trim() {
+            "" => Err(ConfigParseError::EmptyProfile),
+            name => Ok(name.to_owned()),
+        })
+        .transpose()?;
+    let compiler_wrapper = raw
+        .compiler_wrapper
+        .map(|value| CompilerWrapperRequest::parse(&value))
+        .transpose()
+        .map_err(ConfigParseError::InvalidCompilerWrapper)?;
+    let jobs = raw.jobs.map(parsed_build_jobs).transpose()?;
     Ok(ParsedBuild {
         profile,
         compiler_wrapper,
@@ -401,17 +361,6 @@ fn parsed_build_jobs(value: i64) -> Result<cabin_core::BuildJobs, ConfigParseErr
     cabin_core::BuildJobs::new(jobs).map_err(|_| ConfigParseError::InvalidBuildJobs {
         value: value.to_string(),
     })
-}
-
-fn parsed_compiler_wrapper_from_raw(
-    raw: Option<String>,
-) -> Result<Option<CompilerWrapperRequest>, ConfigParseError> {
-    let Some(value) = raw else {
-        return Ok(None);
-    };
-    CompilerWrapperRequest::parse(&value)
-        .map(Some)
-        .map_err(ConfigParseError::InvalidCompilerWrapper)
 }
 
 fn parsed_trust_from_raw(raw: RawTrust) -> Result<Vec<Utf8PathBuf>, ConfigParseError> {
@@ -455,32 +404,30 @@ fn parsed_upstream_from_raw(raw: RawUpstream) -> Result<Vec<String>, ConfigParse
 }
 
 fn parsed_term_from_raw(raw: RawTerm) -> Result<ParsedTerm, ConfigParseError> {
-    let color = match raw.color {
-        Some(value) => Some(
-            ColorChoice::from_config_value(value.trim())
-                .map_err(ConfigParseError::InvalidTermColor)?,
-        ),
-        None => None,
-    };
+    let color = raw
+        .color
+        .map(|value| ColorChoice::from_config_value(value.trim()))
+        .transpose()
+        .map_err(ConfigParseError::InvalidTermColor)?;
     let verbosity = Verbosity::from_config_pair(raw.verbose, raw.quiet)
         .map_err(|_| ConfigParseError::InvalidTermVerbosityCombination)?;
     Ok(ParsedTerm { color, verbosity })
 }
 
-fn parsed_toolchain_from_raw(raw: RawToolchain) -> Result<ParsedToolchain, ConfigParseError> {
-    let cc = match raw.cc {
-        Some(s) => Some(parse_tool_spec(&s, "cc")?),
-        None => None,
-    };
-    let cxx = match raw.cxx {
-        Some(s) => Some(parse_tool_spec(&s, "cxx")?),
-        None => None,
-    };
-    let ar = match raw.ar {
-        Some(s) => Some(parse_tool_spec(&s, "ar")?),
-        None => None,
-    };
-    Ok(ParsedToolchain { cc, cxx, ar })
+fn parsed_toolchain_from_raw(raw: RawToolchain) -> Result<ToolchainDecl, ConfigParseError> {
+    let cc = raw
+        .cc
+        .map(|spec| parse_tool_spec(&spec, "cc"))
+        .transpose()?;
+    let cxx = raw
+        .cxx
+        .map(|spec| parse_tool_spec(&spec, "cxx"))
+        .transpose()?;
+    let ar = raw
+        .ar
+        .map(|spec| parse_tool_spec(&spec, "ar"))
+        .transpose()?;
+    Ok(ToolchainDecl { cc, cxx, ar })
 }
 
 fn parse_tool_spec(raw: &str, key: &'static str) -> Result<ToolSpec, ConfigParseError> {
@@ -597,14 +544,10 @@ fn reject_credentials_in_url(raw: &str, entry: &str) -> Result<(), ConfigParseEr
 /// [`ConfigParseError::UnsupportedAuthKey`]; any other key is left to
 /// [`ConfigParseError::UnknownTopLevelTable`].
 fn unsupported_auth_table_key(key: &str) -> Option<ConfigParseError> {
-    match key {
-        "auth" => Some(ConfigParseError::UnsupportedAuthKey { key: "auth" }),
-        "credentials" => Some(ConfigParseError::UnsupportedAuthKey { key: "credentials" }),
-        "tokens" => Some(ConfigParseError::UnsupportedAuthKey { key: "tokens" }),
-        "token" => Some(ConfigParseError::UnsupportedAuthKey { key: "token" }),
-        "registries" => Some(ConfigParseError::UnsupportedAuthKey { key: "registries" }),
-        _ => None,
-    }
+    ["auth", "credentials", "tokens", "token", "registries"]
+        .into_iter()
+        .find(|name| *name == key)
+        .map(|key| ConfigParseError::UnsupportedAuthKey { key })
 }
 
 #[cfg(test)]
@@ -691,7 +634,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             parsed.registry,
-            Some(ParsedRegistry::Path(Utf8PathBuf::from("registry")))
+            Some(SourceLocator::IndexPath {
+                path: Utf8PathBuf::from("registry"),
+            })
         );
     }
 
@@ -706,7 +651,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             parsed.registry,
-            Some(ParsedRegistry::Url("https://example.com/index".into()))
+            Some(SourceLocator::IndexUrl {
+                url: "https://example.com/index".into(),
+            })
         );
     }
 

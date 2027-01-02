@@ -203,7 +203,7 @@ pub(crate) fn resolve_early_terminal_state(
 fn discover_early_config() -> EffectiveConfig {
     let inputs = ConfigDiscoveryInputs::from_process(None);
     match discover_config_files(&inputs) {
-        Ok(discovery) => merge_loaded_files(discovery.loaded_files),
+        Ok(files) => merge_loaded_files(files),
         Err(_) => EffectiveConfig::default(),
     }
 }
@@ -215,7 +215,7 @@ fn config_color(config: &EffectiveConfig) -> Option<(ColorChoice, ConfigValueSou
         .term
         .color
         .as_ref()
-        .map(|c| (c.choice, crate::cli::config::config_value_source(c.source)))
+        .map(|c| (c.value, crate::cli::config::config_value_source(c.source)))
 }
 
 /// The color choice and verbosity a command run without `--color`,

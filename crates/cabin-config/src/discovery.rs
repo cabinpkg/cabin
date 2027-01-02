@@ -94,14 +94,6 @@ fn user_config_home() -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().join("cabin"))
 }
 
-/// Discovery report: the loaded files, and whether a truthy
-/// `CABIN_NO_CONFIG` short-circuited the search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigDiscovery {
-    pub loaded_files: Vec<LoadedConfigFile>,
-    pub disabled_by_env: bool,
-}
-
 /// Discover and read every applicable config file.  Files are
 /// returned in lowest-priority-first order (user → workspace /
 /// package); an explicit `CABIN_CONFIG` file is returned alone.
@@ -126,22 +118,15 @@ pub struct ConfigDiscovery {
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn discover_config_files(
     inputs: &ConfigDiscoveryInputs<'_>,
-) -> Result<ConfigDiscovery, ConfigError> {
+) -> Result<Vec<LoadedConfigFile>, ConfigError> {
     if env_flag_is_truthy(&inputs.env, cabin_env::CABIN_NO_CONFIG)? {
-        return Ok(ConfigDiscovery {
-            loaded_files: Vec::new(),
-            disabled_by_env: true,
-        });
+        return Ok(Vec::new());
     }
 
     if let Some(value) = (inputs.env)(cabin_env::CABIN_CONFIG)
         && !value.is_empty()
     {
-        let file = read_explicit(Path::new(&value))?;
-        return Ok(ConfigDiscovery {
-            loaded_files: vec![file],
-            disabled_by_env: false,
-        });
+        return Ok(vec![read_explicit(Path::new(&value))?]);
     }
 
     let mut files = Vec::new();
@@ -181,10 +166,7 @@ pub fn discover_config_files(
             files.push(file);
         }
     }
-    Ok(ConfigDiscovery {
-        loaded_files: files,
-        disabled_by_env: false,
-    })
+    Ok(files)
 }
 
 /// Promote a discovered config-file path into Cabin's UTF-8 model
@@ -207,15 +189,7 @@ fn read_explicit(path: &Path) -> Result<LoadedConfigFile, ConfigError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let parsed = parse_config_str(&body).map_err(|source| ConfigError::Parse {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok(LoadedConfigFile {
-        source: ConfigSource::Explicit,
-        path: utf8_config_path(path)?,
-        parsed,
-    })
+    parse_file(path, ConfigSource::Explicit, &body)
 }
 
 fn read_optional(
@@ -232,15 +206,24 @@ fn read_optional(
             });
         }
     };
-    let parsed = parse_config_str(&body).map_err(|source| ConfigError::Parse {
+    parse_file(path, source, &body).map(Some)
+}
+
+/// The config file at `path`, which holds `body`.
+fn parse_file(
+    path: &Path,
+    source: ConfigSource,
+    body: &str,
+) -> Result<LoadedConfigFile, ConfigError> {
+    let parsed = parse_config_str(body).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(Some(LoadedConfigFile {
+    Ok(LoadedConfigFile {
         source,
         path: utf8_config_path(path)?,
         parsed,
-    }))
+    })
 }
 
 /// Whether `a` and `b` resolve to one existing file, however spelled.
@@ -333,25 +316,31 @@ mod tests {
         home.join(".config").join("cabin")
     }
 
+    /// How many files load when there is a user config file and
+    /// `CABIN_NO_CONFIG` is `value`.
+    fn loaded_under_no_config(value: &str) -> usize {
+        let home = TempDir::new().unwrap();
+        write_user_config(home.path(), "");
+        let inputs = ConfigDiscoveryInputs {
+            workspace: None,
+            env: env_with(&[("CABIN_NO_CONFIG", value)]),
+            xdg_user_config_home: Some(home_xdg_config_home(home.path())),
+        };
+        discover_config_files(&inputs).unwrap().len()
+    }
+
     #[test]
     fn no_config_env_short_circuits_discovery() {
-        let inputs = env_inputs(&[("CABIN_NO_CONFIG", "1")]);
-        let report = discover_config_files(&inputs).unwrap();
-        assert!(report.loaded_files.is_empty());
-        assert!(report.disabled_by_env);
+        assert_eq!(loaded_under_no_config("1"), 0);
     }
 
     #[test]
     fn no_config_env_accepts_documented_spellings_case_insensitively() {
         for value in ["YES", "on", "True"] {
-            let inputs = env_inputs(&[("CABIN_NO_CONFIG", value)]);
-            let report = discover_config_files(&inputs).unwrap();
-            assert!(report.disabled_by_env, "expected truthy: {value:?}");
+            assert_eq!(loaded_under_no_config(value), 0, "{value:?} is truthy");
         }
         for value in ["0", "FALSE", "no", ""] {
-            let inputs = env_inputs(&[("CABIN_NO_CONFIG", value)]);
-            let report = discover_config_files(&inputs).unwrap();
-            assert!(!report.disabled_by_env, "expected falsy: {value:?}");
+            assert_eq!(loaded_under_no_config(value), 1, "{value:?} is falsy");
         }
     }
 
@@ -389,7 +378,7 @@ mod tests {
             let inputs = workspace_inputs(project.path());
             match discover_config_files(&inputs) {
                 Err(ConfigError::NetworkPath { .. }) if cfg!(windows) => {}
-                Ok(report) if !cfg!(windows) => assert_eq!(report.loaded_files.len(), 1),
+                Ok(files) if !cfg!(windows) => assert_eq!(files.len(), 1),
                 other => panic!("{table}: {other:?}"),
             }
         }
@@ -408,10 +397,9 @@ mod tests {
             )
             .unwrap();
         let inputs = env_inputs(&[("CABIN_CONFIG", config.path().to_str().unwrap())]);
-        let report = discover_config_files(&inputs).unwrap();
-        assert!(!report.disabled_by_env);
-        assert_eq!(report.loaded_files.len(), 1);
-        let loaded = &report.loaded_files[0];
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        let loaded = &files[0];
         assert_eq!(loaded.source, ConfigSource::Explicit);
         assert_eq!(loaded.path, config.to_path_buf());
         assert_eq!(loaded.parsed.build.profile.as_deref(), Some("release"));
@@ -445,9 +433,9 @@ mod tests {
             )
             .unwrap();
         let inputs = env_inputs(&[("CABIN_CONFIG_HOME", cabin_dir.path().to_str().unwrap())]);
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::User);
     }
 
     #[test]
@@ -469,11 +457,11 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: Some(xdg.path().join("cabin")),
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::User);
         assert_eq!(
-            report.loaded_files[0]
+            files[0]
                 .parsed
                 .paths
                 .cache_dir
@@ -500,9 +488,9 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: Some(home_xdg_config_home(home.path())),
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::User);
     }
 
     #[test]
@@ -530,13 +518,10 @@ mod tests {
             env: env_with(&[("CABIN_CONFIG_HOME", cabin.path().to_str().unwrap())]),
             xdg_user_config_home: Some(stale_xdg.path().join("cabin")),
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
-        assert_eq!(
-            report.loaded_files[0].parsed.build.profile.as_deref(),
-            Some("release")
-        );
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::User);
+        assert_eq!(files[0].parsed.build.profile.as_deref(), Some("release"));
     }
 
     #[test]
@@ -550,9 +535,9 @@ mod tests {
             "#,
         );
         let inputs = workspace_inputs(workspace.path());
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::Workspace);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::Workspace);
     }
 
     #[test]
@@ -573,9 +558,9 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: None,
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::Package);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::Package);
     }
 
     #[test]
@@ -606,10 +591,10 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: Some(home_xdg_config_home(home.path())),
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 2);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
-        assert_eq!(report.loaded_files[1].source, ConfigSource::Workspace);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].source, ConfigSource::User);
+        assert_eq!(files[1].source, ConfigSource::Workspace);
     }
 
     #[test]
@@ -619,9 +604,8 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: None,
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert!(report.loaded_files.is_empty());
-        assert!(!report.disabled_by_env);
+        let files = discover_config_files(&inputs).unwrap();
+        assert!(files.is_empty());
     }
 
     #[test]
@@ -654,9 +638,9 @@ mod tests {
             env: env_with(&[("CABIN_CONFIG", "")]),
             xdg_user_config_home: Some(home_xdg_config_home(home.path())),
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert_eq!(report.loaded_files.len(), 1);
-        assert_eq!(report.loaded_files[0].source, ConfigSource::User);
+        let files = discover_config_files(&inputs).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, ConfigSource::User);
     }
 
     #[test]
@@ -734,12 +718,9 @@ mod tests {
             env: env_with(&[]),
             xdg_user_config_home: Some(home_xdg_config_home(home.path())),
         };
-        assert_eq!(discover_config_files(&user).unwrap().loaded_files.len(), 1);
+        assert_eq!(discover_config_files(&user).unwrap().len(), 1);
         let explicit = env_inputs(&[("CABIN_CONFIG", explicit.to_str().unwrap())]);
-        assert_eq!(
-            discover_config_files(&explicit).unwrap().loaded_files.len(),
-            1
-        );
+        assert_eq!(discover_config_files(&explicit).unwrap().len(), 1);
 
         // A user config that is also the project's file keeps its `[term]`,
         // and still counts as project config for everything else.
@@ -757,7 +738,7 @@ mod tests {
             env: env_with(&[("CABIN_CONFIG_HOME", home.to_str().unwrap())]),
             xdg_user_config_home: None,
         };
-        let loaded = discover_config_files(&shared).unwrap().loaded_files;
+        let loaded = discover_config_files(&shared).unwrap();
         assert_eq!(
             loaded.iter().map(|file| file.source).collect::<Vec<_>>(),
             [ConfigSource::User, ConfigSource::Workspace]
@@ -795,9 +776,7 @@ mod tests {
             }),
             xdg_user_config_home: None,
         };
-        let report = discover_config_files(&inputs).unwrap();
-        assert!(report.disabled_by_env);
-        assert_eq!(report.loaded_files, []);
+        assert_eq!(discover_config_files(&inputs).unwrap(), []);
     }
 
     /// Each way to name a file, with the source that it stands for.
@@ -843,7 +822,7 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let (file, inputs) = named(way, dir.path());
             if way != ConfigSource::Explicit {
-                assert_eq!(discover_config_files(&inputs).unwrap().loaded_files, []);
+                assert_eq!(discover_config_files(&inputs).unwrap(), []);
             }
             // Not a file that can be read, whoever runs the test.
             fs::create_dir_all(&file).unwrap();
@@ -872,7 +851,7 @@ mod tests {
             }
 
             fs::write(&file, "[build]\njobs = 1\n").unwrap();
-            let loaded = discover_config_files(&inputs).unwrap().loaded_files;
+            let loaded = discover_config_files(&inputs).unwrap();
             assert_eq!((loaded.len(), loaded[0].source), (1, way));
             assert_eq!(loaded[0].path.as_std_path(), file);
             let jobs = loaded[0].parsed.build.jobs.map(cabin_core::BuildJobs::get);
@@ -911,7 +890,7 @@ mod tests {
             env: env_with(&[(cabin_env::CABIN_CONFIG_HOME, "")]),
             xdg_user_config_home: Some(home.path().to_path_buf()),
         };
-        let loaded = discover_config_files(&inputs).unwrap().loaded_files;
+        let loaded = discover_config_files(&inputs).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(
             loaded[0].path.as_std_path(),

@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use cabin_core::{
-    ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName, PatchSource,
-    SourceLocator, SourceReplacementEntry, SourceReplacementSettings, ToolSpec, Verbosity,
+    BuildJobs, ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName,
+    PatchSource, SourceLocator, SourceReplacementEntry, SourceReplacementSettings, ToolSpec,
+    Verbosity,
 };
 
-use crate::parse::{ParsedGc, ParsedRegistry};
 use crate::source::{ConfigSource, LoadedConfigFile, SourcedValue};
 
 /// Fully merged config consumed by the rest of the workspace.
@@ -27,13 +27,15 @@ use crate::source::{ConfigSource, LoadedConfigFile, SourcedValue};
 /// defaults) then apply through each setting's precedence chain.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EffectiveConfig {
-    pub registry: EffectiveRegistry,
+    /// `[registry]`: the package index.  A relative `index-path` is
+    /// resolved against the directory of its config file.
+    pub registry: Option<SourcedValue<SourceLocator>>,
     pub paths: EffectivePaths,
     pub build: EffectiveBuild,
     pub resolver: EffectiveResolver,
     pub gc: EffectiveGc,
     pub toolchain: EffectiveToolchain,
-    pub compiler_wrapper: Option<EffectiveCompilerWrapper>,
+    pub compiler_wrapper: Option<SourcedValue<CompilerWrapperRequest>>,
     pub term: EffectiveTerm,
     /// `[trust] projects` from every loaded file; discovery admits
     /// the table only in the user config file and `CABIN_CONFIG`.
@@ -137,39 +139,8 @@ impl EffectiveConfig {
 /// `[term]` view, after merging.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EffectiveTerm {
-    pub color: Option<EffectiveColor>,
-    pub verbosity: Option<EffectiveVerbosity>,
-}
-
-/// One resolved `term.color` value plus the file it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveColor {
-    pub choice: ColorChoice,
-    pub source: ConfigSource,
-}
-
-/// One resolved `term.verbose` / `term.quiet` pair plus the file
-/// it came from.  The boolean pair is folded into a single
-/// [`Verbosity`] at parse time; the merger only attaches the
-/// source attribution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveVerbosity {
-    pub level: Verbosity,
-    pub source: ConfigSource,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct EffectiveRegistry {
-    pub source: Option<EffectiveRegistrySource>,
-}
-
-/// Resolved registry source.  Mirrors the crate-internal
-/// `ParsedRegistry` but adds source-attribution so consumers can
-/// tell which file the value came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EffectiveRegistrySource {
-    Path(SourcedValue<Utf8PathBuf>),
-    Url(SourcedValue<String>),
+    pub color: Option<SourcedValue<ColorChoice>>,
+    pub verbosity: Option<SourcedValue<Verbosity>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -200,14 +171,8 @@ impl EffectivePathSetting {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EffectiveBuild {
-    pub profile: Option<EffectiveProfile>,
-    pub jobs: Option<EffectiveBuildJobs>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveProfile {
-    pub name: String,
-    pub source: ConfigSource,
+    pub profile: Option<SourcedValue<String>>,
+    pub jobs: Option<SourcedValue<BuildJobs>>,
 }
 
 /// `[resolver]` view, after merging.
@@ -227,32 +192,11 @@ pub struct EffectiveGc {
     pub max_size: Option<SourcedValue<u64>>,
 }
 
-/// Resolved `[build] jobs` value plus the file it came from.
-/// The typed [`cabin_core::BuildJobs`] inner value rules out a
-/// zero / negative count at the merge boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveBuildJobs {
-    pub value: cabin_core::BuildJobs,
-    pub source: ConfigSource,
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EffectiveToolchain {
-    pub cc: Option<EffectiveTool>,
-    pub cxx: Option<EffectiveTool>,
-    pub ar: Option<EffectiveTool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveTool {
-    pub spec: ToolSpec,
-    pub source: ConfigSource,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectiveCompilerWrapper {
-    pub request: CompilerWrapperRequest,
-    pub source: ConfigSource,
+    pub cc: Option<SourcedValue<ToolSpec>>,
+    pub cxx: Option<SourcedValue<ToolSpec>>,
+    pub ar: Option<SourcedValue<ToolSpec>>,
 }
 
 /// One config-derived patch entry, ready for the orchestration
@@ -279,102 +223,70 @@ pub fn merge_loaded_files(loaded: Vec<LoadedConfigFile>) -> EffectiveConfig {
     effective
 }
 
-fn apply_gc(gc: &mut EffectiveGc, parsed: &ParsedGc, source: ConfigSource) {
-    if let Some(auto) = parsed.auto {
-        gc.auto = Some(SourcedValue::new(auto, source));
-    }
-    if let Some(max_age) = parsed.max_age {
-        gc.max_age = Some(SourcedValue::new(max_age, source));
-    }
-    if let Some(max_size) = parsed.max_size {
-        gc.max_size = Some(SourcedValue::new(max_size, source));
+/// Take `value`, if the file `source` sets it, over a lower file's.
+fn set<T>(slot: &mut Option<SourcedValue<T>>, value: Option<T>, source: ConfigSource) {
+    if let Some(value) = value {
+        *slot = Some(SourcedValue::new(value, source));
     }
 }
 
-#[allow(clippy::too_many_lines)] // one independent merge per config table
 fn apply_file(effective: &mut EffectiveConfig, file: &LoadedConfigFile) {
     let base = file.path.parent().unwrap_or(Utf8Path::new(""));
     let (source, parsed) = (file.source, &file.parsed);
-    if let Some(reg) = &parsed.registry {
-        effective.registry.source = Some(match reg {
-            ParsedRegistry::Path(path) => EffectiveRegistrySource::Path(SourcedValue::new(
-                resolve_relative(base, path),
-                source,
-            )),
-            ParsedRegistry::Url(url) => {
-                EffectiveRegistrySource::Url(SourcedValue::new(url.clone(), source))
-            }
-        });
+    let path_setting = |value: &Utf8PathBuf| EffectivePathSetting {
+        value: value.clone(),
+        source,
+        base: base.to_path_buf(),
+    };
+
+    let registry = parsed.registry.as_ref().map(|index| match index {
+        SourceLocator::IndexPath { path } => SourceLocator::IndexPath {
+            path: resolve_relative(base, path),
+        },
+        url @ SourceLocator::IndexUrl { .. } => url.clone(),
+    });
+    set(&mut effective.registry, registry, source);
+
+    if let Some(dir) = &parsed.paths.cache_dir {
+        effective.paths.cache_dir = Some(path_setting(dir));
     }
-    if let Some(cache) = &parsed.paths.cache_dir {
-        effective.paths.cache_dir = Some(EffectivePathSetting {
-            value: cache.clone(),
-            source,
-            base: base.to_path_buf(),
-        });
+    if let Some(dir) = &parsed.paths.build_dir {
+        effective.paths.build_dir = Some(path_setting(dir));
     }
-    if let Some(build) = &parsed.paths.build_dir {
-        effective.paths.build_dir = Some(EffectivePathSetting {
-            value: build.clone(),
-            source,
-            base: base.to_path_buf(),
-        });
+
+    let build = &parsed.build;
+    set(&mut effective.build.profile, build.profile.clone(), source);
+    set(&mut effective.build.jobs, build.jobs, source);
+    set(
+        &mut effective.compiler_wrapper,
+        build.compiler_wrapper.clone(),
+        source,
+    );
+    set(
+        &mut effective.resolver.incompatible_standards,
+        parsed.resolver.incompatible_standards,
+        source,
+    );
+    set(&mut effective.gc.auto, parsed.gc.auto, source);
+    set(&mut effective.gc.max_age, parsed.gc.max_age, source);
+    set(&mut effective.gc.max_size, parsed.gc.max_size, source);
+    let toolchain = &parsed.toolchain;
+    set(&mut effective.toolchain.cc, toolchain.cc.clone(), source);
+    set(&mut effective.toolchain.cxx, toolchain.cxx.clone(), source);
+    set(&mut effective.toolchain.ar, toolchain.ar.clone(), source);
+    if let Some(term) = &parsed.term {
+        set(&mut effective.term.color, term.color, source);
+        set(&mut effective.term.verbosity, term.verbosity, source);
     }
-    if let Some(profile) = &parsed.build.profile {
-        effective.build.profile = Some(EffectiveProfile {
-            name: profile.clone(),
-            source,
-        });
-    }
-    if let Some(jobs) = parsed.build.jobs {
-        effective.build.jobs = Some(EffectiveBuildJobs {
-            value: jobs,
-            source,
-        });
-    }
-    apply_gc(&mut effective.gc, &parsed.gc, source);
-    if let Some(incompatible_standards) = parsed.resolver.incompatible_standards {
-        effective.resolver.incompatible_standards =
-            Some(SourcedValue::new(incompatible_standards, source));
-    }
-    if let Some(wrapper) = &parsed.build.compiler_wrapper {
-        effective.compiler_wrapper = Some(EffectiveCompilerWrapper {
-            request: wrapper.clone(),
-            source,
-        });
-    }
-    if let Some(spec) = &parsed.toolchain.cc {
-        effective.toolchain.cc = Some(EffectiveTool {
-            spec: spec.clone(),
-            source,
-        });
-    }
-    if let Some(spec) = &parsed.toolchain.cxx {
-        effective.toolchain.cxx = Some(EffectiveTool {
-            spec: spec.clone(),
-            source,
-        });
-    }
-    if let Some(spec) = &parsed.toolchain.ar {
-        effective.toolchain.ar = Some(EffectiveTool {
-            spec: spec.clone(),
-            source,
-        });
-    }
+    set(
+        &mut effective.upstream_mirrors,
+        parsed.upstream_mirrors.clone(),
+        source,
+    );
     effective
         .trusted_projects
         .extend(parsed.trusted_projects.iter().flatten().cloned());
-    if let Some(mirrors) = &parsed.upstream_mirrors {
-        effective.upstream_mirrors = Some(SourcedValue::new(mirrors.clone(), source));
-    }
-    if let Some(term) = &parsed.term {
-        if let Some(choice) = term.color {
-            effective.term.color = Some(EffectiveColor { choice, source });
-        }
-        if let Some(level) = term.verbosity {
-            effective.term.verbosity = Some(EffectiveVerbosity { level, source });
-        }
-    }
+
     for (package, spec) in &parsed.patches {
         effective.patches.insert(
             package.clone(),
@@ -402,14 +314,9 @@ fn apply_file(effective: &mut EffectiveConfig, file: &LoadedConfigFile) {
             .insert(triple.clone(), SourcedValue::new(runner.clone(), source));
     }
     for (triple, sysroot) in &parsed.sysroots {
-        effective.sysroots.insert(
-            triple.clone(),
-            EffectivePathSetting {
-                value: sysroot.clone(),
-                source,
-                base: base.to_path_buf(),
-            },
-        );
+        effective
+            .sysroots
+            .insert(triple.clone(), path_setting(sysroot));
     }
 }
 
@@ -433,7 +340,8 @@ fn resolve_relative(base: &Utf8Path, value: &Utf8Path) -> Utf8PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::{ParsedBuild, ParsedConfig, ParsedPaths, ParsedToolchain};
+    use crate::parse::{ParsedBuild, ParsedConfig, ParsedPaths};
+    use cabin_core::ToolchainDecl;
 
     fn loaded(source: ConfigSource, path: &str, parsed: ParsedConfig) -> LoadedConfigFile {
         LoadedConfigFile {
@@ -479,10 +387,7 @@ mod tests {
         ]);
         assert_eq!(
             effective.build.profile,
-            Some(EffectiveProfile {
-                name: "release".into(),
-                source: ConfigSource::Workspace,
-            })
+            Some(SourcedValue::new("release".into(), ConfigSource::Workspace))
         );
         let cache = effective.paths.cache_dir.expect("user cache-dir kept");
         assert_eq!(cache.source, ConfigSource::User);
@@ -547,7 +452,9 @@ mod tests {
     #[test]
     fn relative_index_path_resolves_against_config_directory() {
         let parsed = ParsedConfig {
-            registry: Some(ParsedRegistry::Path(Utf8PathBuf::from("registry"))),
+            registry: Some(SourceLocator::IndexPath {
+                path: Utf8PathBuf::from("registry"),
+            }),
             ..Default::default()
         };
         let effective = merge_loaded_files(vec![loaded(
@@ -555,19 +462,21 @@ mod tests {
             "/abs/ws/.cabin/config.toml",
             parsed,
         )]);
-        match effective.registry.source {
-            Some(EffectiveRegistrySource::Path(SourcedValue { value, source })) => {
-                assert_eq!(value, Utf8PathBuf::from("/abs/ws/.cabin/registry"));
-                assert_eq!(source, ConfigSource::Workspace);
-            }
-            other => panic!("expected resolved Path, got {other:?}"),
-        }
+        let index = SourceLocator::IndexPath {
+            path: Utf8PathBuf::from("/abs/ws/.cabin/registry"),
+        };
+        assert_eq!(
+            effective.registry,
+            Some(SourcedValue::new(index, ConfigSource::Workspace))
+        );
     }
 
     #[test]
     fn absolute_index_path_passes_through_unmodified() {
         let parsed = ParsedConfig {
-            registry: Some(ParsedRegistry::Path(Utf8PathBuf::from("/abs/registry"))),
+            registry: Some(SourceLocator::IndexPath {
+                path: Utf8PathBuf::from("/abs/registry"),
+            }),
             ..Default::default()
         };
         let effective = merge_loaded_files(vec![loaded(
@@ -575,41 +484,44 @@ mod tests {
             "/u/.config/cabin/config.toml",
             parsed,
         )]);
-        match effective.registry.source {
-            Some(EffectiveRegistrySource::Path(SourcedValue { value, .. })) => {
-                assert_eq!(value, Utf8PathBuf::from("/abs/registry"));
-            }
-            other => panic!("expected absolute Path, got {other:?}"),
-        }
+        let index = SourceLocator::IndexPath {
+            path: Utf8PathBuf::from("/abs/registry"),
+        };
+        assert_eq!(
+            effective.registry,
+            Some(SourcedValue::new(index, ConfigSource::User))
+        );
     }
 
     #[test]
     fn workspace_url_overrides_user_path_completely() {
         let user = ParsedConfig {
-            registry: Some(ParsedRegistry::Path(Utf8PathBuf::from("user-index"))),
+            registry: Some(SourceLocator::IndexPath {
+                path: Utf8PathBuf::from("user-index"),
+            }),
             ..Default::default()
         };
+        let index = SourceLocator::IndexUrl {
+            url: "https://w.example.com/index".into(),
+        };
         let workspace = ParsedConfig {
-            registry: Some(ParsedRegistry::Url("https://w.example.com/index".into())),
+            registry: Some(index.clone()),
             ..Default::default()
         };
         let effective = merge_loaded_files(vec![
             loaded(ConfigSource::User, "/u/.config/cabin/config.toml", user),
             loaded(ConfigSource::Workspace, "/ws/.cabin/config.toml", workspace),
         ]);
-        match effective.registry.source {
-            Some(EffectiveRegistrySource::Url(SourcedValue { value, source })) => {
-                assert_eq!(value, "https://w.example.com/index");
-                assert_eq!(source, ConfigSource::Workspace);
-            }
-            other => panic!("expected Url override from workspace, got {other:?}"),
-        }
+        assert_eq!(
+            effective.registry,
+            Some(SourcedValue::new(index, ConfigSource::Workspace))
+        );
     }
 
     #[test]
     fn toolchain_fields_track_per_field_source() {
         let user = ParsedConfig {
-            toolchain: ParsedToolchain {
+            toolchain: ToolchainDecl {
                 cxx: Some(ToolSpec::Name("clang++".into())),
                 ar: Some(ToolSpec::Name("ar".into())),
                 ..Default::default()
@@ -617,7 +529,7 @@ mod tests {
             ..Default::default()
         };
         let workspace = ParsedConfig {
-            toolchain: ParsedToolchain {
+            toolchain: ToolchainDecl {
                 ar: Some(ToolSpec::Name("llvm-ar".into())),
                 ..Default::default()
             },
@@ -629,10 +541,43 @@ mod tests {
         ]);
         let cxx = effective.toolchain.cxx.expect("user cxx kept");
         assert_eq!(cxx.source, ConfigSource::User);
-        assert_eq!(cxx.spec, ToolSpec::Name("clang++".into()));
+        assert_eq!(cxx.value, ToolSpec::Name("clang++".into()));
         let ar = effective.toolchain.ar.expect("workspace ar wins");
         assert_eq!(ar.source, ConfigSource::Workspace);
-        assert_eq!(ar.spec, ToolSpec::Name("llvm-ar".into()));
+        assert_eq!(ar.value, ToolSpec::Name("llvm-ar".into()));
+    }
+
+    /// The tools share a type, and so do the directories, so the compiler
+    /// does not notice one that is taken for another.
+    #[test]
+    fn each_tool_and_directory_keeps_its_own_setting() {
+        let parsed = crate::parse::parse_config_str(
+            r#"
+            [paths]
+            cache-dir = "the-cache"
+            build-dir = "the-build"
+            [toolchain]
+            cc = "the-cc"
+            cxx = "the-cxx"
+            ar = "the-ar"
+            "#,
+        )
+        .unwrap();
+        let effective = merge_loaded_files(vec![loaded(
+            ConfigSource::User,
+            "/u/.config/cabin/config.toml",
+            parsed,
+        )]);
+        assert_eq!(effective.paths.cache_dir.unwrap().value, "the-cache");
+        assert_eq!(effective.paths.build_dir.unwrap().value, "the-build");
+        let tools = effective.toolchain;
+        for (tool, name) in [
+            (tools.cc, "the-cc"),
+            (tools.cxx, "the-cxx"),
+            (tools.ar, "the-ar"),
+        ] {
+            assert_eq!(tool.unwrap().value, ToolSpec::Name(name.into()));
+        }
     }
 
     #[test]
@@ -658,7 +603,7 @@ mod tests {
             loaded(ConfigSource::Workspace, "/ws/.cabin/config.toml", workspace),
         ]);
         let wrapper = effective.compiler_wrapper.expect("workspace wins");
-        assert_eq!(wrapper.request, CompilerWrapperRequest::Disabled);
+        assert_eq!(wrapper.value, CompilerWrapperRequest::Disabled);
         assert_eq!(wrapper.source, ConfigSource::Workspace);
     }
 
@@ -730,7 +675,7 @@ mod tests {
             loaded(ConfigSource::Workspace, "/ws/.cabin/config.toml", workspace),
         ]);
         let term = effective.term.color.expect("user color survives");
-        assert_eq!(term.choice, ColorChoice::Never);
+        assert_eq!(term.value, ColorChoice::Never);
         assert_eq!(term.source, ConfigSource::User);
     }
 
@@ -866,7 +811,7 @@ mod tests {
 
         let tool = |name: &str, source| {
             let spec = ToolSpec::Name(name.to_owned());
-            Some(EffectiveTool { spec, source })
+            Some(SourcedValue::new(spec, source))
         };
         assert_eq!(config.toolchain.cc, tool("ws-cc", ConfigSource::Workspace));
         assert_eq!(config.toolchain.cxx, tool("user-cxx", ConfigSource::User));

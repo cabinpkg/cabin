@@ -86,7 +86,7 @@ pub(crate) struct RawConfig {
     pub(crate) extra: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawRegistry {
     #[serde(default, rename = "index-path")]
@@ -95,7 +95,7 @@ pub(crate) struct RawRegistry {
     pub(crate) index_url: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPaths {
     #[serde(default, rename = "cache-dir")]
@@ -110,7 +110,7 @@ pub(crate) struct RawPaths {
 /// that would change package semantics (defines, include dirs,
 /// extra args) belongs in the package manifest, not the config
 /// file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawBuild {
     #[serde(default)]
@@ -129,7 +129,7 @@ pub(crate) struct RawBuild {
 /// Shape of `[resolver]` in a config file.  Holds the standard-aware
 /// version-preference knob; the value is validated into
 /// [`cabin_core::IncompatibleStandards`] in `parse.rs`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawResolver {
     #[serde(default, rename = "incompatible-standards")]
@@ -137,7 +137,7 @@ pub(crate) struct RawResolver {
 }
 
 /// Shape of `[gc]` in a config file: build-output garbage collection.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawGc {
     #[serde(default)]
@@ -148,7 +148,7 @@ pub(crate) struct RawGc {
     pub(crate) max_size: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawToolchain {
     #[serde(default)]
