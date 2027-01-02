@@ -1,21 +1,21 @@
 # Cabin Registry Service
 
 The hosted side of Cabin's experimental remote registry: a Cloudflare Worker
-(Rust, [`workers-rs`](https://github.com/cloudflare/workers-rs)) serving the
-sparse HTTP file-registry contract in
-[`../docs/remote-registry.md`](../docs/remote-registry.md) - the authoritative
-protocol document - with D1 as the canonical store and R2 for the package
-archives: the read routes (verified
-content; during the private alpha, closed to every account
-`ALLOWED_GITHUB_IDS` does not admit) plus the authenticated `publish` and `yank`
-API routes and the verifier's `verify`-scoped admin routes (publish
-validation, the immutability rule, and the verification lifecycle are part
-of that protocol document), and the browser
-plane - GitHub OAuth sign-in plus a session-cookie JSON user API backing
-the account dashboard - served on the **website origin**
-(`cabinpkg.com`) while the registry domain serves only the machine read
-plane: one role per hostname, dispatched on the Host header (see
-[`../docs/remote-registry.md`](../docs/remote-registry.md#one-role-per-hostname)).
+(Rust, [`workers-rs`](https://github.com/cloudflare/workers-rs)) with D1 as
+the canonical store and R2 for the package archives.
+[`../docs/remote-registry.md`](../docs/remote-registry.md) is the
+authoritative protocol document, publish validation, the immutability rule
+and the verification lifecycle included. The Worker has
+[one role per hostname](../docs/remote-registry.md#one-role-per-hostname),
+dispatched on the Host header:
+
+- The registry domain serves only the machine read plane. During the
+  private alpha its package data is closed to every account that
+  `ALLOWED_GITHUB_IDS` does not admit.
+- The website origin (`cabinpkg.com`) serves the API that the client, CI
+  workflows and the verifier call, and the browser plane: GitHub OAuth
+  sign-in and a session-cookie JSON user API behind the account dashboard.
+
 See "Operations" below for running it.
 
 The service is in private alpha: the client's read path is stable, but the
@@ -489,10 +489,9 @@ no alert tells.
 and on dispatch (`gh workflow run registry-verify.yml`). GitHub's
 schedule is best-effort and starts it far less often than that, so the
 cron dispatches it too ("The verifier's GitHub App"). A dispatch only asks
-for a run: only a verdict changes a version's status, and the
-`verification` alert, not the workflow's history, is what notices a
-stalled verifier. A version whose name resembles
-another's is left pending for the operator: dispatch the workflow with
+for a run: the `verification` alert, not the workflow's history, is what
+notices a stalled verifier. A version whose name resembles another's is
+left pending for the operator: dispatch the workflow with
 its `resolve` input, and `resolution` `reject` with a `reason` to refuse
 the name. Only the workflow's own OIDC identity can deliver a verdict:
 the verdict route takes no registry token, only a GitHub Actions OIDC

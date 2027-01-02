@@ -123,8 +123,8 @@ resource "cloudflare_ruleset" "rate_limiting" {
   ]
 }
 
-# Bot Fight Mode challenged the registry's machine clients, and the Free plan
-# cannot exempt hosts or paths from it.
+# Bot Fight Mode would challenge the registry's machine clients, and the Free
+# plan cannot exempt hosts or paths from it.
 resource "cloudflare_bot_management" "cabinpkg_com" {
   zone_id    = local.zone_id
   fight_mode = false

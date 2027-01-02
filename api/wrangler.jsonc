@@ -65,16 +65,17 @@
         // /api/auth/callback?code=...&state=...).
         { "pattern": "cabinpkg.com/api/*", "zone_name": "cabinpkg.com" }
     ],
-    // The budget-breaker evaluation (src/glue/mod.rs `scheduled`
-    // runs it on exactly this expression and nothing on any other);
-    // ~100 invocations/day, negligible against the free limits.
+    // Every cron job runs on this one schedule: src/glue/mod.rs
+    // `scheduled` compares against exactly this expression and runs
+    // nothing on any other.
     "triggers": { "crons": ["*/15 * * * *"] },
     "vars": {
-        // The website origin: config.json's `api` field, the
-        // WWW-Authenticate login_url, OAuth redirects, and the
-        // quota details' usage URLs all derive from it. The index
-        // stays on the registry custom domain declared in
-        // `routes` above; no var names it because no code reads it.
+        // The website origin: the absolute links to the website that the
+        // Worker writes, such as config.json's `api` field and the
+        // WWW-Authenticate login_url, start with it, and requests to its
+        // host get the website role.
+        // No var names the registry custom domain in `routes` above,
+        // because no code reads it.
         "WEB_ORIGIN": "https://cabinpkg.com",
         // Comma-separated numeric GitHub user ids allowed to sign
         // in; empty means nobody. Not a secret.
@@ -152,8 +153,7 @@
     // serialized authority for the hard R2 budgets (src/governor.rs,
     // src/governor_do.rs; README.md, "The cost governor").
     // SQLite-backed classes are what the free plan supports, hence
-    // new_sqlite_classes; the migration tag ships with the same deploy
-    // that first references the class.
+    // new_sqlite_classes.
     "durable_objects": {
         "bindings": [{ "name": "GOVERNOR", "class_name": "Governor" }]
     },
