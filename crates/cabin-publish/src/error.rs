@@ -17,10 +17,8 @@ pub enum PublishError {
     )]
     DryRunRequired,
 
-    /// The staged package carries a bare (unscoped) name.  Registry
-    /// packages are always `<scope>/<name>`; bare names exist only in
-    /// local manifests.  Raised before any lint, registry, or network
-    /// work so the fix is the first thing the user sees.
+    /// The staged package carries a bare (unscoped) name, and Cabin
+    /// publishes only scoped ones (see [`crate::stage_for_publish`]).
     #[error(
         r#"registry packages must be named `<scope>/<name>`, but `{name}` is a bare name; in {manifest_path}, change
     name = "{name}"
@@ -32,9 +30,7 @@ to your claimed scope, e.g.
 
     /// A `dependencies`, `dev-dependencies`, or `build-dependencies` key is not a scoped
     /// `<scope>/<name>` registry name (see
-    /// [`crate::stage_for_publish`]).  Raised beside
-    /// [`PublishError::BarePackageName`], before any registry or
-    /// network work.
+    /// [`crate::stage_for_publish`]).
     #[error(
         "registry dependencies must use the canonical `<scope>/<name>` grammar (lowercase throughout), but `{name}` in [{table}] does not; in {manifest_path}, change the dependency key to the package's registry name (path dependencies may keep bare names)"
     )]
@@ -46,9 +42,7 @@ to your claimed scope, e.g.
 
     /// The staged package declares no `[package] license`.  A local
     /// package may omit it; a published one may not (see
-    /// [`crate::stage_for_publish`]).  Raised beside
-    /// [`PublishError::BarePackageName`], before any registry or
-    /// network work.
+    /// [`crate::stage_for_publish`]).
     #[error(
         r#"published packages must declare a license, but {manifest_path} declares none; add an SPDX license expression under `[package]`, e.g.
     license = "MIT OR Apache-2.0"
@@ -58,18 +52,15 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
 
     /// A package outside the `cabin-ports` scope declares
     /// `[package.upstream]` (see
-    /// [`crate::stage_for_publish`]).  Raised beside
-    /// [`PublishError::BarePackageName`], before any registry or
-    /// network work.
+    /// [`crate::stage_for_publish`]).
     #[error(
         "only packages of the `cabin-ports` scope are published as the recipe for an upstream archive, but `{name}` in {manifest_path} declares `[package.upstream]`; remove the table and keep the sources in the package"
     )]
     UpstreamOutsidePorts { name: String, manifest_path: String },
 
-    /// An entry of `[features]` names no dependency that a build of the
-    /// published package can use.  Raised in
-    /// [`crate::stage_for_publish`] whether or not anything enables the
-    /// feature, before any lint, build or registry work.
+    /// No build of the published package can follow an entry of
+    /// `[features]` that names a dependency, whether or not anything
+    /// enables the feature (see [`crate::stage_for_publish`]).
     #[error("feature `{feature}` of `{package}` lists `{entry}`, but {problem}")]
     UnusableFeatureEntry {
         package: String,

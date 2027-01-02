@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use cabin_core::{Dependency, FeatureEntry, PackageName};
+use cabin_package::metadata::{PackageDependencyEntry, PackageMetadata};
 use cabin_package::{StagedPackage, stage_with_project};
 use cabin_registry_file::{
     RegistryPublishOutcome, RegistryPublishRequest, publish_to_registry, validate_publish,
@@ -40,15 +42,20 @@ pub fn publish_to_file_registry(
     publish_staged_to_file_registry(staged, registry_dir, false, false)
 }
 
-/// Stage the package at `manifest_path` the way every publish
-/// workflow does, and hold the result to the publish gates: a scoped
-/// name, scoped registry dependency keys, a license,
-/// `[package.upstream]` only in the `cabin-ports` scope, a metadata
-/// document within the registry's size limits, and `[features]` entries
-/// that name usable dependencies.
-/// `output_dir`, when given, stays out of the archive.  Nothing is
-/// linted, and no registry is read or written, so the candidate can be
-/// verified before either.
+/// Stage the package at `manifest_path` and hold the result to the
+/// publish gates, in this order: a scoped name, scoped registry
+/// dependency keys, a license, `[package.upstream]` only in the
+/// `cabin-ports` scope, a metadata document within the registry's size
+/// limits, and `[features]` entries that name usable dependencies.
+///
+/// Every publish workflow stages here: to a file registry, to a remote
+/// one, and `--dry-run`.  `cabin package` does not, so a package for
+/// local use may break these rules.
+///
+/// `output_dir`, when given, stays out of the archive, except that a
+/// recipe holds every patch it declares, one below `output_dir`
+/// included.  Nothing is linted, and no registry is read or written, so
+/// the candidate can be verified before either.
 ///
 /// # Errors
 /// Returns [`PublishError::Package`] when staging fails, and the
@@ -126,20 +133,8 @@ pub fn write_candidate(staged: &StagedPackage, registry_dir: &Path) -> Result<()
     Ok(())
 }
 
-/// The publish gate for bare names: registry packages are always
-/// `<scope>/<name>`, so every publish workflow (file, staging
-/// dry-run, and the CLI's remote flow) rejects a bare name right
-/// after staging - before any lint, registry, or network work - with
-/// the manifest line to change.  Local staging via `cabin package`
-/// stays ungated.
-///
-/// # Errors
-/// Returns [`PublishError::BarePackageName`] when `name` has no
-/// scope.
-fn require_scoped_name(
-    name: &cabin_core::PackageName,
-    manifest_path: &Path,
-) -> Result<(), PublishError> {
+/// Cabin publishes only packages named `<scope>/<name>`.
+fn require_scoped_name(name: &PackageName, manifest_path: &Path) -> Result<(), PublishError> {
     if !name.is_scoped() {
         return Err(PublishError::BarePackageName {
             name: name.as_str().to_owned(),
@@ -149,19 +144,9 @@ fn require_scoped_name(
     Ok(())
 }
 
-/// The publish gate for the license, fired beside
-/// [`require_scoped_name`] in every publish workflow: a published
-/// package always declares `[package] license`, so its registry index
-/// entry always carries one.  Local packages, and local staging via
-/// `cabin package`, may omit it.
-///
-/// # Errors
-/// Returns [`PublishError::MissingLicense`] when the staged metadata
-/// carries no license.
-fn require_license(
-    metadata: &cabin_package::metadata::PackageMetadata,
-    manifest_path: &Path,
-) -> Result<(), PublishError> {
+/// A published package always declares `[package] license`, so its
+/// registry index entry always carries one.
+fn require_license(metadata: &PackageMetadata, manifest_path: &Path) -> Result<(), PublishError> {
     if metadata.license.is_none() {
         return Err(PublishError::MissingLicense {
             manifest_path: manifest_path.display().to_string(),
@@ -178,23 +163,26 @@ pub const MAX_METADATA_BYTES: usize = 256 * 1024;
 /// (`api/src/publish.rs` mirrors it).
 pub const MAX_DEPENDENCIES: usize = 256;
 
-/// The publish gate for the document's size, fired in
-/// [`stage_for_publish`]: what a registry would refuse is refused
+/// The dependency tables of `metadata`, each with its name in a
+/// manifest.
+fn dependency_tables(
+    metadata: &PackageMetadata,
+) -> [(&'static str, &BTreeMap<String, PackageDependencyEntry>); 3] {
+    [
+        ("dependencies", &metadata.dependencies),
+        ("dev-dependencies", &metadata.dev_dependencies),
+        ("build-dependencies", &metadata.build_dependencies),
+    ]
+}
+
+/// A document that a registry would refuse for its size is refused
 /// before anything is built or uploaded.
-///
-/// # Errors
-/// Returns [`PublishError::TooManyDependencies`] or
-/// [`PublishError::MetadataTooLarge`], or [`PublishError::Package`]
-/// when the document cannot be rendered.
 fn require_metadata_limits(
-    metadata: &cabin_package::metadata::PackageMetadata,
+    metadata: &PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
-    for (table, count) in [
-        ("dependencies", metadata.dependencies.len()),
-        ("dev-dependencies", metadata.dev_dependencies.len()),
-        ("build-dependencies", metadata.build_dependencies.len()),
-    ] {
+    for (table, entries) in dependency_tables(metadata) {
+        let count = entries.len();
         if count > MAX_DEPENDENCIES {
             return Err(PublishError::TooManyDependencies {
                 table,
@@ -213,20 +201,14 @@ fn require_metadata_limits(
     Ok(())
 }
 
-/// The publish gate for foundation ports, fired beside
-/// [`require_scoped_name`] in every publish workflow: only a package of
-/// the `cabin-ports` scope may declare `[package.upstream]`, which
-/// publishes it as the recipe for the upstream archive it pins.  The
-/// scope is matched whole.  This authorizes nothing: the hosted registry
-/// holds the same rule against whoever uploads (`api/src/publish.rs`).
-/// Local staging via `cabin package` stays ungated.
-///
-/// # Errors
-/// Returns [`PublishError::UpstreamOutsidePorts`] when another package
-/// declares the table.
+/// Only a package of the `cabin-ports` scope may declare
+/// `[package.upstream]`, which publishes it as the recipe for the
+/// upstream archive it pins.  The scope is matched whole.  This
+/// authorizes nothing: the hosted registry holds the same rule against
+/// whoever uploads (`api/src/publish.rs`).
 fn require_upstream_in_ports_scope(
-    name: &cabin_core::PackageName,
-    metadata: &cabin_package::metadata::PackageMetadata,
+    name: &PackageName,
+    metadata: &PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
     if !name.upstream_permitted(metadata.upstream.is_some()) {
@@ -238,31 +220,17 @@ fn require_upstream_in_ports_scope(
     Ok(())
 }
 
-/// The publish gate for bare dependency keys, fired beside
-/// [`require_scoped_name`] in every publish workflow: the staged
-/// metadata's `dependencies`, `dev-dependencies`, and
-/// `build-dependencies` maps key on scoped `<scope>/<name>` registry
-/// names.  The keys come from validated `PackageName`s, so only the
-/// scope can be missing.  Dev- and build-dependency keys denote
-/// registry packages too (they resolve when building the package's
-/// own tests, or its build script), so one grammar covers the maps.
-/// The hosted registry
-/// enforces the same rule server-side (`api/src/publish.rs`), so
-/// failing here is the local, pre-network version of the same `400`.
-///
-/// # Errors
-/// Returns [`PublishError::InvalidDependencyName`] naming the first
-/// offending table and key.
+/// Cabin publishes only packages whose dependency tables all key on
+/// `<scope>/<name>`: dev and build dependencies are registry packages
+/// too, which resolve when building the package's own tests, or its
+/// build script.  The keys come from validated `PackageName`s, so only
+/// the scope can be missing.  The hosted registry refuses a key without
+/// one too (`api/src/publish.rs`).
 fn require_scoped_dependency_names(
-    metadata: &cabin_package::metadata::PackageMetadata,
+    metadata: &PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
-    let tables = [
-        ("dependencies", &metadata.dependencies),
-        ("dev-dependencies", &metadata.dev_dependencies),
-        ("build-dependencies", &metadata.build_dependencies),
-    ];
-    for (table, entries) in tables {
+    for (table, entries) in dependency_tables(metadata) {
         if let Some(name) = entries.keys().find(|name| !name.contains('/')) {
             return Err(PublishError::InvalidDependencyName {
                 table,
@@ -274,12 +242,11 @@ fn require_scoped_dependency_names(
     Ok(())
 }
 
-/// The publish gate for `[features]`, fired beside
-/// [`require_scoped_name`] in every publish workflow: an entry that
-/// names a dependency must name one that a build of the published
-/// package can use, whether or not anything enables its feature.
+/// An entry of `[features]` that names a dependency must be one that a
+/// build of the published package can follow ([`EntryFault`] has the
+/// reasons against it), whether or not anything enables its feature.
 /// Whether that dependency declares the feature the entry requests is
-/// left to resolution.  Local builds and `cabin package` stay ungated.
+/// left to resolution.
 ///
 /// Verus proves which declarations an entry can use ([`entry_fault`]).
 /// It has no model of [`FeatureEntry::parse`], so
@@ -420,6 +387,29 @@ mod tests {
     use assert_fs::prelude::*;
     use std::assert_matches;
 
+    const UPSTREAM: &str = r#"[package.upstream]
+url = "https://upstream.invalid/lib-1.0.tar.gz"
+checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+format = "tar.gz"
+"#;
+
+    /// Stage a package of this `cabin.toml` alone for a publish.
+    fn stage(manifest: &str) -> Result<StagedPackage, PublishError> {
+        let dir = TempDir::new().unwrap();
+        let path = dir.child("cabin.toml");
+        path.write_str(manifest).unwrap();
+        let workspace = cabin_core::WorkspaceDependencies::new();
+        stage_for_publish(path.path(), None, None, &workspace)
+    }
+
+    /// One dependency more than a table may hold.
+    fn too_many_dependencies() -> String {
+        let lines: Vec<String> = (0..=MAX_DEPENDENCIES)
+            .map(|i| format!("\"acme/p{i}\" = \"1\"\n"))
+            .collect();
+        lines.concat()
+    }
+
     /// [`publish_to_file_registry`] without the write.
     fn dry_run_against_file_registry(
         manifest: &Path,
@@ -440,6 +430,9 @@ mod tests {
 name = "fmtlib/fmt"
 version = "10.2.1"
 license = "MIT"
+
+[dependencies]
+"madler/zlib" = "^1.3"
 "#,
             )
             .unwrap();
@@ -525,68 +518,174 @@ interface-cxx-standard = "c++{year}"
         }
     }
 
-    /// Both file-registry workflows fire the bare-name gate right
-    /// after staging: no lint runs and no registry is initialized.
+    /// Every local workflow refuses before it writes, and the message shows
+    /// what to change.
     #[test]
-    fn file_registry_workflows_reject_bare_names() {
+    fn a_refused_package_leaves_no_file_behind() {
         let dir = TempDir::new().unwrap();
         let manifest = dir.child("cabin.toml");
-        manifest
-            .write_str(
-                r#"[package]
-name = "fmt"
-version = "10.2.1"
-"#,
-            )
-            .unwrap();
         let registry = dir.child("registry");
-        let err = publish_to_file_registry(manifest.path(), registry.path()).unwrap_err();
-        assert_matches!(err, PublishError::BarePackageName { .. });
-        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
-        assert_matches!(err, PublishError::BarePackageName { .. });
-        registry
-            .child("config.json")
-            .assert(predicates::path::missing());
+        let dist = dir.child("dist");
+        dir.child("LICENSE").write_str("Custom terms").unwrap();
+        for (package, expected) in [
+            (
+                "name = \"fmt\"",
+                &["name = \"fmt\"", "name = \"<scope>/fmt\""][..],
+            ),
+            ("name = \"fmtlib/fmt\"", &["must declare a license"]),
+            (
+                "name = \"fmtlib/fmt\"\nlicense-file = \"LICENSE\"",
+                &["must declare a license"],
+            ),
+            (
+                r#"name = "fmtlib/fmt"
+license = "MIT"
+[dependencies]
+zlib = "^1.3""#,
+                &["`zlib` in [dependencies]"],
+            ),
+            (
+                r#"name = "fmtlib/fmt"
+license = "MIT"
+[dev-dependencies]
+catch2 = "^3""#,
+                &["`catch2` in [dev-dependencies]"],
+            ),
+            (
+                r#"name = "fmtlib/fmt"
+license = "MIT"
+[build-dependencies]
+catch2 = "^3""#,
+                &["`catch2` in [build-dependencies]"],
+            ),
+            (
+                &format!("name = \"fmtlib/fmt\"\nlicense = \"MIT\"\n{UPSTREAM}"),
+                &["`fmtlib/fmt`", "declares `[package.upstream]`"],
+            ),
+        ] {
+            manifest
+                .write_str(&format!("[package]\nversion = \"10.2.1\"\n{package}\n"))
+                .unwrap();
+            let workspace = cabin_core::WorkspaceDependencies::new();
+            for refused in [
+                publish_to_file_registry(manifest.path(), registry.path()).unwrap_err(),
+                dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err(),
+                stage_for_publish(manifest.path(), None, Some(dist.path()), &workspace)
+                    .and_then(|staged| crate::write_dry_run(&staged, dist.path()))
+                    .unwrap_err(),
+            ] {
+                let message = refused.to_string();
+                for part in expected {
+                    assert!(message.contains(part), "{message}");
+                }
+            }
+            registry.assert(predicates::path::missing());
+            dist.assert(predicates::path::missing());
+        }
     }
 
-    /// Both file-registry workflows refuse a package that declares no
-    /// license, naming the manifest to edit.
+    /// A package that breaks every rule is refused for the first one,
+    /// and, with that repaired, for the next.
     #[test]
-    fn file_registry_workflows_reject_a_package_without_a_license() {
+    fn the_gates_refuse_in_a_fixed_order() {
+        let many = too_many_dependencies();
+        let mut manifest = format!(
+            r#"[package]
+name = "demo"
+version = "1.0.0"
+{UPSTREAM}
+[features]
+extra = ["dep:acme/missing"]
+
+[dependencies]
+zlib = "1"
+{many}"#
+        );
+        let mut refusals = Vec::new();
+        for (broken, repaired) in [
+            ("name = \"demo\"\n", "name = \"acme/demo\"\n"),
+            ("zlib = \"1\"\n", ""),
+            (UPSTREAM, &format!("license = \"MIT\"\n{UPSTREAM}")),
+            (UPSTREAM, ""),
+            (&many, ""),
+            ("\"dep:acme/missing\"", ""),
+        ] {
+            refusals.push(stage(&manifest).unwrap_err());
+            manifest = manifest.replace(broken, repaired);
+        }
+        assert_matches!(
+            &refusals[..],
+            [
+                PublishError::BarePackageName { .. },
+                PublishError::InvalidDependencyName { .. },
+                PublishError::MissingLicense { .. },
+                PublishError::UpstreamOutsidePorts { .. },
+                PublishError::TooManyDependencies { .. },
+                PublishError::UnusableFeatureEntry { .. },
+            ]
+        );
+        stage(&manifest).unwrap();
+    }
+
+    /// `license-file` does not stand in for `license`, and the message
+    /// names the manifest to edit.
+    #[test]
+    fn staging_refuses_a_package_without_a_license() {
         let dir = TempDir::new().unwrap();
+        dir.child("LICENSE").write_str("Custom terms").unwrap();
         let manifest = dir.child("cabin.toml");
-        manifest
-            .write_str(
-                r#"[package]
+        for license_file in ["", "license-file = \"LICENSE\"\n"] {
+            manifest
+                .write_str(&format!(
+                    r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
-"#,
-            )
-            .unwrap();
-        let registry = dir.child("registry");
-        let err = publish_to_file_registry(manifest.path(), registry.path()).unwrap_err();
-        assert_matches!(err, PublishError::MissingLicense { .. });
-        assert!(
-            err.to_string()
-                .contains(&manifest.path().display().to_string()),
-            "diagnostic must name the manifest, got: {err}"
-        );
-        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
-        assert_matches!(err, PublishError::MissingLicense { .. });
-        registry
-            .child("config.json")
-            .assert(predicates::path::missing());
+{license_file}"#
+                ))
+                .unwrap();
+            let workspace = cabin_core::WorkspaceDependencies::new();
+            let err = stage_for_publish(manifest.path(), None, None, &workspace).unwrap_err();
+            assert_matches!(err, PublishError::MissingLicense { .. });
+            assert!(
+                err.to_string()
+                    .contains(&manifest.path().display().to_string()),
+                "{err}"
+            );
+        }
+    }
+
+    /// Only a `cabin-ports` package may declare upstream, and it need
+    /// not; the scope is matched whole.
+    #[test]
+    fn staging_holds_upstream_to_the_ports_scope() {
+        let run = |name: &str, upstream: &str| {
+            stage(&format!(
+                r#"[package]
+name = "{name}"
+version = "1.0.0"
+license = "MIT"
+{upstream}"#
+            ))
+            .map(|staged| staged.name.as_str().to_owned())
+        };
+        assert_eq!(run("cabin-ports/lib", UPSTREAM).unwrap(), "cabin-ports/lib");
+        for name in ["cabin-ports/lib", "fmtlib/lib"] {
+            assert_eq!(run(name, "").unwrap(), name);
+        }
+        for name in ["fmtlib/lib", "cabin-ports-extra/lib"] {
+            let err = run(name, UPSTREAM).unwrap_err();
+            assert_matches!(
+                &err,
+                PublishError::UpstreamOutsidePorts { name: refused, .. } if refused == name
+            );
+        }
     }
 
     /// Staging refuses a document over the registry's size limits.
     #[test]
     fn staging_refuses_metadata_over_the_registry_limits() {
-        let lines: Vec<String> = (0..=MAX_DEPENDENCIES)
-            .map(|i| format!("\"acme/p{i}\" = \"1\"\n"))
-            .collect();
-        let dependencies = lines.concat();
         assert_matches!(
-            staged_with(&format!("[dependencies]\n{dependencies}")),
+            staged_with(&format!("[dependencies]\n{}", too_many_dependencies())),
             Err(PublishError::TooManyDependencies { .. })
         );
         let feature = "f".repeat(MAX_METADATA_BYTES);
@@ -598,15 +697,9 @@ version = "10.2.1"
 
     /// A package with `tables`, staged from its manifest.
     fn staged_with(tables: &str) -> Result<StagedPackage, PublishError> {
-        let dir = TempDir::new().unwrap();
-        let manifest = dir.child("cabin.toml");
-        manifest
-            .write_str(&format!(
-                "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
-            ))
-            .unwrap();
-        let workspace = cabin_core::WorkspaceDependencies::new();
-        stage_for_publish(manifest.path(), None, None, &workspace)
+        stage(&format!(
+            "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
+        ))
     }
 
     #[test]
@@ -662,12 +755,9 @@ version = "10.2.1"
     /// its own, must not hide it.
     #[test]
     fn staging_refuses_feature_entries_without_a_usable_dependency() {
-        let dir = TempDir::new().unwrap();
-        let manifest = dir.child("cabin.toml");
         let refusal = |entry: &str, dependencies: &str| {
-            manifest
-                .write_str(&format!(
-                    r#"[package]
+            let staged = stage(&format!(
+                r#"[package]
 name = "acme/demo"
 version = "1.0.0"
 license = "MIT"
@@ -682,10 +772,8 @@ plain = ["acme/ok/fast"]
 "acme/ok" = "1"
 
 {dependencies}"#
-                ))
-                .unwrap();
-            let workspace = cabin_core::WorkspaceDependencies::new();
-            match stage_for_publish(manifest.path(), None, None, &workspace) {
+            ));
+            match staged {
                 Ok(_) => None,
                 Err(PublishError::UnusableFeatureEntry {
                     package,
@@ -756,66 +844,27 @@ plain = ["acme/ok/fast"]
         }
     }
 
-    /// The registry dependency maps key on canonical scoped names:
-    /// both file workflows reject a bare key in every dependency
-    /// table alike.
+    /// Every dependency table must key on canonical scoped names, and the
+    /// first table that does not is named.
     #[test]
-    fn file_registry_workflows_reject_non_canonical_dependency_names() {
-        let dir = TempDir::new().unwrap();
-        let registry = dir.child("registry");
-        let manifest = dir.child("cabin.toml");
-        let publish = |manifest_body: &str| {
-            manifest.write_str(manifest_body).unwrap();
-            publish_to_file_registry(manifest.path(), registry.path())
-        };
-        let body = r#"[package]
-name = "fmtlib/fmt"
-version = "10.2.1"
-license = "MIT"
-[dependencies]
-zlib = "^1.3"
-"#;
-        let err = publish(body).unwrap_err();
-        assert_matches!(
-            &err,
-            PublishError::InvalidDependencyName { table, name, .. }
-                if *table == "dependencies" && name == "zlib",
-            "err: {err}"
-        );
-        let err = dry_run_against_file_registry(manifest.path(), registry.path()).unwrap_err();
-        assert_matches!(err, PublishError::InvalidDependencyName { .. });
-        for table in ["dev-dependencies", "build-dependencies"] {
-            let err = publish(&format!(
+    fn staging_refuses_non_canonical_dependency_names() {
+        let mut tables = String::new();
+        for table in ["build-dependencies", "dev-dependencies", "dependencies"] {
+            tables = format!("[{table}]\nzlib = \"^1.3\"\n{tables}");
+            let err = stage(&format!(
                 r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
 license = "MIT"
-[{table}]
-catch2 = "^3"
-"#
+{tables}"#
             ))
             .unwrap_err();
             assert_matches!(
                 &err,
-                PublishError::InvalidDependencyName { table: found, .. } if *found == table,
+                PublishError::InvalidDependencyName { table: found, name, .. }
+                    if *found == table && name == "zlib",
                 "err: {err}"
             );
         }
-        registry
-            .child("config.json")
-            .assert(predicates::path::missing());
-
-        // A scoped registry dependency publishes fine.
-        let report = publish(
-            r#"[package]
-name = "fmtlib/fmt"
-version = "10.2.1"
-license = "MIT"
-[dependencies]
-"madler/zlib" = "^1.3"
-"#,
-        )
-        .unwrap();
-        assert!(report.outcome.registry_modified);
     }
 }
