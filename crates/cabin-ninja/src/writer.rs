@@ -419,37 +419,16 @@ fn render_with_inline_limit(
 #[cfg(verus_only)]
 mod file;
 #[cfg(verus_only)]
-mod rules;
-#[cfg(verus_only)]
 mod table;
 
 verus! {
-
-fn write_preamble(actions: &[BuildAction], mode: NinjaDeps) -> (result: (String, bool, String))
-    ensures
-        result.1 == uses_modules(actions@),
-        result.2@ == rules::deps_text(mode),
-        rules::supported(mode) ==> rules::preamble(result.0@, result.1, mode),
-{
-    let (mut out, modules) = write_header(actions);
-    let deps = deps_lines(mode);
-    let ghost header = out@;
-    push_rule(&mut out, "c_compile", "$command", &deps);
-    push_rule(&mut out, "cxx_compile", "$command", &deps);
-    proof {
-        if rules::supported(mode) {
-            rules::lemma_preamble(header, modules, mode, out@);
-        }
-    }
-    (out, modules, deps)
-}
 
 /// The `depfile` / `deps` (and, for MSVC, `msvc_deps_prefix`) lines a
 /// rule needs for header-dependency discovery in `deps` mode.
 /// Returned with trailing newlines, ready to splice into a rule body.
 fn deps_lines(deps: NinjaDeps) -> (text: String)
     ensures
-        text@ == rules::deps_text(deps),
+        text@ == table::deps_text(deps),
 {
     match deps {
         NinjaDeps::Gcc => "  depfile = $depfile\n  deps = gcc\n".to_owned(),
@@ -461,10 +440,6 @@ fn deps_lines(deps: NinjaDeps) -> (text: String)
         },
     }
 }
-
-} // verus!
-
-verus! {
 
 /// `stamp` writes the syntax check's output only on success. `recreate`
 /// removes the old archive, since `ar crs` adds and replaces members but never
@@ -539,10 +514,10 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     hide(table::text_of);
     hide(table::rule);
     hide(table::section);
-    hide(rules::preamble);
+    hide(crate::statement::header);
     let (check, archive) = wrapped_commands(runner)?;
-    let mode = dialect.ninja_deps();
-    let (mut out, modules, deps) = write_preamble(actions, mode);
+    let (mut out, modules) = write_header(actions);
+    let deps = deps_lines(dialect.ninja_deps());
     let assembly = assembles(actions);
     // Ninja expands `$in_newline` only in a rule's bindings, and a rule
     // with `rspfile_content` must name an `rspfile`; an edge that sets
@@ -561,6 +536,16 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
         table::lemma_fixed_lines();
         table::lemma_command_texts(runner@);
         table::lemma_none(start);
+        table::lemma_pushed(start, done, "c_compile"@, table::own(), scan);
+        done = done.push(table::rule("c_compile"@, table::own(), scan));
+    }
+    push_rule(&mut out, "c_compile", "$command", &deps);
+    proof {
+        table::lemma_pushed(start, done, "cxx_compile"@, table::own(), scan);
+        done = done.push(table::rule("cxx_compile"@, table::own(), scan));
+    }
+    push_rule(&mut out, "cxx_compile", "$command", &deps);
+    proof {
         table::lemma_pushed(start, done, "c_check"@, stamp, scan);
         done = done.push(table::rule("c_check"@, stamp, scan));
     }
@@ -615,9 +600,9 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     }
     push_rule(&mut out, "link_executable", "$command", inputs);
     proof {
-        assert(done =~= table::rules(dialect, assembly, modules, by_line, runner@));
+        assert(done =~= table::every(dialect, assembly, modules, by_line, runner@));
         if runner@.len() > 0 {
-            table::lemma_section(start, mode, dialect, assembly, modules, by_line, runner@);
+            table::lemma_section(start, dialect, assembly, modules, by_line, runner@);
         }
     }
     Ok(out)

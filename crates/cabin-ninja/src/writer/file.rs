@@ -1,9 +1,6 @@
 //! What Ninja reads of a whole `build.ninja`.
 
-use super::rules::read_rule;
-use super::table::{
-    all_accepted, distinct, every, lists, read_rules, rules, section, table, values,
-};
+use super::table::{all_accepted, distinct, every, lists, read_rule, read_rules, section, table};
 use super::*;
 use crate::escape::pipe_name;
 use crate::lexer_model::*;
@@ -11,7 +8,7 @@ use crate::manifest_model::{
     Statement, assign, eval_paths, read_default, read_header, read_statement, read_statements,
 };
 use crate::statement::{
-    default_text, expanded_defaults, pieces, reads_as_statements, statements_of,
+    default_text, expanded_defaults, header, pieces, reads_as_statements, statements_of,
 };
 
 verus! {
@@ -235,19 +232,15 @@ pub(super) proof fn lemma_file(
     hide(read_body);
     hide(read_header);
     hide(read_statements);
-    hide(rules);
+    hide(every);
     hide(distinct);
     hide(all_accepted);
     let all = every(dialect, assembles, modules, by_line, runner);
-    let rest = rules(dialect, assembles, modules, by_line, runner);
     let version = if modules { "1.11"@ } else { "1.10"@ };
-    let (head, mode, more) = choose|head: Seq<char>, mode: NinjaDeps, more: Seq<char>| {
+    let (head, more) = choose|head: Seq<char>, more: Seq<char>| {
         &&& start == head + more
-        &&& (mode is Gcc) == (dialect is GnuLike)
-        &&& super::rules::supported(mode) && #[trigger] super::rules::preamble(head, modules, mode)
-        &&& #[trigger] lists(more, rest)
-        &&& values(all[0].lines) == super::rules::bindings(mode)
-        &&& values(all[1].lines) == super::rules::bindings(mode)
+        &&& #[trigger] header(head, modules)
+        &&& #[trigger] lists(more, all)
     };
     let tail = default_text(paths);
     let below = body + tail;
@@ -259,18 +252,11 @@ pub(super) proof fn lemma_file(
     assert(read_statements(body + tail, edges.len()) == Some((edged, tail)));
     lemma_edges(below, edges.len(), edged, tail, last, spare);
     let read = edged.map_values(|e: Statement| Item::Edge(e)) + last;
-    assert(read_rules(more + below, rest.len()) == Some((table(rest), below)));
-    lemma_rules(more + below, rest.len(), table(rest), below, read, spare + 2 * edges.len());
-    let read = table(rest).map_values(|r: Rule| Item::Rule(r)) + read;
+    assert(read_rules(more + below, all.len()) == Some((table(all), below)));
+    lemma_rules(more + below, all.len(), table(all), below, read, spare + 2 * edges.len());
     assert(text =~= head + (more + below));
-    let (c, cxx) = (("c_compile"@, super::rules::bindings(mode)), ("cxx_compile"@, super::rules::bindings(mode)));
-    assert(super::rules::read_preamble(head + (more + below), outer) == Some((version, variables(outer, version), c, cxx, more + below)));
-    let (_, _, n) = read_header(text, outer).unwrap();
-    let (_, after) = read_rule(text.skip(n as int)).unwrap();
-    lemma_one_rule(after, cxx, more + below, read, (turns - 2) as nat);
-    lemma_one_rule(text.skip(n as int), c, after, seq![Item::Rule(cxx)] + read, (turns - 1) as nat);
-    assert(table(all) =~= seq![c] + (seq![cxx] + table(rest)));
-    assert(in_order(table(all), edged, pieces(paths)) =~= seq![Item::Rule(c)] + (seq![Item::Rule(cxx)] + read));
+    assert(text.skip(head.len() as int) =~= more + below);
+    assert(in_order(table(all), edged, pieces(paths)) =~= table(all).map_values(|r: Rule| Item::Rule(r)) + read);
     let env = variables(outer, version);
     assert(env(pipe_name()) == seq!['|']);
     if paths.len() == 0 {
