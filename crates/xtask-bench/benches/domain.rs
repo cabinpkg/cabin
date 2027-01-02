@@ -80,11 +80,7 @@ fn workspace_and_features(c: &mut Criterion) {
     c.bench_function("features/resolve-40", |b| {
         let graph = cabin_workspace::load_workspace(workspace().join("cabin.toml")).unwrap();
         let roots: Vec<usize> = (0..graph.packages.len()).collect();
-        let request = cabin_feature::RootFeatureRequest {
-            include_defaults: true,
-            all_features: false,
-            explicit_features: BTreeSet::new(),
-        };
+        let request = cabin_core::SelectionRequest::default();
         b.iter(|| {
             cabin_feature::resolve_features(&graph, &roots, &request, None, &BTreeSet::new())
                 .unwrap()
