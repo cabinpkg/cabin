@@ -292,7 +292,7 @@ fn an_alerts_level_is_read_by_its_kind() {
         let rows = read(&conn, sql::ALERT_LEVEL, &[text(kind)]);
         assert_eq!(rows, [json!({"level": level})]);
     }
-    // No level is level 0.
+    // The caller reads a missing row as level 0.
     let quiet = read(&conn, sql::ALERT_LEVEL, &[text("verification")]);
     assert!(quiet.iter().all(|row| row["level"] == 0), "{quiet:?}");
 }
@@ -809,8 +809,9 @@ fn a_standing_invitation_names_its_sender() {
     assert!(read(&conn, sql::SCOPE_INVITATION, &elsewhere).is_empty());
 }
 
-/// `user_api` has both listings deterministically ordered, and names no
-/// order.  SQLite can return the rows of a read without one backwards.
+/// `user_api` expects the rows of both listings in a deterministic order
+/// and does not say which.  With `reverse_unordered_selects` SQLite can
+/// return the rows of a read without `ORDER BY` in reverse.
 #[test]
 fn the_invitation_listings_have_an_order_of_their_own() {
     let conn = seeded();

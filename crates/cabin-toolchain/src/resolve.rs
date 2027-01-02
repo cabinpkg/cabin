@@ -410,10 +410,11 @@ fn msvc_style(name: &str) -> bool {
 
 verus! {
 
-/// Whether the compiler that leads the default tools, or one of those
-/// defaults, is an MSVC-style tool.  `stem` is its lowercase name without
-/// `.exe`, and `unversioned` that name without a last `-` that only ASCII
-/// digits, or nothing, follow: `cl` for `cl-19`.
+/// Whether the choice of default tools takes the compiler or archiver of
+/// this name for an MSVC-style tool.  `stem` is its lowercase name
+/// without `.exe`.  `unversioned` is `stem` without its last `-` and what
+/// follows, if that is only ASCII digits or nothing: `llvm-lib` for
+/// `llvm-lib-18`.
 fn is_msvc_tool(stem: &str, unversioned: &str) -> (yes: bool)
     ensures
         yes == (clang_cl_name(stem.spec_bytes()) || unversioned@ == "cl"@ || unversioned@ == "lib"@

@@ -1992,7 +1992,7 @@ c-standard = "c17"
         assert_eq!(table_key(table), ["target", name]);
         let message = err.to_string();
         assert!(message.contains(table), "{message}");
-        // That would be one of an array of tables.
+        // Two brackets would name an array of tables.
         assert!(!message.contains(&format!("[{table}")), "{message}");
     }
 }

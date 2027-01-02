@@ -993,8 +993,8 @@ mod tests {
         }
     }
 
-    /// Host, scheme and port make the origin, and the default port is
-    /// the same written out.
+    /// Scheme, host and port make the origin.  A default port that is
+    /// written out is the same port.
     #[test]
     fn resolve_source_url_rejects_cross_origin_absolute_url() {
         let pkg = package_url("https://registry.example.com/registry/packages/fmt.json");
@@ -1672,7 +1672,7 @@ mod tests {
                     if req.headers().iter().any(|h| h.field.equiv("Authorization")) {
                         credentialed_in_thread.lock().unwrap().push(path.clone());
                     }
-                    // Before the answer, after which a test can look.
+                    // Recorded before the answer: a test looks once it has it.
                     requested_in_thread.lock().unwrap().push(path.clone());
                     if let Some(body) = documents.get(&path) {
                         let _ = req.respond(tiny_http::Response::from_data(body.clone()));
@@ -1821,11 +1821,11 @@ mod tests {
         );
     }
 
-    /// What the tests of whole registries below serve.
+    /// A `config.json` with the required fields alone.
     const MINIMAL_CONFIG: &str =
         r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#;
 
-    /// The error names the registry as it is asked, and no package is.
+    /// The error names the index URL, and no package is requested.
     #[test]
     fn a_config_that_is_not_json_ends_the_run() {
         let server =
