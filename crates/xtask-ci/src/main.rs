@@ -223,7 +223,10 @@ fn run(out: Box<dyn std::io::Write + Send>, capture: bool) -> Result<()> {
 }
 
 /// The expensive half of the gate: everything whose cost is worth
-/// scoping to a surface.
+/// scoping to a surface.  A cancelled gate stops only the phases that
+/// have a slot in the teardown's table of groups, so give that table at
+/// least as many slots as there are phases, that of [`website`]
+/// included.
 fn checks(
     gate: &mut Gate,
     root: &std::path::Path,
