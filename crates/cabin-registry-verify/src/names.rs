@@ -40,9 +40,10 @@ pub struct CorpusPackage {
 /// One advisory finding: the rule identifier, optionally followed by
 /// the existing package or scope the candidate collides with.
 /// [`Display`](fmt::Display) renders the workflow's log detail -
-/// `confusable_package (fmtlib/fmt)`.  The detail is always an
-/// already-published name (public by construction); the profanity
-/// rule carries none, so the matched term never reaches a log.
+/// `confusable_package (fmtlib/fmt)`.  The detail is always the name
+/// of a package or scope in the corpus, whose versions can all be
+/// pending still; the profanity rule carries none, so the finding does
+/// not repeat the matched term.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     rule: &'static str,

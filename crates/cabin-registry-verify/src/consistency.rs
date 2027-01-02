@@ -19,8 +19,8 @@
 //! independent check here: the stored document already passed the
 //! hosted publish path's key validation (`api/src/publish.rs`),
 //! and the equality below forces the manifest-derived maps to match
-//! it, so an archive whose manifest carries a bare dependency key can
-//! only ever reject as `dependency_mismatch`.
+//! it, so an archive whose package depends on a bare key rejects as
+//! `dependency_mismatch`, if no earlier check rejects it.
 
 use std::cell::LazyCell;
 

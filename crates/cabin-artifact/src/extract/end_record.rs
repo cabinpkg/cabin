@@ -67,8 +67,9 @@ pub(super) open spec fn closed(tail: Seq<u8>) -> bool {
     signed(tail, tail.len() - 22, END_SIG) && le16(tail, tail.len() - 2) == 0
 }
 
-/// Where the record that counts is.  A signature after a record that ends
-/// the file is part of its fields and has no room for a record.
+/// Where the record that counts is.  If the file ends in a record without a
+/// comment, a later signature lies in the fields of that record, with too
+/// few bytes after it for another one.
 pub(super) open spec fn counted(tail: Seq<u8>) -> int {
     if closed(tail) { tail.len() - 22 } else { last_signed(tail, tail.len() as int) }
 }

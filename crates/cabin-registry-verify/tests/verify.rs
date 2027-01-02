@@ -655,9 +655,8 @@ fn decompressed_budget_uses_permitted_entries_and_the_whole_archive() {
     assert_eq!(check(&limits), over);
 }
 
-/// The profile permits the store method (0) as well as deflate; the
-/// real packager only emits deflate, so a hand-built stored entry is
-/// the only exercise of that decode branch and its CRC check.
+/// The profile permits the store method (0) as well as deflate, the
+/// only one that `cabin package` uses.
 #[test]
 fn stored_entry_verifies() {
     let dir = TempDir::new().unwrap();

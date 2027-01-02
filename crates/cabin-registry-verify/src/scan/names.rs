@@ -24,8 +24,9 @@ use crate::Reason;
 /// The paths of the files of an archive.
 pub(crate) type Contents = BTreeSet<String>;
 
-/// The archive root entry the consistency pass parses; the one
-/// layout invariant `cabin-artifact` extraction relies on.
+/// The package's manifest, at the root of the archive.  The consistency
+/// pass parses it.  The name must match exactly, also where a client's
+/// filesystem would find a manifest of another letter case.
 #[verus_verify]
 pub(super) const ROOT_MANIFEST: &str = "cabin.toml";
 
@@ -73,7 +74,7 @@ pub(super) open spec fn usable(name: Seq<char>) -> bool {
     &&& forall|i: int| 0 <= i < components(name).len() ==> !astray(#[trigger] components(name)[i]) && portable(components(name)[i])
 }
 
-/// `reason` is the first why it is not.
+/// `reason` is the first one for which `name` is not `usable`.
 pub(super) open spec fn judged(name: Seq<char>, reason: Reason) -> bool {
     let parts = components(name);
     if name.len() == 0 {

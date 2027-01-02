@@ -18,8 +18,11 @@
 //! - the client's decoder reads each file to its end without an error, and its
 //!   size is the one declared, as the verifier's decoder said.
 //!
-//! The last two are about the `zip` crate.  `tests/verify.rs` checks what
-//! follows from them on real archives (`the_client_extracts_*`), and
+//! The file system is not part of it, and can refuse what the rules accept,
+//! such as a name that is too long for it.
+//!
+//! The last two premises are about the `zip` crate.  `tests/verify.rs` checks
+//! what follows from them on real archives (`the_client_extracts_*`), and
 //! `cabin-artifact` what the parser reads.
 
 use cabin_artifact::extract::MAX_TOTAL_BYTES;
