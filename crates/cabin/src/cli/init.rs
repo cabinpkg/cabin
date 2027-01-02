@@ -36,11 +36,13 @@ pub(super) fn report_scaffold(
 pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
     let kind = scaffold_kind_from_flags(args.lib);
-    let request = scaffold::ScaffoldRequest::new(&cwd)
-        .with_name(args.name.as_deref())
-        .with_kind(kind)
-        .with_c(args.c)
-        .with_modules(args.modules);
+    let request = scaffold::ScaffoldRequest {
+        dest_dir: &cwd,
+        name_override: args.name.as_deref(),
+        kind,
+        c: args.c,
+        modules: args.modules,
+    };
     let report = scaffold::scaffold(request)?;
     // `cabin init` and `cabin new` share the same `Created …`
     // status line so scripts can parse either path uniformly.
@@ -73,11 +75,13 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
         .with_context(|| format!("failed to create directory {}", target.display()))?;
 
     let kind = scaffold_kind_from_flags(args.lib);
-    let request = scaffold::ScaffoldRequest::new(&target)
-        .with_name(args.name.as_deref())
-        .with_kind(kind)
-        .with_c(args.c)
-        .with_modules(args.modules);
+    let request = scaffold::ScaffoldRequest {
+        dest_dir: &target,
+        name_override: args.name.as_deref(),
+        kind,
+        c: args.c,
+        modules: args.modules,
+    };
     match scaffold::scaffold(request) {
         Ok(report) => {
             report_scaffold(reporter, "Created", &report, &target);
