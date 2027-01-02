@@ -4,29 +4,40 @@
 //! them before.  Ninja cannot tell that a new header comes first now, so the
 //! compiles wait for a stamp that says which names have a choice.
 //!
-//! Proven are the directories that a compile searches ([`searched`]), the file
-//! whose directory a quoted include starts in ([`start_file`]), that this
-//! directory comes first ([`own_first`]), that of equal real paths only the
-//! first counts ([`extend_new`]) or is entered ([`Held::add`]), which names are
-//! [`hidden`] and which one makes a directory a build directory ([`is_owner`]),
-//! which entries count there ([`counts`]), that of two directories, which can
-//! have the same name, one is asked for its names ([`asked`]), below which
-//! names the walk goes on ([`enters`]), what a stamp says of a header by the
-//! places found ([`choice`]), and that it says something else once these
-//! change, unless the only one moves ([`lemma_another_place`],
-//! [`lemma_another_place_beside`]).
+//! Proven are:
 //!
-//! Not proven is what gives these their input, because `read_dir`, `metadata`,
+//! - the directories that a compile searches ([`searched`]);
+//! - the file whose directory a quoted include starts in ([`start_file`]), and
+//!   that this directory comes first ([`own_first`]);
+//! - that of equal real paths only the first counts ([`extend_new`]) or is
+//!   entered ([`Held::add`]);
+//! - which names are [`hidden`], which one makes a directory a build directory
+//!   ([`is_owner`]), and which entries count there ([`counts`]);
+//! - that of any two directories one is asked for its names, or, where only
+//!   the names of the first directory count, of any two that include the
+//!   first ([`asked`]);
+//! - below which names the walk goes on ([`enters`]);
+//! - what a stamp says of a header by the places found ([`choice`]), and that
+//!   it says something else once the places of a header that a compile read
+//!   change, unless the header is no standard one and had no place, or had
+//!   one and now has another or none ([`lemma_another_place`],
+//!   [`lemma_another_place_beside`]).
+//!
+//! Not proven is what gives these their input:
+//!
+//! - that a real path is the same for each spelling;
+//! - that the walk finds each place in a list of directories, except for names
+//!   without a choice, and enters each list once;
+//! - that the stamp of a source has the names that its own directory has;
+//! - that all compiles with include directories wait for a stamp.
+//!
+//! The reason is that these have no specification: `read_dir`, `metadata`,
 //! `cabin_fs::canonicalize`, `cabin_fs::resolve_dot_dots`, `Path::components`,
 //! `HashMap` over paths and names, `str::to_lowercase`, which
-//! [`standard_header_for`] needs, [`Checksum::of_bytes`] and `Debug` have no
-//! specification: that a real path is the same for each spelling, that the walk
-//! finds each place in a list of directories, except for names without a
-//! choice, and enters each list once, that the stamp of a source has the names
-//! that its own directory has, and that all compiles with include directories
-//! wait for one.  This assumes that no two searches of a plan share 16 digits
-//! of their digests, and that `Debug` tells what two of them found apart.  The
-//! tests of the planner that read `flag_stamps` and those of `cabin` in
+//! [`standard_header_for`] needs, [`Checksum::of_bytes`] and `Debug`.  This
+//! part assumes that no two searches of a plan share 16 digits of their
+//! digests, and that `Debug` tells what two of them found apart.  The tests of
+//! the planner that read `flag_stamps` and those of `cabin` in
 //! `cli/header_search.rs` cover it.
 
 use std::collections::hash_map::Entry;
@@ -169,8 +180,8 @@ impl<'a> HeaderSearch<'a> {
         known.or_insert_with(|| real(dir)).clone()
     }
 
-    /// The stamp of a search has a name by what the search is `of`, and says
-    /// what was `found`.
+    /// Adds the stamp of a search.  Its name comes from what the search is
+    /// `of`, and its text also says what was `found`.
     fn stamp(
         &self,
         of: &dyn Debug,
@@ -221,7 +232,8 @@ impl<'a> HeaderSearch<'a> {
         choices
     }
 
-    /// Without [`hidden`] names and what does not [`counts`].
+    /// The entries of `dir`, without the [`hidden`] names and those that do
+    /// not count ([`counts`]).
     fn list(&mut self, dir: &Utf8Path) -> Rc<Listing> {
         if let Some(entries) = self.listed.get(dir) {
             return entries.clone();
@@ -240,8 +252,9 @@ impl<'a> HeaderSearch<'a> {
                 match path.metadata() {
                     Ok(target) if target.is_dir() => {
                         // The walk ends because each directory has its real
-                        // path or is a real one below those given.  By their
-                        // own paths, links that lead back never end.
+                        // path or is a real one below those given.  By its
+                        // own path, a link that leads back would be a new
+                        // directory each time.
                         let real = cabin_fs::canonicalize(path).map(Utf8PathBuf::from_path_buf);
                         let Ok(Ok(real)) = real else {
                             continue;
@@ -575,9 +588,11 @@ fn choice(places: Vec<usize>, top: bool, standard_name: bool, own: Option<usize>
 }
 
 /// A header that a compile read had a place `before`.  If it has others
-/// `after`, the stamp says something else, unless its only place moved.  Then
-/// the path that the compile read is gone, which Ninja sees, or something
-/// older has taken it, which Ninja never sees.
+/// `after`, the stamp says something else, unless the only place of a header
+/// that is no standard one moved.  Then the path that the compile read is
+/// gone, or something older has taken it.  Ninja is sure to see only the
+/// first, and only if it recorded that path for the compile: it can have
+/// recorded none, or the target of a link.
 proof fn lemma_another_place(before: Seq<usize>, after: Seq<usize>, standard: bool)
     requires
         before.len() > 0 || standard,

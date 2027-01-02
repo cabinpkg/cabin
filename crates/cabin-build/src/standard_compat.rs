@@ -271,10 +271,10 @@ pub(crate) fn edge_violations(
         nodes.push(TargetNode {
             name: format_target_id(tid, req.graph),
             attributes,
-            // The manifest rejects `interface-*` fields on
-            // executable-like kinds and the include-dir walk takes no
-            // headers from them, so their strict C++-to-C default
-            // would warn about headers that do not exist.
+            // The manifest rejects `interface-*` fields on a kind
+            // that is not library-like and the include-dir walk takes
+            // no headers from it, so its strict C++-to-C default would
+            // warn about headers that do not exist.
             has_interface: target.kind.is_library_like(),
             deps,
         });

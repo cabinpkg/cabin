@@ -66,7 +66,8 @@ pub open spec fn profile_names_file(flags: ResolvedProfileFlags) -> bool {
     names_file(flags.extra_compile_args@) || names_file(flags.cflags@) || names_file(flags.cxxflags@)
 }
 
-/// Whether a profile of a package is a [`profile_names_file`].
+/// Whether the profile of a package names such a file
+/// ([`profile_names_file`]).
 pub open spec fn profiles_name_file(profiles: Map<usize, ResolvedProfileFlags>) -> bool {
     exists|package: usize| #[trigger] profiles.contains_key(package) && profile_names_file(profiles[package])
 }
@@ -205,7 +206,7 @@ fn matters(flag: &str, c: &CompileAction) -> (does: bool)
 /// The compiler reports an option's argument as a word of its own.  One
 /// that reads like such a flag, as the directory in `-I-save-temps`, counts
 /// as the flag.  A build that succeeds gives the same program, but it keeps
-/// files, and one can fail that `-I./-save-temps` would let through.
+/// files, and it can fail where one with `-I./-save-temps` would succeed.
 pub open spec fn read_words(reported: Seq<Seq<char>>, c: CompileAction) -> Seq<Seq<char>> {
     reported.filter(|flag: Seq<char>| flag_matters(flag, c)).map_values(
         |flag: Seq<char>| if c.clang_cl { "/clang:"@ + flag } else { flag },

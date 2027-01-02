@@ -86,8 +86,8 @@ struct ClProbe<'a>(&'a Utf8Path);
 impl ToolRunner for ClProbe<'_> {
     fn run(&self, path: &Path, args: &[&str]) -> Result<RunOutput, RunError> {
         let mut command = Command::new(path);
-        // The flags of a compile that Ninja passes in a response file are
-        // too long for this command line too. Short ones take the same way.
+        // The flags can be too long for a command line. They go through a
+        // response file, unless one of them cannot stand in one.
         if let Some(text) = response_text(args) {
             let file = ".std/probe.rsp";
             std::fs::write(self.0.join(file), text).map_err(|source| RunError::Spawn {

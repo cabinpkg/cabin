@@ -149,7 +149,7 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
     )
 }
 
-/// Check the version of the scanner actually used by clang-cl.
+/// Check the version of the scanner that clang-cl uses.
 ///
 /// # Errors
 /// The scanner failed or its LLVM release differs from the driver's.

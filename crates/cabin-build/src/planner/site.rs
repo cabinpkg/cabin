@@ -3,9 +3,12 @@
 //!
 //! Outside Verus: the steps ask the compiler through the request's probes,
 //! look for files and format messages. The actions they add go through
-//! [`Plan`]; its `fulfills` says what the proofs leave open. The object that
-//! MSVC writes with a precompiled header goes to the archive or link directly,
-//! which `msvc_links_the_object_its_precompiled_header_compiles_to` tests.
+//! [`Plan`], and `fulfills` beside it says what the proofs leave open. The
+//! objects that MSVC writes with a precompiled header and with header units
+//! go to the archive or link directly, which
+//! `msvc_links_the_object_its_precompiled_header_compiles_to` and
+//! `msvc_links_the_object_of_each_header_unit_and_gets_the_file_of_a_system_header`
+//! test.
 
 use std::collections::HashMap;
 
@@ -205,7 +208,8 @@ impl Site<'_> {
     /// Have the drafted compile of `ps` read the header that the target
     /// declares for its language, precompiled with the flags of that compile.
     /// The note says why a compile reads none. There is no note under
-    /// `--no-pch`, for a target without a header or for an excluded source.
+    /// `--no-pch`, for a target that declares no header for the language, or
+    /// for an excluded source.
     pub(super) fn read_header(
         &self,
         ps: &PreparedSource,

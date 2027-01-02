@@ -79,25 +79,21 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// interrupted run or a failure each is the old one or the new one.  The
 /// parent directories must already exist.
 ///
-/// `check_stamp_runner` is the path to the `cabin` executable; the
-/// syntax-check rule invokes it as `cabin stamp` to run the
-/// compiler and stamp the check output without a shell, the
-/// archive rule and compiles that can write an interface as `cabin recreate`,
-/// links and assembly without a depfile as `cabin discard`, and depfile-bearing
-/// commands as `cabin depfile` or `cabin gcc-depfile`.
+/// `check_stamp_runner` is the path to the `cabin` executable.  Its
+/// helper commands do the work of a step that its tool does not, and
+/// start that tool, if the step has one, without a shell: `cabin stamp`,
+/// for example, runs the compiler of a syntax check and, if that
+/// succeeds, stamps the check output.
 ///
 /// The stamp's modification time changes only with
 /// `toolchain_identity`, and that is what makes Ninja rebuild every
 /// edge.
 ///
 /// # Errors
-/// Propagates rendering failures ([`NinjaError::PathHasNewline`],
-/// [`NinjaError::EmptyPath`], [`NinjaError::DyndepPathHasPipe`],
-/// [`NinjaError::ValueHasNewline`], [`NinjaError::UnquotableArgument`],
-/// [`NinjaError::UnlinkableByClangCl`], or [`NinjaError::Unlowerable`]),
-/// and returns [`NinjaError::Io`] when a write fails: of `path` (for
-/// example, when the parent directory is missing), of a directory or
-/// file written for a precompiled header or header units, or of a stamp.
+/// Propagates a failure to render `graph`, such as
+/// [`NinjaError::PathHasNewline`], and returns [`NinjaError::Io`] when a
+/// write fails, for example because the parent directory of `path` is
+/// missing.
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_build_ninja(
     profile_dir: &Path,
@@ -556,8 +552,7 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     }
     push_rule(&mut out, "cxx_check", &check, &deps);
 
-    // Emitted only when used, so builds without assembly keep their
-    // existing `build.ninja` bytes.
+    // Emitted only when used.
     if assembly {
         let found = match dialect.assemble_deps() {
             Some(mode) => deps_lines(mode),
@@ -2053,7 +2048,7 @@ mod windows;
 /// the C runtime's argument rules, which a program started by
 /// `CreateProcess` uses to split its command line back apart.  A MinGW
 /// (GCC-dialect) build on Windows still goes through the same
-/// `CreateProcess`, so the axis is the host OS.
+/// `CreateProcess`, so the host OS decides, not the dialect.
 fn command_line(args: &[String]) -> Result<String, NinjaError> {
     if cfg!(windows) {
         windows_join(args)
@@ -2645,10 +2640,11 @@ build lib: cxx_archive
         ));
     }
 
-    /// A build of C++ modules scans each source, collates the scans of
-    /// a target into the dyndep file its compiles are bound to, and
-    /// hands each compile its module map; a build without them keeps
-    /// the build file it always had.
+    /// The scans of a target are collated into one dyndep file.  The
+    /// compile of a scanned source is bound to that file and gets its
+    /// module map.  The file of a build without modules names neither the
+    /// scan rule nor a dyndep file, and declares Ninja 1.10 as the version
+    /// it requires.
     #[test]
     fn module_edges_scan_collate_and_bind_compiles_to_the_dyndep_file() {
         use cabin_driver::CollateUnit;
@@ -2827,7 +2823,7 @@ build lib: cxx_archive
 
     #[test]
     fn newline_in_command_aborts_render() {
-        // The newline rides in on a compile flag, which lowering copies
+        // The newline is in a compile flag, which lowering copies
         // verbatim into the command argv.
         let act = compile_with(|c| {
             c.arguments
@@ -2958,9 +2954,9 @@ build lib: cxx_archive
     fn windows_join_leaves_backslash_paths_and_flags_verbatim() {
         // The common MSVC argv: a bare compiler name, slash flags, and
         // backslash-laden object/source paths - none contain a space,
-        // tab, or quote, so all pass through untouched. (POSIX `shlex`
-        // would single-quote the backslash paths, which Windows
-        // `CreateProcess` cannot launch - the whole reason this exists.)
+        // tab, or quote, so all pass through untouched. (The quoting of
+        // POSIX `shlex` would change what a Windows program reads of the
+        // backslash paths.)
         let joined = windows_join(&[
             "cl.exe".into(),
             "/nologo".into(),
@@ -3016,7 +3012,7 @@ build lib: cxx_archive
         // the action declared.  Tying the assertion to the
         // round-trip rather than a fixed quoted form keeps the
         // test stable when shlex tweaks its formatter.  The
-        // Rule-template `command =` lines reference Ninja variables
+        // `command =` lines of the rules reference Ninja variables
         // (`$command`, `$checkcmd`, `$out`); the edge's command is the
         // literal argv with no `$`, so pick the line without one.
         let command_line = body

@@ -1,24 +1,30 @@
 //! The files that the flags of an action name, as the planner finds them.
 //!
-//! Proven are which names flags give ([`names_in`]), that an action waits for
-//! the files found, and for the stamp of a name or a search also when there
-//! are none ([`waited_for`]), when a link has a search ([`searches`]), that
-//! its edge has what it waits for as inputs ([`cabin_driver::lower()`]), for
-//! which stamps `cabin-ninja` finds an action that waits (`read_files`), when
-//! a stamp has the time and size of a file ([`needs_state`]), and in which
-//! directories a linker may look for its files
-//! ([`cabin_driver::search_dirs`]).  Not proven is what connects them, such
-//! as that [`FlagFiles::of`] looks up every name, and that
-//! [`FlagFiles::of_link`] looks for each one, absolute names too, in every
-//! directory and leaves out only the files without a state, because
+//! Proven are:
+//!
+//! - which names flags give ([`names_in`]);
+//! - that an action waits for the found files that Ninja can name, those with
+//!   a UTF-8 path, and for the stamp of a name or a search also when there are
+//!   none ([`waited_for`]);
+//! - when a link has a search ([`searches`]);
+//! - that the edge of an action has what it waits for as inputs
+//!   ([`cabin_driver::lower()`]);
+//! - for which stamps `cabin-ninja` finds an action that waits (`read_files`);
+//! - when a stamp has the time and size of a file ([`needs_state`]);
+//! - in which directories a linker may look for its files
+//!   ([`cabin_driver::search_dirs`]).
+//!
+//! Not proven is what connects them, such as that [`FlagFiles::of`] looks up
+//! every name, and that [`FlagFiles::of_link`] looks up each one, without the
+//! separators at its start, joined to every directory, and leaves out only the
+//! files without a state.  The reason is that these have no specification:
 //! `cabin_fs::resolve_dot_dots`, `cabin_fs::canonicalize_or_input`,
 //! `str::trim_start_matches`, `Path::join`, `Path::metadata`, `Path::to_str`,
 //! `Path::starts_with`, `Path::strip_prefix`, [`Checksum::of_bytes`] and
-//! `Debug` have no specification.  This assumes that the names and the
-//! commands of links in a plan differ in 16 digits of their digests, and that
-//! `Debug` tells two results of a lookup and two commands apart.  The tests of
-//! the planner that read `flag_stamps` and those of `cabin` in
-//! `cli/flag_files.rs` cover it.
+//! `Debug`.  This part assumes that the names and the commands of links in a
+//! plan differ in 16 digits of their digests, and that `Debug` tells two
+//! results of a lookup and two commands apart.  The tests of the planner that
+//! read `flag_stamps` and those of `cabin` in `cli/flag_files.rs` cover it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -115,9 +121,10 @@ impl<'a> FlagFiles<'a> {
         waited
     }
 
-    /// Looks for `names` in `dirs`.  A file that the linker does not read
-    /// links again without need.  One that a target builds does not count: the
-    /// link itself could write it, and a fresh build lacks it.
+    /// Looks for `names` in `dirs`.  A change of a file found that the linker
+    /// does not read runs the link again without need.  A file that a target
+    /// builds counts only where [`needs_state`] says so, because the link
+    /// itself could write it and a fresh build lacks it.
     fn search(&self, dirs: &[String], names: &[String]) -> Searched {
         let (mut files, mut found) = (Vec::new(), Vec::new());
         for dir in dirs {
@@ -125,7 +132,8 @@ impl<'a> FlagFiles<'a> {
                 continue;
             };
             for name in names {
-                // An absolute name is looked for below `place` too.
+                // A name that starts with a separator is joined to `place`
+                // too, without it.
                 let path = place.join(name.trim_start_matches(std::path::is_separator));
                 let path = cabin_fs::resolve_dot_dots(&path).ok();
                 let file = path.as_deref().and_then(|path| self.file(path));
@@ -224,10 +232,12 @@ fn names_in(dialect: Dialect, flags: &[String], more_flags: &[String]) -> (names
 /// builds it, so that it is newer after each change.  With them the plan
 /// after such a change would call for a second run.
 ///
-/// Targets are built `in_packages`, in either context.  What lies there `of`
-/// a build `script` can get an older time from the script, which has run
-/// when the last plan is made.  Objects of the sources that a script
-/// generates count as its files, at the cost of that second run.
+/// `in_packages` says for each context whether the file lies where targets
+/// are built, and `of_script` whether it lies below a [`BUILD_SCRIPT_DIR`],
+/// as the files of a build script do.  Such a file can get an older time from
+/// the script, which has run when the last plan is made.  Objects below that
+/// directory, as those of the sources that a script generates, count as well,
+/// at the cost of that second run.
 fn needs_state(input: bool, in_packages: [bool; 2], of_script: bool) -> (needed: bool)
     ensures
         !needed <==> input && (in_packages@[0] || in_packages@[1]) && !of_script,

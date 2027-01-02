@@ -6,16 +6,22 @@
 //! A supplied command takes precedence over the rule except for check
 //! and archive, whose rules wrap it.
 //!
-//! The proof covers the statements of a graph, one for each action in order, each of
-//! the edge [`cabin_driver::lower()`] gives that action or the
-//! `/showIncludes` form of it, with the bindings the writer answers
-//! for that edge; and, of a source `cabin_build`'s planner placed in a
-//! target, the statement that compiles it and the one that archives or
-//! links its object, and of each target of a plan
-//! (`cabin_build::planner::fulfills`) the statements that build it, when
-//! the graph written still has that planner's actions (`cabin check`
-//! rewrites the target context's); and the `default` statement, which the
-//! parser reads as the paths it was written of.
+//! The proof covers these statements:
+//!
+//! - those of a graph: one for each action in order, each of the edge
+//!   [`cabin_driver::lower()`] gives that action or the `/showIncludes`
+//!   form of it, with the bindings the writer answers for that edge;
+//! - of a source that `cabin_build`'s planner placed in a target, the one
+//!   that compiles or assembles it and the one that archives or links its
+//!   object;
+//! - of each target of a plan (`cabin_build::planner::fulfills`), those
+//!   that build it; and
+//! - the `default` statement, which the parser reads as the paths it was
+//!   written of.
+//!
+//! What it says of a source and of a target holds when the graph written
+//! still has that planner's actions (`cabin check` rewrites the target
+//! context's).
 
 #[cfg(verus_only)]
 use camino::Utf8Path;

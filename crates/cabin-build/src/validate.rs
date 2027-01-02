@@ -5,9 +5,9 @@
 //! or MSVC-style - chosen by the lead compiler: the C++ compiler, or the
 //! C compiler of a toolchain without one.  `cabin_driver`'s lowering
 //! spells each action's argv.  Any compiler / archiver that
-//! cannot run those shapes - or that lacks the flag for a *requested*
-//! language standard - is rejected up front rather than left to fail
-//! with a confusing Ninja error.
+//! cannot run those shapes - or whose version is known to lack the flag
+//! for a *requested* language standard - is rejected up front rather
+//! than left to fail with a confusing Ninja error.
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
@@ -59,8 +59,7 @@ pub struct RequestedStandards {
 }
 
 impl RequestedStandards {
-    /// Whether any selected target compiles a `.c` source - the
-    /// signal that scopes the C-compiler checks.
+    /// Whether a C compile is among these.
     #[must_use]
     pub fn has_c_sources(&self) -> bool {
         !self.c.is_empty()
@@ -314,7 +313,8 @@ pub fn validate_toolchain_standards(
     report: &ToolchainDetectionReport,
     requested: &RequestedStandards,
 ) -> Result<(), BuildError> {
-    // `fp-contract` first: its floor is above every `/std:` one.
+    // `fp-contract` first: the `cl` version that its message names has
+    // most `/std:` flags too, so one upgrade usually settles both.
     if let (Some(cxx_tool), Some(cxx)) = (toolchain.cxx.as_ref(), report.cxx.as_ref()) {
         let cxx_spec = cxx_tool.spec.display();
         let off = &requested.fp_contract_off;

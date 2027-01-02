@@ -68,8 +68,7 @@ use hunks::{Refusal, TextLine, assemble, split_lines};
 
 /// Byte cap on any single file a patch reads from or creates in the
 /// tree.  16 MiB comfortably exceeds any real source a build-system
-/// or portability patch touches (the largest bundled amalgamation is
-/// ~9 MiB).
+/// or portability patch touches (SQLite's amalgamation is ~9 MiB).
 pub const MAX_PATCH_TARGET_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Line-count cap on a patched target.  The byte cap alone does not
@@ -77,19 +76,19 @@ pub const MAX_PATCH_TARGET_BYTES: u64 = 16 * 1024 * 1024;
 /// line record per line (and `assemble` holds a second such vector),
 /// so a 16 MiB all-newline target would allocate ~800 MiB before any
 /// verdict.  Capping the line count keeps that peak bounded while
-/// still dwarfing any real source (the largest bundled amalgamation
-/// is ~250k lines).
+/// still dwarfing any real source (SQLite's amalgamation is ~270k
+/// lines).
 pub const MAX_PATCH_TARGET_LINES: usize = 4 * 1024 * 1024;
 
-/// Cumulative cap on the bytes one declaration's patches may rewrite -
-/// the sum of every patched file's assembled size across the whole
-/// `patches` slice.  The per-target caps alone bound only one file at
-/// a time: 16 declared patches each touching every file of a tree at
-/// the extraction cap would rewrite gigabytes from a few hundred KiB
-/// of patch input.  128 MiB still admits several full rewrites of the
-/// largest realistic target (a ~9 MiB bundled amalgamation) and dwarfs
-/// the handful of small files a build-system or portability
-/// correction touches.
+/// Cumulative cap on the bytes one declaration's patches may read from
+/// and write to the tree, across the whole `patches` slice: a modified
+/// file counts with its old and its new size.  The per-target caps
+/// alone bound only one file at a time: 16 declared patches each
+/// touching every file of a tree at the extraction cap would rewrite
+/// gigabytes from a few hundred KiB of patch input.  128 MiB still
+/// admits several full rewrites of the largest realistic target
+/// (SQLite's ~9 MiB amalgamation) and dwarfs the handful of small files
+/// a build-system or portability correction touches.
 pub const MAX_PATCH_WORK_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Cumulative cap on the file entries one declaration's patches may
@@ -921,8 +920,9 @@ fn check_line_cap(patch: &str, entry: &FileEntry<'_>, bytes: &[u8]) -> Result<()
 /// every host, so a case-mismatched path a case-insensitive
 /// filesystem would resolve is reported absent - matching the Linux
 /// verifier's case-sensitive lookup and keeping behavior
-/// platform-independent.  The trees involved hold no symlinks (extraction skips them), so a
-/// plain per-component `read_dir` scan is sufficient.
+/// platform-independent.  The trees involved hold no symlinks
+/// (extraction skips them), so a plain per-component `read_dir` scan is
+/// sufficient.
 ///
 /// # Errors
 /// The underlying `read_dir` failure when a directory on the path
@@ -1605,9 +1605,9 @@ new file mode 100644 /*
     #[test]
     fn header_prefixes_other_than_a_and_b_are_rejected() {
         // The `-p1` component is discarded, so accepting an arbitrary
-        // one would leave free text in the verifier-exempt patch file
-        // - enough to smuggle C comment punctuation (`a*/`) past the
-        // grammar.  `git diff` only ever emits `a/` and `b/`.
+        // one would leave free text in a file the rebuilt tree takes as
+        // it is - enough to smuggle C comment punctuation (`a*/`) past
+        // the grammar.  `git diff` emits `a/` and `b/` by default.
         let dir = tree(&[("a.txt", "x\n")]);
         for (patch, why) in [
             (
@@ -1687,7 +1687,7 @@ new file mode 100644 /*
     fn an_entry_flood_is_rejected_before_anything_is_applied() {
         // Minimal creations are ~40 bytes of diff each, so the 1 MiB
         // per-patch cap admits tens of thousands - far too small to
-        // move the byte budget, but every one is a directory scan.
+        // move the byte budget, but every one is a file to create.
         let dir = tree(&[("keep.txt", "x\n")]);
         let patch = (0..=MAX_PATCH_FILE_ENTRIES).fold(String::new(), |mut patch, i| {
             use std::fmt::Write as _;
@@ -1829,8 +1829,8 @@ new file mode 100644 /*
     #[test]
     fn path_is_case_exact_is_case_sensitive_on_every_host() {
         // The case-exact lookup must reject a case-mismatched spelling even
-        // on a case-insensitive filesystem, so port preparation and
-        // the Linux verifier agree on whether a target exists.
+        // on a case-insensitive filesystem, so a build there and the
+        // Linux verifier agree on whether a target exists.
         let dir = tree(&[("src/foo.c", "x\n")]);
         let exact = |rel| path_is_case_exact(dir.path(), rel).unwrap();
         assert!(exact("src/foo.c"));

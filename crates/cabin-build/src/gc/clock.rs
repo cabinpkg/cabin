@@ -209,11 +209,10 @@ impl State {
     /// Given `sound`, a later command that finds the plan remembered
     /// may write nothing.  `lemma_recording_remembers` proves that a
     /// recording keeps each product of every remembered plan either
-    /// absent from the catalog or stamped with
-    /// the current count or a later one, when the clock and the catalog
-    /// it started from had them so; `lemma_remembered_use_is_protected`
-    /// proves that a collection then finds such a product within the
-    /// protected age.
+    /// absent from the catalog or stamped with the current count or a
+    /// later one, when the clock and the catalog it started from had
+    /// them so; `lemma_remembered_use_is_protected` proves that a
+    /// collection then finds such a product within the protected age.
     pub fn record(
         &mut self,
         entries: &mut BTreeMap<String, u64>,

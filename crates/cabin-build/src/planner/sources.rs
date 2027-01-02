@@ -361,9 +361,10 @@ pub(super) fn conflict_object<'a>(
     }
 }
 
-/// None refuses a module source below C++20. A target's own
-/// interfaces and those of its dependencies trigger C++ scans, but no
-/// compiler imports a C++ module into Objective-C++.
+/// Whether `source` needs a scan for modules. `None` refuses a module
+/// source below C++20. From C++20 on, a target's own interfaces and those
+/// of its dependencies, plugins aside, trigger C++ scans, but no compiler
+/// imports a C++ module into Objective-C++.
 pub(super) fn needs_scan(
     standard: LanguageStandard,
     source: &PreparedSource,

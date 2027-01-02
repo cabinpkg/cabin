@@ -726,12 +726,12 @@ pub struct UpstreamOutcome {
 /// what became of each, in the order of the first package that pins it.
 ///
 /// An archive the cache holds when the call first looks for it is left
-/// there, and so is one that a single URL of the call pins and another
-/// process puts there before its download's turn.
-/// Every other is downloaded with `download`, once for all the
-/// packages that declare its URL and cache entry: `download` is called
-/// for each of two URLs that pin the same bytes, so that each is seen
-/// to serve them.  At most [`UPSTREAM_DOWNLOADS`] download at once, and
+/// there.  So is one that another process puts there before its
+/// download's turn, when only one URL of the call pins it.  Every other
+/// is downloaded with `download`, once for all the packages that
+/// declare its URL and cache entry: `download` is called for each of
+/// two URLs that pin the same bytes, so that each is seen to serve
+/// them.  At most [`UPSTREAM_DOWNLOADS`] download at once, and
 /// [`UPSTREAM_DOWNLOADS_PER_HOST`] of them from one declared host; what
 /// `download` asks besides, such as a mirror, is not counted.  One that
 /// fails stops none of the others, and nothing here asks for it again:

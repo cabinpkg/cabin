@@ -125,9 +125,9 @@ pub enum CompilerWrapperResolutionError {
         path: PathBuf,
         selected_from: CompilerWrapperSource,
     },
-    /// Subprocess version probe failed.  Treated as a hard error in
-    /// the build path so missing wrappers do not silently slip
-    /// through; `cabin metadata` is fail-soft and reports `null`.
+    /// The wrapper's `--version` probe did not run to its end.  A
+    /// build fails on this before it compiles anything; `cabin
+    /// metadata` warns and reports `null`.
     #[error(
         "failed to run wrapper `{kind}` at {path} for version detection",
         path = path.display()

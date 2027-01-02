@@ -114,14 +114,14 @@ impl<'a> Inputs<'a> {
 
 /// Resolve a [`ResolvedToolchain`] from the supplied inputs.
 ///
-/// `ar` and at least one of `cc` and `cxx` are required; the
-/// resolver fails fast when the user's system has neither an
-/// explicit selection nor a default fallback for them.  Each
-/// compiler is otherwise best-effort: an explicit selection (CLI
-/// flag, `CC` / `CXX` env var, `[toolchain]` table) must resolve,
-/// and the documented fallback list is also tried so a system
-/// compiler is picked up without ceremony, but a missing one is
-/// *not* a hard error here.  The planner surfaces a precise
+/// `ar` and at least one of `cc` and `cxx` are required: the
+/// resolver fails when neither an explicit selection nor a default
+/// supplies them.  An explicit selection (CLI flag, `CC` / `CXX` env
+/// var, config file, `[toolchain]` table) must resolve.  A tool
+/// without one is the matching tool beside the chosen compiler, such as
+/// `clang++-18` beside `clang-18`, or else comes from the documented
+/// fallback list.  It is *not* an error here if no compiler is found for
+/// one of the two languages.  The planner surfaces a precise
 /// "missing C compiler" / "missing C++ compiler" diagnostic when
 /// (and only when) a target compiles a source of that language, so
 /// a C-only build needs no C++ compiler.

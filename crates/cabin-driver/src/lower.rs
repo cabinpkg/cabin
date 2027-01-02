@@ -80,9 +80,10 @@ pub struct LoweredAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum LoweredActionKind {
-    /// Compile a single C translation unit (`.c`) to an object file.
+    /// Compile C to an object file or a precompiled header.
     CompileC,
-    /// Compile a single C++ translation unit to an object file.
+    /// Compile C++ to an object file, a precompiled header or a header
+    /// unit.
     CompileCpp,
     /// Parse + semantic-check a C translation unit.  Produces no
     /// object file; a stamp output records success.
@@ -3439,9 +3440,9 @@ fn compile_argv_gnu(compile: &CompileAction) -> (command: Vec<String>)
 /// file name (`/Tp<file>` for C++, `/Tc<file>` for C).
 ///
 /// `cl` infers language from extension and only defaults `.cpp` / `.cxx`
-/// to C++; Cabin also classifies `.cc`, `.c++`, and `.C` as C++ (and
-/// `.c` as C).  Forcing the language makes every supported extension
-/// compile as the language Cabin classified it.
+/// to C++; Cabin classifies others as C++ too, such as `.cc` and `.C`.
+/// Forcing the language makes every supported extension compile as the
+/// language Cabin classified it.
 fn msvc_source_flag(language: SourceLanguage) -> (flag: &'static str)
     ensures
         flag@ == msvc_source_text(language),
@@ -3601,11 +3602,11 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     push_word(&mut command, "/nologo");
     // GCC and Clang interpret source files as UTF-8 by default, while
     // `cl` falls back to the machine's active code page unless told
-    // otherwise.  Pinning `/utf-8` makes the dialects agree on what a
-    // source file means, and lets UTF-8-requiring headers (e.g.
-    // {fmt}'s `static_assert` on the literal encoding) compile out of
-    // the box.  Every `cl` new enough to pass Cabin's `/std:`
-    // validation (19.10+) understands the flag, as does `clang-cl`.
+    // otherwise.  `/utf-8` makes the dialects agree on what a source
+    // file means, and headers that require UTF-8 compile (e.g. {fmt},
+    // whose `static_assert` checks the literal encoding).  Every `cl`
+    // new enough to pass Cabin's `/std:` validation (19.10+)
+    // understands the flag, as does `clang-cl`.
     push_word(&mut command, "/utf-8");
     // Without `/bigobj`, `cl` fails a translation unit that needs
     // more than 65,279 sections (C1128), which template-heavy headers
@@ -4982,7 +4983,7 @@ mod tests {
     }
 
     #[test]
-    fn gnu_object_mode_lowers_to_historic_compile_argv() {
+    fn gnu_object_mode_lowers_to_the_compile_argv() {
         let lowered = lower(
             Dialect::GnuLike,
             &BuildAction::Compile(cxx_compile(CompileMode::Object)),
@@ -5106,7 +5107,7 @@ mod tests {
     }
 
     #[test]
-    fn gnu_syntax_only_mode_lowers_to_historic_check_argv() {
+    fn gnu_syntax_only_mode_lowers_to_the_check_argv() {
         let stamp = Utf8PathBuf::from("/abs/build/main.o.check");
         let lowered = lower(
             Dialect::GnuLike,
