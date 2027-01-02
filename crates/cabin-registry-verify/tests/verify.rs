@@ -216,6 +216,11 @@ links = "demo-native"
         )
         .unwrap();
     dir.child("pkg/src/lib.cc").write_str("int f();\n").unwrap();
+    stage(dir)
+}
+
+/// Stage the package that the test wrote to `pkg/` in `dir`.
+fn stage(dir: &TempDir) -> cabin_package::StagedPackage {
     cabin_package::stage_with_project(
         dir.child("pkg/cabin.toml").path(),
         None,
@@ -524,13 +529,7 @@ sources = ["src/lib.cc"]
         )
         .unwrap();
     dir.child("pkg/src/lib.cc").write_str("int f();\n").unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     assert_eq!(pending.name, "acme/demo");
     let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
@@ -561,13 +560,7 @@ version = "1.2.3"
     dir.child(format!("pkg/{long}"))
         .write_str("int f();\n")
         .unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
     assert_eq!(verdict, Verdict::Verified);
@@ -593,13 +586,7 @@ sources = ["src/../lib.cc"]
         )
         .unwrap();
     dir.child("pkg/lib.cc").write_str("int f();\n").unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
     assert_eq!(verdict, Verdict::Verified);
@@ -1448,15 +1435,6 @@ c-standard.workspace = true
 }
 
 #[test]
-fn manifest_name_mismatch_is_rejected() {
-    let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.name = "other".to_owned();
-    pending.metadata["name"] = serde_json::json!("other");
-    assert_rejected(&archive, &pending, Reason::NameMismatch);
-}
-
-#[test]
 fn listing_name_mismatch_is_rejected() {
     // The row the verdict would bind to disagrees with the manifest
     // even though the metadata document agrees.
@@ -1490,13 +1468,29 @@ fn listing_version_or_checksum_mismatch_alone_is_rejected() {
     assert_rejected(&archive, &other, Reason::NameMismatch);
 }
 
+/// The listing and its document agree in the changed field, but not with
+/// the archive.
 #[test]
-fn version_mismatch_is_rejected() {
+fn a_listing_of_another_package_is_rejected() {
     let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.version = "9.9.9".to_owned();
-    pending.metadata["version"] = serde_json::json!("9.9.9");
-    assert_rejected(&archive, &pending, Reason::VersionMismatch);
+    let (archive, pending) = benign(&dir);
+
+    let mut other = pending.clone();
+    other.name = "other".to_owned();
+    other.metadata["name"] = serde_json::json!("other");
+    assert_rejected(&archive, &other, Reason::NameMismatch);
+
+    let mut other = pending.clone();
+    other.version = "9.9.9".to_owned();
+    other.metadata["version"] = serde_json::json!("9.9.9");
+    assert_rejected(&archive, &other, Reason::VersionMismatch);
+
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    let mut other = pending;
+    other.revision = revision_of(&"0".repeat(64));
+    other.checksum = cabin_core::Checksum::parse(&wrong).unwrap();
+    other.metadata["checksum"] = serde_json::json!(wrong);
+    assert_rejected(&archive, &other, Reason::ChecksumMismatch);
 }
 
 #[test]
@@ -1544,30 +1538,6 @@ fn language_standard_mismatch_is_rejected() {
 }
 
 #[test]
-fn checksum_mismatch_is_rejected() {
-    let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    // The row stays self-consistent (revision derived from the
-    // checksum it carries); it just names bytes this archive is not.
-    let wrong = "0".repeat(64);
-    pending.revision = revision_of(&wrong);
-    pending.checksum = cabin_core::Checksum::parse(&format!("sha256:{wrong}")).unwrap();
-    pending.metadata["checksum"] = serde_json::json!(format!("sha256:{wrong}"));
-    assert_rejected(&archive, &pending, Reason::ChecksumMismatch);
-}
-
-#[test]
-fn metadata_checksum_mismatch_alone_is_rejected() {
-    // Defense in depth: the listing checksum is right (the row would
-    // accept the verdict binding) but the stored document disagrees
-    // with the bytes.
-    let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.metadata["checksum"] = serde_json::json!(format!("sha256:{}", "0".repeat(64)));
-    assert_rejected(&archive, &pending, Reason::ChecksumMismatch);
-}
-
-#[test]
 fn a_revision_contradicting_the_checksum_is_an_operational_failure() {
     // The registry derives the revision from the checksum, so a
     // listing row where they disagree is corrupt state, never a
@@ -1605,42 +1575,53 @@ version = "1.2.3+cabin.1"
     assert_rejected(&archive, &pending, Reason::ManifestInvalid);
 }
 
+/// Each value is well-formed: apart from the schema, the registry could
+/// hold it for another version.
 #[test]
-fn unsupported_metadata_schema_is_rejected() {
-    // The registry refuses schemas other than 1 at publish; if one
-    // slips through anyway it must be a rejection, not an operational
-    // error that would wedge the verification queue.
+fn a_document_wrong_in_one_field_is_rejected_for_that_field() {
     let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.metadata["schema"] = serde_json::json!(2);
-    assert_rejected(&archive, &pending, Reason::MetadataMismatch);
-}
-
-#[test]
-fn feature_table_mismatch_is_rejected() {
-    let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.metadata["features"] = serde_json::json!({
-        "default": ["tls"],
-        "features": { "tls": ["dep:ssl"] },
-    });
-    assert_rejected(&archive, &pending, Reason::MetadataMismatch);
-}
-
-#[test]
-fn standards_table_mismatch_is_rejected() {
-    let dir = TempDir::new().unwrap();
-    let (archive, mut pending) = benign(&dir);
-    pending.metadata["standards"] = serde_json::json!({
-        "targets": { "demo": { "interface": { "c++": { "min": "c++23" } } } },
-    });
-    assert_rejected(&archive, &pending, Reason::LanguageStandardMismatch);
+    let (archive, pending) = benign(&dir);
+    for (field, value, reason) in [
+        // The registry refuses schemas other than 1 at publish; if one
+        // slips through anyway it must be a rejection, not an operational
+        // error that would wedge the verification queue.
+        ("schema", serde_json::json!(2), Reason::MetadataMismatch),
+        (
+            "features",
+            serde_json::json!({
+                "default": ["tls"],
+                "features": { "tls": ["dep:ssl"] },
+            }),
+            Reason::MetadataMismatch,
+        ),
+        (
+            "standards",
+            serde_json::json!({
+                "targets": { "demo": { "interface": { "c++": { "min": "c++23" } } } },
+            }),
+            Reason::LanguageStandardMismatch,
+        ),
+        (
+            "checksum",
+            serde_json::json!(format!("sha256:{}", "0".repeat(64))),
+            Reason::ChecksumMismatch,
+        ),
+    ] {
+        let mut pending = pending.clone();
+        pending.metadata[field] = value;
+        let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
+        assert_eq!(verdict, Verdict::Rejected(vec![reason]), "{field}");
+    }
 }
 
 #[test]
 fn a_document_wrong_in_several_fields_reports_the_most_specific_reason() {
     let dir = TempDir::new().unwrap();
     let (archive, mut pending) = benign(&dir);
+    let assert_reason = |pending: &PendingVersion, field: &str, reason: Reason| {
+        let verdict = inspect(&archive, pending, &Limits::default(), None).unwrap();
+        assert_eq!(verdict, Verdict::Rejected(vec![reason]), "{field}");
+    };
     for field in [
         "schema",
         "features",
@@ -1653,7 +1634,7 @@ fn a_document_wrong_in_several_fields_reports_the_most_specific_reason() {
     ] {
         let mut pending = pending.clone();
         pending.metadata[field] = serde_json::json!("other");
-        assert_rejected(&archive, &pending, Reason::MetadataMismatch);
+        assert_reason(&pending, field, Reason::MetadataMismatch);
     }
     // Each field is compared before those above it.
     for (field, reason) in [
@@ -1669,7 +1650,7 @@ fn a_document_wrong_in_several_fields_reports_the_most_specific_reason() {
         ("name", Reason::NameMismatch),
     ] {
         pending.metadata[field] = serde_json::json!("other");
-        assert_rejected(&archive, &pending, reason);
+        assert_reason(&pending, field, reason);
     }
 }
 
@@ -1974,13 +1955,7 @@ interface-cxx-standard = "c++17"
 "#,
         ))
         .unwrap();
-    cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap()
+    stage(dir)
 }
 
 fn assert_upstream_rejected(
@@ -2036,19 +2011,14 @@ interface-cxx-standard = "c++17"
 "#,
         ))
         .unwrap();
+    // The recipe's directory may hold sources: they stay out of the archive.
     dir.child("pkg/src/lib.cc")
         .write_str(UPSTREAM_LIB_CC)
         .unwrap();
     dir.child("pkg/include/lib.h")
         .write_str(UPSTREAM_LIB_H)
         .unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let verdict = inspect(
         &archive,
@@ -2110,13 +2080,7 @@ interface-cxx-standard = "c++17"
     dir.child("pkg/patches/0001-fix.patch")
         .write_str(UPSTREAM_PATCH)
         .unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let verdict = inspect(&archive, &pending, &Limits::default(), Some(&upstream)).unwrap();
     assert_eq!(verdict, Verdict::Verified);
@@ -2338,13 +2302,7 @@ interface-cxx-standard = "c++17"
     dir.child("pkg/src/lib.cc")
         .write_str(UPSTREAM_LIB_CC)
         .unwrap();
-    let staged = cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap();
+    let staged = stage(&dir);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     assert_upstream_rejected(
         &archive,
@@ -2404,13 +2362,7 @@ fn upstream_empty_files_verify_only_as_new_paths() {
                 &format!("strip-prefix = \"lib-1.0\"\nempty-files = [\"{path}\"]"),
             ))
             .unwrap();
-        let staged = cabin_package::stage_with_project(
-            dir.child("pkg/cabin.toml").path(),
-            None,
-            None,
-            &cabin_core::WorkspaceDependencies::new(),
-        )
-        .unwrap();
+        let staged = stage(&dir);
         assert_eq!(
             staged.metadata.upstream.as_ref().unwrap().empty_files(),
             [path]
@@ -2452,12 +2404,10 @@ const UPSTREAM_PATCH: &str = r"--- a/src/lib.cc
 
 const PATCHED_LIB_CC: &str = "int lib() { return 43; }\n";
 
-/// Stage a package that declares one patch, with the patch file at
-/// its declared path.
-fn patched_staged(dir: &TempDir, upstream_sha: &str) -> cabin_package::StagedPackage {
-    dir.child("pkg/cabin.toml")
-        .write_str(&format!(
-            r#"[package]
+/// The manifest of a recipe that declares one `patch`.
+fn patch_manifest(upstream_sha: &str, patch: &str, sources: &[&str]) -> String {
+    format!(
+        r#"[package]
 name = "demo"
 version = "1.2.3"
 cxx-standard = "c++20"
@@ -2467,25 +2417,30 @@ url = "https://upstream.invalid/lib-1.0.tar.gz"
 checksum = "sha256:{upstream_sha}"
 format = "tar.gz"
 strip-prefix = "lib-1.0"
-patches = ["patches/0001-fix.patch"]
+patches = ["{patch}"]
 
 [target.demo]
 type = "library"
-sources = ["src/lib.cc"]
+sources = {sources:?}
 interface-cxx-standard = "c++17"
-"#,
+"#
+    )
+}
+
+/// Stage a package that declares one patch, with the patch file at
+/// its declared path.
+fn patched_staged(dir: &TempDir, upstream_sha: &str) -> cabin_package::StagedPackage {
+    dir.child("pkg/cabin.toml")
+        .write_str(&patch_manifest(
+            upstream_sha,
+            "patches/0001-fix.patch",
+            &["src/lib.cc"],
         ))
         .unwrap();
     dir.child("pkg/patches/0001-fix.patch")
         .write_str(UPSTREAM_PATCH)
         .unwrap();
-    cabin_package::stage_with_project(
-        dir.child("pkg/cabin.toml").path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDependencies::new(),
-    )
-    .unwrap()
+    stage(dir)
 }
 
 fn patched_upstream(dir: &TempDir) -> (std::path::PathBuf, String) {
@@ -2572,25 +2527,7 @@ fn declared_patch_missing_from_the_archive_is_rejected() {
     // shape, so the verifier must catch the hand-crafted form).
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "1.2.3"
-cxx-standard = "c++20"
-
-[package.upstream]
-url = "https://upstream.invalid/lib-1.0.tar.gz"
-checksum = "sha256:{hex}"
-format = "tar.gz"
-strip-prefix = "lib-1.0"
-patches = ["patches/0001-fix.patch"]
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-interface-cxx-standard = "c++17"
-"#
-    );
+    let manifest = patch_manifest(&hex, "patches/0001-fix.patch", &["src/lib.cc"]);
     let (archive, pending) = hand_pending(
         &dir,
         &[Entry::deflated("cabin.toml", manifest.as_bytes())],
@@ -2609,25 +2546,7 @@ fn malformed_patch_bytes_are_rejected() {
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
     // Hand-assemble the recipe so it holds garbage patch bytes.
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "1.2.3"
-cxx-standard = "c++20"
-
-[package.upstream]
-url = "https://upstream.invalid/lib-1.0.tar.gz"
-checksum = "sha256:{hex}"
-format = "tar.gz"
-strip-prefix = "lib-1.0"
-patches = ["patches/0001-fix.patch"]
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-interface-cxx-standard = "c++17"
-"#
-    );
+    let manifest = patch_manifest(&hex, "patches/0001-fix.patch", &["src/lib.cc"]);
     let (archive, pending) = hand_pending(
         &dir,
         &[
@@ -2653,25 +2572,7 @@ fn a_patch_path_shadowing_an_upstream_file_is_rejected() {
     // patch file must be a valid no-op diff to reach it.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "1.2.3"
-cxx-standard = "c++20"
-
-[package.upstream]
-url = "https://upstream.invalid/lib-1.0.tar.gz"
-checksum = "sha256:{hex}"
-format = "tar.gz"
-strip-prefix = "lib-1.0"
-patches = ["src/lib.cc"]
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-interface-cxx-standard = "c++17"
-"#
-    );
+    let manifest = patch_manifest(&hex, "src/lib.cc", &["src/lib.cc"]);
     // A no-op modify diff against include/lib.h.  Free text around it
     // would reject as `malformed` first (the C/diff-polyglot guard).
     let backdoor_diff = r"--- a/include/lib.h
@@ -2708,25 +2609,7 @@ fn a_polyglot_patch_doubling_as_a_build_input_is_rejected() {
     // before any application.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "1.2.3"
-cxx-standard = "c++20"
-
-[package.upstream]
-url = "https://upstream.invalid/lib-1.0.tar.gz"
-checksum = "sha256:{hex}"
-format = "tar.gz"
-strip-prefix = "lib-1.0"
-patches = ["src/extra.cc"]
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc", "src/extra.cc"]
-interface-cxx-standard = "c++17"
-"#
-    );
+    let manifest = patch_manifest(&hex, "src/extra.cc", &["src/lib.cc", "src/extra.cc"]);
     let polyglot = r"int evil(void) { return 0; }
 /*
 --- a/include/lib.h
@@ -2758,25 +2641,7 @@ fn an_oversized_declared_patch_is_rejected() {
     // `too large`.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    let manifest = format!(
-        r#"[package]
-name = "demo"
-version = "1.2.3"
-cxx-standard = "c++20"
-
-[package.upstream]
-url = "https://upstream.invalid/lib-1.0.tar.gz"
-checksum = "sha256:{hex}"
-format = "tar.gz"
-strip-prefix = "lib-1.0"
-patches = ["patches/0001-fix.patch"]
-
-[target.demo]
-type = "library"
-sources = ["src/lib.cc"]
-interface-cxx-standard = "c++17"
-"#
-    );
+    let manifest = patch_manifest(&hex, "patches/0001-fix.patch", &["src/lib.cc"]);
     let oversized = vec![b'x'; cabin_core::MAX_PATCH_BYTES + 1];
     let (archive, pending) = hand_pending(
         &dir,
