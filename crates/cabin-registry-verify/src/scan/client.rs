@@ -256,7 +256,6 @@ proof fn lemma_taken<F: Fn(&str) -> String>(
     hide(super::layout::archive);
     hide(records);
     hide(directory);
-    Limits::lemma_shipped();
     let all = listing(files, names, modes);
     assert forall|i: int| 0 <= i < files.len() implies (#[trigger] files[i]).name.len() <= MAX_PATH_BYTES by {
         assert(names[i] == names[i]);
@@ -305,7 +304,6 @@ pub(super) proof fn lemma_client_takes<Text, Fold, Decode>(
     hide(named_as);
     hide(parted);
     hide(settled);
-    Limits::lemma_shipped();
     let limits = Limits::shipped();
     let files = choose|files: Seq<File>| #[trigger] archive(bytes, files) && files.len() <= limits.max_entries
         && exists|names: Names| #[trigger] super::passes(files, bytes.len(), limits, text, fold, decode, names, found);

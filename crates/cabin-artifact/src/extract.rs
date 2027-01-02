@@ -662,7 +662,8 @@ fn safe_extract_tar_gz_with_limits(
         path: archive.to_path_buf(),
         source,
     };
-    let compressed_size = fs::metadata(archive).map_err(io_error)?.len();
+    let f = File::open(archive).map_err(io_error)?;
+    let compressed_size = f.metadata().map_err(io_error)?.len();
     let cap = limits.stream_cap(compressed_size);
     let metadata_cap = limits.metadata_cap();
     let budget = Rc::new(Cell::new(Budget {
@@ -671,7 +672,6 @@ fn safe_extract_tar_gz_with_limits(
         in_body: false,
         exceeded: None,
     }));
-    let f = File::open(archive).map_err(io_error)?;
     let dec = flate2::read::GzDecoder::new(f);
     let mut tar = tar::Archive::new(CappedReader {
         inner: dec,
