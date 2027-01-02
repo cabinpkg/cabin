@@ -18,7 +18,7 @@ pub struct ResolveOutput {
     /// Standard-compatibility notes of an
     /// [`IncompatibleStandards::Fallback`](cabin_core::IncompatibleStandards::Fallback)
     /// resolution, at most one per index package; see [`HeldBack`] for
-    /// the three shapes.  Empty under `Allow`; ordinary semver
+    /// the shapes.  Empty under `Allow`; ordinary semver
     /// hold-backs are never reported.  Sorted by package name.
     pub held_back: Vec<HeldBack>,
 }

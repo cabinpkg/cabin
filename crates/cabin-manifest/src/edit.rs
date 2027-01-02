@@ -1,17 +1,15 @@
 //! Format-preserving editing of `cabin.toml` dependency tables.
 //!
-//! `cabin add` / `cabin remove` need to insert and delete
-//! `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]`
-//! entries without disturbing the rest of the manifest.  The serde-based parser in the crate's
-//! `parse` module is lossy (it discards comments, ordering, and
+//! Inserting or deleting an entry of a dependency table must not
+//! disturb the rest of the manifest.  The serde-based parser in the
+//! crate's `parse` module is lossy (it discards comments, ordering, and
 //! whitespace), so this module wraps [`toml_edit`]'s document model
 //! instead, which round-trips formatting and comments.
 //!
-//! The schema written here - the `version` / `path` /
-//! `features` / `default-features` keys - must stay in step with the
-//! parsing schema in the `raw` and `parse::dependency` modules;
-//! keeping both in the same crate is deliberate so a schema change
-//! touches one place.  The workspace-marker rewrite
+//! The keys written here must stay in step with the parsing schema in
+//! the `raw` and `parse::dependency` modules; keeping both in the same
+//! crate is deliberate so a schema change touches one place.  The
+//! workspace-marker rewrite
 //! ([`normalize_workspace_markers`]) lives here for the same reason:
 //! the `{ workspace = true }` marker shapes it rewrites must stay in
 //! step with the marker shapes the parser accepts.
@@ -427,8 +425,8 @@ pub fn upsert_dependency(
 ///
 /// Returns `true` when an entry was removed, `false` when it was
 /// absent.  If the table becomes empty, the table header itself is
-/// removed too (matching `cargo remove`), and so is a `[target.'cfg(..)']`
-/// table that held nothing else.  An empty table stays where
+/// removed too, and so is a `[target.'cfg(..)']` table that held
+/// nothing else.  An empty table stays where
 /// [`check_condition_order`] would otherwise fail.  All comments above a
 /// removed header are gone until [`keep_separate_comments`] restores
 /// those that an empty line separates from it.
@@ -847,23 +845,21 @@ fn indent(prefixes: impl Iterator<Item = String>) -> String {
 /// inline table (`fmt = { workspace = true }`), the dotted key
 /// (`fmt.workspace = true`), and the header table
 /// (`[dependencies.fmt]` with `workspace = true`).  A dependency
-/// marker with sibling keys (`optional` / `features` /
-/// `default-features`) keeps its siblings: `workspace = true` is
-/// swapped for `version = "<req>"` in place.
+/// marker with sibling keys, such as `optional`, keeps its siblings:
+/// `workspace = true` is swapped for `version = "<req>"` in place.
 ///
 /// Format-preserving: the value takes the marker's place and keeps
 /// the comments around it.  A header table that holds nothing but
 /// the marker re-renders as `key = "value"` at the end of the
 /// enclosing table's value entries, without its comments, and
 /// comments inside an inline table that spans lines can be dropped.
-/// `cabin package` uses this to normalize the archived manifest so
-/// a published package is self-contained (Cargo's
-/// normalized-manifest approach, scoped to the marker fields).
+/// The manifest in a package archive is normalized this way, so that
+/// a published package is self-contained.
 ///
 /// `resolved` must be the loader-resolved package: an
-/// unresolved marker in it is an invariant violation
-/// (debug-asserted by the `*_standard_value()` accessors, surfacing
-/// as [`EditError::MissingResolvedField`] in release builds).
+/// unresolved marker in it is an invariant violation.  It surfaces as
+/// [`EditError::MissingResolvedField`], or for a standard field as a
+/// failed debug assertion where those are enabled.
 /// Likewise every dependency marker must have an entry with a
 /// requirement in `dependencies`.
 ///
@@ -1225,9 +1221,9 @@ pub fn declared_source(doc: &DocumentMut, place: &Place, name: &str) -> Option<N
         .find(|dep| dep.version.is_some() || dep.path.is_some() || dep.workspace)
 }
 
-/// Update an existing entry.  `dep` cannot spell
-/// `ignore-interface-standard` or `targets`, so an entry rebuilt from
-/// it alone would silently lose them.
+/// Update an existing entry.  `dep` has no field for some of an
+/// entry's keys, such as `targets`, so an entry rebuilt from it alone
+/// would silently lose them.
 fn update_dependency(entry: &mut Item, dep: &NewDependency) {
     if entry.is_table_like() {
         set_fields(entry, dep);

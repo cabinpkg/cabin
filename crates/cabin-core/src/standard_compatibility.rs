@@ -1,4 +1,4 @@
-//! Resolver-level standard-compatibility core.
+//! Standard compatibility between a dependency and its consumers.
 //!
 //! Pure data and logic only: no I/O, no logging, no globals.
 //!
@@ -112,8 +112,8 @@ pub proof fn lemma_exact_levels()
     lemma_cxx_levels_are_a_chain();
 }
 
-/// Membership alone cannot tell a minimum from a range ending at
-/// today's highest standard, or the least minimum from no constraint.
+/// Membership alone cannot tell a minimum from a range ending at the
+/// highest level of the chain, or the least minimum from no constraint.
 proof fn lemma_same_requirement<S: Ord>(a: Requirement<S>, b: Requirement<S>)
     requires
         obeys_cmp::<S>(),
@@ -1043,11 +1043,10 @@ pub fn sees(language: Option<SourceLanguage>, left_out: Option<SourceLanguage>) 
 
 /// The `[resolver] incompatible-standards` preference knob.
 ///
-/// The value vocabulary is deliberately identical to Cargo's
-/// `resolver.incompatible-rust-versions` (`allow` / `fallback`), and
-/// the semantics mirror it: standards are a *version-selection
-/// preference*, never a hard constraint on solvability.  See
-/// "Version selection" in `docs/language-standards.md`.
+/// Standards are a *version-selection preference*, never a hard
+/// constraint on solvability.  The value names follow Cargo's
+/// `resolver.incompatible-rust-versions`.  See "Version selection" in
+/// `docs/language-standards.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum IncompatibleStandards {
     /// Standards have no influence on version selection - selection is
@@ -1064,7 +1063,7 @@ pub enum IncompatibleStandards {
 }
 
 impl IncompatibleStandards {
-    /// Both values, for enumeration in tests and diagnostics.
+    /// Every value, for enumeration in tests and diagnostics.
     pub const ALL: [Self; 2] = [Self::Allow, Self::Fallback];
 
     /// The canonical spelling used in config, env vars, and messages.
@@ -1076,8 +1075,8 @@ impl IncompatibleStandards {
         }
     }
 
-    /// Parse a config / env-var value.  The accepted spellings are
-    /// Cargo's verbatim.
+    /// Parse a config / env-var value, which must be spelled exactly
+    /// as [`Self::as_str`] spells it.
     ///
     /// # Errors
     /// Returns [`UnknownIncompatibleStandards`] for any other value.
@@ -1371,7 +1370,7 @@ mod tests {
 
         // Every non-bounded shape stays upward closed - including
         // forbidden (vacuously) - and so does a range reaching the
-        // top of today's chain.
+        // top of the chain.
         assert!(upward_closed(
             Requirement::<CxxStandard>::Unconstrained,
             &CxxStandard::ALL
@@ -1653,8 +1652,8 @@ mod tests {
         }
     }
 
-    /// `IncompatibleStandards` round-trips Cargo's verbatim vocabulary
-    /// and rejects anything else; `fallback` is the default.
+    /// `IncompatibleStandards` round-trips its values and rejects
+    /// anything else; `fallback` is the default.
     #[test]
     fn incompatible_standards_parses_cargo_vocabulary() {
         assert_eq!(

@@ -1,6 +1,5 @@
-//! The dependency walk both index sources share: the file loader
-//! reads each package document from disk by name, and
-//! `cabin-index-http` fetches it.
+//! The dependency walk that every index source shares.  A source
+//! passes its own way to read package documents by name.
 
 use std::collections::{BTreeMap, BTreeSet};
 

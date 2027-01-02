@@ -496,9 +496,8 @@ fn named_target<'a>(
 }
 
 /// Parsed contents of one `[target.'cfg(...)']` entry, captured
-/// up-front so its dependency, toolchain, profile, source, and
-/// interface-define tables can be folded into the package model and root settings
-/// alongside their unconditional counterparts.
+/// up-front so its tables can be folded into the package model and
+/// root settings alongside their unconditional counterparts.
 /// Condition checking needs only the presence of dependencies,
 /// independently of how their values are parsed.
 #[verus_verify]

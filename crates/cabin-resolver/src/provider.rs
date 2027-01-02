@@ -21,15 +21,14 @@
 //! ## Targeted errors
 //!
 //! `PubGrub`'s `NoSolution` variant only carries a derivation
-//! tree, not Cabin's actionable error variants.  Root-level
-//! errors (`UnknownPackage`, `NoMatchingVersion`,
-//! `AllMatchingVersionsYanked`, every `Locked*` variant but
-//! `LockedVersionLacksFeature` for direct dependencies) are
-//! produced ahead of time in [`crate::preflight`].  Transitive
+//! tree, not Cabin's actionable error variants.
+//! [`crate::preflight`] checks the root's own dependencies before the
+//! solve.  The errors that only the solve can find, such as transitive
 //! `Locked`-mode failures, and `LockedVersionLacksFeature` for any
 //! package, surface here, returned through `PubGrub`'s
 //! `ErrorRetrievingDependencies` or `ErrorChoosingVersion` as their
-//! original [`ResolveError`].
+//! original [`ResolveError`].  A mode other than `Locked` that keeps
+//! the pins checks them over the solution (`check_locked_pin_listed`).
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -233,7 +232,7 @@ impl<'a> Provider<'a> {
     /// Cabin.
     ///
     /// Verus has no model of the version-keyed maps it is looked up in, nor
-    /// of the `PubGrub` ranges and constraints of its two callers;
+    /// of the `PubGrub` ranges and constraints of its callers;
     /// `an_unreadable_pin_moves_only_by_an_update` covers that
     /// `choose_version` keeps it, and
     /// `a_current_revision_does_not_speak_for_an_unreadable_pinned_one`
@@ -608,8 +607,8 @@ impl<'a> Provider<'a> {
 }
 
 impl crate::ResolveOutput {
-    /// Only the versions the solution selected have known registry
-    /// supplies when checking an omitted activation.
+    /// The packages that the solution takes from the index, each with
+    /// its selected version.
     pub fn registry_versions(&self) -> impl Iterator<Item = (&PackageName, &Version)> {
         self.packages
             .iter()

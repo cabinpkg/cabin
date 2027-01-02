@@ -101,8 +101,7 @@ pub struct FeatureResolution {
     /// dev edges only where activated).  `per_package` is seeded
     /// for every graph index, so this - not its key set - is the
     /// exact reachable set; consumers that must not observe
-    /// disabled optional path dependencies (the `links` uniqueness
-    /// check) scope to it.
+    /// disabled optional path dependencies scope to it.
     pub included: BTreeSet<usize>,
     /// Active edges of included packages onto versioned dependencies
     /// the graph holds no package for (registry dependencies before
@@ -241,13 +240,11 @@ pub enum FeatureResolverError {
 /// dependencies.
 ///
 /// `dev_active_for` names the packages whose `[dev-dependencies]`
-/// are activated for this invocation (`cabin test` passes the
-/// selected primary packages; ordinary commands pass an empty
-/// set).  Dev declarations of listed packages participate in
-/// resolution even before a registry edge is materialized, so a
-/// feature entry referencing a versioned dev dep resolves instead
-/// of erroring pre-fetch.  Activation never propagates: only the
-/// listed packages' dev declarations participate.
+/// are activated for this invocation.  Dev declarations of listed
+/// packages participate in resolution even before a registry edge is
+/// materialized, so a feature entry referencing a versioned dev dep
+/// resolves instead of erroring pre-fetch.  Activation never
+/// propagates: only the listed packages' dev declarations participate.
 ///
 /// # Errors
 /// Returns [`FeatureResolverError::UnknownRootFeature`] when the
@@ -318,19 +315,18 @@ pub fn resolve_features(
 /// members - those included under *every* possible incoming edge
 /// request - are `included`: the roots and what their non-optional
 /// edges reach, including optional dependencies those edges' own
-/// feature requests enable.  The real request
-/// belongs to the dependents' edges (`features` /
-/// `default-features`), which the callers' resolution layer does
-/// not interpret for index edges - and assuming any particular
-/// request (defaults, say) would include packages the real edges
-/// disable.  Exact, edge-aware consumers must re-resolve over the
-/// final graph once those edges are known.
+/// feature requests enable.  The real request belongs to the
+/// dependents' edges (`features` / `default-features`), and a
+/// dependent can be a registry package that this graph does not hold.
+/// Assuming any particular request (defaults, say) would include
+/// packages the real edges disable.  An exact answer needs a
+/// resolution that knows those edges.
 ///
 /// # Errors
 /// Propagates [`resolve_features`]'s worklist errors.  The empty
 /// request cannot raise `UnknownRootFeature`, but the islands'
-/// own feature tables still drain: a fork's manifest can carry
-/// any of the other [`FeatureResolverError`] variants.
+/// own feature tables still drain, and an entry that package
+/// validation lets through can still fail.
 pub fn resolve_fork_island_features(
     graph: &PackageGraph,
     fork_roots: &[usize],

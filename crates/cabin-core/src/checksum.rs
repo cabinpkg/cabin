@@ -1,13 +1,14 @@
 //! The shared checksum representation: `sha256:<64 lowercase hex>`.
 //!
-//! Wherever a digest of package-archive bytes crosses a boundary -
-//! manifests, lockfiles, index entries, registry payloads, vendor
-//! metadata, diagnostics - it is serialized in this self-describing
-//! spelling.  [`Checksum`] parses it strictly, holds it canonically,
-//! and renders it back; a checksum boundary being added or changed
-//! parses into the type instead of threading raw strings.  `sha256`
-//! is the only supported algorithm; a future algorithm changes the
-//! accepted prefixes, not the key names.
+//! Wherever Cabin reads or writes the digest of a package archive or an
+//! upstream archive as data - a manifest, a lockfile, an index entry, a
+//! registry payload, vendor metadata - it is serialized in this
+//! self-describing spelling.
+//! [`Checksum`] parses it strictly, holds it canonically, and renders
+//! it back; a checksum boundary being added or changed parses into the
+//! type instead of threading raw strings.  The prefix names the
+//! algorithm, so that no key name has to; `sha256` is the only
+//! supported one.
 //!
 //! A packaging-revision id (the digest's leading 16 hex characters,
 //! see [`crate::registry`]) is a derived *identifier*, not a

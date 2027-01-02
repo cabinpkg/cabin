@@ -2,11 +2,9 @@
 //! registry clients and writers.
 //!
 //! The schema version, the `kind` discriminant, and the
-//! relative-subdirectory safety rule for a file registry's
-//! `config.json` live here so the readers (`cabin-index`,
-//! `cabin-index-http`) and the writer (`cabin-registry-file`)
-//! validate one contract, and so does what the clients read of a
-//! refusal.
+//! relative-subdirectory safety rule for a registry's `config.json`
+//! live here so that its readers and its writer validate one contract.
+//! What the clients read of a registry's refusal lives here too.
 //! `cabin-core` carries no I/O - each crate keeps its own error type
 //! and maps the shared predicates and message helpers into its own
 //! diagnostic.
@@ -97,10 +95,10 @@ pub fn login_serves(origin: Option<&str>, loopback: bool) -> bool {
     }
 }
 
-/// Error message for a registry *mutation* surface (`cabin publish
-/// --index-url` / `cabin yank`) used while the experimental
-/// remote-registry client is disabled.  Shared so every gated
-/// command rejects with identical wording.
+/// Error message for a command that changes a remote registry, a dry
+/// run with `--index-url` included, while the experimental
+/// remote-registry client is disabled.  Shared so every gated command
+/// rejects with identical wording.
 #[must_use]
 pub fn remote_registry_command_error(command: &str) -> String {
     format!(
@@ -116,10 +114,9 @@ pub fn remote_registry_command_error(command: &str) -> String {
 /// (`cabin-index-http`'s `parse_base_url`): `http` / `https` schemes
 /// only, a well-formed host, and no `userinfo` credentials.  Plain
 /// `http` beyond loopback is refused later, where a request would be
-/// sent (`cabin-registry-api`'s `RegistryApi::new` and
-/// `cabin-index-http`'s `HttpIndex::search`).  The message
-/// never echoes the raw value (`url::ParseError` renders a static
-/// description), so a credential-bearing URL cannot leak into logs.
+/// sent.  The message never echoes the raw value (`url::ParseError`
+/// renders a static description), so a credential-bearing URL cannot
+/// leak into logs.
 #[must_use]
 pub fn api_url_error(value: &str) -> Option<String> {
     let parsed = match url::Url::parse(value) {

@@ -1,7 +1,7 @@
 //! Byte-size values such as the `[gc] max-size` budget.
 //!
-//! The parser lives in `cabin-core` because config parsing and the CLI
-//! both read the same spelling.
+//! Every input that takes a size goes through this parser, so they all
+//! have one spelling.
 
 use thiserror::Error;
 use vstd::prelude::*;

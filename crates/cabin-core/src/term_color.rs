@@ -1,19 +1,9 @@
 //! Typed model for Cabin's terminal-color choice.
 //!
-//! This is a single-purpose enum mirroring Cargo's `--color`
-//! tri-state (`auto` / `always` / `never`).  It lives in
-//! `cabin-core` so the env and config layers share one parsing
-//! rule and one error wording.
-//!
-//! Parsing is implemented for `&str` inputs that come from two
-//! places:
-//! - the `CABIN_TERM_COLOR` environment variable, parsed via
-//!   [`ColorChoice::from_env_value`];
-//! - config files (and any other typed-string source), parsed via
-//!   [`ColorChoice::from_config_value`].
-//!
-//! `--color` is parsed by clap through a `ValueEnum` mirror
-//! (`CliColorChoice` in `cabin`) that converts into this type.
+//! The type lives in `cabin-core` so that every layer below the command
+//! line shares one parsing rule.  `--color` is parsed by clap through a
+//! `ValueEnum` mirror (`CliColorChoice` in `cabin`) that converts into
+//! this type.
 
 use std::fmt;
 
@@ -23,7 +13,7 @@ pub enum ColorChoice {
     /// Emit colors only when the output stream is connected to a
     /// terminal and the environment does not opt out (e.g.
     /// `NO_COLOR`).
-    /// This is Cabin's default and Cargo's default.
+    /// This is the default.
     #[default]
     Auto,
     /// Always emit colors, even when output is redirected.
@@ -155,8 +145,7 @@ mod tests {
 
     #[test]
     fn from_env_value_does_not_normalize_case() {
-        // Mirrors Cargo's behavior: `Always` is rejected.  The
-        // documented spellings are lowercase; accepting a
+        // The documented spellings are lowercase; accepting a
         // mixed-case value here would create an inconsistent
         // grammar between CLI and env parsing.
         assert!(ColorChoice::from_env_value("Always").is_err());

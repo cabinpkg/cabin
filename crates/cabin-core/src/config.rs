@@ -1,5 +1,5 @@
-//! Features - public, additive, named-boolean capabilities used
-//! to gate optional dependencies and per-edge feature requests.
+//! The features of a package - public, additive, named-boolean
+//! capabilities - and its resolved [`BuildConfiguration`].
 //!
 //! A Feature may be enabled by the package's user or by a
 //! downstream consumer.  Feature implication arrows form a directed
@@ -436,10 +436,8 @@ pub struct ToolchainSummary {
     /// `/opt/llvm/bin/clang++`, …); absolute resolved paths from
     /// PATH discovery are deliberately omitted.
     pub tools: BTreeMap<String, String>,
-    /// `(kind -> source label) ` parallel to `tools`.  Source
-    /// labels are the stable [`crate::ToolSource`] strings (`cli`,
-    /// `env`, `*-config`, `manifest`, `manifest-conditional`,
-    /// `default`).
+    /// `(kind -> source label) ` parallel to `tools`, with the stable
+    /// labels of [`crate::ToolSource`].
     pub sources: BTreeMap<String, String>,
     /// Optional compiler wrapper (e.g. `ccache`, `sccache`)
     /// applied to C and C++ compile commands.  `None` when no
@@ -490,7 +488,7 @@ pub struct BuildConfigurationInput<'a> {
     pub package: &'a str,
     /// Declared `[features]` table for the package.
     pub features: &'a Features,
-    /// CLI / config selection request (features).
+    /// The features that the caller asks for.
     pub request: &'a SelectionRequest,
     /// Already-resolved profile.
     pub profile: ResolvedProfile,
@@ -814,12 +812,8 @@ fn hash_target(hasher: &mut Sha256, target: &crate::Target) {
     }
 }
 
-/// The sections that come from the targets: their types, sources,
-/// dependencies and required features, their own definitions and
-/// include directories, their interface definitions,
-/// their per-source instruction sets, their `fp-contract`,
-/// `float-store`, `strict-aliasing`, `wrapv` and `objc-arc`, their
-/// header imports, and their precompiled headers.
+/// The sections that come from the targets: each target's own
+/// ([`hash_target`]), then those that hold one setting of all targets.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     for target in targets {
         hash_target(hasher, target);

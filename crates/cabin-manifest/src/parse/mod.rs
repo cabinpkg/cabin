@@ -353,10 +353,8 @@ fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, Mani
     // Split `[target.*]` entries into two groups:
     //
     // 1. Conditional tables - entry name is a `cfg(...)`
-    //    expression.  Their values may hold `dependencies`,
-    //    `dev-dependencies`, `build-dependencies`, `toolchain`,
-    //    `profile`, `sources`, and `interface-defines`; anything else
-    //    is rejected.
+    //    expression and the value is a
+    //    `RawConditionalTargetTable`-shaped table.
     // 2. Buildable C/C++ targets - entry name is a target
     //    identifier and the value is a `RawTarget`-shaped table.
     //    A dependency sub-table there is rejected with

@@ -10,8 +10,8 @@
 //!
 //! - the workspace-root `cabin.toml`'s `[patch]` table
 //!   (root/workspace policy);
-//! - any `.cabin/config.toml`'s `[patch]` table (user / workspace
-//!   / package / explicit policy from the config layer).
+//! - a config file's `[patch]` table (user / workspace / package /
+//!   explicit policy from the config layer).
 //!
 //! Both forms produce the same typed model.  `cabin-workspace`
 //! merges the two (a config entry overrides the manifest entry for
@@ -49,9 +49,8 @@ impl PatchSource {
     }
 
     /// Build a [`PatchSource`] from a `[patch]` row's `path` field,
-    /// trimmed.  Shared by the manifest and config parsers; each
-    /// caller keeps its own outer error wrapping and its own
-    /// package-name validation.
+    /// trimmed.  The caller adds its own error context and validates
+    /// the package name.
     ///
     /// # Errors
     /// Returns [`PatchValidationError::MissingSource`] when `raw_path` is
@@ -80,7 +79,7 @@ impl PatchSource {
 pub enum PatchProvenance {
     /// The workspace-root `cabin.toml`'s `[patch]` table.
     Manifest,
-    /// A `.cabin/config.toml`'s `[patch]` table.  The inner
+    /// A config file's `[patch]` table.  The inner
     /// [`ConfigValueSource`] identifies which config file
     /// supplied the value.
     Config(ConfigValueSource),

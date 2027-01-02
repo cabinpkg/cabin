@@ -1,10 +1,7 @@
-//! Helpers shared by the root preflight and the transitive
-//! `choose_version` path when validating a lockfile-pinned
-//! candidate: [`validate_locked_metadata`], the missing / checksum
-//! check both call sites need to run in the same order before the
-//! constraint check, and [`check_locked_pin_listed`], its
-//! missing / checksum part that every mode keeping pins runs over the
-//! solution.
+//! Checks of a candidate that the lockfile pins:
+//! [`validate_locked_metadata`], the missing / checksum check of
+//! `Locked` mode, and [`check_locked_pin_listed`], the part of it that
+//! the other modes keeping pins run over the solution.
 
 use cabin_core::PackageName;
 use cabin_index::{IndexEntry, VersionMetadata};
@@ -41,9 +38,9 @@ pub(crate) fn validate_locked_metadata(
     // A checksum-free lockfile record cannot name a revision of a
     // version that has them: falling back to the current revision
     // would silently break the locked-reproduction guarantee, so
-    // this path (only reachable via a hand-edited lockfile) is a
-    // hard error in `Locked` mode - the only mode that runs this
-    // validation.
+    // this is a hard error in `Locked` mode - the only mode that runs
+    // this validation.  Cabin writes such a record for a version that
+    // the index lists without revisions.
     if locked.checksum.is_none() && meta.checksum.is_some() {
         return Err(ResolveError::LockedChecksumMissing {
             name: name.as_str().to_owned(),
@@ -95,9 +92,8 @@ fn locked_metadata<'a>(
 
 /// The lockfile checksum pins a packaging revision.  A superseded
 /// revision still satisfies the pin while the index lists it.  Entries
-/// for an index version without revisions (resolver-only fixtures)
-/// skip the check - such a version cannot be fetched at all, so there
-/// is no revision to pin.
+/// for an index version without revisions skip the check - such a
+/// version cannot be fetched at all, so there is no revision to pin.
 fn check_locked_revision(
     name: &PackageName,
     locked: &LockedVersion,

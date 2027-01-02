@@ -4,8 +4,8 @@ use crate::config::InvalidFeatureEntryKind;
 use crate::model::DependencyKind;
 
 /// Errors produced when validating values that compose the internal package
-/// model.  Independent of manifest-parsing and CLI errors, so the manifest,
-/// config, and lockfile layers share one validation surface.
+/// model.  Independent of manifest-parsing and CLI errors, so that every
+/// layer that reads such values shares one validation surface.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ValidationError {
     #[error("package name must not be empty")]

@@ -93,10 +93,9 @@ impl SourceLanguage {
 /// Classify a source file by its filename extension.  Returns
 /// `None` when the extension is missing or unrecognized.
 ///
-/// Extension matching is case-sensitive on the lower-case forms
-/// (`.c`, `.m`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.mm`) and accepts the
-/// upper-case `.C` extension that traditionally indicates a C++
-/// translation unit on POSIX systems.  A C++ module source
+/// Extension matching is case-sensitive.  Every extension is lower
+/// case, except `.C`, which traditionally indicates a C++ translation
+/// unit on POSIX systems.  A C++ module source
 /// ([`is_module_source`]) is a C++ source.
 #[verus_spec(language =>
     ensures

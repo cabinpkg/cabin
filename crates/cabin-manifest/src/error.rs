@@ -323,8 +323,8 @@ pub enum ManifestError {
     // -----------------------------------------------------------------
     // Toolchain / build-flag errors.
     // -----------------------------------------------------------------
-    /// `[toolchain].cc` / `cxx` / `ar` was set to an empty or
-    /// whitespace-only string.
+    /// A `[toolchain]` key was set to an empty or whitespace-only
+    /// string.
     #[error("[toolchain] tool spec must be a non-empty string")]
     EmptyToolSpec,
 
@@ -334,14 +334,15 @@ pub enum ManifestError {
     #[diagnostic(code(cabin::manifest::network_path))]
     NetworkPath(String),
 
-    /// A `[profile]` flag table's defines, include directories, link
-    /// libraries, or frameworks failed validation.
+    /// A `[profile]` flag table failed
+    /// [`cabin_core::ProfileFlags::validate`].
     #[error("invalid [profile] table: {0}")]
     InvalidBuildFlags(#[source] cabin_core::BuildFlagsValidationError),
 
     /// A `c-standard` / `cxx-standard` / `interface-c-standard` /
-    /// `interface-cxx-standard` value is not a recognized language
-    /// standard.  The source error lists the valid spellings.
+    /// `interface-cxx-standard` value is not one the field accepts: an
+    /// unknown standard, for example, or an empty range.  The source
+    /// error says why.
     #[error("{0}")]
     InvalidLanguageStandard(#[source] cabin_core::LanguageStandardParseError),
 
