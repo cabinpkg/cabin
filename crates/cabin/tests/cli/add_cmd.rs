@@ -15,7 +15,7 @@ sources = ["src/main.cc"]
 
 fn package_dir() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    dir.child("cabin.toml").write_str(PACKAGE_MANIFEST).unwrap();
+    write(dir.path(), "cabin.toml", PACKAGE_MANIFEST);
     dir
 }
 
@@ -31,16 +31,32 @@ fn only_dependency(path: &Path) -> cabin_core::Dependency {
     dependency
 }
 
+/// The manifest of a package that declares nothing else.
+fn bare_package(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n")
+}
+
+/// Write the package `mylib`, whose version is not that of the package
+/// that adds it.
+fn write_mylib(dir: &TempDir) {
+    let manifest = bare_package("mylib").replace("0.1.0", "0.2.0");
+    write(dir.path(), "mylib/cabin.toml", &manifest);
+}
+
+/// Run `cabin add <args>` in `dir`.
+fn add(dir: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
+    cabin()
+        .current_dir(dir.path())
+        .arg("add")
+        .args(args)
+        .assert()
+}
+
 #[test]
 fn add_hints_to_link_the_dep_in_a_target() {
     // `[dependencies]` only declares a dep; cabin requires a target's
     // `deps` list to link it.
-    let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmtlib/fmt@^10", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    add(&package_dir(), &["fmtlib/fmt@^10"])
         .success()
         .stderr(predicate::str::contains("to link it"))
         .stderr(predicate::str::contains("deps = [\"fmtlib/fmt\"]"));
@@ -50,13 +66,6 @@ fn add_hints_to_link_the_dep_in_a_target() {
 #[test]
 fn add_takes_several_dependencies_or_adds_none() {
     let dir = package_dir();
-    let add = |args: &[&str]| {
-        cabin()
-            .current_dir(dir.path())
-            .arg("add")
-            .args(args)
-            .assert()
-    };
     for (args, problem) in [
         (
             &["fmtlib/fmt@^10", "zlib@^1"][..],
@@ -71,17 +80,20 @@ fn add_takes_several_dependencies_or_adds_none() {
             "`fmtlib/fmt` is named more than once",
         ),
     ] {
-        add(args)
+        add(&dir, args)
             .failure()
             .stderr(predicate::str::contains(problem));
         dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
     }
 
-    add(&["madler/zlib@^1", "fmtlib/fmt@^10", "--no-default-features"])
-        .success()
-        .stderr(predicate::str::contains(
-            r#"deps = ["madler/zlib", "fmtlib/fmt"]"#,
-        ));
+    add(
+        &dir,
+        &["madler/zlib@^1", "fmtlib/fmt@^10", "--no-default-features"],
+    )
+    .success()
+    .stderr(predicate::str::contains(
+        r#"deps = ["madler/zlib", "fmtlib/fmt"]"#,
+    ));
     dir.child("cabin.toml").assert(format!(
         r#"{PACKAGE_MANIFEST}
 [dependencies]
@@ -131,14 +143,7 @@ fn add_sets_and_clears_optional() {
     let dir = TempDir::new().unwrap();
     let manifest = dir.child("cabin.toml");
     manifest.write_str(&package).unwrap();
-    let add = |args: &[&str]| {
-        cabin()
-            .current_dir(dir.path())
-            .arg("add")
-            .args(args)
-            .assert()
-    };
-    add(&["madler/zlib@^1", "--optional"])
+    add(&dir, &["madler/zlib@^1", "--optional"])
         .success()
         .stderr(predicate::str::contains(r#"`extra = ["dep:madler/zlib"]`"#));
     let optional = format!(
@@ -155,9 +160,9 @@ fn add_sets_and_clears_optional() {
         .write_str(&format!("{optional}{}", features("\"dep:madler/zlib\"")))
         .unwrap();
     // Without the flags, the key stays.
-    add(&["madler/zlib@^2"]).success();
+    add(&dir, &["madler/zlib@^2"]).success();
     manifest.assert(predicate::str::contains("\"^2\", optional = true"));
-    add(&["madler/zlib", "--no-optional"])
+    add(&dir, &["madler/zlib", "--no-optional"])
         .success()
         .stderr(predicate::str::contains(
             "Removing dep:madler/zlib from features.zlib",
@@ -180,7 +185,7 @@ fn add_sets_and_clears_optional() {
         )
     };
     manifest.write_str(&required("^1")).unwrap();
-    add(&["madler/zlib@^2"]).success();
+    add(&dir, &["madler/zlib@^2"]).success();
     manifest.assert(required("^2"));
     // Only a dependency of another kind than `--dev` can be optional.
     for flags in [
@@ -188,7 +193,7 @@ fn add_sets_and_clears_optional() {
         ["--dev", "--optional"],
         ["--dev", "--no-optional"],
     ] {
-        add(&[&["madler/zlib@^1"], &flags[..]].concat()).failure();
+        add(&dir, &[&["madler/zlib@^1"], &flags[..]].concat()).failure();
         manifest.assert(required("^2"));
     }
 }
@@ -219,17 +224,15 @@ fn add_and_remove_edit_the_table_of_a_platform() {
 
     // Only a table for some platforms limits the target that links it.
     let limit = predicate::str::contains("builds only for platforms with such an entry");
-    let add = |args: &[&str]| {
-        cabin()
-            .current_dir(dir.path())
-            .arg("add")
-            .args(args)
-            .assert()
-    };
-    add(&["example/a@^1"]).success().stderr(limit.clone().not());
-    add(&["example/b@^1", "--platform", r#"cfg(os = "linux")"#])
+    add(&dir, &["example/a@^1"])
         .success()
-        .stderr(limit);
+        .stderr(limit.clone().not());
+    add(
+        &dir,
+        &["example/b@^1", "--platform", r#"cfg(os = "linux")"#],
+    )
+    .success()
+    .stderr(limit);
 
     // The order of the conditions decides which `-DLEVEL` applies, so both
     // commands refuse an edit that would change it.
@@ -280,10 +283,7 @@ dev-dependencies = {}
         manifest.assert(ordered);
     }
 
-    cabin()
-        .current_dir(dir.path())
-        .args(["add", "example/embed@^1", "--platform", "x86_64-linux"])
-        .assert()
+    add(&dir, &["example/embed@^1", "--platform", "x86_64-linux"])
         .failure()
         .stderr(predicate::str::contains("[target.x86_64-linux]"));
 }
@@ -291,21 +291,13 @@ dev-dependencies = {}
 #[test]
 fn add_dev_targets_dev_dependencies() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmtlib/fmt@^10", "--dev", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    add(&dir, &["fmtlib/fmt@^10", "--dev"])
         .success()
         .stderr(predicate::str::contains(
             "Adding fmtlib/fmt@^10 to dev-dependencies",
         ));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        body.contains("[dev-dependencies]"),
-        "expected a [dev-dependencies] table:\n{body}"
-    );
+    dir.child("cabin.toml")
+        .assert(predicate::str::contains("[dev-dependencies]"));
 }
 
 /// `--build` edits only `[build-dependencies]`, keeps the `targets` an
@@ -313,8 +305,10 @@ fn add_dev_targets_dev_dependencies() {
 #[test]
 fn add_build_targets_build_dependencies() {
     let dir = package_dir();
-    dir.child("cabin.toml")
-        .write_str(&format!(
+    write(
+        dir.path(),
+        "cabin.toml",
+        &format!(
             r#"{PACKAGE_MANIFEST}
 [dependencies]
 gen = {{ path = "gen" }}
@@ -322,16 +316,9 @@ gen = {{ path = "gen" }}
 [build-dependencies]
 gen = {{ path = "old", targets = ["gen"] }} # writes the tables
 "#
-        ))
-        .unwrap();
-    dir.child("gen/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "gen"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+        ),
+    );
+    write(dir.path(), "gen/cabin.toml", &bare_package("gen"));
     let manifest = dir.path().join("cabin.toml");
     for _ in 0..2 {
         for (args, added) in [
@@ -384,28 +371,19 @@ fn add_and_remove_take_one_dependency_kind() {
 #[test]
 fn add_with_features_and_no_default_features() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args([
-            "add",
+    add(
+        &dir,
+        &[
             "fmtlib/fmt@^10",
             "--features",
             "single-threaded",
             "--no-default-features",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .assert()
-        .success();
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        body.contains("features = [\"single-threaded\"]"),
-        "expected features list:\n{body}"
-    );
-    assert!(
-        body.contains("default-features = false"),
-        "expected default-features = false:\n{body}"
+        ],
+    )
+    .success();
+    dir.child("cabin.toml").assert(
+        predicate::str::contains("features = [\"single-threaded\"]")
+            .and(predicate::str::contains("default-features = false")),
     );
 }
 
@@ -458,30 +436,14 @@ fn add_features_splits_commas_and_repeats() {
 #[test]
 fn add_path_dependency_writes_path_entry_and_local_status() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    dir.child("mylib/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "mylib"
-version = "0.2.0"
-"#,
-        )
-        .unwrap();
-
-    cabin()
-        .current_dir(dir.path())
-        .args(["add", "--path", "./mylib/"])
-        .assert()
+    write_mylib(&dir);
+    add(&dir, &["--path", "./mylib/"])
         .success()
         .stderr(predicate::str::contains(
             "Adding mylib (local) to dependencies",
         ));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        body.contains("mylib = { path = \"mylib\" }"),
-        "expected the path from the manifest:\n{body}"
-    );
+    dir.child("cabin.toml")
+        .assert(predicate::str::contains("mylib = { path = \"mylib\" }"));
 }
 
 /// The directory may have another name than the package in it.
@@ -542,19 +504,13 @@ fn a_manifest_that_cannot_be_written_is_named_and_stays() {
 #[test]
 fn add_path_is_relative_to_the_current_directory() {
     let dir = TempDir::new().expect("tempdir");
-    dir.child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
-        .unwrap();
+    write(
+        dir.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
     for (path, name) in [("packages/app", "app"), ("packages/greet", "greet")] {
-        dir.child(path)
-            .child("cabin.toml")
-            .write_str(&format!(
-                r#"[package]
-name = "{name}"
-version = "0.1.0"
-"#
-            ))
-            .unwrap();
+        write(&dir.path().join(path), "cabin.toml", &bare_package(name));
     }
     dir.child("packages/app/src").create_dir_all().unwrap();
     let manifest = dir.path().join("packages/app/cabin.toml");
@@ -613,14 +569,7 @@ greet = {{ path = "{written}" }}
 #[test]
 fn add_path_refuses_a_network_location() {
     let dir = package_dir();
-    dir.child("mylib/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "mylib"
-version = "0.2.0"
-"#,
-        )
-        .unwrap();
+    write_mylib(&dir);
     // The drive's administrative share names the same directory through
     // this computer's own network name.  Only an administrator reads it,
     // as CI does.
@@ -635,11 +584,7 @@ version = "0.2.0"
         eprintln!("skipping: {network} is not readable");
         return;
     }
-    let refused = cabin()
-        .current_dir(dir.path())
-        .args(["add", "--manifest-path", "cabin.toml", "--path", &network])
-        .assert()
-        .failure();
+    let refused = add(&dir, &["--manifest-path", "cabin.toml", "--path", &network]).failure();
     let shown = String::from_utf8_lossy(&refused.get_output().stderr).replace('│', " ");
     let words: Vec<&str> = shown.split_whitespace().collect();
     assert!(words.join(" ").contains("network location"), "{shown}");
@@ -647,30 +592,22 @@ version = "0.2.0"
     for part in ["//localhost/", "/mylib"] {
         assert!(joined.contains(part), "{part}: {shown}");
     }
-    let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
-    assert_eq!(manifest, PACKAGE_MANIFEST);
+    dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
 }
 
 #[test]
 fn add_refuses_the_package_itself() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
     // Another way to spell the directory, where links need no privilege.
     #[cfg(unix)]
     std::os::unix::fs::symlink(".", dir.path().join("link")).unwrap();
     let link = if cfg!(unix) { "link" } else { "." };
     for args in [&["--path", "."][..], &["--path", link, "--dev"]] {
-        cabin()
-            .current_dir(dir.path())
-            .arg("add")
-            .args(args)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(
-                "cannot add `demo` as a dependency to itself",
-            ));
+        add(&dir, args).failure().stderr(predicate::str::contains(
+            "cannot add `demo` as a dependency to itself",
+        ));
     }
-    assert_eq!(fs::read_to_string(&manifest).unwrap(), PACKAGE_MANIFEST);
+    dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
 }
 
 #[test]
@@ -679,14 +616,7 @@ fn add_path_rejects_an_explicit_name() {
     // a name with --path is rejected rather than silently aliased.
     let dir = package_dir();
     let manifest = dir.path().join("cabin.toml");
-    dir.child("mylib/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "mylib"
-version = "0.2.0"
-"#,
-        )
-        .unwrap();
+    write_mylib(&dir);
 
     cabin()
         .args(["add", "renamed", "--path", "mylib", "--manifest-path"])
@@ -710,32 +640,19 @@ fn add_path_to_missing_target_fails() {
         // The missing target manifest is surfaced by the manifest loader,
         // naming the path it tried to read.
         .stderr(predicate::str::contains("nope"));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        !body.contains("[dependencies]"),
-        "manifest changed:\n{body}"
-    );
+    dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
 }
 
 #[test]
 fn add_scoped_registry_dependency_writes_a_quoted_key() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmtlib/fmt@^10", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    add(&dir, &["fmtlib/fmt@^10"])
         .success()
         .stderr(predicate::str::contains(
             "Adding fmtlib/fmt@^10 to dependencies",
         ));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        body.contains("\"fmtlib/fmt\" = \"^10\""),
-        "expected a quoted scoped dependency key:\n{body}"
-    );
+    dir.child("cabin.toml")
+        .assert(predicate::str::contains("\"fmtlib/fmt\" = \"^10\""));
 }
 
 /// A bare name that nothing in the workspace declares cannot come from a
@@ -744,21 +661,12 @@ fn add_scoped_registry_dependency_writes_a_quoted_key() {
 #[test]
 fn add_bare_registry_name_is_rejected_with_the_scoped_explanation() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmt", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    add(&dir, &["fmt"])
         .failure()
         .stderr(predicate::str::contains(
             "registry packages are named `<scope>/<name>`",
         ));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(
-        !body.contains("[dependencies]"),
-        "manifest changed:\n{body}"
-    );
+    dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
 }
 
 /// The requirement is validated the same lenient way the manifest
@@ -766,35 +674,24 @@ fn add_bare_registry_name_is_rejected_with_the_scoped_explanation() {
 #[test]
 fn add_scoped_registry_dependency_rejects_invalid_requirements() {
     let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmtlib/fmt@banana", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
+    add(&dir, &["fmtlib/fmt@banana"])
         .failure()
         .stderr(predicate::str::contains(
             "invalid version requirement `banana`",
         ));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(!body.contains("fmtlib"), "manifest changed:\n{body}");
+    dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
 }
 
 #[test]
 fn add_into_workspace_without_package_selection_fails() {
     let dir = TempDir::new().expect("tempdir");
     let manifest = dir.path().join("cabin.toml");
-    dir.child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
-        .unwrap();
-    dir.child("packages/app/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(
+        dir.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
+    write(dir.path(), "packages/app/cabin.toml", &bare_package("app"));
 
     cabin()
         .args(["add", "fmtlib/fmt@^10", "--manifest-path"])
@@ -809,22 +706,16 @@ version = "0.1.0"
 #[test]
 fn add_and_remove_edit_the_current_workspace_package() {
     let dir = TempDir::new().expect("tempdir");
-    let package = |name: &str| {
-        format!(
-            r#"[package]
-name = "{name}"
-version = "0.1.0"
-"#
-        )
-    };
     let workspace = "\n[workspace]\nmembers = [\"packages/*\"]\n";
-    let root = package("root") + workspace;
-    dir.child("cabin.toml").write_str(&root).unwrap();
+    let root = bare_package("root") + workspace;
+    write(dir.path(), "cabin.toml", &root);
     dir.child("docs").create_dir_all().unwrap();
     for name in ["app", "util"] {
-        dir.child(format!("packages/{name}/cabin.toml"))
-            .write_str(&package(name))
-            .unwrap();
+        write(
+            dir.path(),
+            &format!("packages/{name}/cabin.toml"),
+            &bare_package(name),
+        );
         dir.child(format!("packages/{name}/src"))
             .create_dir_all()
             .unwrap();
@@ -838,18 +729,22 @@ version = "0.1.0"
     };
     let added = "\n[dependencies]\n\"example/mathlib\" = \"^1\"\n";
     for (cwd, manifest, before) in [
-        ("packages/app", "packages/app/cabin.toml", package("app")),
+        (
+            "packages/app",
+            "packages/app/cabin.toml",
+            bare_package("app"),
+        ),
         (
             "packages/app/src",
             "packages/app/cabin.toml",
-            package("app"),
+            bare_package("app"),
         ),
         (".", "cabin.toml", root.clone()),
         ("docs", "cabin.toml", root.clone()),
     ] {
         run(cwd, &["add", "example/mathlib@^1"]).success();
         assert_eq!(read(manifest), format!("{before}{added}"), "add in {cwd}");
-        assert_eq!(read("packages/util/cabin.toml"), package("util"));
+        assert_eq!(read("packages/util/cabin.toml"), bare_package("util"));
         run(cwd, &["remove", "example/mathlib"]).success();
         assert_eq!(read(manifest), before, "remove in {cwd}");
     }
@@ -863,8 +758,8 @@ version = "0.1.0"
     assert_eq!(read("cabin.toml"), format!("{root}{added}"));
 
     // A manifest that does not load is left alone.
-    let invalid = package("app").replace("0.1.0", "nope");
-    dir.child("invalid.toml").write_str(&invalid).unwrap();
+    let invalid = bare_package("app").replace("0.1.0", "nope");
+    write(dir.path(), "invalid.toml", &invalid);
     run("docs", &[&named[..], &["../invalid.toml"]].concat())
         .failure()
         .stderr(predicate::str::contains("invalid version"));
@@ -875,9 +770,9 @@ version = "0.1.0"
     run("packages/app", &["add", "example/mathlib@^1", "-p", "util"]).success();
     assert_eq!(
         read("packages/util/cabin.toml"),
-        format!("{}{added}", package("util"))
+        format!("{}{added}", bare_package("util"))
     );
-    dir.child("cabin.toml").write_str(workspace).unwrap();
+    write(dir.path(), "cabin.toml", workspace);
     run("docs", &["add", "example/mathlib@^1"])
         .failure()
         .stderr(predicate::str::contains("--package"));
@@ -887,17 +782,12 @@ version = "0.1.0"
 fn add_targets_selected_workspace_member() {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path().join("cabin.toml");
-    dir.child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
-        .unwrap();
-    dir.child("packages/app/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
+    write(
+        dir.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
+    write(dir.path(), "packages/app/cabin.toml", &bare_package("app"));
 
     cabin()
         .args([
@@ -936,11 +826,7 @@ fn add_and_remove_preserve_manifest_line_endings() {
         (PACKAGE_MANIFEST.replacen('\n', "\r\n", 1), "\n"),
     ] {
         manifest.write_str(&input).unwrap();
-        cabin()
-            .current_dir(dir.path())
-            .args(["add", "madler/zlib@^1"])
-            .assert()
-            .success();
+        add(&dir, &["madler/zlib@^1"]).success();
         let added = format!(
             r#"{PACKAGE_MANIFEST}
 [dependencies]
@@ -1039,81 +925,61 @@ fn add_checks_the_repeated_condition_limit_before_writing() {
 #[test]
 fn add_preserves_existing_comments() {
     let dir = TempDir::new().expect("tempdir");
-    let manifest = dir.path().join("cabin.toml");
-    dir.child("cabin.toml")
-        .write_str(&format!(
+    write(
+        dir.path(),
+        "cabin.toml",
+        &format!(
             r#"{PACKAGE_MANIFEST}
 [dependencies]
 # keep this note
 "cabin-ports/xxhash" = "=0.8.3"
 "#
-        ))
-        .unwrap();
-
-    cabin()
-        .args(["add", "cabin-ports/zlib@=1.3.1", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
-        .success();
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(body.contains("# keep this note"), "comment lost:\n{body}");
-    assert!(body.contains("xxhash"), "existing dep lost:\n{body}");
-    assert!(body.contains("zlib"), "new dep missing:\n{body}");
+        ),
+    );
+    add(&dir, &["cabin-ports/zlib@=1.3.1"]).success();
+    dir.child("cabin.toml").assert(
+        predicate::str::contains("# keep this note")
+            .and(predicate::str::contains("xxhash"))
+            .and(predicate::str::contains("zlib")),
+    );
 }
 
 #[test]
 fn add_default_features_removes_default_features_false() {
     let dir = TempDir::new().expect("tempdir");
-    let manifest = dir.path().join("cabin.toml");
-    dir.child("cabin.toml")
-        .write_str(&format!(
+    write(
+        dir.path(),
+        "cabin.toml",
+        &format!(
             r#"{PACKAGE_MANIFEST}
 [dependencies]
 # keep this note
 "cabin-ports/zlib" = {{ version = "=1.3.0", features = ["a"], default-features = false }} # trailing
 "#
-        ))
-        .unwrap();
-
-    cabin()
-        .args([
-            "add",
-            "cabin-ports/zlib@=1.3.1",
-            "--default-features",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .assert()
-        .success();
-
-    assert_eq!(
-        fs::read_to_string(&manifest).unwrap(),
-        format!(
-            r#"{PACKAGE_MANIFEST}
+        ),
+    );
+    add(&dir, &["cabin-ports/zlib@=1.3.1", "--default-features"]).success();
+    dir.child("cabin.toml").assert(format!(
+        r#"{PACKAGE_MANIFEST}
 [dependencies]
 # keep this note
 "cabin-ports/zlib" = {{ version = "=1.3.1", features = ["a"] }} # trailing
 "#
-        )
-    );
+    ));
 }
 
 #[test]
 fn add_default_features_conflicts_with_no_default_features() {
-    let dir = package_dir();
-    cabin()
-        .args([
-            "add",
+    add(
+        &package_dir(),
+        &[
             "cabin-ports/zlib@=1.3.1",
             "--default-features",
             "--no-default-features",
-            "--manifest-path",
-        ])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("cannot be used with"));
+        ],
+    )
+    .failure()
+    .stderr(predicate::str::contains("cannot be used with"));
 }
 
 /// Without a requirement, a dependency nothing local declares gets the
@@ -1146,12 +1012,7 @@ fn add_writes_the_newest_release_of_the_index() {
         let registry = super::info_cmd::registry(&versions);
         let server = super::sparse_http::TestServer::serve(registry.path().to_path_buf());
         fs::write(&manifest, PACKAGE_MANIFEST).unwrap();
-        let add = |spec: &str| {
-            cabin()
-                .current_dir(dir.path())
-                .args(["add", spec, "--index-url", server.url()])
-                .assert()
-        };
+        let add = |spec: &str| add(&dir, &[spec, "--index-url", server.url()]);
         let lookup = ["/config.json", "/packages/example/mathlib.json"];
         let after = |added: &str| format!("{PACKAGE_MANIFEST}{added}");
         if let Some(version) = written {
@@ -1187,9 +1048,11 @@ fn add_writes_the_newest_release_of_the_index() {
 
     // A patch replaces a release in a build and does not decide which
     // one the manifest asks for, nor which features that one has.
-    dir.child("fork/cabin.toml")
-        .write_str("[package]\nname = \"example/mathlib\"\nversion = \"0.9.0\"\n")
-        .unwrap();
+    write(
+        dir.path(),
+        "fork/cabin.toml",
+        "[package]\nname = \"example/mathlib\"\nversion = \"0.9.0\"\n",
+    );
     let before =
         format!("{PACKAGE_MANIFEST}\n[patch]\n\"example/mathlib\" = {{ path = \"fork\" }}\n");
     let registry = super::info_cmd::registry(&[(
@@ -1222,9 +1085,10 @@ fn add_writes_the_newest_release_of_the_index() {
 #[test]
 fn add_reuses_the_source_the_workspace_gives_a_name() {
     let dir = TempDir::new().expect("tempdir");
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
+    write(
+        dir.path(),
+        "cabin.toml",
+        r#"[workspace]
 members = ["packages/*"]
 
 [workspace.dependencies]
@@ -1232,22 +1096,22 @@ members = ["packages/*"]
 "example/shared" = "^3"
 util = "^3"
 "#,
-        )
-        .unwrap();
-    dir.child("packages/util/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        dir.path(),
+        "packages/util/cabin.toml",
+        r#"[package]
 name = "util"
 version = "0.1.0"
 
 [features]
 fast = []
 "#,
-        )
-        .unwrap();
-    dir.child("packages/tool/cabin.toml")
-        .write_str(
-            r#"[package]
+    );
+    write(
+        dir.path(),
+        "packages/tool/cabin.toml",
+        r#"[package]
 name = "tool"
 version = "0.1.0"
 
@@ -1260,17 +1124,11 @@ fast = []
 [dev-dependencies]
 "example/bench" = { path = "../../bench" }
 "#,
-        )
-        .unwrap();
+    );
     for name in ["near", "bench"] {
         dir.child(name)
             .child("cabin.toml")
-            .write_str(&format!(
-                r#"[package]
-name = "example/{name}"
-version = "0.1.0"
-"#
-            ))
+            .write_str(&bare_package(&format!("example/{name}")))
             .unwrap();
     }
     let manifest = dir.child("packages/app/cabin.toml");
@@ -1414,18 +1272,18 @@ version = "0.1.0"
 fn add_finds_the_workspace_of_a_linked_member() {
     let dir = TempDir::new().expect("tempdir");
     let workspace = dir.child("ws");
-    workspace
-        .child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
-        .unwrap();
-    workspace
-        .child("packages/util/cabin.toml")
-        .write_str("[package]\nname = \"example/util\"\nversion = \"0.1.0\"\n")
-        .unwrap();
+    write(
+        workspace.path(),
+        "cabin.toml",
+        "[workspace]\nmembers = [\"packages/*\"]\n",
+    );
+    write(
+        workspace.path(),
+        "packages/util/cabin.toml",
+        &bare_package("example/util"),
+    );
     let app = workspace.child("elsewhere/nested/app");
-    app.child("cabin.toml")
-        .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
-        .unwrap();
+    write(app.path(), "cabin.toml", &bare_package("app"));
     std::os::unix::fs::symlink(app.path(), workspace.child("packages/app").path()).unwrap();
 
     cabin()
