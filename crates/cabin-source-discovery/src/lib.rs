@@ -1,10 +1,6 @@
-//! Reusable C/C++ source / header discovery for Cabin
-//! developer tools.
-//!
-//! The current consumers are `cabin fmt` and `cabin tidy`.
-//! The interface stays narrow so each command can share the
-//! same walker, exclusion policy, and deterministic ordering
-//! without re-implementing any of it.
+//! C/C++ source and header discovery for the commands that run a
+//! tool over a package's files, such as `cabin fmt` and `cabin tidy`.
+//! They share the walker, its exclusions, and its order.
 //!
 //! The walker:
 //!

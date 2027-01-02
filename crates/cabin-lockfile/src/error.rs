@@ -35,7 +35,7 @@ pub enum LockfileError {
     },
 
     #[error(
-        "locked package {name:?} version {value:?} carries build metadata; registry versions are plain upstream versions, so this lockfile predates the packaging-revision model - delete it and re-run `cabin resolve`"
+        "locked package {name:?} version {value:?} carries build metadata, which the version of a registry package cannot have; move this lockfile away and write a new one with the commands you use, such as `cabin resolve` or `cabin test`, without `--locked` or `--frozen`"
     )]
     VersionBuildMetadata { name: String, value: String },
 
@@ -60,7 +60,7 @@ pub enum LockfileError {
     /// [`LockfileError::InvalidPackageName`]; the line ends in the
     /// recovery step.
     #[error(
-        "invalid cabin.lock package {name:?}: {reason} - delete the lockfile and re-run `cabin resolve`"
+        "invalid cabin.lock package {name:?}: {reason} - move the lockfile away and write a new one with the commands you use, such as `cabin resolve` or `cabin test`, without `--locked` or `--frozen`"
     )]
     InvalidChecksum {
         name: String,

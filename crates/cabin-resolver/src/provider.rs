@@ -957,7 +957,7 @@ impl Provider<'_> {
 /// [`StandardTier`] against `consumer`.
 /// The advertised requirement is the version-wide join (the transitive
 /// fallback); "declared" means it constrains a language the consumer
-/// actually compiles.  `!edge_compatible` is exactly the
+/// compiles.  `!edge_compatible` is exactly the
 /// declared-incompatible tier, since an unconstrained requirement is
 /// satisfied at every level.
 fn classify(consumer: ConsumerStandards, standards: &StandardsMetadata) -> StandardTier {

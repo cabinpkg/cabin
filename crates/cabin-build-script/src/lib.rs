@@ -286,15 +286,19 @@ fn key_to_keep<'a, E>(key: &'a [u8], saved: &Result<bool, E>) -> (kept: &'a [u8]
 
 } // verus!
 
-/// What `script` reported when it last ran, while that still holds:
-/// the run succeeded, and since it started neither Cabin, the script's
-/// executable, its environment, an executable it may run, the compilers
-/// and archiver it is told, a file it read, nor its output has changed.  The files it read are those its
-/// `rerun-if-changed` lines named, compared by content, or with none,
-/// all it may read of the package, compared by size and modification
-/// time as its output is, and where each symlink there leads.  Only a
-/// file's time tells that it changed while the script ran.  The result
-/// is checked again as after the run.
+/// What `script` reported when it last ran, or `None` if that run
+/// failed or one of these changed since it started:
+///
+/// - Cabin, the script's executable, or its environment;
+/// - an executable it may run, or the compilers and archiver it is told;
+/// - a file it read: each one that its `rerun-if-changed` lines name,
+///   compared by content, or without such a line all it may read of the
+///   package, compared by size and modification time;
+/// - its output, compared by size and modification time.
+///
+/// A symlink beneath a directory is compared by where it points, not by
+/// what that leads to.  Only a file's time tells that it changed while
+/// the script ran.  The result is checked again as after the run.
 pub fn load(script: &Script<'_>) -> Option<Outputs> {
     let stamp = fs::read(script.dir.join(BUILD_SCRIPT_STAMP)).ok()?;
     let (outputs, stamp) = split_stamp(&stamp)?;

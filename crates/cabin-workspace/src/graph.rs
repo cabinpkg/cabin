@@ -194,7 +194,7 @@ impl PackageGraph {
     /// language none of them compiles - it then imposes nothing on
     /// candidate ordering.
     ///
-    /// `members` must be the package set the resolve is actually for -
+    /// `members` must be the package set the resolve is for -
     /// the selected closure
     /// ([`ResolvedSelection::closure`](crate::ResolvedSelection::closure)),
     /// not the whole graph - so an unselected member never lowers the

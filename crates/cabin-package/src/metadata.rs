@@ -95,8 +95,9 @@ pub struct PackageMetadata {
     /// (`[target.<name>] links = "z"`), keyed by target name, so the
     /// post-resolution uniqueness check can read a version's claims
     /// from the index without downloading its archive.  Only
-    /// `library` targets may claim (manifest validation), so keys
-    /// are a subset of the `standards` table's rows.  Omitted when
+    /// `library` and `shared-library` targets may claim (manifest
+    /// validation), so keys are a subset of the `standards` table's
+    /// rows.  Omitted when
     /// no target declares one (absence = no claims).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, String>,
@@ -134,9 +135,9 @@ pub struct PackageMetadata {
 ///
 /// The simplest case - a bare version requirement with no
 /// optional / features / default-features / target overrides -
-/// serializes as a string so existing readers and existing on-disk
-/// metadata stay byte-identical.  Anything that needs the richer
-/// fields serializes as a table.
+/// serializes as a string, and has to keep doing so: the registry
+/// verifier derives the document again and compares it with the stored
+/// one.  Anything that needs the richer fields serializes as a table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum PackageDependencyEntry {
@@ -440,7 +441,7 @@ mod tests {
         );
         assert!(
             value["build"]["conditional"][1].get("profile").is_none(),
-            "general conditional layers must retain their old JSON shape",
+            "general conditional layers keep their JSON shape",
         );
     }
 

@@ -2,13 +2,9 @@
 //! builder for the `cabin run` / `cabin test` package-execution
 //! overlay.
 //!
-//! Cabin is Cargo-inspired (not Cargo-compatible): the env vars
-//! it reads on the *input* side and the env vars it sets on the
-//! *output* side both follow Cargo's naming conventions where
-//! the semantics line up, and diverge with `CABIN_*` names where
-//! Cabin's C/C++ semantics differ.  This crate is the single
-//! source of truth for both halves so the rest of the codebase
-//! agrees on names.
+//! The names follow Cargo's conventions where the meaning is the
+//! same.  The fixed `CABIN_*` names that Cabin reads or sets are
+//! constants here.
 //!
 //! Crate boundaries:
 //! - this crate must not run processes, read configuration
@@ -193,10 +189,8 @@ pub const ACTIONS_ID_TOKEN_REQUEST_TOKEN: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN
 /// Origin of the hosted registry's API, for pointing an operator
 /// command at a scratch deployment instead of production.  Read by the
 /// repository's own maintainer tooling (`xtask-registry-admin`), never
-/// by the shipped `cabin` binary - the client reaches a registry
-/// through its index configuration, not through this.  The name lives
-/// here because every `CABIN_*` reader in the workspace agrees on
-/// names from one place.
+/// by the shipped `cabin` binary, which finds a registry through its
+/// index configuration.
 pub const CABIN_API_ORIGIN: &str = "CABIN_API_ORIGIN";
 
 /// The registry directory the D1 migration and registry wipe

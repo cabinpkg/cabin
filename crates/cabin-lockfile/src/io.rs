@@ -77,8 +77,7 @@ pub fn write_lockfile(path: impl AsRef<Path>, lockfile: &Lockfile) -> Result<(),
     write_atomic(path, &body).map_err(LockfileError::Io)
 }
 
-/// Render `lockfile` as a deterministic TOML string.  Pulled out so unit
-/// tests can exercise the formatter without touching the filesystem.
+/// Render `lockfile` as a deterministic TOML string.
 ///
 /// # Errors
 /// Propagates any structural error from [`validate`], and returns
@@ -332,10 +331,8 @@ fn package_from_raw(raw: RawPackage) -> Result<LockedPackage, LockfileError> {
             value: version.clone(),
             source,
         })?;
-    // Registry versions are plain upstream versions; the packaging
-    // axis is pinned by the checksum, never by the version string, so
-    // a locked `+`-carrying version (the removed `+cabin.N` shape)
-    // fails through ordinary validation.
+    // Registry versions are plain upstream versions: the checksum, never
+    // the version string, pins the packaging revision.
     if !parsed_version.build.is_empty() {
         return Err(LockfileError::VersionBuildMetadata {
             name: name.clone(),
@@ -684,7 +681,9 @@ dependencies = {deps}
             let message = err.to_string();
             assert!(
                 message.contains("64 lowercase hexadecimal")
-                    && message.contains("delete the lockfile and re-run `cabin resolve`"),
+                    && message.contains(
+                        "move the lockfile away and write a new one with the commands you use, such as `cabin resolve` or `cabin test`, without `--locked` or `--frozen`"
+                    ),
                 "{message}"
             );
         }

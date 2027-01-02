@@ -11,14 +11,12 @@
 //! archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip
 //! ```
 //!
-//! A legacy bare name has no `<scope>/` directory and no `<scope>-`
+//! A name without a scope has no `<scope>/` directory and no `<scope>-`
 //! filename prefix.
 //!
 //! This crate owns the layout, the package-index file format, the
-//! atomic write helpers that keep partially-written state from
-//! sticking around, and an OS advisory lock on `.cabin-registry.lock`
-//! so concurrent `cabin publish --registry-dir` invocations are
-//! detected.
+//! atomic writes, and an OS advisory lock on `.cabin-registry.lock`
+//! that detects concurrent `cabin publish --registry-dir` runs.
 //!
 //! Crate boundaries:
 //! - this crate must not implement HTTP / sparse / OCI publish;

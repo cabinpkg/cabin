@@ -35,8 +35,8 @@ pub struct GeneratedConsumer {
 /// compiler speaks the MSVC dialect.
 ///
 /// A library is tested from C++ unless it declares no C++ interface,
-/// and from C when it declares that or a C interface, as the ports
-/// have always been tested.  Each language compiles at C11 / C++17,
+/// and from C when it declares that or a C interface.  Each language
+/// compiles at C11 / C++17,
 /// moved into the range its libraries' interfaces admit, and again at
 /// the least level that range admits when that is lower: the port
 /// claims every level from its declared minimum, so the minimum is

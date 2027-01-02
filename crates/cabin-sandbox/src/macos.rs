@@ -1,45 +1,60 @@
 //! macOS: run the program through `/usr/bin/sandbox-exec` with a
 //! Seatbelt profile, which the program and everything it starts inherit.
 //!
-//! The profile allows by default, then denies the network, reads under
-//! the places user data lives (`/Users`, `/Volumes`, the per-user and
-//! shared temporary directories, and `$HOME`), learning whether a path
-//! there exists (no read to Seatbelt, and what `fsgetpath(2)` asks to turn
-//! a file's number into its path) under either name it has
-//! (`/System/Volumes/Data` holds those places again, which Seatbelt sees
-//! through for a read alone; a granted path spelled that way is refused
-//! as well), searching a volume for names whatever directory holds them
-//! (`searchfs(2)`), every write, mounting and unmounting (a user may mount
-//! `devfs` over a directory they own and unmount what they mounted),
-//! signals to and task ports of processes
-//! outside the sandbox (a program signed to debug would read their
-//! memory), which processes there are and what the system tells of one
-//! outside the sandbox (where each file it has open or mapped lies, and
-//! the command line and environment it was started with, among it), and
-//! what reaches outside it: shared memory and semaphores,
-//! launchd jobs, Apple events, `open`, devices opened through `IOKit`
-//! (neither a file nor a Mach service is in between; `iokit*` leaves out
-//! `iokit-open-service`, without which the driver's own code still answers
-//! the request), and every Mach service but
-//! logging, notifications, and user lookup (daemons such as the
-//! keychain's or the DNS resolver would otherwise act on the program's
-//! behalf).  In `/dev` it leaves readable only the null, zero, and random
-//! devices and, through `/dev/fd`, what the program already has open: a
-//! terminal or a serial port opens like any file.  That deny names
-//! `file-read-data`, so no grant reopens a device, and a device can still
-//! be examined.  `file-revoke`, which disconnects a terminal, is denied by
-//! name because `file-write*` leaves it out.  The profile then re-allows
-//! the granted paths, the metadata alone of each directory leading to one
-//! and of the files the standard output and error go to (a program
-//! resolves the paths it is given, and examines those streams before it
-//! writes to them), and learning whether a path beneath the working
-//! directory exists (a compiler looks there for the headers it finds
-//! elsewhere), and finally denies the hidden paths inside the grants, and
-//! removing, renaming, or making anything in place of a writable directory
-//! itself.  Of two rules for one operation
-//! the later wins, and a rule naming an operation outranks one that covers
-//! it by wildcard wherever it stands, so the last deny names the metadata
-//! too.  The `sysctl(3)` rule for `kern.procargs` names no process and
+//! The profile allows by default.  It then denies:
+//!
+//! - the network;
+//! - reads under the places user data lives: `/Users`, `/Volumes`, the
+//!   per-user and shared temporary directories, and `$HOME`;
+//! - learning whether a path there exists, which is no read to Seatbelt
+//!   and is what `fsgetpath(2)` asks to turn a file's number into its
+//!   path.  The deny covers both names of such a path:
+//!   `/System/Volumes/Data` holds those places again, and Seatbelt sees
+//!   through that name for a read alone.  A granted path spelled that way
+//!   is refused as well;
+//! - searching a volume for names, whatever directory holds them
+//!   (`searchfs(2)`);
+//! - every write, and by name `file-revoke`, which disconnects a terminal
+//!   and which `file-write*` leaves out;
+//! - mounting and unmounting: a user may mount `devfs` over a directory
+//!   they own and unmount what they mounted;
+//! - signals to and task ports of processes outside the sandbox: a
+//!   program signed to debug would read their memory;
+//! - which processes there are, and what the system tells of one outside
+//!   the sandbox, such as where each file it has open or mapped lies, and
+//!   the command line and environment it was started with;
+//! - what reaches outside the sandbox: shared memory and semaphores,
+//!   launchd jobs, Apple events, `open`, and devices opened through
+//!   `IOKit` (neither a file nor a Mach service is in between; `iokit*`
+//!   leaves out `iokit-open-service`, without which the driver's own code
+//!   still answers the request);
+//! - every Mach service but logging, notifications, and user lookup:
+//!   daemons such as the keychain's or the DNS resolver would otherwise
+//!   act on the program's behalf;
+//! - reads in `/dev`, except of the null, zero, and random devices and,
+//!   through `/dev/fd`, of what the program already has open: a terminal
+//!   or a serial port opens like any file.  This deny names
+//!   `file-read-data`, so no grant reopens a device, and a device can
+//!   still be examined.
+//!
+//! It then allows again:
+//!
+//! - the granted paths;
+//! - writes to `/dev/null`;
+//! - the metadata alone of each directory leading to a granted path, and
+//!   of the files the standard output and error go to: a program resolves
+//!   the paths it is given, and examines those streams before it writes to
+//!   them;
+//! - learning whether a path beneath the working directory exists: a
+//!   compiler looks there for the headers it finds elsewhere.
+//!
+//! Last, it denies the hidden paths inside the grants, and removing,
+//! renaming, or making anything in place of a writable directory itself.
+//!
+//! Of two rules for one operation the later wins, and a rule naming an
+//! operation outranks one that covers it by wildcard wherever it stands,
+//! so the last deny names the metadata too.  The `sysctl(3)` rule for
+//! `kern.procargs` names no process and
 //! works only beside the `process-info*` rules: with both, the system
 //! refuses what a process outside the sandbox was started with and still
 //! answers about one inside it; with either alone, it answers about every
