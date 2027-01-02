@@ -9,35 +9,29 @@ use rusqlite::types::Value;
 use serde_json::{Value as Json, json};
 
 use crate::common::{
-    Limits, Op, admit_new, at, authorize, fresh_upload_id, id, invite, migrated_connection, remove,
-    sign_in_session, sweep, text,
+    Limits, Op, admit_new, at, authorize, fresh_upload_id, id, invite, migrated_connection, query,
+    remove, sign_in_session, sweep, text,
 };
 
 /// The rows `statement` returns for `binds`, each an object of its
 /// columns.
 fn read(conn: &Connection, statement: &str, binds: &[Value]) -> Vec<Json> {
-    let mut prepared = conn.prepare(statement).expect("prepare");
-    let columns: Vec<String> = prepared.column_names().map(str::to_owned).collect();
-    prepared
-        .query_map(rusqlite::params_from_iter(binds), |row| {
-            columns
-                .iter()
-                .enumerate()
-                .map(|(at, column)| {
-                    let cell = match row.get::<_, Value>(at)? {
-                        Value::Null => Json::Null,
-                        Value::Integer(number) => number.into(),
-                        Value::Real(number) => number.into(),
-                        Value::Text(text) => text.into(),
-                        Value::Blob(_) => panic!("{column} is a blob"),
-                    };
-                    Ok((column.clone(), cell))
-                })
-                .collect()
-        })
-        .expect(statement)
-        .collect::<Result<_, _>>()
-        .expect(statement)
+    query(conn, statement, rusqlite::params_from_iter(binds), |row| {
+        row.as_ref()
+            .column_names()
+            .enumerate()
+            .map(|(at, column)| {
+                let cell = match row.get::<_, Value>(at)? {
+                    Value::Null => Json::Null,
+                    Value::Integer(number) => number.into(),
+                    Value::Real(number) => number.into(),
+                    Value::Text(text) => text.into(),
+                    Value::Blob(_) => panic!("{column} is a blob"),
+                };
+                Ok((column.to_owned(), cell))
+            })
+            .collect()
+    })
 }
 
 /// The values of `column`, in the order of `rows`.
@@ -677,7 +671,8 @@ fn the_health_read_has_the_verifiers_last_exchange_and_dispatch() {
     assert_eq!(verifier_dispatch::last_dispatched(&dispatch), Some(at(7)));
 }
 
-/// Among a served revision, stored earlier, and a reservation.
+/// A served revision, stored before all of them, and a reservation do
+/// not count.
 #[test]
 fn the_fingerprint_spans_the_stored_pending_revisions() {
     let conn = seeded();
