@@ -24,6 +24,21 @@ include-dirs = ["include"]
         .unwrap();
 }
 
+/// `cabin package` for the package in `root`, which writes into `out`.
+fn package_into(root: &Path, out: &Path) -> Command {
+    let mut command = cabin();
+    command.args(["package", "--manifest-path"]);
+    command.arg(root.join("cabin.toml"));
+    command.arg("--output-dir").arg(out);
+    command
+}
+
+fn append_to_manifest(root: &Path, text: &str) {
+    let path = root.join("cabin.toml");
+    let manifest = fs::read_to_string(&path).unwrap() + text;
+    fs::write(path, manifest).unwrap();
+}
+
 /// Same sources as [`write_simple_package`], but with a scoped package
 /// name so `cabin publish` accepts it: the registry rejects bare names.
 /// The staged artifacts flatten the scope into `acme-fmt-10.2.1.*`.
@@ -536,9 +551,7 @@ include-dirs = ["include"]
         .arg("package")
         .assert()
         .success();
-    let staged: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.path().join("dist/demo-text-2.0.0.json")).unwrap())
-            .unwrap();
+    let staged = read_json(&dir.path().join("dist/demo-text-2.0.0.json"));
     let expected = serde_json::json!({
         "description": "Decode UTF-8 text — café examples included.",
         "repository": "https://example.org/code/text",
@@ -567,21 +580,14 @@ fn package_creates_archive_and_metadata() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
+    package_into(dir.path(), &dist).assert().success();
 
     let archive = dist.join("fmt-10.2.1.zip");
     let metadata = dist.join("fmt-10.2.1.json");
     assert!(archive.is_file(), "archive missing: {archive:?}");
     assert!(metadata.is_file(), "metadata missing: {metadata:?}");
 
-    let body = fs::read_to_string(&metadata).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value = read_json(&metadata);
     assert_eq!(value["schema"], 1);
     assert_eq!(value["name"], "fmt");
     assert_eq!(value["version"], "10.2.1");
@@ -617,28 +623,17 @@ fn package_creates_archive_and_metadata() {
 fn package_metadata_preserves_manifest_compiler_wrapper_setting() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let manifest_path = dir.path().join("cabin.toml");
-    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
-    manifest.push_str(
+    append_to_manifest(
+        dir.path(),
         r#"
 [build]
 compiler-wrapper = "ccache"
 "#,
     );
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest_path)
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
+    package_into(dir.path(), &dist).assert().success();
 
-    let body = fs::read_to_string(dist.join("fmt-10.2.1.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value = read_json(&dist.join("fmt-10.2.1.json"));
     assert_eq!(
         value["compiler_wrapper"],
         serde_json::json!({"kind": "use", "wrapper": "ccache"})
@@ -650,14 +645,7 @@ fn package_json_format_emits_machine_readable_summary() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     let dist = dir.path().join("dist");
-    let value = run_json(
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .arg("--output-dir")
-            .arg(&dist)
-            .args(["--format", "json"]),
-    );
+    let value = run_json(package_into(dir.path(), &dist).args(["--format", "json"]));
     assert_eq!(value["name"], "fmt");
     assert_eq!(value["version"], "10.2.1");
     assert!(
@@ -695,13 +683,7 @@ fn package_excludes_generated_and_vcs_files() {
     dir.child("build.ninja").write_str("leak-this").unwrap();
 
     let dist = dir.path().join("artifact-out");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
+    package_into(dir.path(), &dist).assert().success();
 
     let entries = read_archive_entries(&dist.join("fmt-10.2.1.zip"));
     assert_eq!(
@@ -717,22 +699,10 @@ fn package_excludes_in_tree_custom_output_dir() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     let out = dir.path().join("myoutput");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&out)
-        .assert()
-        .success();
+    package_into(dir.path(), &out).assert().success();
     // Staging `myoutput/` would embed the first run's archive, so
     // the idempotent rewrite would refuse the differing bytes.
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&out)
-        .assert()
-        .success();
+    package_into(dir.path(), &out).assert().success();
     let entries = read_archive_entries(&out.join("fmt-10.2.1.zip"));
     assert!(entries.contains("cabin.toml"));
     assert!(entries.contains("src/fmt.cc"));
@@ -746,13 +716,7 @@ fn package_excludes_in_tree_custom_output_dir() {
 fn package_rejects_output_dir_equal_to_package_root() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let assertion = cabin()
-        .args(["package", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(dir.path())
-        .assert()
-        .failure();
+    let assertion = package_into(dir.path(), dir.path()).assert().failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
         stderr.contains("equals the package source root"),
@@ -849,20 +813,8 @@ fn package_is_byte_deterministic_across_runs() {
 
     let dist_a = dir.path().join("dist-a");
     let dist_b = dir.path().join("dist-b");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(pkg_a.join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist_a)
-        .assert()
-        .success();
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(pkg_b.join("cabin.toml"))
-        .arg("--output-dir")
-        .arg(&dist_b)
-        .assert()
-        .success();
+    package_into(&pkg_a, &dist_a).assert().success();
+    package_into(&pkg_b, &dist_b).assert().success();
 
     let bytes_a = fs::read(dist_a.join("fmt-10.2.1.zip")).unwrap();
     let bytes_b = fs::read(dist_b.join("fmt-10.2.1.zip")).unwrap();
@@ -989,11 +941,7 @@ fn package_overwrite_with_identical_bytes_succeeds() {
     write_simple_package(dir.path());
     let dist = dir.path().join("dist");
     let package = || {
-        cabin()
-            .args(["package", "--manifest-path"])
-            .arg(dir.path().join("cabin.toml"))
-            .arg("--output-dir")
-            .arg(&dist)
+        package_into(dir.path(), &dist)
             .assert()
             .success()
             .stderr("")
@@ -1015,12 +963,7 @@ fn package_overwrite_with_different_bytes_fails() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     let dist = dir.path().join("dist");
-    let package = || {
-        let mut package = cabin();
-        package.args(["package", "--manifest-path"]);
-        package.arg(dir.path().join("cabin.toml"));
-        package.arg("--output-dir").arg(&dist).assert()
-    };
+    let package = || package_into(dir.path(), &dist).assert();
     let files = ["fmt-10.2.1.zip", "fmt-10.2.1.json"].map(|name| dist.join(name));
     let read = || files.each_ref().map(|file| fs::read(file).unwrap());
     package().success();
@@ -1061,9 +1004,9 @@ fn package_metadata_preserves_upstream_provenance() {
     let sha = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let manifest_path = dir.path().join("cabin.toml");
-    let manifest = fs::read_to_string(&manifest_path).unwrap()
-        + &format!(
+    append_to_manifest(
+        dir.path(),
+        &format!(
             r#"
 [package.upstream]
 url = "https://upstream.invalid/fmt-10.2.1.tar.gz"
@@ -1075,21 +1018,12 @@ strip-prefix = "fmt-10.2.1"
 from = "support/config.h.in"
 to = "config.h"
 "#
-        );
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
+        ),
+    );
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest_path)
-        .arg("--output-dir")
-        .arg(&dist)
-        .assert()
-        .success();
+    package_into(dir.path(), &dist).assert().success();
 
-    let body = fs::read_to_string(dist.join("fmt-10.2.1.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value = read_json(&dist.join("fmt-10.2.1.json"));
     assert_eq!(
         value["upstream"],
         serde_json::json!({
@@ -1113,9 +1047,9 @@ fn package_carries_declared_upstream_patches() {
     let sha = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let manifest_path = dir.path().join("cabin.toml");
-    let manifest = fs::read_to_string(&manifest_path).unwrap()
-        + &format!(
+    append_to_manifest(
+        dir.path(),
+        &format!(
             r#"
 [package.upstream]
 url = "https://upstream.invalid/fmt-10.2.1.tar.gz"
@@ -1123,10 +1057,8 @@ checksum = "sha256:{sha}"
 format = "tar.gz"
 patches = ["patches/0001-fix-msvc-build.patch"]
 "#
-        );
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
+        ),
+    );
     assert_fs::fixture::ChildPath::new(dir.path().join("patches/0001-fix-msvc-build.patch"))
         .write_str(
             r"--- a/src/fmt.cc
@@ -1141,17 +1073,12 @@ patches = ["patches/0001-fix-msvc-build.patch"]
     fs::write(dir.path().join(".gitignore"), "patches\n").unwrap();
     let dist = dir.path().join("dist");
     // A recipe intentionally names its patches even when Git ignores them.
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest_path)
-        .arg("--output-dir")
-        .arg(&dist)
+    package_into(dir.path(), &dist)
         .assert()
         .success()
         .stderr("");
 
-    let body = fs::read_to_string(dist.join("fmt-10.2.1.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value = read_json(&dist.join("fmt-10.2.1.json"));
     assert_eq!(
         value["upstream"]["patches"],
         serde_json::json!(["patches/0001-fix-msvc-build.patch"])
@@ -1167,9 +1094,9 @@ fn package_rejects_a_missing_declared_patch_file() {
     let sha = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let manifest_path = dir.path().join("cabin.toml");
-    let manifest = fs::read_to_string(&manifest_path).unwrap()
-        + &format!(
+    append_to_manifest(
+        dir.path(),
+        &format!(
             r#"
 [package.upstream]
 url = "https://upstream.invalid/fmt-10.2.1.tar.gz"
@@ -1177,16 +1104,10 @@ checksum = "sha256:{sha}"
 format = "tar.gz"
 patches = ["patches/0001-fix-msvc-build.patch"]
 "#
-        );
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
+        ),
+    );
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest_path)
-        .arg("--output-dir")
-        .arg(&dist)
+    package_into(dir.path(), &dist)
         .assert()
         .failure()
         .stderr(predicates::str::contains(
@@ -1201,9 +1122,8 @@ patches = ["patches/0001-fix-msvc-build.patch"]
 fn package_rejects_invalid_upstream_declaration() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
-    let manifest_path = dir.path().join("cabin.toml");
-    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
-    manifest.push_str(
+    append_to_manifest(
+        dir.path(),
         r#"
 [package.upstream]
 url = "http://upstream.invalid/fmt.tar.gz"
@@ -1211,15 +1131,8 @@ checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72d
 format = "tar.gz"
 "#,
     );
-    assert_fs::fixture::ChildPath::new(&manifest_path)
-        .write_str(&manifest)
-        .unwrap();
     let dist = dir.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest_path)
-        .arg("--output-dir")
-        .arg(&dist)
+    package_into(dir.path(), &dist)
         .assert()
         .failure()
         .stderr(predicates::str::contains("must use the `https` scheme"));
@@ -1237,11 +1150,7 @@ fn package_io_errors_show_each_cause_once() {
     let not_a_directory = dir.path().join("file");
     fs::write(&not_a_directory, "").unwrap();
 
-    let assertion = cabin()
-        .args(["package", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--output-dir")
-        .arg(&not_a_directory)
+    let assertion = package_into(dir.path(), &not_a_directory)
         .assert()
         .failure()
         .stdout("");

@@ -20,10 +20,6 @@ fn files_with_suffix(dir: &Path, suffix: &str) -> Vec<PathBuf> {
     found
 }
 
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-}
-
 /// The only capture in `traces`: its parsed trace events and timings.
 fn only_capture(traces: &Path) -> (Vec<serde_json::Value>, serde_json::Value) {
     let trace = files_with_suffix(traces, ".trace.json");
