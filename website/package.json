@@ -22,7 +22,7 @@
         "fmt": "biome format . --write"
     },
     "dependencies": {
-        "@fontsource-variable/cabin": "^5.3.1",
+        "@fontsource-variable/cabin": "^6.0.0",
         "@fontsource/ibm-plex-mono": "^6.0.0",
         "@github/combobox-nav": "^3.0.2",
         "@lucide/astro": "^1.96.0",
