@@ -278,6 +278,23 @@ fn run_json(cmd: &mut Command) -> serde_json::Value {
     })
 }
 
+/// The arguments of the one compile in `profile`, a profile's output
+/// directory, whose source path ends with the components of `source`.
+#[track_caller]
+fn compile_arguments(profile: &Path, source: &str) -> Vec<String> {
+    let database = fs::read(profile.join("compile_commands.json")).unwrap();
+    let database: Vec<serde_json::Value> = serde_json::from_slice(&database).unwrap();
+    let file = |entry: &serde_json::Value| PathBuf::from(entry["file"].as_str().unwrap());
+    let mut entries = database
+        .iter()
+        .filter(|entry| file(entry).ends_with(source));
+    let (Some(entry), None) = (entries.next(), entries.next()) else {
+        let files: Vec<PathBuf> = database.iter().map(file).collect();
+        panic!("not exactly one compile of a source `{source}`: {files:#?}");
+    };
+    serde_json::from_value(entry["arguments"].clone()).unwrap()
+}
+
 /// The package names on each path of a `cabin explain package`
 /// document.
 fn path_names(explained: &serde_json::Value) -> serde_json::Value {

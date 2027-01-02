@@ -144,25 +144,11 @@ fn build_links_against_registry_package() {
     // consumer's compile marks fmt's extracted include dir as a
     // *system* search path, while fmt's own translation units keep
     // seeing it as a plain `-I` include.
-    let ccdb: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(build_dir.join("dev/compile_commands.json")).unwrap(),
-    )
-    .unwrap();
     // Paths are normalized to `/` so one expectation covers Windows.
-    let command_tokens_for = |suffix: &str| -> Vec<String> {
-        ccdb.as_array()
-            .unwrap()
+    let command_tokens_for = |source: &str| -> Vec<String> {
+        compile_arguments(&build_dir.join("dev"), source)
             .iter()
-            .find(|e| {
-                e["file"]
-                    .as_str()
-                    .is_some_and(|f| f.replace('\\', "/").ends_with(suffix))
-            })
-            .unwrap_or_else(|| panic!("compile entry for {suffix} present"))["arguments"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_str().unwrap().replace('\\', "/"))
+            .map(|t| t.replace('\\', "/"))
             .collect()
     };
     let value_of = |tokens: &[String], flag: &str| -> Option<String> {

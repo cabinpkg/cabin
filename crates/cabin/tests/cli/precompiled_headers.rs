@@ -135,20 +135,6 @@ int main() {
     );
 }
 
-/// The arguments `compile_commands.json` gives `source`.
-fn database(build: &Path, source: &str) -> Vec<String> {
-    let database = fs::read_to_string(build.join("dev/compile_commands.json")).unwrap();
-    let database: Vec<serde_json::Value> = serde_json::from_str(&database).unwrap();
-    let entry = database
-        .iter()
-        .find(|entry| entry["file"].as_str().unwrap().ends_with(source));
-    let arguments = entry.unwrap()["arguments"].as_array().unwrap();
-    arguments
-        .iter()
-        .map(|a| a.as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// The headers that a compile reads before its source.  They must be as
 /// text: only the compiler that wrote a precompiled one can read it.
 fn forced_headers(arguments: &[String]) -> Vec<&Path> {
@@ -209,6 +195,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
     for (n, compilers) in compilers().into_iter().enumerate() {
         write_project(&dir);
         let build = tmp.path().join(format!("build-{n}"));
+        let profile = build.join("dev");
         let cabin_with = |args: &[&str]| {
             let mut cmd = cabin();
             cmd.args(args)
@@ -239,7 +226,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
         cabin_with(&["check"]);
         cabin_with(&["check", "--no-pch"]);
         for source in ["main.cc", "excluded.cc", "util.cc", "util.c"] {
-            let compile = database(&build, source);
+            let compile = compile_arguments(&profile, source);
             assert!(forced_headers(&compile).is_empty(), "{compile:?}");
         }
         run(&[], "42 1 1\n");
@@ -270,7 +257,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
         write(&dir, "cabin.toml", &format!("{manifest}\n{quiet}"));
         run(&[], "47 1 1\n");
 
-        fs::remove_file(build.join("dev/compile_commands.json")).unwrap();
+        fs::remove_file(profile.join("compile_commands.json")).unwrap();
         cabin_with(&["check"]);
         for (source, header) in [
             ("main.cc", Some("src/pch.h")),
@@ -278,10 +265,10 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
             ("util.cc", Some("src/pch.h")),
             ("util.c", Some("src/c_pch.h")),
         ] {
-            let compile = database(&build, source);
+            let compile = compile_arguments(&profile, source);
             let forced = forced_headers(&compile).into_iter();
             // The compiler runs in this directory.
-            let directory = build.join("dev").canonicalize().unwrap();
+            let directory = profile.canonicalize().unwrap();
             let forced = forced.map(|path| directory.join(path).canonicalize().unwrap());
             let header = header.map(|path| dir.join(path).canonicalize().unwrap());
             assert!(forced.eq(header), "{compile:?}");

@@ -3,6 +3,7 @@
 //! into per field with `<field> = { workspace = true }`.
 //! See docs/language-standards.md and docs/workspaces.md.
 
+use super::language_standards::assert_standards;
 use super::workspace_dependency_normalization::{package, packaged};
 use super::*;
 
@@ -68,11 +69,9 @@ fn opted_in_cxx_standard_reaches_member_ninja_and_compile_commands() {
     write_member(dir.path(), "app", "cxx-standard = { workspace = true }");
     build_at_root(dir.path()).success();
     assert_ninja_standard(dir.path(), "c++14", "c++17");
-    let inherited = host_std_flag("c++14");
-    let ccdb = fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap();
-    assert!(
-        ccdb.contains(&inherited),
-        "expected the inherited `{inherited}` in compile_commands.json: {ccdb}"
+    assert_standards(
+        &dir.path().join("build/dev"),
+        &[("app/src/main.cc", "c++14")],
     );
 }
 
@@ -396,27 +395,15 @@ interface-cxx-standard = "{cxx}"
     base("c11", "c++17");
     let app = dir.path().join("app");
     build_at_root(&app).success();
-    let commands: Vec<serde_json::Value> =
-        serde_json::from_slice(&fs::read(app.join("build/dev/compile_commands.json")).unwrap())
-            .unwrap();
-    for (source, standard) in [
-        ("main_c.c", "c17"),
-        ("main_cxx.cc", "c++20"),
-        ("core_c.c", "c11"),
-        ("core_cxx.cc", "c++17"),
-    ] {
-        let command = commands
-            .iter()
-            .find(|command| command["file"].as_str().unwrap().ends_with(source))
-            .unwrap();
-        assert!(
-            command["arguments"]
-                .as_array()
-                .unwrap()
-                .contains(&host_std_flag(standard).into()),
-            "{source}: {command}"
-        );
-    }
+    assert_standards(
+        &app.join("build/dev"),
+        &[
+            ("main_c.c", "c17"),
+            ("main_cxx.cc", "c++20"),
+            ("core_c.c", "c11"),
+            ("core_cxx.cc", "c++17"),
+        ],
+    );
 
     // `core` is too old for what `base` now requires.  Each side is
     // declared in the workspace of its own package.

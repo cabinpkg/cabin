@@ -260,14 +260,10 @@ include-dirs = ["include"]
         .arg(&build_dir)
         .assert()
         .success();
-    let cc = std::fs::read_to_string(build_dir.join("dev").join("compile_commands.json")).unwrap();
-    let database: serde_json::Value = serde_json::from_str(&cc).unwrap();
-    let arguments: Vec<&str> = (database[0]["arguments"].as_array().unwrap().iter())
-        .map(|argument| argument.as_str().unwrap())
-        .collect();
+    let arguments = compile_arguments(&build_dir.join("dev"), "src/main.cc");
     assert!(
-        arguments.contains(&"-DCABIN_BUILD_DEFINE"),
-        "expected build define in compile_commands: {cc}"
+        arguments.iter().any(|a| a == "-DCABIN_BUILD_DEFINE"),
+        "expected build define in compile_commands: {arguments:?}"
     );
     // The package directory is the current one, which the system reports
     // without symlinks.
@@ -276,7 +272,7 @@ include-dirs = ["include"]
         arguments
             .windows(2)
             .any(|pair| pair == ["-I", include.to_str().unwrap()]),
-        "expected the package's include dir in compile_commands: {cc}"
+        "expected the package's include dir in compile_commands: {arguments:?}"
     );
 }
 
