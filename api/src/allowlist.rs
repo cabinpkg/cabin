@@ -1,4 +1,5 @@
-//! Parsing of the `ALLOWED_GITHUB_IDS` sign-in allowlist.
+//! The `ALLOWED_GITHUB_IDS` allowlist: its parsing, and the
+//! private-alpha admission rule.
 
 /// Parses the comma-separated numeric GitHub user ids allowed to sign in
 /// (`wrangler.jsonc`, `ALLOWED_GITHUB_IDS`). Entries are trimmed, and
@@ -8,8 +9,9 @@
 /// # Panics
 ///
 /// On a non-numeric entry or one that overflows an `i64`: a deployment
-/// mistake (most likely a login name where the numeric id belongs), and
-/// refusing to start beats silently locking everyone out.
+/// mistake (most likely a login name where the numeric id belongs).
+/// Every request that reads the list then fails, instead of silently
+/// refusing the account the entry was meant for.
 pub fn parse_allowed_ids(raw: &str) -> Vec<i64> {
     raw.split(',')
         .map(str::trim)

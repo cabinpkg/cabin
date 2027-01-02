@@ -908,8 +908,9 @@ async fn confirm(
 /// or not - before the body is even buffered. On an allowed take the new
 /// bucket state is persisted as a compare-and-swap against the state the
 /// take was computed from, so concurrent requests as one user cannot
-/// all spend the same snapshot; a loser re-reads the row and retries
-/// once. On a denial the stored state is left untouched, so refill keeps
+/// all spend the same snapshot; a loser re-reads the row and tries
+/// again, for at most one attempt more than a full burst has tokens. On
+/// a denial the stored state is left untouched, so refill keeps
 /// accruing from the last persisted take, and the response carries
 /// `Retry-After`.
 async fn publish_rate_limit(

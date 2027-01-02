@@ -3,8 +3,9 @@
 `RegistryLifecycle.tla` is a TLA+ specification of the hosted registry's
 publish / verification lifecycle for one package, checked with the TLC
 model checker. It covers what the Kani harnesses (single functions) and
-the SQL validation tests (single statements) cannot: how the admission
-batch, the UPLOADS writes, the confirmation, the cron's sweeps, and the
+the SQL validation tests (statements and batches, one after another)
+cannot: how the admission batch, the UPLOADS writes, the confirmation,
+the cron's sweeps, and the
 archive placement interact under concurrent publishes, retries of one
 upload, respins, verdicts, rejections, revivals, released and resumed
 reservations, timeouts, concurrent placement passes, lost races, and

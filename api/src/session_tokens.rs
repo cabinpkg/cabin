@@ -2,7 +2,7 @@
 //! (`docs/remote-registry.md`, "Login sessions").
 //!
 //! `PUT /api/v1/sessions/tokens` trades a GitHub access token for a
-//! 12-hour `session` bearer token. The
+//! `session` bearer token that lives [`TOKEN_TTL_SECS`]. The
 //! host-testable parts live here: the GitHub check-token proof behind
 //! [`GithubUserProvider`] (the [`crate::trustpub::JwksProvider`]
 //! pattern - tests inject a fake, no network) and the mint body's
@@ -144,7 +144,7 @@ mod tests {
     impl GithubUserProvider for FakeGithub {
         async fn check(&self, github_token: &str) -> Result<Checked, String> {
             // The ready-future await keeps the trait's async signature
-            // under clippy 1.98's `unused_async_trait_impl`, like the
+            // under clippy's `unused_async_trait_impl`, like the
             // trustpub `TestJwks` fake.
             std::future::ready(match self {
                 Self::Knows {

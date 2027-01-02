@@ -1,8 +1,8 @@
-//! Starting the `registry-verify` workflow from the breaker cron while
-//! an upload is pending: GitHub's schedule is best-effort and starts it
+//! Starting the `registry-verify` workflow from the cron while an
+//! upload is pending: GitHub's schedule is best-effort and starts it
 //! only a few times a day, so it is only the fallback. The cron
-//! authenticates as a GitHub App and only asks for a run; a
-//! revision's status changes through the verifier's verdict alone
+//! authenticates as a GitHub App and only asks for a run; the run's
+//! verdicts reach the registry as requests of their own
 //! (`crate::verify`).
 
 use std::time::Duration;

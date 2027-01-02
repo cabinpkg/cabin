@@ -82,8 +82,8 @@ statements! {
     LIST_SCOPE_NAMES = "SELECT name FROM scopes ORDER BY name";
 
     /// Whether the user holds the `owner` role in the scope: the gate on
-    /// every membership-management endpoint. A scope that does not exist
-    /// has no owners, so nonexistent and foreign scopes answer
+    /// every endpoint under `/api/v1/user/scopes/`. A scope that does not
+    /// exist has no owners, so nonexistent and foreign scopes answer
     /// identically, mirroring [`SCOPE_MEMBERSHIP`](super::packages::SCOPE_MEMBERSHIP).
     SCOPE_OWNER_MEMBERSHIP =
         "SELECT COUNT(*) AS n FROM scope_members \

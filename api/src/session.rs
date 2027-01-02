@@ -22,7 +22,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const STATE_COOKIE: &str = "cabin_oauth_state";
 /// Cookie carrying the sealed session after a successful sign-in.
 pub const SESSION_COOKIE: &str = "cabin_session";
-/// The state cookies live just long enough to complete the OAuth dance.
+/// The state cookie lives just long enough to complete the OAuth dance.
 pub const STATE_MAX_AGE_SECS: u64 = 600;
 /// Sessions last eight hours; signing in again is cheap.
 pub const SESSION_MAX_AGE_SECS: u64 = 8 * 60 * 60;
@@ -93,15 +93,15 @@ pub fn open_state(secret: &[u8], sealed: &str, now: u64) -> Option<String> {
 }
 
 /// Seals a claim's OAuth `state` plus the scope being claimed into the
-/// claim-state-cookie value. The scope rides inside the sealed payload -
+/// state-cookie value. The scope rides inside the sealed payload -
 /// never a query parameter the callback would have to trust - so the
 /// callback grants exactly the scope the initiate route validated.
 pub fn seal_claim_state(secret: &[u8], scope: &str, state: &str, expires_at: u64) -> String {
     seal(secret, "claim", &format!("{scope}:{state}:{expires_at}"))
 }
 
-/// Opens a claim-state-cookie value, returning `(scope, state)` while it
-/// is unexpired.
+/// Opens a claim's state-cookie value, returning `(scope, state)` while
+/// it is unexpired.
 pub fn open_claim_state(secret: &[u8], sealed: &str, now: u64) -> Option<(String, String)> {
     let payload = open(secret, "claim", sealed)?;
     let (rest, expires_at) = payload.rsplit_once(':')?;

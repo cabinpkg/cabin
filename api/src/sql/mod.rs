@@ -1,8 +1,9 @@
 //! Every D1 statement the Worker executes, in one place. (The governor
-//! Durable Object's SQLite statements live in `src/governor.rs`, and the
-//! operator tooling in `crates/xtask-registry-admin` runs its own SQL
-//! through `wrangler d1 execute`; this module owns the service's D1
-//! execution paths only.)
+//! Durable Object's SQLite statements live in `src/governor.rs` and
+//! `src/governor_do.rs`, and the operator tooling in
+//! `crates/xtask-registry-admin` runs its own SQL through
+//! `wrangler d1 execute`; this module owns the service's D1 execution
+//! paths only.)
 //!
 //! All execution goes through D1 `prepare`, and every runtime value
 //! rides a `?N` bind - parameterization is what injection safety rests

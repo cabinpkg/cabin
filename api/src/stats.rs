@@ -1,7 +1,7 @@
 //! JSON composition for the stats plane (`GET /api/v1/stats`
 //! and `GET /api/v1/stats/packages/<scope>/<name>`): pure and
 //! host-testable, mirroring [`crate::documents`] for the read plane.
-//! The totals cover **verified** versions only - the same exposure
+//! The totals cover **served** versions only - the same exposure
 //! rule as the read plane - and sum the versions' download counters;
 //! a package's days are the request-log pass's
 //! ([`crate::download_log`]).

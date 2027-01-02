@@ -9,8 +9,8 @@ use crate::common::{
 };
 
 /// The download counter's guard lives inside the statement: `prepare`
-/// cannot check that only verified rows count or that the increment
-/// stays within its scope, so both are executed here.
+/// cannot check that only a version with a verified revision counts or
+/// that the increment stays within its scope, so both are executed here.
 #[test]
 fn download_counting_is_verified_only_and_scope_isolated() {
     let conn = migrated_connection();
@@ -38,7 +38,7 @@ fn download_counting_is_verified_only_and_scope_isolated() {
     assert_eq!(downloads("alpha"), 2);
     assert_eq!(downloads("beta"), 0);
 
-    // A pending row never counts (the verifier's fetch), and neither
+    // A version with only a pending revision never counts, and neither
     // does an unknown triple.
     for (scope, name, version) in [("beta", "pkg", "1.0.0"), ("ghost", "pkg", "1.0.0")] {
         let changed = conn

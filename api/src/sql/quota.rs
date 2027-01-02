@@ -25,8 +25,8 @@ statements! {
                AND created_at >= ?2 AND created_at < substr(?2, 1, 10) || 'U') END \
          AS new_today FROM users WHERE id = ?1";
 
-    /// Charges an archive to its publisher, directly after the gate
-    /// that made an existing row live again
+    /// Charges an archive to its publisher, in the batch whose gate
+    /// made an existing row live again
     /// ([`REVIVE_REJECTED_UPLOAD`](super::admission::REVIVE_REJECTED_UPLOAD)
     /// or
     /// [`RESUME_RELEASED_UPLOAD`](super::admission::RESUME_RELEASED_UPLOAD);
