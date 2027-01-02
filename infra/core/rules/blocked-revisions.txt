@@ -1,1 +1,2 @@
-http.request.uri.path contains "-0000000000000000.zip"
+starts_with(http.request.uri.path, "/archives/") and
+ends_with(http.request.uri.path, "-0000000000000000.zip")

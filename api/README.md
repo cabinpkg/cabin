@@ -667,7 +667,8 @@ every read path, for a rights or safety report, add it to
 viewer, whose route names no revision:
 
 ```text
-or http.request.uri.path contains "-<revision>.zip"
+or (starts_with(http.request.uri.path, "/archives/") and
+    ends_with(http.request.uri.path, "-<revision>.zip"))
 or starts_with(http.request.uri.path, "/api/v1/user/source/<scope>/<name>/")
 ```
 
