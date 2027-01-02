@@ -213,11 +213,15 @@ pub enum PkgConfigError {
         detail: String,
     },
 
-    /// `pkg-config --exists` reported the module was missing.
-    #[error("pkg-config module {name:?} was not found")]
+    /// `pkg-config --exists` found no such module, or refused it for a
+    /// reason other than its version, such as a missing module that it
+    /// requires.
+    #[error("pkg-config found no usable module {name:?}{}", display_block(stderr))]
     #[diagnostic(
         code(cabin::system_deps::package_not_found),
-        help("install the system library or update PKG_CONFIG_PATH so pkg-config can find it")
+        help(
+            "install the library and everything it requires, or update PKG_CONFIG_PATH so that pkg-config finds them"
+        )
     )]
     PackageNotFound {
         /// The module name.
@@ -751,6 +755,10 @@ mod tests {
 
     #[test]
     fn a_message_has_what_pkg_config_told() {
+        let missing = PkgConfigError::PackageNotFound {
+            name: "fmt".to_owned(),
+            stderr: "Package 'base', required by 'fmt', not found".to_owned(),
+        };
         let mismatch = PkgConfigError::VersionMismatch {
             name: "fmt".to_owned(),
             requirement: ">=9".to_owned(),
@@ -762,7 +770,8 @@ mod tests {
             stderr: "bad file".to_owned(),
         };
         for (error, parts) in [
-            (mismatch, &["fmt", ">=9", "8.1.1"][..]),
+            (missing, &["fmt", "'base', required by 'fmt'"][..]),
+            (mismatch, &["fmt", ">=9", "8.1.1"]),
             (failed, &["fmt", "bad file"]),
         ] {
             let message = error.to_string();
