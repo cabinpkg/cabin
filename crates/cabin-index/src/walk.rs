@@ -108,6 +108,7 @@ mod tests {
         let app = parse(
             r#"{
             "schema": 1, "name": "app", "versions": {
+                "0.9.0": { "license": "MIT", "yanked": true, "dependencies": { "gone": "^1" } },
                 "1.0.0": { "license": "MIT", "build-dependencies": { "tool": "^1" } },
                 "2.0.0": { "license": "MIT", "dependencies": {
                     "known": "^1", "lib": "^1",
